@@ -99,7 +99,7 @@
 
 ### 5. 打包体积与 Transcript 子包隔离
 
-`slot-types.ts` 仅含 `import type`；`slot-registry.ts`、`WebShellSlotProvider.tsx`、`ToolSlots.tsx`、`MessageSlots.tsx` 与 `MarkdownSlots.tsx` 不引用 `App.tsx`、`ChatEditor.tsx`、`ArtifactPanel.tsx` 或任何 daemon 运行时代码。因此 `@qwen-code/web-shell/transcript` 可以直接支持 `tool.view`、`tool.header.extra`、`tool.annotation`、`assistant.turn.footer` 与 `markdown.fence`，且不会把交互式 Shell 运行时拖入静态导出包。
+`slot-types.ts` 仅含 `import type`。面向 `/export html` 离线导出且受 `@qwen-code/web-templates` 严格字节预算约束的 `@qwen-code/web-shell/transcript` 子包，在 `vite.lib.config.ts` 中将 `WebShellSlotProvider`、`ToolSlots`、`MessageSlots` 与 `MarkdownSlots` 替换为零开销 `.transcript-stub.tsx` 透传实现，且 `transcript.ts` 仅做纯类型导出，确保静态导出运行期体积零增长；从 `@qwen-code/web-shell` 根入口引入 `WebShell` 或 `WebShellTranscript` 的宿主仍完整享有 Slices 1–3 全部 21 个槽位的动态插件能力。
 
 ### 6. 分阶段演进计划（Slices 1–4）
 

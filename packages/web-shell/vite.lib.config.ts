@@ -713,6 +713,22 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/channels/channels-hub-messages.ts',
       './client/components/channels/channels-hub-messages.transcript-stub.ts',
     ],
+    [
+      './client/plugins/WebShellSlotProvider.tsx',
+      './client/plugins/WebShellSlotProvider.transcript-stub.tsx',
+    ],
+    [
+      './client/plugins/ToolSlots.tsx',
+      './client/plugins/ToolSlots.transcript-stub.tsx',
+    ],
+    [
+      './client/plugins/MessageSlots.tsx',
+      './client/plugins/MessageSlots.transcript-stub.tsx',
+    ],
+    [
+      './client/plugins/MarkdownSlots.tsx',
+      './client/plugins/MarkdownSlots.transcript-stub.tsx',
+    ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
     ['./client/i18n-ja.ts', './client/i18n-ja.transcript-stub.ts'],

@@ -99,7 +99,7 @@ Every slot render wrapper reuses `packages/web-shell/client/components/ErrorBoun
 
 ### 5. Bundle & Transcript Isolation
 
-`slot-types.ts` uses exclusively `import type`. `slot-registry.ts`, `WebShellSlotProvider.tsx`, `ToolSlots.tsx`, `MessageSlots.tsx`, and `MarkdownSlots.tsx` have zero imports from `App.tsx`, `ChatEditor.tsx`, `ArtifactPanel.tsx`, or daemon clients. As a result, `@qwen-code/web-shell/transcript` gains `tool.view`, `tool.header.extra`, `tool.annotation`, `assistant.turn.footer`, and `markdown.fence` support without pulling any interactive shell code into the transcript bundle.
+`slot-types.ts` uses exclusively `import type`. For the offline `/export html` renderer (`@qwen-code/web-shell/transcript` consumed by `@qwen-code/web-templates` under its strict byte budget), `vite.lib.config.ts` swaps `WebShellSlotProvider`, `ToolSlots`, `MessageSlots`, and `MarkdownSlots` to zero-overhead `.transcript-stub.tsx` passthroughs and `transcript.ts` exports plugin types only, keeping exported HTML runtime size unchanged. Hosts importing `WebShell` or `WebShellTranscript` from the package root `@qwen-code/web-shell` get the full live slot registry across all 21 slots in Slices 1–3.
 
 ### 6. Phased Roadmap (Slices 1–4)
 
