@@ -35,7 +35,7 @@
 
 - **保留精确轮次开始时间**：在 `ManagedAgentSessionSummary` 增加 `lastTurnStartedAt?: number`，严格来自 `activeTurn.submittedAt`（不再回退 `createdAt`），并在会话详情刷新/SSE 合并时保留更新。
 - **无固定上限的重试文案**：更新各语言 `retryStatus.compact`，当 `maxRetries === 0` 时优雅展示重试次数，不出现 `/0`。
-- **会话消失时关闭详情**的依据是服务端未筛选列表中的会话 ID。列表重新挂载时，弹窗保留快照。活跃和归档列表的所有分页加载成功后，若会话在两个列表中持续缺席 8 秒，弹窗自动关闭。搜索结果和详情缓存补入的行均不作为判断依据。按 Escape 时，焦点回到同一侧栏的原按钮或替代会话行。若会话已缺失，焦点直接回到该侧栏的导航容器，避免延迟返回的 404 导致焦点随缓存行一同消失。
+- **会话消失时关闭详情**的依据是服务端未筛选列表中的会话 ID。列表重新挂载时，弹窗保留快照。活跃和归档列表的所有分页加载成功后，若会话在两个列表中持续缺席 8 秒，弹窗自动关闭；只要任一列表还有未加载的分页，缺席就不构成证据，弹窗保持打开，直到读者自行关闭或某次刷新返回该行。判断只采用列表这一种证据是有意为之：终态 4xx 属于当前选中会话自己的读取，而不属于从菜单打开详情的其他会话行，把它当作证据会关掉错误的弹窗。搜索结果和详情缓存补入的行均不作为判断依据。按 Escape 时，焦点回到同一侧栏的原按钮或替代会话行。若会话已缺失，焦点直接回到该侧栏的导航容器，避免延迟返回的 404 导致焦点随缓存行一同消失。
 - **后台任务**仍在运行时，轮次已结束的未选中会话继续参与列表批量轮询。最后一个任务结束且会话没有其他待处理活动后，停止轮询。
 - **统一详情映射层（`managed-session-details.ts`）**：将 `ManagedAgentSessionSummary` 映射为 `SessionDetailsContentProps`，供桌面悬停弹窗、已归档悬停弹窗、桌面「详情」弹窗、触屏操作面板 4 处共用：
   - 映射 `recencyAt`/`lastUserPromptAt`（来自 `lastTurnStartedAt`）、`createdAt`、`updatedAt`、`isArchived` + `archivedAt`（复用 `updatedAt`）、`prs` + `onRefreshPr`、`isWaitingForPermission`、`isWaitingForUserQuestion`、`hasTurnError`、`retryStatus`、`pendingPromptCount`（`queuedMessageCount` 加上运行中的那一轮，与本地"已准入未完成"口径一致）、`hasRunningBackgroundTasks`、`childSessionCount` 与 `completedUnread`。

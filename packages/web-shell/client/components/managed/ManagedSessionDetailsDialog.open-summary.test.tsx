@@ -127,6 +127,7 @@ it('closes once the session stays gone past the grace window', async () => {
       sessions: rows,
       searchSessions: rows,
       archivedSessions: [],
+      listsComplete: true,
       // The selected session keeps its last /sessions/get summary after a
       // delete elsewhere, so presence must come from the lists.
       openSummary: STABLE_OPEN_SUMMARY,

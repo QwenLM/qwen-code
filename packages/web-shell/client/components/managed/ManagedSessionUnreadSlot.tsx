@@ -5,6 +5,7 @@
  */
 
 import type { ReactNode } from 'react';
+import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 
@@ -40,6 +41,7 @@ export function ManagedCompactSessionRow({
   onSelect: () => void;
   actions: ReactNode;
 }) {
+  const { t } = useI18n();
   return (
     <div className="flex min-w-0 items-center">
       <Button
@@ -50,6 +52,11 @@ export function ManagedCompactSessionRow({
         onClick={onSelect}
       >
         <ManagedSessionUnreadSlot unread={unread} />
+        {/* The slot is decorative, so the finished state reaches the row's
+            accessible name through this suffix instead. */}
+        {unread && (
+          <span className="sr-only">{t('sidebar.completedUnread')}</span>
+        )}
         <span className="min-w-0">
           <span className="block truncate">{title}</span>
           <span className="block text-xs text-muted-foreground">

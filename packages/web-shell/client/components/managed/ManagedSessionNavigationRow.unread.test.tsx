@@ -20,7 +20,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
-import { ManagedSessionUnreadSlot } from './ManagedSessionUnreadSlot';
+import {
+  ManagedCompactSessionRow,
+  ManagedSessionUnreadSlot,
+} from './ManagedSessionUnreadSlot';
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -88,6 +91,37 @@ it('keeps the running ring instead of the unread dot while the turn runs', async
     ).not.toBeNull();
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it('names the finished state on a compact row for assistive tech', async () => {
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedCompactSessionRow
+            sessionId="s1"
+            title="Task"
+            stateLabel="Completed"
+            active={false}
+            unread
+            onSelect={vi.fn()}
+            actions={null}
+          />
+        </I18nProvider>,
+      );
+    });
+    const row = container.querySelector<HTMLElement>(
+      '[data-managed-session-id="s1"]',
+    );
+    expect(row?.textContent).toContain('Finished');
+    // The slot itself stays decorative so the dot is not announced twice.
+    expect(row?.querySelector('[aria-hidden="true"]')).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    container.remove();
   }
 });
 

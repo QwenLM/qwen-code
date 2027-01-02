@@ -188,7 +188,7 @@ export function useManagedSessionDetails(props: {
   // lists. Only complete server pages can establish that the target is gone.
   const missing = Boolean(
     targetId &&
-      props.listsComplete !== false &&
+      props.listsComplete === true &&
       !isSessionListed(targetId) &&
       !archivedSessions.some((item) => item.sessionId === targetId),
   );
