@@ -84,7 +84,7 @@
 因此 `scripts/check-contract-layout.js` 将当前主干不动点固化为自动守卫：
 
 1. `formatCompactOpenApiJson(value, { printWidth = 80, tabWidth = 2 })`（零外部依赖）递归渲染 JSON：任意对象或数组若 `缩进 + 属性键前缀 + 单行文本 + 尾逗号 <= printWidth` 则单行输出，空容器保持 `{}` / `[]`，超出 80 列则多行展开。
-2. `formatContractDocument(rawText, options)` 将折行文本再交由主仓 `prettier.format(..., { parser: 'json' })` 按解析出的 Prettier 配置（`printWidth: 80, tabWidth: 2`）格式化。
+2. `formatContractDocument(rawText, options)` 将折行文本再交由主仓 `prettier.format(..., { parser: 'json' })` 格式化。列宽预算取守卫自身的常量，而非 Prettier 针对该路径解析出的配置：在契约旁（或其上层任意位置）放入改变 `printWidth`/`tabWidth` 的 `.prettierrc` 会被报错而非被采纳，因为采纳它就会把守卫本该守住的净空还回去。
 3. `checkContractLayout(filePath)` 逐字节比对磁盘文件与规范输出，发生漂移时报告字节增量与首个差异行。由于 `JSON.parse` 会对重复键去重，含重复键的输入也会因字节差异被同步拦截。
 
 #### 门禁接入与单测结构
@@ -98,6 +98,13 @@
   - `scripts/tests/check-contract-layout.test.mjs`（`node:test` + `node:assert/strict`）覆盖 80 列边界渲染、真实仓契约 0 字节不动点、Prettier 放行但守卫拦截的未折行负例（合成样例 + 真实契约变异副本）、非法 JSON / 重复键负例、`check-contract-layout.js` 与 `lint.js` 的导入纯净性，以及 `scripts/lint.js --prettier` 在增量/全量模式下的端到端正反联动。
   - `scripts/tests/check-contract-layout.test.js` 为薄 Vitest 桥接（命名匹配 `select-scripts-tests.mjs` 的 `/^check-contract-/` 规则），使 CI 的 `npm run test:scripts` 自动执行上述 `node:test` 套件而无需改动工作流 YAML。
 
+### 已知限制（接受）
+
+- 把受跟踪的契约文件替换为符号链接后，它会掉出增量 `prettier` 作用域，PR 车道因此跳过守卫。合入后的全量运行与 Java 契约门禁都会跟随符号链接并报红，绕过无法存活到合并；关闭该缺口意味着把契约路径复制进零依赖的门禁入口。
+- 宽度检测以 UTF-16 code unit 计数，而 Prettier 按显示宽度排版。描述若使用分解形式 Unicode 可能被拒绝（尽管 Prettier 接受），东亚宽字符则可能不被折行。现行契约仅含 ASCII 与破折号。
+- `JSON.parse` 会把整数样键排到前面，因此同一对象内混用 `"200"` 与 `"default"` 会以相同字节数被拒绝；失败信息已点明该原因。
+- BOM 与深到栈溢出的嵌套会被报错而非格式化；现行文档深度下均不可达。
+
 ## 验收标准与验证边界
 
 ### 本机纯 Node 已验项
@@ -108,7 +115,7 @@
 - AJV Draft 2020-12 语义等价矩阵：`122` 个用例（覆盖 8 操作 × 双定位器与边界的 `22` 正例 + 覆盖双/半定位器、缺必填、跨操作混字段、未知属性、正则与码点上限的 `100` 负例）与 `1.199.0` 100% 一致。
 - `@redocly/openapi-core`：前后均为 `248` 条既有诊断（`0` 新增诊断）。
 - TypeScript 严格模式程序化校验：`0` 诊断，`OldMutate ↔ NewMutate ↔ WebShell ControlRequest` 双向可赋值。
-- `node scripts/check-contract-layout.js`（`1,026,946` 字节，`0` 字节差异）与 `node --test scripts/tests/check-contract-layout.test.mjs`（`8/8` 通过）。
+- `node scripts/check-contract-layout.js`（`1,026,946` 字节，`0` 字节差异）与 `node --test scripts/tests/check-contract-layout.test.mjs`（`9/9` 通过）。
 - Prettier 默认模式与 `--experimental-cli` 双模式 `--check`：全部改动与新增文件 `0` 告警。
 - 零依赖 CI 元测试（`select-scripts-tests.test.mjs`、`classify-profile.test.mjs`、`pr-test-scope.test.mjs`）：`59/59` 通过，且 `--ci-meta-for-files` 自动选中 `scripts/tests/check-contract-layout.test.js`。
 

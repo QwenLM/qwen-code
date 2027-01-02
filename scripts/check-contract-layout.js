@@ -102,21 +102,30 @@ export async function formatContractDocument(
   const parsed = JSON.parse(rawText);
   const prettierModule = prettier ?? (await import('prettier'));
   const resolved =
-    prettierConfig ?? (await prettierModule.resolveConfig(filePath)) ?? {};
-  const printWidth =
-    typeof resolved.printWidth === 'number'
-      ? resolved.printWidth
-      : DEFAULT_PRINT_WIDTH;
-  const tabWidth =
-    typeof resolved.tabWidth === 'number'
-      ? resolved.tabWidth
-      : DEFAULT_TAB_WIDTH;
+    prettierConfig ??
+    (await prettierModule.resolveConfig(filePath, { useCache: false })) ??
+    {};
+  // The column budget is the contract's own, not a neighbour's: a Prettier
+  // config dropped next to the document must not be able to shrink it and
+  // hand back the headroom this guard exists to protect. Divergence is
+  // reported instead of silently followed.
+  const printWidth = resolved.printWidth ?? DEFAULT_PRINT_WIDTH;
+  const tabWidth = resolved.tabWidth ?? DEFAULT_TAB_WIDTH;
+  if (printWidth !== DEFAULT_PRINT_WIDTH || tabWidth !== DEFAULT_TAB_WIDTH) {
+    throw new Error(
+      `the contract is pinned to ${DEFAULT_PRINT_WIDTH} columns and a ` +
+        `${DEFAULT_TAB_WIDTH}-space indent, but the Prettier config resolved ` +
+        `for this path sets printWidth ${printWidth} and tabWidth ` +
+        `${tabWidth}; change scripts/check-contract-layout.js deliberately ` +
+        'instead of the config',
+    );
+  }
 
   const compact = formatCompactOpenApiJson(parsed, { printWidth, tabWidth });
   return prettierModule.format(compact, {
+    ...resolved,
     printWidth,
     tabWidth,
-    ...resolved,
     filepath: filePath,
     parser: 'json',
   });
@@ -178,6 +187,11 @@ export function formatContractLayoutError(result) {
     lines.push(`  first diff at line ${result.diff.line}:`);
     lines.push(`    actual:    ${result.diff.actualLine}`);
     lines.push(`    canonical: ${result.diff.expectedLine}`);
+  }
+  if (result.deltaBytes === 0) {
+    lines.push(
+      '  byte counts match, so the difference is ordering (JSON integer-like keys enumerate first) or inner whitespace.',
+    );
   }
   lines.push(
     '  Collapse short <=80-column JSON objects/arrays and format with Prettier (see docs/design/managed-git-d78-openapi-headroom.md).',

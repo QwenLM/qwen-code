@@ -196,6 +196,37 @@ test('rejects an uncompacted copy of the real OpenAPI contract', async () => {
   });
 });
 
+test('a Prettier config cannot shrink the pinned column budget', async () => {
+  await withTempDirAsync(async (dir) => {
+    const target = join(dir, 'openapi.json');
+    const doc = {
+      components: {
+        schemas: {
+          Example: { type: 'object', properties: { id: { type: 'string' } } },
+        },
+      },
+    };
+    writeFileSync(
+      target,
+      formatCompactOpenApiJson(doc, { printWidth: 80, tabWidth: 2 }),
+      'utf8',
+    );
+
+    const clean = await checkContractLayout(target);
+    assert.equal(clean.ok, true, formatContractLayoutError(clean));
+
+    // A config dropped next to the document must not hand back headroom.
+    writeFileSync(
+      join(dir, '.prettierrc.json'),
+      '{ "printWidth": 78, "tabWidth": 2 }\n',
+      'utf8',
+    );
+    const shrunk = await checkContractLayout(target);
+    assert.equal(shrunk.ok, false);
+    assert.match(shrunk.error, /pinned to 80 columns/);
+  });
+});
+
 test('rejects invalid JSON, duplicate keys, and missing files', async () => {
   await withTempDirAsync(async (dir) => {
     const missing = join(dir, 'missing.json');

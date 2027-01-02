@@ -84,7 +84,7 @@ Empirical inspection of `main@bcaf798656d3` (`1.199.0`) shows that after `#23510
 Accordingly, `scripts/check-contract-layout.js` codifies the live repository fixed point:
 
 1. `formatCompactOpenApiJson(value, { printWidth = 80, tabWidth = 2 })` (zero external dependencies) recursively renders any JSON object or array onto a single line whenever `indent + keyPrefix + singleLine + trailingComma <= printWidth`, keeping empty containers as `{}` / `[]` and expanding wider containers across lines.
-2. `formatContractDocument(rawText, options)` pipes the compacted text through repository `prettier.format(..., { parser: 'json' })` with the resolved Prettier config (`printWidth: 80, tabWidth: 2`).
+2. `formatContractDocument(rawText, options)` pipes the compacted text through repository `prettier.format(..., { parser: 'json' })`. The column budget is the guard's own constant, not whatever Prettier resolves for the path: a `.prettierrc` dropped next to the contract (or anywhere above it) that changes `printWidth`/`tabWidth` is reported as an error instead of being followed, because following it would hand back the headroom this guard exists to protect.
 3. `checkContractLayout(filePath)` compares the file's exact UTF-8 bytes against the canonical output and reports byte delta and the first differing line on drift. Because `JSON.parse` deduplicates repeated keys, duplicate keys also fail comparison.
 
 #### Gate Wiring & Unit Tests
@@ -98,6 +98,13 @@ Accordingly, `scripts/check-contract-layout.js` codifies the live repository fix
   - `scripts/tests/check-contract-layout.test.mjs` (`node:test` + `node:assert/strict`) validates 80-column boundary rendering, 0-byte fixed point on the real contract, negative liveness against Prettier-accepted expanded objects (both synthetic and a mutated copy of the real contract), invalid JSON / duplicate keys, import purity of both `check-contract-layout.js` and `lint.js`, and end-to-end `scripts/lint.js --prettier` enforcement in incremental and full modes.
   - `scripts/tests/check-contract-layout.test.js` is a thin Vitest bridge (`/^check-contract-/` matches `select-scripts-tests.mjs` CI-meta rules) so `npm run test:scripts` automatically executes the `node:test` suite in CI without touching workflow files.
 
+### Known Limitations (Accepted)
+
+- Replacing the tracked contract file with a symlink drops it out of the incremental `prettier` scope, so the PR lane skips the guard. The full run after merge and the Java contract gate both follow the symlink and fail, so the bypass cannot survive merge; closing it would mean copying the contract path into the dependency-free gate entry.
+- The width test counts UTF-16 code units while Prettier measures display width. Decomposed Unicode in a description can therefore be rejected although Prettier accepts it, and East Asian wide text can stay un-compacted. The live contract is ASCII plus em dashes.
+- `JSON.parse` enumerates integer-like keys first, so an object mixing `"200"` with `"default"` is rejected with an equal byte count; the failure message names that cause.
+- A BOM, and nesting deep enough to overflow the stack, are reported rather than formatted. Neither is reachable at the live document's depth.
+
 ## Acceptance Criteria & Verification Boundary
 
 ### Verified Locally (Lightweight Node Only)
@@ -108,7 +115,7 @@ Accordingly, `scripts/check-contract-layout.js` codifies the live repository fix
 - AJV Draft 2020-12 equivalence matrix: `122` cases (`22` valid across all 8 operations × 2 locators + boundaries, `100` invalid covering dual/partial locators, missing required fields, cross-operation field mixing, unknown properties, and regex/code-point limits) match `1.199.0` 100%.
 - `@redocly/openapi-core`: `248` diagnostics before and after (`0` new diagnostics).
 - TypeScript strict programmatic check: `0` diagnostics; `OldMutate ↔ NewMutate ↔ WebShell ControlRequest` bidirectionally assignable.
-- `node scripts/check-contract-layout.js` (`1,026,946` bytes, `0`-byte diff) and `node --test scripts/tests/check-contract-layout.test.mjs` (`8/8` pass).
+- `node scripts/check-contract-layout.js` (`1,026,946` bytes, `0`-byte diff) and `node --test scripts/tests/check-contract-layout.test.mjs` (`9/9` pass).
 - Prettier default and `--experimental-cli` dual-mode `--check`: `0` warnings across all modified/added files.
 - Dep-free CI meta-tests (`select-scripts-tests.test.mjs`, `classify-profile.test.mjs`, `pr-test-scope.test.mjs`): `59/59` pass, and `--ci-meta-for-files` selects `scripts/tests/check-contract-layout.test.js`.
 
