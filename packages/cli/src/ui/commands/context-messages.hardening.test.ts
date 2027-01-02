@@ -546,10 +546,19 @@ describe('context message projection hardening', () => {
     expect(estimateForward).toBe(estimateReversed);
 
     let deep: unknown = { content: 'y'.repeat(512 * 1024) };
-    for (let i = 0; i < 40; i++) deep = { child: deep };
+    for (let i = 0; i < 120; i++) deep = { child: deep };
     const expectedDeep = countText(JSON.stringify(deep));
     const estimateDeep = estimateSafeJsonTokens(deep, countText);
     expect(Math.abs(estimateDeep - expectedDeep) / expectedDeep).toBeLessThan(
+      0.05,
+    );
+
+    const manyKeys: Record<string, unknown> = { rows };
+    for (let i = 0; i < 64; i++) manyKeys[`k${i}`] = i;
+    manyKeys['big'] = big;
+    const expectedMany = countText(JSON.stringify(manyKeys));
+    const estimateMany = estimateSafeJsonTokens(manyKeys, countText);
+    expect(Math.abs(estimateMany - expectedMany) / expectedMany).toBeLessThan(
       0.05,
     );
   });

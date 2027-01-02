@@ -10,8 +10,8 @@ const DEFAULT_GUARDED_JSON_DEPTH = 32;
 export const DEFAULT_GUARDED_JSON_NODES = 10_000;
 export const MAX_SAFE_JSON_NODES = 250_000;
 const SKIPPED_PROBE_NODES = 4_096;
-const SKIPPED_PROBE_MAX_DEPTH = 128;
-const SKIPPED_SAMPLE_LIMIT = 32;
+const SKIPPED_PROBE_MAX_DEPTH = 512;
+const SKIPPED_SAMPLE_LIMIT = 256;
 
 interface SkippedJsonProbe {
   remaining: number;
