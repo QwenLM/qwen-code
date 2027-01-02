@@ -746,7 +746,7 @@ export function WorkspaceDetailsTooltip({
               </div>
             );
           })}
-        {open && additionalRows}
+        {additionalRows}
       </PopoverContent>
     </Popover>
   );
