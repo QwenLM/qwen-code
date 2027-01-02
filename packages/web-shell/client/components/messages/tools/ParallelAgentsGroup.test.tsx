@@ -1283,7 +1283,17 @@ describe('ParallelAgentsGroup activity rendering', () => {
     };
     const { container } = renderManagedGroup(
       [
-        agent({ callId: 'a1', status: 'pending' }),
+        agent({
+          callId: 'a1',
+          status: 'pending',
+          autoApproval: {
+            id: 'review',
+            result: 'fallback',
+            source: 'fallback',
+            reasonCode: 'classifier_unavailable',
+            stages: [],
+          },
+        }),
         agent({ callId: 'a2', status: 'completed' }),
       ],
       { autoManageExpansion: true, pendingApproval: approval },
@@ -1307,6 +1317,13 @@ describe('ParallelAgentsGroup activity rendering', () => {
       container.querySelector('button[data-agent-status="active"]'),
     ).toBeNull();
     expect(pendingRow.tagName).toBe('DIV');
+    expect(pendingRow.textContent).toContain('Fallback');
+    expect(
+      groupSummary(container).querySelector(
+        '[data-testid="auto-approval-status"]',
+      ),
+    ).toBeNull();
+    expect(container.querySelector('details')).toBeNull();
 
     // The sibling whose approval is not pending stays fully interactive.
     const sibling = container.querySelector(
@@ -1660,5 +1677,120 @@ describe('ParallelAgentsGroup activity rendering', () => {
     act(() => row.click());
 
     expect(onOpen).toHaveBeenCalledWith(nested);
+  });
+
+  it('shows the Auto approval disclosure when the details drawer cannot open', () => {
+    const onOpen = vi.fn();
+    const failed = agent({
+      callId: 'failed-details',
+      status: 'failed',
+      subagentSessionReady: false,
+      autoApproval: {
+        id: 'failed-review',
+        source: 'classifier',
+        result: 'blocked',
+        stages: [],
+      },
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SubagentDetailsProvider onOpen={onOpen}>
+            <ParallelAgentsGroup agents={[failed]} />
+          </SubagentDetailsProvider>
+        </I18nProvider>,
+      ),
+    );
+    mounted.push({ root, container });
+    act(() =>
+      (container.querySelector('[aria-expanded]') as HTMLElement).click(),
+    );
+
+    const row = container.querySelector<HTMLButtonElement>(
+      'button[data-detail-mode="panel"]',
+    )!;
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(
+      container.querySelector('[data-testid="auto-approval-details"]'),
+    ).not.toBeNull();
+    act(() => row.click());
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('shows the Auto verdict on a settled failed row when the details drawer exists', () => {
+    const onOpen = vi.fn();
+    const failed = agent({
+      callId: 'failed-verdict',
+      status: 'failed',
+      autoApproval: {
+        id: 'failed-verdict-review',
+        source: 'classifier',
+        result: 'blocked',
+        stages: [],
+      },
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SubagentDetailsProvider onOpen={onOpen}>
+            <ParallelAgentsGroup agents={[failed]} />
+          </SubagentDetailsProvider>
+        </I18nProvider>,
+      ),
+    );
+    mounted.push({ root, container });
+    act(() =>
+      (container.querySelector('[aria-expanded]') as HTMLElement).click(),
+    );
+
+    const row = container.querySelector<HTMLButtonElement>(
+      'button[data-detail-mode="panel"]',
+    )!;
+    expect(row.textContent).toContain('Blocked');
+    expect(
+      row.querySelector('[data-testid="auto-approval-status"]')?.textContent,
+    ).toContain('Blocked');
+  });
+
+  it('leaves the Auto approval disclosure to the details drawer when available', () => {
+    const onOpen = vi.fn();
+    const inspected = agent({
+      callId: 'inspected',
+      status: 'completed',
+      autoApproval: {
+        id: 'review',
+        source: 'classifier',
+        result: 'approved',
+        stages: [],
+      },
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SubagentDetailsProvider onOpen={onOpen}>
+            <ParallelAgentsGroup agents={[inspected]} />
+          </SubagentDetailsProvider>
+        </I18nProvider>,
+      );
+    });
+    mounted.push({ root, container });
+    act(() =>
+      (container.querySelector('[aria-expanded]') as HTMLElement).click(),
+    );
+
+    expect(container.textContent).not.toContain('Auto approval');
+    const row = container.querySelector('[class*="row"]') as HTMLElement;
+    expect(row.getAttribute('data-detail-mode')).toBe('panel');
+    act(() => row.click());
+    expect(onOpen).toHaveBeenCalledWith(inspected);
   });
 });

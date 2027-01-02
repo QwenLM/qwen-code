@@ -162,6 +162,7 @@ export type { TelemetryEvent } from './types.js';
 export { SpanStatusCode, ValueType } from '@opentelemetry/api';
 export { SemanticAttributes } from '@opentelemetry/semantic-conventions';
 export * from './uiTelemetry.js';
+export * from './auto-approval-stats.js';
 export * from './api-activity-tracker.js';
 export {
   // Core metrics functions

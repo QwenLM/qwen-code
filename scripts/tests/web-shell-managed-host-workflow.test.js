@@ -67,6 +67,8 @@ describe('managed host build lane', () => {
       'packages/acp-bridge/src/**',
       'packages/acp-protocol/package.json',
       'packages/acp-protocol/src/**',
+      'packages/channels/base/package.json',
+      'packages/channels/base/src/**',
       'packages/core/package.json',
       'packages/core/src/**',
       'packages/sdk-protocol/package.json',

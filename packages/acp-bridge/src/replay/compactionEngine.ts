@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isMetadataOnlyToolFrame } from '@qwen-code/channel-base/metadata-only-tool-frame';
 import {
   isSummaryReplayEvent,
   summarizeReplayEvent,
@@ -763,12 +764,7 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
       case 'tool_call':
       case 'tool_call_update': {
         const update = data?.update;
-        const meta = update?.['_meta'] as Record<string, unknown> | undefined;
-        if (
-          meta?.['toolLifecycle'] !== undefined &&
-          update?.['status'] === undefined &&
-          update?.['content'] === undefined
-        ) {
+        if (update && isMetadataOnlyToolFrame(update)) {
           this.slots.push({ kind: 'misc', event });
           break;
         }

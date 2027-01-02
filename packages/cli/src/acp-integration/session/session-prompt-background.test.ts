@@ -3355,7 +3355,8 @@ describe('Session', () => {
         });
         const classify = vi
           .spyOn(autoMode, 'evaluateAutoMode')
-          .mockImplementation(async () => {
+          .mockImplementation(async (input) => {
+            input.review?.begin('fast', 'test-model', input.signal);
             if (modeAfterClassification) await classificationGate;
             if (addAskAfterClassification) {
               pm.addPersistentRule(`${toolName}(workspace:repo-b-id)`, 'ask');
@@ -3604,6 +3605,27 @@ describe('Session', () => {
                 }),
               );
             }
+            await vi.waitFor(() => {
+              const approvalResults = vi
+                .mocked(mockClient.sessionUpdate)
+                .mock.calls.flatMap(([params]) => {
+                  const update = (
+                    params as {
+                      update?: {
+                        toolCallId?: string;
+                        _meta?: {
+                          autoApproval?: { result?: string };
+                        };
+                      };
+                    }
+                  ).update;
+                  return update?.toolCallId === 'call-sub-session' &&
+                    update._meta?.autoApproval
+                    ? [update._meta.autoApproval.result]
+                    : [];
+                });
+              expect(approvalResults.at(-1)).toBe('cancelled');
+            });
           }
         }
         if (changeBeforeExecution) {

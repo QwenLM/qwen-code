@@ -15,6 +15,7 @@ vi.mock('../utils/debugLogger.js', () => ({
 }));
 
 import { classifyAction } from './classifier.js';
+import { AutoApprovalReview } from './auto-approval.js';
 
 it('reviews a native fast-classifier deadline with the distinct session model', async () => {
   sideQuery
@@ -42,7 +43,9 @@ it('reviews a native fast-classifier deadline with the distinct session model', 
     }),
     getToolRegistry: () => ({ getTool: () => undefined }),
   } as unknown as Config;
+  const review = new AutoApprovalReview(vi.fn());
   const result = await classifyAction({
+    review,
     toolName: 'run_shell_command',
     toolParams: { command: 'synthetic local marker operation' },
     messages: [],
@@ -53,6 +56,10 @@ it('reviews a native fast-classifier deadline with the distinct session model', 
   expect(result.shouldBlock).toBe(false);
   expect(result.unavailable).not.toBe(true);
   expect(result.stage).toBe('main');
+  expect(review.snapshot?.stages).toMatchObject([
+    { stage: 'fast', model: 'synthetic-fast', status: 'unavailable' },
+    { stage: 'main', model: 'synthetic-main', status: 'completed' },
+  ]);
   expect(sideQuery).toHaveBeenCalledTimes(2);
   expect(sideQuery.mock.calls[1]?.[1]).toMatchObject({
     model: 'synthetic-main',

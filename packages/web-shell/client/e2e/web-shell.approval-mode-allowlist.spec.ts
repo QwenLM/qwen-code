@@ -89,7 +89,7 @@ async function expectChoices(page: Page, modes: string[]) {
   await expect(page.locator(menuOptions)).toHaveCount(modes.length);
   for (const [index, mode] of modes.entries()) {
     await expect(page.locator(menuOptions).nth(index)).toContainText(
-      `(${mode})`,
+      `(${mode === 'auto' ? 'automatic approval' : mode})`,
     );
   }
   await page.keyboard.press('Escape');
@@ -382,7 +382,9 @@ test('both split panes respect host mode choices and hide only built-ins @smoke'
     await pane.locator(modeButton).click();
     await expect(page.locator(menuOptions)).toHaveCount(2);
     await expect(page.locator(menuOptions).nth(0)).toContainText('(default)');
-    await expect(page.locator(menuOptions).nth(1)).toContainText('(auto)');
+    await expect(page.locator(menuOptions).nth(1)).toContainText(
+      '(automatic approval)',
+    );
     await page.keyboard.press('Escape');
   }
 });
@@ -416,7 +418,9 @@ test('host allowlist applies to an actual side-task panel', async ({
   await sideTask.locator(modeButton).click();
   await expect(page.locator(menuOptions)).toHaveCount(2);
   await expect(page.locator(menuOptions).nth(0)).toContainText('(default)');
-  await expect(page.locator(menuOptions).nth(1)).toContainText('(auto)');
+  await expect(page.locator(menuOptions).nth(1)).toContainText(
+    '(automatic approval)',
+  );
 });
 
 for (const split of [false, true]) {
@@ -480,7 +484,9 @@ for (const split of [false, true]) {
       const pane = page.getByTestId('chat-pane').first();
       await pane.locator(modeButton).click();
       await expect(page.locator(menuOptions)).toHaveCount(1);
-      await expect(page.locator(menuOptions)).toContainText('(auto)');
+      await expect(page.locator(menuOptions)).toContainText(
+        '(automatic approval)',
+      );
     } else {
       await expectChoices(page, ['auto']);
       await expectCycle(page, daemon, ['auto']);

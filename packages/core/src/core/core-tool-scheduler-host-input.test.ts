@@ -35,7 +35,9 @@ async function runWithHostInput(
     approvalMode?: ApprovalMode;
     modToolCheck?: ModToolCheck;
     replacementConfirmationType?: 'info' | 'exec';
+    allowReplacement?: boolean;
     reviewAllowedReplacement?: boolean;
+    shellTool?: boolean;
     sibling?: MockTool;
     /** Runs while the tool prepares the confirmation of the new input. */
     onRecheck?: (abort: AbortController) => void;
@@ -54,8 +56,10 @@ async function runWithHostInput(
   const abort = new AbortController();
   const executed: unknown[] = [];
   const confirmed: unknown[] = [];
-  const toolName = options.approvalMode ? 'mock_tool' : ToolNames.SHELL;
-  const original = options.approvalMode ? 'original' : 'touch a';
+  const toolName =
+    options.approvalMode && !options.shellTool ? 'mock_tool' : ToolNames.SHELL;
+  const original =
+    options.approvalMode && !options.shellTool ? 'original' : 'touch a';
   const tool = new MockTool({
     name: toolName,
     kind: Kind.Execute,
@@ -74,7 +78,8 @@ async function runWithHostInput(
   vi.spyOn(tool, 'build').mockImplementation((params) =>
     Object.assign(build(params), {
       getDefaultPermission: async () =>
-        options.reviewAllowedReplacement && params['command'] !== original
+        (options.allowReplacement || options.reviewAllowedReplacement) &&
+        params['command'] !== original
           ? 'allow'
           : 'ask',
       requiresAutoReviewOnAllow: () =>
@@ -296,6 +301,46 @@ describe('input that the host approves in place of the original', () => {
       }
     },
   );
+
+  it('records a policy approval when AUTO allows a replacement input', async () => {
+    evaluateAutoMode.mockResolvedValueOnce({
+      via: 'fallback',
+      reason: 'ask_rule',
+    });
+    const { call, executed } = await runWithHostInput(
+      { command: 'replacement' },
+      { approvalMode: ApprovalMode.AUTO, allowReplacement: true },
+    );
+
+    expect(executed).toEqual([{ command: 'replacement' }]);
+    expect(call.autoApproval).toMatchObject({
+      source: 'policy',
+      result: 'approved',
+      stages: [],
+    });
+  });
+
+  it('records a policy block when AUTO denies a replacement input', async () => {
+    evaluateAutoMode.mockResolvedValueOnce({
+      via: 'fallback',
+      reason: 'ask_rule',
+    });
+    const { call, executed } = await runWithHostInput(
+      { command: 'touch denied' },
+      { approvalMode: ApprovalMode.AUTO, shellTool: true },
+    );
+
+    expect(executed).toEqual([]);
+    expect(call).toMatchObject({
+      status: 'error',
+      response: { errorType: ToolErrorType.EXECUTION_DENIED },
+    });
+    expect(call.autoApproval).toMatchObject({
+      source: 'policy',
+      result: 'blocked',
+      stages: [],
+    });
+  });
 
   it('resumes scheduled siblings after replacement confirmation fails', async () => {
     const siblingTool = new MockTool({ name: 'scheduled_sibling' });

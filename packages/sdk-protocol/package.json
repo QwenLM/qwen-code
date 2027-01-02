@@ -87,6 +87,7 @@
   },
   "dependencies": {
     "@qwen-code/acp-bridge": "file:../acp-bridge",
+    "@qwen-code/channel-base": "file:../channels/base",
     "@qwen-code/qwen-code-core": "file:../core"
   },
   "devDependencies": {

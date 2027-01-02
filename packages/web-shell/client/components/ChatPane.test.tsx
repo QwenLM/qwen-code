@@ -4672,6 +4672,62 @@ describe('ChatPane', () => {
     expect(sendPrompt).not.toHaveBeenCalled();
   });
 
+  it('dispatches one Auto notice per entry in this pane', async () => {
+    connectionState.currentMode = 'default';
+    render();
+    const enabledNotices = () =>
+      transcriptDispatch.mock.calls
+        .flatMap(([events]) => events)
+        .filter(
+          (e) => e.type === 'status' && e.text.startsWith('Auto mode enabled.'),
+        );
+    const step = async (mode: string, toggle: boolean, count: number) => {
+      await act(async () =>
+        toggle
+          ? latestChatEditorProps.onTogglePlan()
+          : latestChatEditorProps.onSelectMode(mode),
+      );
+      const next =
+        toggle && connectionState.currentMode !== 'plan' ? 'plan' : mode;
+      connectionState.currentMode = next;
+      connectionState.planExecutionMode = next === 'plan' ? mode : undefined;
+      rerender();
+      expect(enabledNotices()).toHaveLength(count);
+    };
+    await step('auto', false, 1);
+    await step('auto', false, 1);
+    await step('default', false, 1);
+    await step('auto', false, 2);
+    await step('auto', true, 2);
+    await step('auto', true, 2);
+  });
+
+  it('announces Auto once when leaving plan mode after choosing Auto in plan', async () => {
+    connectionState.currentMode = 'default';
+    render();
+    const enabledNotices = () =>
+      transcriptDispatch.mock.calls
+        .flatMap(([events]) => events)
+        .filter(
+          (e) => e.type === 'status' && e.text.startsWith('Auto mode enabled.'),
+        );
+    await act(async () => latestChatEditorProps.onTogglePlan());
+    connectionState.currentMode = 'plan';
+    connectionState.planExecutionMode = 'default';
+    rerender();
+    expect(enabledNotices()).toHaveLength(0);
+    await act(async () => latestChatEditorProps.onSelectMode('auto'));
+    connectionState.currentMode = 'plan';
+    connectionState.planExecutionMode = 'auto';
+    rerender();
+    expect(enabledNotices()).toHaveLength(0);
+    await act(async () => latestChatEditorProps.onTogglePlan());
+    connectionState.currentMode = 'auto';
+    connectionState.planExecutionMode = undefined;
+    rerender();
+    expect(enabledNotices()).toHaveLength(1);
+  });
+
   it("drives THIS pane's approval mode when one is picked", () => {
     render();
     act(() =>

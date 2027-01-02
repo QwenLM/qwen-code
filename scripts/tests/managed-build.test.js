@@ -634,6 +634,8 @@ write('packages/settings/dist/.last_build', '');
 write('packages/acp-bridge/dist/index.js');
 write('packages/acp-bridge/dist/index.d.ts');
 write('packages/acp-bridge/dist/.last_build', '');
+write('packages/channels/base/dist/index.js');
+write('packages/channels/base/dist/metadata-only-tool-frame.js');
 write('packages/sdk-protocol/dist/sdk-protocol/src/index.js');
 write('packages/sdk-protocol/dist/sdk-protocol/src/index.d.ts');
 write('packages/sdk-typescript/dist/index.mjs');

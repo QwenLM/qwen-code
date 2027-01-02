@@ -107,6 +107,19 @@ vi.mock('@qwen-code/qwen-code-core/core/turn.js', async (importOriginal) => {
   };
 });
 
+// Session imports this telemetry singleton through its deep specifier.
+vi.mock(
+  '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/telemetry/uiTelemetry.js')
+      >();
+    actual.uiTelemetryService.recordAutoApproval = vi.fn();
+    return actual;
+  },
+);
+
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('@qwen-code/qwen-code-core')>();

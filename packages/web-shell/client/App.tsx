@@ -1048,6 +1048,11 @@ import {
   createAndAttachSessionForPrompt,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
+import {
+  dispatchAutoApprovalNotice,
+  shouldShowAutoApprovalNotice,
+  useAutoNoticeRef,
+} from './utils/auto-approval-notice';
 import { createFirstPromptPostCreateController } from './utils/first-prompt-fast-path';
 import {
   claimJoinedPromptPreparation,
@@ -14082,6 +14087,7 @@ export function App({
   executionModeRef.current = executionMode;
   const currentModeRef = useRef(currentMode);
   currentModeRef.current = currentMode;
+  const autoNoticeRef = useAutoNoticeRef(connection.sessionId, currentMode);
   const sessionSourceTypeRef = useRef(sessionSourceType);
   sessionSourceTypeRef.current = sessionSourceType;
   const pendingModeSelectionRef = useRef(false);
@@ -18228,6 +18234,18 @@ export function App({
       if (!connectionRef.current.sessionId) {
         executionModeRef.current = modeId;
         setPlanExecutionMode(modeId);
+        if (modeId !== 'auto') {
+          autoNoticeRef.current = false;
+        } else if (
+          shouldShowAutoApprovalNotice(
+            autoNoticeRef.current ? 'auto' : undefined,
+            modeId,
+            planMode,
+          )
+        ) {
+          autoNoticeRef.current = true;
+          dispatchAutoApprovalNotice(store.dispatch, t('mode.auto.notice'));
+        }
         setPendingMode(planMode ? 'plan' : modeId);
         return true;
       }
@@ -18240,9 +18258,22 @@ export function App({
           planMode,
         });
         if (!owner.isCurrent()) return false;
-        setPendingMode(result.mode || (planMode ? 'plan' : modeId));
+        const effectiveMode = result.mode || (planMode ? 'plan' : modeId);
+        setPendingMode(effectiveMode);
         executionModeRef.current = result.planExecutionMode || modeId;
         setPlanExecutionMode(executionModeRef.current);
+        if (modeId !== 'auto') {
+          autoNoticeRef.current = false;
+        } else if (
+          shouldShowAutoApprovalNotice(
+            autoNoticeRef.current ? 'auto' : undefined,
+            effectiveMode,
+            effectiveMode === 'plan',
+          )
+        ) {
+          autoNoticeRef.current = true;
+          dispatchAutoApprovalNotice(store.dispatch, t('mode.auto.notice'));
+        }
         const approval = pendingApprovalRef.current;
         if (
           !managedModeRef.current &&
@@ -18257,13 +18288,10 @@ export function App({
             (option) => option.kind === 'allow_once',
           );
           if (allowOnce) {
-            store.dispatch([
-              {
-                type: 'status',
-                promptId: `local-command:${randomUUID()}`,
-                text: t('mode.autoApproved', { tool: approval.title || '' }),
-              },
-            ]);
+            dispatchAutoApprovalNotice(
+              store.dispatch,
+              t('mode.autoApproved', { tool: approval.title || '' }),
+            );
             sessionActions
               .submitPermission(approval.id, allowOnce.id)
               .catch((error: unknown) =>
@@ -18280,6 +18308,7 @@ export function App({
       }
     },
     [
+      autoNoticeRef,
       sessionWriteBlocked,
       supportsApproval,
       supportsPlan,

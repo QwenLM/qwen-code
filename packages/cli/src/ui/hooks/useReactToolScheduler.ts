@@ -31,6 +31,7 @@ import { getToolResponseDisplayText } from '@qwen-code/qwen-code-core/utils/gene
 import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
 import { compactToolResultDisplayForHistory } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import type { ResolvedGeneratorForModel } from '@qwen-code/qwen-code-core/core/baseLlmClient.js';
+import type { AutoApprovalSnapshot } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import type { ProjectMemoryOwner } from '@qwen-code/qwen-code-core/memory/paths.js';
 import * as path from 'node:path';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -123,7 +124,7 @@ export type TrackedCancelledToolCall = CancelledToolCall & {
   responseSubmittedToLlm?: boolean;
 };
 
-export type TrackedToolCall =
+type TrackedToolCallState =
   | (InteractivePendingToolCall & { responseSubmittedToLlm?: boolean })
   | TrackedScheduledToolCall
   | TrackedValidatingToolCall
@@ -131,6 +132,10 @@ export type TrackedToolCall =
   | TrackedExecutingToolCall
   | TrackedCompletedToolCall
   | TrackedCancelledToolCall;
+
+export type TrackedToolCall = TrackedToolCallState & {
+  autoApproval?: AutoApprovalSnapshot;
+};
 
 export function useReactToolScheduler(
   onComplete: (tools: InteractiveToolCall[]) => Promise<void>,
@@ -616,6 +621,9 @@ export function mapToDisplay(
         ),
         name: displayName,
         description,
+        ...(trackedCall.autoApproval
+          ? { autoApproval: trackedCall.autoApproval }
+          : {}),
         // Same object reference the scheduler already holds — rendered only
         // when `ui.showToolCallArgs` is on (see ToolMessage's args row).
         args: trackedCall.request.args as Record<string, unknown>,

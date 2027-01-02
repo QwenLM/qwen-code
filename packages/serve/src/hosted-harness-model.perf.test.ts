@@ -849,6 +849,24 @@ describe('hosted-turn-token-counts unit helpers', () => {
     };
   }
 
+  it('treats a total-only placeholder usage as a missing split', () => {
+    expect(
+      extractHostedFinalTokenCounts({ totalTokenCount: 100 }, cgConfig),
+    ).toBeUndefined();
+    expect(
+      resolveHostedResumeTokenCounts(
+        [
+          makeRecord({
+            type: 'assistant',
+            usageMetadata: { totalTokenCount: 100 },
+          }),
+        ],
+        cgConfig,
+        undefined,
+      ),
+    ).toBeUndefined();
+  });
+
   it('seeds from tail chat_compression or assistant usageMetadata, and refuses stale earlier counts', () => {
     const compressed = makeRecord({
       type: 'system',

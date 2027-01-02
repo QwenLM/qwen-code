@@ -30,6 +30,8 @@ on:
       - 'packages/acp-bridge/src/**'
       - 'packages/acp-protocol/package.json'
       - 'packages/acp-protocol/src/**'
+      - 'packages/channels/base/package.json'
+      - 'packages/channels/base/src/**'
       - 'packages/sdk-typescript/package.json'
       - 'packages/sdk-protocol/package.json'
       - 'packages/sdk-protocol/src/**'
@@ -56,6 +58,8 @@ on:
       - 'packages/acp-bridge/src/**'
       - 'packages/acp-protocol/package.json'
       - 'packages/acp-protocol/src/**'
+      - 'packages/channels/base/package.json'
+      - 'packages/channels/base/src/**'
       - 'packages/sdk-typescript/package.json'
       - 'packages/sdk-protocol/package.json'
       - 'packages/sdk-protocol/src/**'
@@ -208,7 +212,8 @@ jobs:
       # produces them. The SDK build needs acp-bridge too: its daemon sources
       # import `@qwen-code/acp-bridge/<subpath>`, and `tsconfig.reference.json`
       # references core alone, so `tsc --build` never produces that package.
-      # Order is core → acp-bridge → sdk-protocol → sdk, as in live-host-release.yml.
+      # Order is core → acp-bridge (which builds its channel-base project
+      # reference) → sdk-protocol → sdk, as in live-host-release.yml.
       - name: 'Build core for the managed host entry'
         if: "${{ steps.cached_dists.outputs.core_hit != 'true' }}"
         run: 'corepack pnpm --filter @qwen-code/qwen-code-core build'

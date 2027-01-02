@@ -9,6 +9,11 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
+import { isMetadataOnlyToolFrame } from '@qwen-code/channel-base/metadata-only-tool-frame';
+import type {
+  AutoApprovalSnapshot,
+  AutoApprovalStage,
+} from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import { isVisionBridgeNoticeDisplay } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
 import {
   FINDING_CONFIDENCES,
@@ -424,17 +429,164 @@ function terminalUpdates(
   ];
 }
 
+const AUTO_APPROVAL_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const AUTO_APPROVAL_STAGES = {
+  fast: true,
+  thinking: true,
+  main: true,
+} satisfies Record<AutoApprovalStage['stage'], true>;
+const AUTO_APPROVAL_STAGE_STATUSES = {
+  running: true,
+  completed: true,
+  unavailable: true,
+  cancelled: true,
+} satisfies Record<AutoApprovalStage['status'], true>;
+const AUTO_APPROVAL_SOURCES = {
+  policy: true,
+  'allow-rule': true,
+  classifier: true,
+  fallback: true,
+  'fast-path:non-shell': true,
+  'fast-path:shell': true,
+  'blocked:destructive-command': true,
+} satisfies Record<AutoApprovalSnapshot['source'], true>;
+const AUTO_APPROVAL_RESULTS = {
+  reviewing: true,
+  approved: true,
+  blocked: true,
+  fallback: true,
+  cancelled: true,
+} satisfies Record<AutoApprovalSnapshot['result'], true>;
+const AUTO_APPROVAL_REASON_CODES = {
+  classifier_blocked: true,
+  destructive_command: true,
+  safety_check: true,
+  ask_rule: true,
+  plan_mode_floor: true,
+  org_ask_ceiling: true,
+  classifier_unavailable: true,
+  external_write: true,
+  external_read: true,
+  external_directory: true,
+  classifier_blocked_retry: true,
+  consecutive_block: true,
+  consecutive_unavailable: true,
+  total_denial: true,
+} satisfies Record<NonNullable<AutoApprovalSnapshot['reasonCode']>, true>;
+
+function isAutoApprovalCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parseAutoApprovalMeta(
+  update: Record<string, unknown>,
+): AutoApprovalSnapshot | undefined {
+  const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
+  const raw = meta?.['autoApproval'];
+  if (!isRecord(raw)) return undefined;
+  const { id, source, result, stages: rawStages, reasonCode, durationMs } = raw;
+  if (
+    typeof id !== 'string' ||
+    !AUTO_APPROVAL_UUID_RE.test(id) ||
+    !Array.isArray(rawStages) ||
+    rawStages.length > 2
+  ) {
+    return undefined;
+  }
+  const via =
+    typeof source === 'string' && Object.hasOwn(AUTO_APPROVAL_SOURCES, source)
+      ? (source as AutoApprovalSnapshot['source'])
+      : undefined;
+  const outcome =
+    typeof result === 'string' && Object.hasOwn(AUTO_APPROVAL_RESULTS, result)
+      ? (result as AutoApprovalSnapshot['result'])
+      : undefined;
+  if (!via || !outcome) return undefined;
+  const code =
+    typeof reasonCode === 'string' &&
+    Object.hasOwn(AUTO_APPROVAL_REASON_CODES, reasonCode)
+      ? (reasonCode as NonNullable<AutoApprovalSnapshot['reasonCode']>)
+      : undefined;
+  const stages: AutoApprovalStage[] = [];
+  for (const entry of rawStages) {
+    if (!isRecord(entry)) return undefined;
+    const { stage, model, status, startedAt } = entry;
+    if (
+      typeof stage !== 'string' ||
+      !Object.hasOwn(AUTO_APPROVAL_STAGES, stage) ||
+      typeof model !== 'string' ||
+      model.length > 256 ||
+      typeof status !== 'string' ||
+      !Object.hasOwn(AUTO_APPROVAL_STAGE_STATUSES, status) ||
+      !isAutoApprovalCount(startedAt)
+    ) {
+      return undefined;
+    }
+    const next: AutoApprovalStage = {
+      stage: stage as AutoApprovalStage['stage'],
+      model: sanitizeDisplayText(model).slice(0, 256),
+      status: status as AutoApprovalStage['status'],
+      startedAt,
+    };
+    for (const key of [
+      'durationMs',
+      'inputTokens',
+      'outputTokens',
+      'totalTokens',
+    ] as const) {
+      const value = entry[key];
+      if (isAutoApprovalCount(value)) next[key] = value;
+    }
+    stages.push(next);
+  }
+  return {
+    id,
+    source: via,
+    result: outcome,
+    stages,
+    ...(code && { reasonCode: code }),
+    ...(isAutoApprovalCount(durationMs) && { durationMs }),
+  };
+}
+
+function mergeAutoApprovalSnapshot(
+  existing: AutoApprovalSnapshot | undefined,
+  incoming: AutoApprovalSnapshot | undefined,
+): AutoApprovalSnapshot | undefined {
+  if (incoming === undefined) return existing;
+  if (
+    existing !== undefined &&
+    existing.id === incoming.id &&
+    existing.result !== 'reviewing' &&
+    incoming.result === 'reviewing'
+  ) {
+    return existing;
+  }
+  return incoming;
+}
+
 function toolUpdateToHistoryItem(
   update: Record<string, unknown>,
   state?: DaemonTuiReducerState,
 ): HistoryItemToolGroup | undefined {
-  const lifecycleMeta = isRecord(update['_meta']) ? update['_meta'] : undefined;
-  if (
-    lifecycleMeta?.['toolLifecycle'] !== undefined &&
-    update['status'] === undefined &&
-    update['content'] === undefined
-  )
-    return undefined;
+  if (isMetadataOnlyToolFrame(update)) {
+    const toolCallId = getString(update['toolCallId']);
+    const autoApproval = parseAutoApprovalMeta(update);
+    if (!state || !toolCallId || !autoApproval) return undefined;
+    const previous = state.toolCallsById.get(toolCallId);
+    if (!previous) return undefined;
+    const merged = mergeAutoApprovalSnapshot(
+      previous.autoApproval,
+      autoApproval,
+    );
+    if (merged === previous.autoApproval) return undefined;
+    state.toolCallsById.set(toolCallId, { ...previous, autoApproval: merged });
+    return {
+      type: 'tool_group',
+      tools: Array.from(state.toolCallsById.values()),
+    };
+  }
   const toolCallId = getString(update['toolCallId']);
   if (!toolCallId) {
     return undefined;
@@ -463,6 +615,10 @@ function toolUpdateToHistoryItem(
     // in-process ToolCallConfirmationDetails shape contains callbacks and is
     // not directly serializable across the daemon boundary.
     confirmationDetails: previous?.confirmationDetails,
+    autoApproval: mergeAutoApprovalSnapshot(
+      previous?.autoApproval,
+      parseAutoApprovalMeta(update),
+    ),
   };
 
   if (state && !state.toolCallsById.has(toolCallId)) {

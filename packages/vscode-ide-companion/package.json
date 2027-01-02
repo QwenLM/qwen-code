@@ -307,6 +307,7 @@
     "@agentclientprotocol/sdk": "^0.22.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@qwen-code/acp-bridge": "*",
+    "@qwen-code/channel-base": "file:../channels/base",
     "@qwen-code/qwen-code-core": "*",
     "@qwen-code/sdk": "*",
     "@qwen-code/web-shell": "*",

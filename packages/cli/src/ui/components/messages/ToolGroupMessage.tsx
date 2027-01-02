@@ -13,7 +13,10 @@ import type { IndividualToolCallDisplay } from '../../types.js';
 import { ToolCallStatus } from '../../types.js';
 import { TOOL_ARGS_INLINE_MAX_LINES, ToolMessage } from './ToolMessage.js';
 import { ToolConfirmationMessage } from './ToolConfirmationMessage.js';
+import { MINIMUM_MAX_HEIGHT } from '../shared/MaxSizedBox.js';
+import { autoApprovalReservesRow } from '../../opentui/auto-approval-ui.js';
 import {
+  CompactApproval,
   CompactToolGroupDisplay,
   estimateCompactToolGroupHeight,
   getOverallStatus,
@@ -577,16 +580,15 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
   // still counts a result-less tool as one line). Reserve it here, the way
   // `collapsibleSummaryHeight` is reserved, so the per-tool result budget below
   // does not hand out height the args rows have already spent.
-  const inlineArgsHeight = showToolCallArgs
+  const argsCount = showToolCallArgs
     ? nonCollapsibleTools.filter(
         (t) => t.args != null && Object.keys(t.args).length > 0,
-      ).length * TOOL_ARGS_INLINE_MAX_LINES
+      ).length
     : 0;
-  const staticHeight =
-    /* marginBottom */ 1 +
-    collapsibleSummaryHeight +
-    memoryBadgeHeight +
-    inlineArgsHeight;
+  const approvalCount = nonCollapsibleTools.filter(({ autoApproval }) =>
+    autoApprovalReservesRow(autoApproval),
+  ).length;
+  const fixedHeight = collapsibleSummaryHeight + memoryBadgeHeight;
   // ToolConfirmationMessage still has its own padding={1}, so it needs
   // the -2 reservation. ToolMessage no longer pads itself (paddingX was
   // removed in the icon-alignment PR), so it gets the full contentWidth.
@@ -603,6 +605,49 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
   }
   const countOneLineToolCalls =
     nonCollapsibleTools.length - countToolCallsWithResults;
+  const heightsForArgsLines = (argsLines: number) => {
+    const nextGroupHeight = fixedHeight + argsCount * argsLines;
+    // MaxSizedBox needs a content row and a truncation row even for a smaller budget.
+    const nextApprovalSpace =
+      availableTerminalHeight && !fullDetail
+        ? Math.max(
+            0,
+            availableTerminalHeight -
+              nextGroupHeight -
+              nonCollapsibleTools.length -
+              countToolCallsWithResults * MINIMUM_MAX_HEIGHT,
+          )
+        : approvalCount;
+    const nextSummarizeApprovals = approvalCount > nextApprovalSpace;
+    return {
+      groupHeight: nextGroupHeight,
+      summarizeApprovals: nextSummarizeApprovals,
+      approvalHeight: nextSummarizeApprovals
+        ? Math.min(1, nextApprovalSpace)
+        : approvalCount,
+    };
+  };
+  const shouldSqueezeInlineArgs =
+    approvalCount > 0 &&
+    argsCount > 0 &&
+    !!availableTerminalHeight &&
+    !fullDetail &&
+    fixedHeight +
+      approvalCount +
+      nonCollapsibleTools.length +
+      countToolCallsWithResults * MINIMUM_MAX_HEIGHT +
+      argsCount * TOOL_ARGS_INLINE_MAX_LINES >
+      availableTerminalHeight;
+  const squeezedHeights = heightsForArgsLines(1);
+  const inlineArgsLines =
+    shouldSqueezeInlineArgs && squeezedHeights.approvalHeight > 0
+      ? 1
+      : TOOL_ARGS_INLINE_MAX_LINES;
+  const { groupHeight, summarizeApprovals, approvalHeight } =
+    inlineArgsLines === 1
+      ? squeezedHeights
+      : heightsForArgsLines(inlineArgsLines);
+  const staticHeight = /* marginBottom */ 1 + groupHeight + approvalHeight;
   // In full-detail mode, lift the per-tool height truncation so
   // each tool's output renders in full (combined with forceShowResult below).
   const availableTerminalHeightPerToolMessage = fullDetail
@@ -627,6 +672,12 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
         />
       )}
       {memoryBadge}
+      {summarizeApprovals && approvalHeight > 0 && (
+        <CompactApproval
+          toolCalls={nonCollapsibleTools}
+          contentWidth={contentWidth}
+        />
+      )}
       {nonCollapsibleTools.map((tool, index) => {
         const isConfirming = toolAwaitingApproval?.callId === tool.callId;
         const isSubagentFocused =
@@ -640,6 +691,13 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
             <Box flexDirection="row" alignItems="center">
               <ToolMessage
                 {...tool}
+                autoApproval={
+                  summarizeApprovals ? undefined : tool.autoApproval
+                }
+                trimTrailingNewlines={
+                  approvalHeight > 0 &&
+                  autoApprovalReservesRow(tool.autoApproval)
+                }
                 headerHovered={highlightHeader}
                 collapseHint={highlightHeader ? collapseHint : undefined}
                 availableTerminalHeight={availableTerminalHeightPerToolMessage}
@@ -656,6 +714,8 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
                 config={config}
                 fullDetail={fullDetail}
                 showToolCallArgs={showToolCallArgs}
+                inlineArgsLines={inlineArgsLines}
+                limitResultToBudget={approvalHeight > 0}
                 forceShowResult={
                   fullDetail ||
                   isUserInitiated ||

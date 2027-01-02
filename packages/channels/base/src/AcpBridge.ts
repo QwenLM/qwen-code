@@ -15,6 +15,7 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
+import { isMetadataOnlyToolFrame } from './metadata-only-tool-frame.js';
 import {
   ACP_PRIVATE_PARENT_CAPABILITY_ENV,
   ACP_PRIVATE_PARENT_CAPABILITY_META_KEY,
@@ -910,12 +911,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
           this.resolvePendingPermissions(sessionId, (id) => id === toolCallId);
           break;
         }
-        if (
-          meta?.['toolLifecycle'] !== undefined &&
-          update['status'] === undefined &&
-          update['content'] === undefined
-        )
-          break;
+        if (isMetadataOnlyToolFrame(update)) break;
         if (
           type === 'tool_call_update' &&
           !explicitKind &&

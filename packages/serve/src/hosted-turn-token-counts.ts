@@ -112,7 +112,7 @@ export function resolveHostedResumeTokenCounts(
       return undefined;
     }
     const usage = tailRecord.usageMetadata;
-    const candidate = usage?.promptTokenCount ?? usage?.totalTokenCount;
+    const candidate = usage?.promptTokenCount;
     if (
       typeof candidate === 'number' &&
       Number.isFinite(candidate) &&
@@ -134,8 +134,7 @@ export function extractHostedFinalTokenCounts(
   contentGeneratorConfig: ContentGeneratorConfig | undefined,
 ): HostedTurnTokenCounts | undefined {
   if (!usageMetadata || !contentGeneratorConfig) return undefined;
-  const candidate =
-    usageMetadata.promptTokenCount ?? usageMetadata.totalTokenCount;
+  const candidate = usageMetadata.promptTokenCount;
   if (
     typeof candidate !== 'number' ||
     !Number.isFinite(candidate) ||

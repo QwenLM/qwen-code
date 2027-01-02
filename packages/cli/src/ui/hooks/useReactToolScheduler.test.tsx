@@ -59,6 +59,17 @@ const makeSuccess = (
   responseMedia: Part[] = [],
 ): TrackedToolCall => makeCompleted('success', displayName, responseMedia);
 
+it('mapToDisplay preserves the review independently of execution failure', () => {
+  const call = makeCompleted('error', 'Read File');
+  call.autoApproval = {
+    id: 'review',
+    source: 'policy',
+    result: 'approved',
+    stages: [],
+  };
+  expect(mapToDisplay(call).tools[0].autoApproval).toEqual(call.autoApproval);
+});
+
 describe('mapToDisplay — Advisor errors', () => {
   it('retains the advisor model and failure result after the usage limit', () => {
     const call = {

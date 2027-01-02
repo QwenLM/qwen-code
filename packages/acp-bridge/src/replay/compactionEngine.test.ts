@@ -229,7 +229,7 @@ function withIdentity(
 }
 
 describe('TurnBoundaryCompactionEngine', () => {
-  it('preserves independent lifecycle transitions without constructing compacted tool cards', () => {
+  it('preserves independent lifecycle and approval metadata without constructing compacted tool cards', () => {
     const engine = new TurnBoundaryCompactionEngine();
     for (const [id, phase] of [
       [1, 'started'],
@@ -247,18 +247,59 @@ describe('TurnBoundaryCompactionEngine', () => {
           },
         },
       });
-    engine.ingest(makeTurnComplete(3));
+    engine.ingest({
+      id: 3,
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'orphan',
+          _meta: {
+            toolName: 'Bash',
+            autoApproval: {
+              id: '2f000000-0000-4000-8000-000000000008',
+              source: 'classifier',
+              result: 'approved',
+              stages: [],
+            },
+          },
+        },
+      },
+    });
+    engine.ingest(makeTurnComplete(4));
     const frames = engine.snapshot().compactedTurns;
-    expect(frames).toHaveLength(3);
-    expect(
-      frames
-        .slice(0, 2)
-        .map(
-          (event) =>
-            (event.data as { update: { sessionUpdate: string } }).update
-              .sessionUpdate,
-        ),
-    ).toEqual(['tool_call_update', 'tool_call_update']);
+    expect(frames).toHaveLength(4);
+    const updates = frames.slice(0, 3).map(
+      (event) =>
+        (
+          event.data as {
+            update: {
+              sessionUpdate: string;
+              _meta?: {
+                toolLifecycle?: { phase?: string };
+                toolName?: string;
+                autoApproval?: { id?: string; result?: string };
+              };
+            };
+          }
+        ).update,
+    );
+    expect(updates.map((update) => update.sessionUpdate)).toEqual([
+      'tool_call_update',
+      'tool_call_update',
+      'tool_call_update',
+    ]);
+    expect(updates.map((update) => update._meta?.toolLifecycle?.phase)).toEqual(
+      ['started', 'ended', undefined],
+    );
+    expect(updates[2]._meta).toMatchObject({
+      toolName: 'Bash',
+      autoApproval: {
+        id: '2f000000-0000-4000-8000-000000000008',
+        result: 'approved',
+      },
+    });
   });
 
   it.each([undefined, 'parent-tool'])(

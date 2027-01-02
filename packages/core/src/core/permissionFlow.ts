@@ -179,6 +179,14 @@ export function getToolApprovalMode(
   return mode;
 }
 
+export function isAutoApprovalMode(
+  config: Config,
+  toolName: string,
+  flow?: PermissionFlowResult,
+): boolean {
+  return getToolApprovalMode(config, toolName, flow) === ApprovalMode.AUTO;
+}
+
 export interface PermissionFlowResult {
   /** Auto may review an existing MCP grant. Only a verified read may prompt in Plan. */
   planAutoReview?: { revision: number; readOnlyMcp: boolean };

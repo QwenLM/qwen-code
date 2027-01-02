@@ -25,6 +25,7 @@ import { stripSuppressOnRestore } from '../utils/resumeHistoryUtils.js';
 import { isSyntheticHistoryItem } from '../utils/historyUtils.js';
 import { ToolCallStatus } from '../types.js';
 import type { AnsiToken } from '@qwen-code/qwen-code-core';
+import type { AutoApprovalSnapshot } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   ArenaAgentCardData,
@@ -43,6 +44,7 @@ export type LiveToolItem = Extract<HistoryItem, { kind: 'tool' }> & {
   /** Real invocation description (scheduler's getDescription, ink
    * mapToDisplay parity) — takes precedence over the args-based fallback. */
   description?: string;
+  autoApproval?: AutoApprovalSnapshot;
   detailedDisplay?: string;
   confirm?: ToolConfirmState;
   /** Confirmation dialog kind while awaiting approval (`info` / `plan` can
@@ -395,6 +397,14 @@ function foldLiveEventData(
       if (i >= 0) {
         const t = items[i] as LiveToolItem;
         items[i] = { ...t, description: ev.description };
+      }
+      return items;
+    }
+    case 'auto-approval': {
+      const i = findToolIndex(items, ev.id);
+      if (i >= 0) {
+        const t = items[i] as LiveToolItem;
+        items[i] = { ...t, autoApproval: ev.snapshot };
       }
       return items;
     }
@@ -937,6 +947,9 @@ export function foldLiveEvent(
             historyId: event.item.id,
             canonicalHistoryItem: event.item,
             canonicalPending: event.pending,
+            autoApproval:
+              event.item.tools.find((tool) => tool.callId === item.id)
+                ?.autoApproval ?? item.autoApproval,
           }
         : item,
     );

@@ -2338,15 +2338,27 @@ describe('AcpBridge', () => {
       },
     });
     toolCall.mockClear();
-    for (const toolCallId of ['known', 'orphan'])
-      bridge.handleSessionUpdate({
-        sessionId: 'session-1',
-        update: {
-          sessionUpdate: 'tool_call_update',
-          toolCallId,
-          _meta: { toolLifecycle: { v: 1, phase: 'ended' } },
+    for (const meta of [
+      { toolLifecycle: { v: 1, phase: 'ended' } },
+      {
+        toolName: 'Shell',
+        autoApproval: {
+          id: '2f000000-0000-4000-8000-000000000001',
+          source: 'classifier',
+          result: 'approved',
+          stages: [],
         },
-      });
+      },
+    ])
+      for (const toolCallId of ['known', 'orphan'])
+        bridge.handleSessionUpdate({
+          sessionId: 'session-1',
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId,
+            _meta: meta,
+          },
+        });
     expect(toolCall).not.toHaveBeenCalled();
     expect(bridge.toolCallKindsBySession.get('session-1')?.get('known')).toBe(
       'execute',

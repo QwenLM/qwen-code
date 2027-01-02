@@ -821,6 +821,45 @@ describe('session-transcript-index-cache', () => {
     expect(result).toEqual({ kind: 'miss' });
   });
 
+  it('rejects a v4 persisted index cache whose entry predates the total-only candidate rule', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const filePath = path.join(tmpDir, 'session.jsonl');
+    const s1 = await createBackingFile(filePath, 4111);
+    const idx = makeSampleIndex(filePath, {
+      fileIdentity: { dev: s1.dev, ino: s1.ino },
+      snapshotSize: s1.size,
+      lastUpdated: s1.lastUpdated,
+    });
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    const cachePath = persistedTranscriptIndexCachePath(
+      runtimeBaseDir,
+      filePath,
+    );
+    const raw = await fs.readFile(cachePath, 'utf8');
+    const newline = raw.indexOf('\n');
+    const header = JSON.parse(raw.slice(0, newline)) as Record<string, unknown>;
+    header['v'] = 4;
+    await fs.writeFile(
+      cachePath,
+      `${JSON.stringify(header)}${raw.slice(newline)}`,
+    );
+
+    const result = await lookupPersistedTranscriptIndex({
+      runtimeBaseDir,
+      filePath,
+      fileIdentity: idx.fileIdentity,
+      snapshotSize: idx.snapshotSize,
+      lastUpdated: idx.lastUpdated,
+    });
+    expect(result).toEqual({ kind: 'miss' });
+  });
+
   it('short-circuits body decode via header peek when in-memory prefix is already equal or newer', async () => {
     setPersistedTranscriptIndexCacheMinBytesForTest(0);
     const filePath = path.join(tmpDir, 'session.jsonl');

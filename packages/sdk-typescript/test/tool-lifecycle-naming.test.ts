@@ -57,8 +57,184 @@ function lifecycleEnvelope(opts: {
   };
 }
 
+it('retains only bounded AUTO fields through ordinary tool updates', () => {
+  const id = '2f000000-0000-4000-8000-000000000001';
+  const stage = {
+    stage: 'fast',
+    model: 'small',
+    status: 'completed',
+    startedAt: 4,
+    inputTokens: 0,
+  };
+  const approval = {
+    id,
+    source: 'classifier',
+    result: 'approved',
+    stages: [stage],
+  };
+  const events = [
+    { status: 'pending' },
+    {
+      _meta: {
+        autoApproval: {
+          ...approval,
+          reasonCode: 'private',
+          stages: [{ ...stage, thinking: 'private', outputTokens: -1 }],
+        },
+      },
+    },
+    { _meta: { autoApproval: { ...approval, stages: [stage, stage, stage] } } },
+    { status: 'completed' },
+  ].flatMap((data, i) =>
+    normalizeDaemonEvent({
+      v: 1,
+      id: i + 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'one',
+          ...data,
+        },
+      },
+    }),
+  );
+  const state = reduceDaemonTranscriptEvents(
+    createDaemonTranscriptState({ now: 1 }),
+    events,
+    { now: 2 },
+  );
+  expect(state.blocks).toHaveLength(1);
+  expect(state.blocks[0]).toMatchObject({
+    kind: 'tool',
+    status: 'completed',
+    autoApproval: approval,
+  });
+  expect(JSON.stringify(events)).not.toContain('private');
+  expect(JSON.stringify(events)).not.toContain('outputTokens');
+});
+
+it('retains shell fast-path AUTO approval snapshots', () => {
+  const events = normalizeDaemonEvent({
+    v: 1,
+    id: 1,
+    type: 'session_update',
+    data: {
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'shell-fast-path',
+        _meta: {
+          autoApproval: {
+            id: '2f000000-0000-4000-8000-000000000002',
+            source: 'fast-path:shell',
+            result: 'approved',
+            stages: [],
+          },
+        },
+      },
+    },
+  });
+  expect(events).toMatchObject([
+    {
+      type: 'tool.update',
+      toolCallId: 'shell-fast-path',
+      autoApproval: {
+        source: 'fast-path:shell',
+        result: 'approved',
+        stages: [],
+      },
+    },
+  ]);
+});
+
 describe('tool lifecycle naming follow-ups (#16442)', () => {
   describe('subagentId isolation and colliding call ids', () => {
+    const autoApproval = {
+      id: '2f000000-0000-4000-8000-000000000003',
+      source: 'classifier',
+      result: 'blocked',
+      stages: [],
+    };
+
+    function sharedCallEvents(...updates: Array<Record<string, unknown>>) {
+      return updates.flatMap((data, i) =>
+        normalizeDaemonEvent({
+          v: 1,
+          id: i + 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: i === 0 ? 'tool_call' : 'tool_call_update',
+              toolCallId: 'shared',
+              ...data,
+            },
+          },
+        }),
+      );
+    }
+
+    it.each([true, false])(
+      'isolates approval-only frames with a shared call id (retainSubagentBlocks=%s)',
+      (retainSubagentBlocks) => {
+        const events = sharedCallEvents(
+          { status: 'in_progress', _meta: { toolName: 'read_file' } },
+          {
+            _meta: {
+              subagentId: 'child',
+              toolName: 'write_file',
+              autoApproval,
+            },
+          },
+          { subagentId: 'other', _meta: { autoApproval } },
+        );
+        const state = reduceDaemonTranscriptEvents(
+          createDaemonTranscriptState({ now: 1, retainSubagentBlocks }),
+          events,
+          { now: 2 },
+        );
+        expect(state.blocks).toHaveLength(1);
+        expect(state.blocks[0]).toMatchObject({ toolName: 'read_file' });
+        expect(state.blocks[0]).not.toHaveProperty('autoApproval');
+        expect(state.pendingAutoApprovalByCallId).toEqual(
+          retainSubagentBlocks
+            ? {
+                [JSON.stringify(['child', 'shared'])]: autoApproval,
+                [JSON.stringify(['other', 'shared'])]: autoApproval,
+              }
+            : {},
+        );
+      },
+    );
+
+    it('keeps the owner learned from an approval even when the child tool is already named', () => {
+      const parentToolCallId = 'parent';
+      const approved = { ...autoApproval, result: 'approved' };
+      const events = sharedCallEvents(
+        {
+          status: 'in_progress',
+          _meta: { parentToolCallId, toolName: 'read_file' },
+        },
+        {
+          _meta: {
+            parentToolCallId,
+            subagentId: 'child',
+            autoApproval: approved,
+          },
+        },
+        { _meta: { subagentId: 'other', autoApproval } },
+      );
+      const state = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState(),
+        events,
+      );
+      expect(state.blocks).toMatchObject([
+        { subagentId: 'child', toolName: 'read_file', autoApproval: approved },
+      ]);
+      expect(
+        state.pendingAutoApprovalByCallId[JSON.stringify(['other', 'shared'])],
+      ).toEqual(autoApproval);
+    });
+
     it('prevents a subagent lifecycle frame from renaming a main-session block with the same call id', () => {
       const created = reduceDaemonTranscriptEvents(
         createDaemonTranscriptState({ now: 1 }),
@@ -602,11 +778,973 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
       ).toBeUndefined();
     });
 
-    it('clears pendingToolNameByCallId on rewind rebuild and freezes the map on returned snapshots', () => {
+    it('does not leak a segment-scoped parked approval into another segment with the same call id', () => {
+      const approval = {
+        id: '2f000000-0000-4000-8000-000000000004',
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const parked = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-seg',
+            nameOnly: true,
+            segmentId: 'seg-1',
+            autoApproval: approval,
+          },
+        ],
+        { now: 1 },
+      );
+      expect(Object.keys(parked.pendingAutoApprovalByCallId)).toHaveLength(1);
+
+      const otherSegment = reduceDaemonTranscriptEvents(
+        parked,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-seg',
+            status: 'completed',
+            segmentId: 'seg-2',
+          },
+        ],
+        { now: 2 },
+      );
+      expect(otherSegment.blocks[0]).not.toHaveProperty('autoApproval');
+      expect(
+        Object.keys(otherSegment.pendingAutoApprovalByCallId),
+      ).toHaveLength(1);
+
+      const sameSegment = reduceDaemonTranscriptEvents(
+        otherSegment,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-seg',
+            status: 'completed',
+            segmentId: 'seg-1',
+          },
+        ],
+        { now: 3 },
+      );
+      expect(sameSegment.blocks[1]).toMatchObject({
+        autoApproval: approval,
+      });
+      expect(Object.keys(sameSegment.pendingAutoApprovalByCallId)).toHaveLength(
+        0,
+      );
+    });
+
+    it('drops a stale unsegmented approval with the same review id once a segmented create consumes it', () => {
+      const approvalId = '2f000000-0000-4000-8000-000000000004';
+      const reviewing = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'reviewing' as const,
+        stages: [],
+      };
+      const approved = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const mixed = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-mixed',
+            nameOnly: true,
+            toolName: 'read_file',
+            autoApproval: reviewing,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-mixed',
+            nameOnly: true,
+            toolName: 'read_file',
+            segmentId: 'seg-A',
+            autoApproval: approved,
+          },
+        ],
+        { now: 1 },
+      );
+
+      const segA = reduceDaemonTranscriptEvents(
+        mixed,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-mixed',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 2 },
+      );
+      expect(segA.blocks[0]).toMatchObject({
+        toolName: 'read_file',
+        autoApproval: approved,
+      });
+      expect(Object.keys(segA.pendingAutoApprovalByCallId)).toHaveLength(0);
+      expect(Object.keys(segA.pendingToolNameByCallId)).toHaveLength(0);
+
+      const segB = reduceDaemonTranscriptEvents(
+        segA,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-mixed',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 3 },
+      );
+      expect(segB.blocks[1]).not.toHaveProperty('autoApproval');
+      expect(segB.blocks[1]).not.toHaveProperty('toolName');
+    });
+
+    it('does not fall back to a stale unsegmented entry before the matching segment is created', () => {
+      const approvalId = '2f000000-0000-4000-8000-000000000004';
+      const reviewing = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'reviewing' as const,
+        stages: [],
+      };
+      const approved = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const mixed = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-reverse',
+            nameOnly: true,
+            toolName: 'read_file',
+            autoApproval: reviewing,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-reverse',
+            nameOnly: true,
+            toolName: 'read_file',
+            segmentId: 'seg-A',
+            autoApproval: approved,
+          },
+        ],
+        { now: 1 },
+      );
+
+      const segB = reduceDaemonTranscriptEvents(
+        mixed,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-reverse',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 2 },
+      );
+      expect(segB.blocks[0]).not.toHaveProperty('autoApproval');
+      expect(segB.blocks[0]).not.toHaveProperty('toolName');
+
+      const segA = reduceDaemonTranscriptEvents(
+        segB,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-reverse',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 3 },
+      );
+      expect(segA.blocks[1]).toMatchObject({
+        toolName: 'read_file',
+        autoApproval: approved,
+      });
+      expect(Object.keys(segA.pendingAutoApprovalByCallId)).toHaveLength(0);
+      expect(Object.keys(segA.pendingToolNameByCallId)).toHaveLength(0);
+    });
+
+    it('ignores a late unsegmented snapshot when a segmented review already exists', () => {
+      const approvalId = '2f000000-0000-4000-8000-000000000004';
+      const reviewing = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'reviewing' as const,
+        stages: [],
+      };
+      const approved = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const withSegmented = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-late',
+            nameOnly: true,
+            toolName: 'read_file',
+            segmentId: 'seg-A',
+            autoApproval: approved,
+          },
+        ],
+        { now: 1 },
+      );
+      const withLate = reduceDaemonTranscriptEvents(
+        withSegmented,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-late',
+            nameOnly: true,
+            toolName: 'read_file',
+            autoApproval: reviewing,
+          },
+        ],
+        { now: 2 },
+      );
+      expect(Object.keys(withLate.pendingAutoApprovalByCallId)).toHaveLength(1);
+      expect(Object.keys(withLate.pendingToolNameByCallId)).toHaveLength(1);
+
+      const segB = reduceDaemonTranscriptEvents(
+        withLate,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-late',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 3 },
+      );
+      expect(segB.blocks[0]).not.toHaveProperty('autoApproval');
+      expect(segB.blocks[0]).not.toHaveProperty('toolName');
+
+      const segA = reduceDaemonTranscriptEvents(
+        segB,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-late',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 4 },
+      );
+      expect(segA.blocks[1]).toMatchObject({
+        toolName: 'read_file',
+        autoApproval: approved,
+      });
+      expect(Object.keys(segA.pendingAutoApprovalByCallId)).toHaveLength(0);
+      expect(Object.keys(segA.pendingToolNameByCallId)).toHaveLength(0);
+    });
+
+    it('upgrades a legacy approval to its segmented key at capacity without evicting an unrelated entry', () => {
+      const approvals = [
+        ...Array.from({ length: 255 }, (_, i) => pendingApproval(`other-${i}`)),
+        pendingApproval('call-upgrade'),
+      ];
+      const full = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState(),
+        approvals,
+      );
+      expect(Object.keys(full.pendingAutoApprovalByCallId)).toHaveLength(256);
+
+      const upgraded = reduceDaemonTranscriptEvents(full, [
+        {
+          type: 'tool.update',
+          toolCallId: 'call-upgrade',
+          nameOnly: true,
+          segmentId: 'seg-up',
+          autoApproval: {
+            id: '2f000000-0000-4000-8000-000000000004',
+            source: 'policy',
+            result: 'approved',
+            stages: [],
+          },
+        },
+      ]);
+      const pending = upgraded.pendingAutoApprovalByCallId;
+      expect(Object.keys(pending)).toHaveLength(256);
+      expect(pending[JSON.stringify([null, 'other-0'])]).toBeDefined();
+      expect(pending[JSON.stringify([null, 'call-upgrade'])]).toBeUndefined();
+      expect(
+        pending[
+          JSON.stringify([null, 'call-upgrade', { segmentId: 'seg-up' }])
+        ],
+      ).toMatchObject({ result: 'approved' });
+    });
+
+    it('preserves a legacy terminal approval when a segmented refresh carries only a name or a stale review', () => {
+      const approvalId = '2f000000-0000-4000-8000-000000000004';
+      const approved = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const reviewing = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'reviewing' as const,
+        stages: [],
+      };
+      const legacy = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-migrate',
+            nameOnly: true,
+            autoApproval: approved,
+          },
+        ],
+        { now: 1 },
+      );
+      const nameOnlyRefresh = reduceDaemonTranscriptEvents(
+        legacy,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-migrate',
+            nameOnly: true,
+            toolName: 'read_file',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 2 },
+      );
+      const staleRefresh = reduceDaemonTranscriptEvents(
+        nameOnlyRefresh,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-migrate',
+            nameOnly: true,
+            segmentId: 'seg-A',
+            autoApproval: reviewing,
+          },
+        ],
+        { now: 3 },
+      );
+
+      const segA = reduceDaemonTranscriptEvents(
+        staleRefresh,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-migrate',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 4 },
+      );
+      expect(segA.blocks[0]).toMatchObject({
+        toolName: 'read_file',
+        autoApproval: approved,
+      });
+      expect(Object.keys(segA.pendingAutoApprovalByCallId)).toHaveLength(0);
+      expect(Object.keys(segA.pendingToolNameByCallId)).toHaveLength(0);
+    });
+
+    it('attaches a late unsegmented name to a single segmented approval target', () => {
+      const approved = {
+        id: '2f000000-0000-4000-8000-000000000004',
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const parked = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-late-name',
+            nameOnly: true,
+            segmentId: 'seg-A',
+            autoApproval: approved,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-late-name',
+            nameOnly: true,
+            toolName: 'read_file',
+          },
+        ],
+        { now: 1 },
+      );
+      expect(Object.keys(parked.pendingToolNameByCallId)).toHaveLength(1);
+
+      const segB = reduceDaemonTranscriptEvents(
+        parked,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-late-name',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 2 },
+      );
+      expect(segB.blocks[0]).not.toHaveProperty('autoApproval');
+      expect(segB.blocks[0]).not.toHaveProperty('toolName');
+
+      const segA = reduceDaemonTranscriptEvents(
+        segB,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-late-name',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 3 },
+      );
+      expect(segA.blocks[1]).toMatchObject({
+        toolName: 'read_file',
+        autoApproval: approved,
+      });
+      expect(Object.keys(segA.pendingAutoApprovalByCallId)).toHaveLength(0);
+      expect(Object.keys(segA.pendingToolNameByCallId)).toHaveLength(0);
+    });
+
+    it('attaches an unsegmented name to the segmented approval matching its review id', () => {
+      const approvalA = {
+        id: '2f000000-0000-4000-8000-000000000004',
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const approvalB = {
+        id: '2f000000-0000-4000-8000-000000000005',
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const parked = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-two-segments',
+            nameOnly: true,
+            segmentId: 'seg-A',
+            autoApproval: approvalA,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-two-segments',
+            nameOnly: true,
+            segmentId: 'seg-B',
+            autoApproval: approvalB,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-two-segments',
+            nameOnly: true,
+            toolName: 'read_file',
+            autoApproval: approvalA,
+          },
+        ],
+        { now: 1 },
+      );
+      expect(Object.keys(parked.pendingToolNameByCallId)).toHaveLength(1);
+
+      const segACreated = reduceDaemonTranscriptEvents(
+        parked,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-two-segments',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 2 },
+      );
+      expect(segACreated.blocks[0]).toMatchObject({
+        toolName: 'read_file',
+        autoApproval: approvalA,
+      });
+
+      const segBCreated = reduceDaemonTranscriptEvents(
+        segACreated,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-two-segments',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 3 },
+      );
+      expect(segBCreated.blocks[1]).toMatchObject({
+        autoApproval: approvalB,
+      });
+      expect(segBCreated.blocks[1]).not.toHaveProperty('toolName');
+    });
+
+    it('routes an unsegmented name by review id even when another segment already has a name', () => {
+      const approvalA = {
+        id: '2f000000-0000-4000-8000-000000000006',
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const approvalB = {
+        id: '2f000000-0000-4000-8000-000000000007',
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const parked = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-named-segments',
+            nameOnly: true,
+            toolName: 'read_file',
+            segmentId: 'seg-A',
+            autoApproval: approvalA,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-named-segments',
+            nameOnly: true,
+            segmentId: 'seg-B',
+            autoApproval: approvalB,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-named-segments',
+            nameOnly: true,
+            toolName: 'write_file',
+            autoApproval: approvalB,
+          },
+        ],
+        { now: 1 },
+      );
+
+      const segACreated = reduceDaemonTranscriptEvents(
+        parked,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-named-segments',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 2 },
+      );
+      const segBCreated = reduceDaemonTranscriptEvents(
+        segACreated,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-named-segments',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 3 },
+      );
+      expect(segBCreated.blocks[0]).toMatchObject({
+        toolName: 'read_file',
+        autoApproval: approvalA,
+      });
+      expect(segBCreated.blocks[1]).toMatchObject({
+        toolName: 'write_file',
+        autoApproval: approvalB,
+      });
+    });
+
+    it('keeps a terminal legacy approval when a stale unsegmented snapshot arrives later', () => {
+      const approvalId = '2f000000-0000-4000-8000-000000000004';
+      const approved = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const reviewing = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'reviewing' as const,
+        stages: [],
+      };
+      const parked = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-legacy-terminal',
+            nameOnly: true,
+            autoApproval: approved,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-legacy-terminal',
+            nameOnly: true,
+            autoApproval: reviewing,
+          },
+        ],
+        { now: 1 },
+      );
+
+      const created = reduceDaemonTranscriptEvents(
+        parked,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-legacy-terminal',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 2 },
+      );
+      expect(created.blocks[0]).toMatchObject({ autoApproval: approved });
+    });
+
+    it('updates a matching segmented pending approval instead of an already created other segment block', () => {
+      const approvalId = '2f000000-0000-4000-8000-000000000004';
+      const reviewing = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'reviewing' as const,
+        stages: [],
+      };
+      const approved = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const withPendingA = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-cross',
+            nameOnly: true,
+            segmentId: 'seg-A',
+            autoApproval: reviewing,
+          },
+        ],
+        { now: 1 },
+      );
+      const withBlockB = reduceDaemonTranscriptEvents(
+        withPendingA,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-cross',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 2 },
+      );
+      const updated = reduceDaemonTranscriptEvents(
+        withBlockB,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-cross',
+            nameOnly: true,
+            autoApproval: approved,
+          },
+        ],
+        { now: 3 },
+      );
+      expect(updated.blocks[0]).not.toHaveProperty('autoApproval');
+
+      const withBlockA = reduceDaemonTranscriptEvents(
+        updated,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-cross',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 4 },
+      );
+      expect(withBlockA.blocks[1]).toMatchObject({ autoApproval: approved });
+    });
+
+    it('targets the existing block carrying the review id instead of another segment block', () => {
+      const approvalId = '2f000000-0000-4000-8000-000000000004';
+      const reviewing = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'reviewing' as const,
+        stages: [],
+      };
+      const approved = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const pendingA = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-block-review',
+            nameOnly: true,
+            segmentId: 'seg-A',
+            autoApproval: reviewing,
+          },
+        ],
+        { now: 1 },
+      );
+      const blockA = reduceDaemonTranscriptEvents(
+        pendingA,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-block-review',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 2 },
+      );
+      const blockB = reduceDaemonTranscriptEvents(
+        blockA,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-block-review',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 3 },
+      );
+      const updated = reduceDaemonTranscriptEvents(
+        blockB,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-block-review',
+            nameOnly: true,
+            autoApproval: approved,
+          },
+        ],
+        { now: 4 },
+      );
+
+      expect(updated.blocks[0]).toMatchObject({ autoApproval: approved });
+      expect(updated.blocks[1]).not.toHaveProperty('autoApproval');
+    });
+
+    it('keeps a terminal approval when a stale unsegmented review updates an existing block', () => {
+      const approvalId = '2f000000-0000-4000-8000-000000000004';
+      const approved = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const reviewing = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'reviewing' as const,
+        stages: [],
+      };
+      const parked = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-terminal-block',
+            nameOnly: true,
+            autoApproval: approved,
+          },
+        ],
+        { now: 1 },
+      );
+      const created = reduceDaemonTranscriptEvents(
+        parked,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-terminal-block',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 2 },
+      );
+      const stale = reduceDaemonTranscriptEvents(
+        created,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-terminal-block',
+            nameOnly: true,
+            autoApproval: reviewing,
+          },
+          {
+            type: 'tool.update',
+            toolCallId: 'call-terminal-block',
+            status: 'completed',
+            autoApproval: reviewing,
+          },
+        ],
+        { now: 3 },
+      );
+
+      expect(stale.blocks[0]).toMatchObject({ autoApproval: approved });
+    });
+
+    it('routes an unsegmented normal update to the block carrying the matching review id', () => {
+      const approvalId = '2f000000-0000-4000-8000-000000000004';
+      const reviewing = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'reviewing' as const,
+        stages: [],
+      };
+      const approved = {
+        id: approvalId,
+        source: 'policy' as const,
+        result: 'approved' as const,
+        stages: [],
+      };
+      const pendingA = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState({ now: 1 }),
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-block-update',
+            nameOnly: true,
+            segmentId: 'seg-A',
+            autoApproval: reviewing,
+          },
+        ],
+        { now: 1 },
+      );
+      const blockA = reduceDaemonTranscriptEvents(
+        pendingA,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-block-update',
+            status: 'completed',
+            segmentId: 'seg-A',
+          },
+        ],
+        { now: 2 },
+      );
+      const blockB = reduceDaemonTranscriptEvents(
+        blockA,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-block-update',
+            status: 'completed',
+            segmentId: 'seg-B',
+          },
+        ],
+        { now: 3 },
+      );
+      const updated = reduceDaemonTranscriptEvents(
+        blockB,
+        [
+          {
+            type: 'tool.update',
+            toolCallId: 'call-block-update',
+            status: 'completed',
+            autoApproval: approved,
+          },
+        ],
+        { now: 4 },
+      );
+
+      expect(updated.blocks[0]).toMatchObject({ autoApproval: approved });
+      expect(updated.blocks[1]).not.toHaveProperty('autoApproval');
+    });
+
+    function pendingApproval(
+      toolCallId: string,
+      result: 'approved' | 'blocked' = 'approved',
+    ): DaemonUiEvent {
+      return {
+        type: 'tool.update',
+        toolCallId,
+        nameOnly: true,
+        autoApproval: {
+          id: '2f000000-0000-4000-8000-000000000004',
+          source: 'policy',
+          result,
+          stages: [],
+        },
+      };
+    }
+
+    it('refreshes pending approvals in place and evicts the oldest insertion at 256', () => {
+      const key = (callId: string) => JSON.stringify([null, callId]);
+      const full = reduceDaemonTranscriptEvents(createDaemonTranscriptState(), [
+        pendingApproval('z-first'),
+        ...Array.from({ length: 255 }, (_, i) => pendingApproval(String(i))),
+      ]);
+      expect(Object.keys(full.pendingAutoApprovalByCallId)).toHaveLength(256);
+      const refreshed = reduceDaemonTranscriptEvents(full, [
+        pendingApproval('0', 'blocked'),
+      ]);
+      const pending = refreshed.pendingAutoApprovalByCallId;
+      expect(Object.keys(pending)).toEqual(
+        Object.keys(full.pendingAutoApprovalByCallId),
+      );
+      expect(pending[key('z-first')]?.result).toBe('approved');
+      expect(pending[key('0')]?.result).toBe('blocked');
+
+      const overflow = reduceDaemonTranscriptEvents(refreshed, [
+        pendingApproval('255'),
+      ]);
+      const remaining = overflow.pendingAutoApprovalByCallId;
+      expect(Object.keys(remaining)).toHaveLength(256);
+      expect(remaining[key('z-first')]).toBeUndefined();
+      expect(remaining[key('0')]?.result).toBe('blocked');
+      expect(remaining[key('255')]?.result).toBe('approved');
+    });
+
+    it('clears pending tool names and approvals on rewind and freezes both maps', () => {
       const withUserAndParked = reduceDaemonTranscriptEvents(
         createDaemonTranscriptState({ now: 1 }),
         [
           { type: 'user.text.delta', text: 'hello' },
+          pendingApproval('stale-call'),
           ...normalizeDaemonEvent(
             lifecycleEnvelope({
               id: 2,
@@ -618,6 +1756,12 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
         { now: 1 },
       );
 
+      expect(
+        Object.keys(withUserAndParked.pendingAutoApprovalByCallId),
+      ).toEqual([JSON.stringify([null, 'stale-call'])]);
+      expect(
+        Object.isFrozen(withUserAndParked.pendingAutoApprovalByCallId),
+      ).toBe(true);
       expect(Object.isFrozen(withUserAndParked.pendingToolNameByCallId)).toBe(
         true,
       );
@@ -640,6 +1784,8 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
         { now: 2 },
       );
 
+      expect(Object.keys(rewound.pendingAutoApprovalByCallId)).toHaveLength(0);
+      expect(Object.isFrozen(rewound.pendingAutoApprovalByCallId)).toBe(true);
       expect(Object.keys(rewound.pendingToolNameByCallId)).toHaveLength(0);
       expect(Object.isFrozen(rewound.pendingToolNameByCallId)).toBe(true);
 
@@ -659,6 +1805,11 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
         }),
         { now: 3 },
       );
+      expect(afterRewindCreate.blocks[0]).toMatchObject({
+        kind: 'tool',
+        toolCallId: 'stale-call',
+      });
+      expect(afterRewindCreate.blocks[0]).not.toHaveProperty('autoApproval');
       expect(
         (afterRewindCreate.blocks[0] as DaemonToolTranscriptBlock).toolName,
       ).toBeUndefined();
@@ -692,5 +1843,40 @@ describe('tool lifecycle naming conformance fixture', () => {
     const rendered = events.map((event) => toTerminalText(event)).join('\n');
     expect(rendered).not.toContain('ghost_tool');
     expect(rendered).not.toContain('undefined');
+  });
+
+  it('conformance fixture keeps metadata-only autoApproval frames out of cards and terminal output', async () => {
+    const {
+      DAEMON_UI_CONFORMANCE_FIXTURES,
+      normalizeDaemonEvent: normalize,
+      daemonUiEventToTerminalText: toTerminalText,
+    } = await import('../src/daemon/ui/index.js');
+
+    const fixture = DAEMON_UI_CONFORMANCE_FIXTURES.find(
+      (fx) => fx.name === 'auto-approval-name-only',
+    );
+    expect(fixture).toBeDefined();
+
+    const events = fixture!.envelopes.flatMap((env) =>
+      normalize(env as never, fixture!.normalizeOptions ?? {}),
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'tool.update',
+      toolCallId: 'approval-orphan',
+      toolName: 'Bash',
+      nameOnly: true,
+      autoApproval: { source: 'classifier', result: 'approved' },
+    });
+    expect(toTerminalText(events[0])).toBe('');
+    const rendered = events.map(toTerminalText).join('\n');
+    for (const phrase of [
+      'approval-orphan',
+      'Bash',
+      'approved',
+      'classifier',
+    ]) {
+      expect(rendered).not.toContain(phrase);
+    }
   });
 });

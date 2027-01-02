@@ -24,6 +24,7 @@ import { isContextLengthExceededError } from '../utils/contextLengthError.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isAbortError } from '../utils/errors.js';
 import { runSideQuery } from '../utils/sideQuery.js';
+import type { AutoApprovalReview } from './auto-approval.js';
 import {
   buildClassifierSystemPrompt,
   STAGE1_SUFFIX,
@@ -61,6 +62,7 @@ export interface ClassifierUsage {
 
 /** Input to the classifier orchestrator. */
 export interface ClassifierInput {
+  review?: AutoApprovalReview;
   toolName: string;
   toolParams: Record<string, unknown>;
   /** Main session history. Transcript construction strips assistant text and
@@ -188,7 +190,9 @@ export async function classifyAction(
 
   let stage1: Stage1Response;
   try {
+    input.review?.begin('fast', getModelLabel(input.config), input.signal);
     stage1 = (await runSideQuery<Stage1Response>(input.config, {
+      onResponse: input.review?.response,
       contents,
       schema: STAGE1_SCHEMA,
       systemInstruction: stage1SystemPrompt,
@@ -207,7 +211,9 @@ export async function classifyAction(
       },
     })) as Stage1Response;
     stage1Signal.throwIfAborted();
+    input.review?.end('completed');
   } catch (err) {
+    input.review?.end('unavailable');
     if (input.signal.aborted) throw err;
     const mainModel = input.config.getModel();
     if (stage1Deadline.aborted && mainModel !== getModelLabel(input.config)) {
@@ -220,7 +226,9 @@ export async function classifyAction(
       );
       try {
         mainSignal.throwIfAborted();
+        input.review?.begin('main', mainModel, input.signal);
         const result = await runSideQuery<Stage2Response>(input.config, {
+          onResponse: input.review?.response,
           contents,
           schema: STAGE2_SCHEMA,
           systemInstruction: baseSystemPrompt + MAIN_MODEL_SUFFIX,
@@ -239,6 +247,7 @@ export async function classifyAction(
           },
         });
         mainSignal.throwIfAborted();
+        input.review?.end('completed');
         debugLogger.debug(
           `${result.shouldBlock ? 'BLOCK' : 'ALLOW'} stage=main ` +
             `model=${mainModel} durationMs=${Date.now() - overallStart}`,
@@ -254,6 +263,7 @@ export async function classifyAction(
           stage: 'main',
         };
       } catch (mainError) {
+        input.review?.end('unavailable');
         if (input.signal.aborted) throw mainError;
         return failUnavailable(
           'Classifier main-model review unavailable',
@@ -299,7 +309,9 @@ export async function classifyAction(
 
   let stage2: Stage2Response;
   try {
+    input.review?.begin('thinking', getModelLabel(input.config), input.signal);
     stage2 = (await runSideQuery<Stage2Response>(input.config, {
+      onResponse: input.review?.response,
       contents,
       schema: STAGE2_SCHEMA,
       systemInstruction: baseSystemPrompt + STAGE2_SUFFIX,
@@ -320,7 +332,9 @@ export async function classifyAction(
       },
     })) as Stage2Response;
     stage2Signal.throwIfAborted();
+    input.review?.end('completed');
   } catch (err) {
+    input.review?.end('unavailable');
     if (input.signal.aborted) throw err;
     // Stage 1 said block; stage 2 review failed. Honor stage 1's signal but
     // surface as unavailable so the UI / denialTracking treat it as

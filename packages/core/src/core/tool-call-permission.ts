@@ -104,11 +104,13 @@ export async function evaluateToolCallInAutoMode(
   { pmCtx, pmForcedAsk }: PermissionFlowResult,
   signal: AbortSignal,
   hasSessionAccess: EvaluateAutoModeInput['hasSessionAccess'],
+  review?: EvaluateAutoModeInput['review'],
 ) {
   const toolParams = invocation.params as Record<string, unknown>;
   const { actionFingerprint, denialState, fallback, ...classifierCtx } =
     prepareAutoModeEvaluation(config, pmCtx.toolName, toolParams);
   const decision = await evaluateAutoMode({
+    review,
     ctx: pmCtx,
     hasSessionAccess,
     pmForcedAsk,
@@ -119,7 +121,7 @@ export async function evaluateToolCallInAutoMode(
     signal,
     skipClassifierReason: fallback.fallback ? fallback.reason : undefined,
   });
-  return { actionFingerprint, denialState, decision };
+  return { actionFingerprint, denialState, decision, review };
 }
 
 type HostInputApproval =
@@ -133,9 +135,14 @@ export async function checkHostInputApproval(options: {
   invocation: AnyToolInvocation;
   signal: AbortSignal;
   hasExplicitAsk: boolean;
+  onAutoPolicy?: (
+    result: 'approved' | 'blocked',
+    explicitAllow?: boolean,
+  ) => void;
   checkPermission: () => Promise<ToolCallPermission>;
   evaluateAuto: (flow: PermissionFlowResult) => Promise<{
     decision: AutoModeDecision;
+    review?: EvaluateAutoModeInput['review'];
     actionFingerprint: string;
   }>;
 }): Promise<HostInputApproval> {
@@ -146,9 +153,20 @@ export async function checkHostInputApproval(options: {
     kind: 'denied',
     message: 'Approval mode changed before confirmation. Please retry.',
   } as const;
+  let pendingAuto:
+    | {
+        trace: EvaluateAutoModeInput['review'];
+        decision: AutoModeDecision;
+        outcome: ReturnType<typeof applyAutoModeDecision>;
+      }
+    | undefined;
   const { flow, modDecision } = await options.checkPermission();
   if (signal.aborted) return { kind: 'aborted' };
+  const approvalMode = getToolApprovalMode(config, name, flow);
   if (flow.finalPermission === 'deny') {
+    if (approvalMode === ApprovalMode.AUTO) {
+      options.onAutoPolicy?.('blocked');
+    }
     return { kind: 'denied', message: flow.denyMessage };
   }
   if (
@@ -164,7 +182,7 @@ export async function checkHostInputApproval(options: {
   const reviewInAutoMode =
     !flow.requiresUserInteraction &&
     !flow.needsRuleOrHook &&
-    shouldRunAutoModeForCall(getToolApprovalMode(config, name, flow), name);
+    shouldRunAutoModeForCall(approvalMode, name);
   const needsDetails =
     flow.finalPermission !== 'allow' ||
     modDecision?.decision === 'ask' ||
@@ -177,21 +195,41 @@ export async function checkHostInputApproval(options: {
         config,
         flow.pmExplicitAllow,
       )));
+  const policyApproved =
+    approvalMode === ApprovalMode.AUTO &&
+    flow.finalPermission === 'allow' &&
+    modDecision?.decision !== 'ask' &&
+    !hasExplicitAsk &&
+    !(reviewInAutoMode && needsDetails);
   if (signal.aborted) return { kind: 'aborted' };
   if (reviewInAutoMode && needsDetails) {
-    const { decision, actionFingerprint } = await options.evaluateAuto(flow);
-    if (signal.aborted) return { kind: 'aborted' };
-    if (config.getApprovalModeRevision() !== modeRevision) return modeChanged;
+    const {
+      decision,
+      actionFingerprint,
+      review: trace,
+    } = await options.evaluateAuto(flow);
+    if (signal.aborted) {
+      trace?.cancel();
+      return { kind: 'aborted' };
+    }
+    if (config.getApprovalModeRevision() !== modeRevision) {
+      trace?.cancel();
+      return modeChanged;
+    }
     const review = applyAutoModeDecision(
       decision,
       config,
       config.getAutoModeDenialState(),
       actionFingerprint,
     );
-    if (review.kind === 'blocked') {
-      return { kind: 'denied', message: review.errorMessage };
-    }
-    if (review.kind === 'fallback' && review.requiresHumanDecision) {
+    if (
+      review.kind === 'blocked' ||
+      (review.kind === 'fallback' && review.requiresHumanDecision)
+    ) {
+      trace?.finish(decision, review);
+      if (review.kind === 'blocked') {
+        return { kind: 'denied', message: review.errorMessage };
+      }
       return {
         kind: 'denied',
         message:
@@ -199,12 +237,26 @@ export async function checkHostInputApproval(options: {
           'The replacement needs confirmation from a person in AUTO mode.',
       };
     }
+    pendingAuto = { trace, decision, outcome: review };
   }
 
-  const details = needsDetails
-    ? await invocation.getConfirmationDetails(signal)
-    : undefined;
-  if (config.getApprovalModeRevision() !== modeRevision) return modeChanged;
+  let details: ToolCallConfirmationDetails | undefined;
+  try {
+    details = needsDetails
+      ? await invocation.getConfirmationDetails(signal)
+      : undefined;
+  } catch (error) {
+    pendingAuto?.trace?.cancel();
+    throw error;
+  }
+  if (signal.aborted) {
+    pendingAuto?.trace?.cancel();
+    return { kind: 'aborted' };
+  }
+  if (config.getApprovalModeRevision() !== modeRevision) {
+    pendingAuto?.trace?.cancel();
+    return modeChanged;
+  }
   if (
     details &&
     isPlanModeBlocked(
@@ -216,10 +268,15 @@ export async function checkHostInputApproval(options: {
       flow,
     )
   ) {
+    pendingAuto?.trace?.cancel();
     return {
       kind: 'denied',
       message: 'Plan mode blocked the replacement because it is not read-only.',
     };
+  }
+  pendingAuto?.trace?.finish(pendingAuto.decision, pendingAuto.outcome);
+  if (policyApproved) {
+    options.onAutoPolicy?.('approved', flow.pmExplicitAllow);
   }
   return { kind: 'allowed', details };
 }

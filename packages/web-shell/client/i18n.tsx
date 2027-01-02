@@ -1,3 +1,4 @@
+import type { AutoApprovalSnapshot } from '@qwen-code/sdk-protocol';
 import { MANAGED_EXTENSION_MESSAGES_EN } from './components/managed/managed-extension-messages.js';
 import { MANAGED_LIFECYCLE_MESSAGES_EN } from './components/managed/managed-lifecycle-messages.js';
 import { plural } from './utils/plural.js';
@@ -116,6 +117,23 @@ function actionCount(noun: string, verb = '', unit = noun): MessageValue {
     return `${v?.compact ? '' : verb}${count} ${label}${suffix}`;
   };
 }
+
+type AutoApprovalStage = AutoApprovalSnapshot['stages'][number];
+type AutoApprovalKey =
+  | 'autoApproval.title'
+  | 'autoApproval.sourceLabel'
+  | 'autoApproval.reasonLabel'
+  | 'autoApproval.duration'
+  | 'autoApproval.stageDuration'
+  | 'autoApproval.model'
+  | 'autoApproval.inputTokens'
+  | 'autoApproval.outputTokens'
+  | 'autoApproval.totalTokens'
+  | `autoApproval.result.${AutoApprovalSnapshot['result']}`
+  | `autoApproval.source.${AutoApprovalSnapshot['source']}`
+  | `autoApproval.reason.${NonNullable<AutoApprovalSnapshot['reasonCode']>}`
+  | `autoApproval.stage.${AutoApprovalStage['stage']}`
+  | `autoApproval.stageStatus.${AutoApprovalStage['status']}`;
 
 const EN: Messages = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
@@ -4787,16 +4805,60 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'memory.status': 'Workspace and user memory files',
   'memory.unknown': 'unknown',
   'memory.write': 'Write memory content',
-  'mode.auto': 'Classifier Approval',
-  'mode.auto.desc':
-    'Uses a classifier to approve safe tool calls and block or ask for risky ones',
   'mode.auto.notice':
-    'Auto mode enabled. An LLM classifier evaluates each tool call and auto-approves safe actions, blocks risky ones. To exit: Shift+Tab or /approval-mode default.',
+    'Auto mode enabled. Safe tool calls are approved automatically; risky ones are blocked or sent for confirmation. To exit Auto, choose another mode from the approval mode menu if one is available.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'autoApproval.title': 'Auto approval',
+        'autoApproval.result.reviewing': 'Reviewing',
+        'autoApproval.result.approved': 'Approved',
+        'autoApproval.result.blocked': 'Blocked',
+        'autoApproval.result.fallback': 'Fallback',
+        'autoApproval.result.cancelled': 'Cancelled',
+        'autoApproval.sourceLabel': 'Source',
+        'autoApproval.source.policy': 'Policy',
+        'autoApproval.source.allow-rule': 'Allow rule',
+        'autoApproval.source.classifier': 'Automatic review',
+        'autoApproval.source.fallback': 'Manual fallback',
+        'autoApproval.source.fast-path:shell': 'Shell fast path',
+        'autoApproval.source.fast-path:non-shell': 'Workspace fast path',
+        'autoApproval.source.blocked:destructive-command': 'Destructive guard',
+        'autoApproval.reasonLabel': 'Reason',
+        'autoApproval.reason.classifier_blocked': 'Blocked by review',
+        'autoApproval.reason.destructive_command': 'Destructive command',
+        'autoApproval.reason.safety_check': 'Safety check',
+        'autoApproval.reason.ask_rule': 'Ask rule',
+        'autoApproval.reason.plan_mode_floor': 'Plan mode requirement',
+        'autoApproval.reason.org_ask_ceiling': 'Organization policy',
+        'autoApproval.reason.classifier_unavailable': 'Review unavailable',
+        'autoApproval.reason.external_write': 'Write outside workspace',
+        'autoApproval.reason.external_read': 'Read outside workspace',
+        'autoApproval.reason.external_directory': 'Outside workspace',
+        'autoApproval.reason.classifier_blocked_retry':
+          'Previously blocked retry',
+        'autoApproval.reason.consecutive_block': 'Consecutive block limit',
+        'autoApproval.reason.consecutive_unavailable':
+          'Consecutive unavailable limit',
+        'autoApproval.reason.total_denial': 'Session denial limit',
+        'autoApproval.stage.fast': 'Fast',
+        'autoApproval.stage.thinking': 'Thinking',
+        'autoApproval.stage.main': 'Main model',
+        'autoApproval.stageStatus.running': 'Running',
+        'autoApproval.stageStatus.completed': 'Completed',
+        'autoApproval.stageStatus.unavailable': 'Unavailable',
+        'autoApproval.stageStatus.cancelled': 'Cancelled',
+        'autoApproval.duration': 'Duration',
+        'autoApproval.stageDuration': 'Stage duration',
+        'autoApproval.model': 'Model',
+        'autoApproval.inputTokens': 'Input tokens',
+        'autoApproval.outputTokens': 'Output tokens',
+        'autoApproval.totalTokens': 'Total tokens',
+      } satisfies Record<AutoApprovalKey, string>)),
   'mode.footer': '(Use Enter to select, Esc to cancel)',
   'mode.name.plan': 'plan',
   'mode.name.default': 'default',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': 'Plan before executing',
   'plan.toggle.off': (v) =>
@@ -4833,12 +4895,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mode.label.plan': 'Plan',
   'mode.label.default': 'Ask Approval',
   'mode.label.auto-edit': 'Auto Edit',
-  'mode.label.auto': 'Classifier Approval',
+  'mode.label.auto': 'Auto',
   'mode.label.yolo': 'Full Access',
   'mode.listLabel.plan': 'Plan (plan)',
   'mode.listLabel.default': 'Ask Approval (default)',
   'mode.listLabel.auto-edit': 'Auto Edit (auto-edit)',
-  'mode.listLabel.auto': 'Classifier Approval (auto)',
+  'mode.listLabel.auto': 'Auto (automatic approval)',
   'mode.listLabel.yolo': 'Full Access (yolo)',
   'mode.desc.plan': 'Analyze only, do not modify files or execute commands',
   'mode.desc.default':
@@ -4846,7 +4908,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mode.desc.auto-edit':
     'Automatically approve file edits and ask before command execution or other sensitive actions',
   'mode.desc.auto':
-    'Evaluate tool risk automatically, run safe actions, and confirm risky ones',
+    'Automatically approve safe tool calls and block risky ones or ask for confirmation',
   'mode.desc.yolo': 'Automatically approve all tool calls in trusted contexts',
   'mode.select': 'Approval Mode',
   'mode.changePending':
@@ -6819,6 +6881,10 @@ export const RESTART_RECOVERY_MESSAGE_KEYS = Object.keys(EN).filter((key) =>
 
 export const CHAT_MESSAGE_KEYS = Object.keys(EN).filter((key) =>
   key.startsWith('chat.'),
+);
+
+export const AUTO_APPROVAL_MESSAGE_KEYS = Object.keys(EN).filter((key) =>
+  key.startsWith('autoApproval.'),
 );
 
 const catalogs = new Map(eagerCatalogs);

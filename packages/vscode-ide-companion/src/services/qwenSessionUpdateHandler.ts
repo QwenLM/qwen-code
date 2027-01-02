@@ -10,6 +10,7 @@
  * Handles session updates from ACP and dispatches them to appropriate callbacks
  */
 
+import { isMetadataOnlyToolFrame } from '@qwen-code/channel-base/metadata-only-tool-frame';
 import { logger } from '../utils/logger.js';
 import type {
   SessionNotification,
@@ -159,11 +160,7 @@ export class QwenSessionUpdateHandler {
       }
 
       case 'tool_call_update': {
-        if (
-          update._meta?.['toolLifecycle'] !== undefined &&
-          !('status' in update) &&
-          !('content' in update)
-        ) {
+        if (isMetadataOnlyToolFrame(update)) {
           break;
         }
         if (this.callbacks.onToolCall && 'toolCallId' in update) {

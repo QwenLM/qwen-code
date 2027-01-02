@@ -120,6 +120,11 @@ import type {
 } from '../unavailableModels';
 import { isAskUserPermission } from '../utils/askUserPermission';
 import { isDaemonApprovalMode } from '../utils/sessionPreparation';
+import {
+  dispatchAutoApprovalNotice,
+  shouldShowAutoApprovalNotice,
+  useAutoNoticeRef,
+} from '../utils/auto-approval-notice';
 import { isVisibleComposerModel } from '../utils/composerModels';
 import {
   modelRouteKeys,
@@ -1297,6 +1302,10 @@ export function ChatPane({
   );
 
   const planPreparationRef = useRef<{ isCurrent: () => boolean } | null>(null);
+  const autoNoticeRef = useAutoNoticeRef(
+    connection.sessionId,
+    connection.currentMode,
+  );
   const planMode = connection.currentMode === 'plan';
   const executionMode = planMode
     ? (connection.planExecutionMode ?? 'default')
@@ -1361,6 +1370,21 @@ export function ChatPane({
       try {
         await actions.setApprovalMode(modeId, { planMode: enabled });
         if (!owner.isCurrent()) return false;
+        if (modeId !== 'auto') {
+          autoNoticeRef.current = false;
+        } else if (
+          shouldShowAutoApprovalNotice(
+            autoNoticeRef.current ? 'auto' : undefined,
+            modeId,
+            enabled,
+          )
+        ) {
+          autoNoticeRef.current = true;
+          dispatchAutoApprovalNotice(
+            (events) => store.dispatch(events),
+            t('mode.auto.notice'),
+          );
+        }
         const approval = pendingToolApprovalRef.current;
         if (
           !enabled &&
@@ -1391,6 +1415,7 @@ export function ChatPane({
     },
     [
       actions,
+      autoNoticeRef,
       supportsPlan,
       supportsApproval,
       connection.loadingTranscript,
@@ -1399,6 +1424,8 @@ export function ChatPane({
       reportError,
       sessionOwnerGuard,
       releaseModeTransition,
+      store,
+      t,
     ],
   );
 

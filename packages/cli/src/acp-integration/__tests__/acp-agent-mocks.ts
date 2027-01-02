@@ -288,6 +288,19 @@ vi.mock('../btw-generation.js', async (importOriginal) => ({
   executeBtwGeneration: mockExecuteBtwGeneration,
 }));
 
+// Production imports this telemetry singleton through its deep specifier.
+vi.mock(
+  '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/telemetry/uiTelemetry.js')
+      >();
+    actual.uiTelemetryService.recordAutoApproval = vi.fn();
+    return actual;
+  },
+);
+
 // Mock core dependencies
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>().then(
@@ -767,6 +780,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   uiTelemetryService: {
     removeSession: vi.fn(),
     getMetricsForSession: vi.fn(),
+    recordAutoApproval: vi.fn(),
   },
   MAIN_SOURCE: 'main',
   runManagedRememberByAgent: mockRunManagedRememberByAgent,

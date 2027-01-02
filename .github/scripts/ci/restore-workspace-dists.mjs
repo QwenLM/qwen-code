@@ -74,6 +74,10 @@ export const MANAGED_HOST_AUXILIARY = Object.freeze([
     distDir: 'packages/acp-protocol/dist',
   },
   {
+    name: '@qwen-code/channel-base',
+    distDir: 'packages/channels/base/dist',
+  },
+  {
     name: '@qwen-code/network-policy',
     distDir: 'packages/network-policy/dist',
   },

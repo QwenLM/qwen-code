@@ -14,6 +14,7 @@ import type {
   ToolKind,
 } from '@agentclientprotocol/sdk';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { isMetadataOnlyToolFrame } from '@qwen-code/channel-base/metadata-only-tool-frame';
 import {
   BRAND_PROTOCOL_NAMESPACE,
   CoreEvent,
@@ -400,16 +401,12 @@ export class UpdateMetaTracker {
 
     const meta = isMetaRecord(update._meta) ? update._meta : undefined;
     if (
-      meta &&
-      ((Object.hasOwn(meta, 'toolLifecycle') &&
-        update.status === undefined &&
-        update.content === undefined &&
-        update.title === undefined &&
-        update.kind === undefined) ||
-        (update.status === 'in_progress' &&
-          update.kind === undefined &&
-          (meta['shellProgress'] !== undefined ||
-            meta['subagentProgress'] === true)))
+      isMetadataOnlyToolFrame(update) ||
+      (meta &&
+        update.status === 'in_progress' &&
+        update.kind === undefined &&
+        (meta['shellProgress'] !== undefined ||
+          meta['subagentProgress'] === true))
     ) {
       return notification;
     }

@@ -50,6 +50,7 @@ import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptTooLargeError,
 } from './session-transcript-reader.js';
+import { isResumeTokenCountsCandidate } from './session-resume-token-counts.js';
 import {
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   stableSessionArtifactId,
@@ -3795,10 +3796,10 @@ describe('SessionService', () => {
 
     it.each([
       [
-        'should return latest assistant usage without scanning further back',
+        'should not derive prompt counts from total-only placeholder usage',
         { totalTokenCount: 450 },
-        450,
-        { promptTokenCount: 450, outputTokenCount: 0, isEstimated: false },
+        undefined,
+        undefined,
       ],
       [
         'should prefer promptTokenCount over totalTokenCount when both are present',
@@ -3837,6 +3838,24 @@ describe('SessionService', () => {
         expect(getResumePromptTokenCount(conversation)).toBe(promptCount);
       }
       expect(getResumeTokenCounts(conversation)).toEqual(counts);
+    });
+
+    it('treats total-only placeholder usage as a candidate that clears earlier seeds', () => {
+      const placeholder = {
+        ...baseRecord,
+        uuid: 'a2',
+        parentUuid: 'comp',
+        type: 'assistant' as const,
+        usageMetadata: { promptTokenCount: 0, totalTokenCount: 450 },
+      };
+
+      expect(isResumeTokenCountsCandidate(placeholder)).toBe(true);
+      expect(
+        getResumeTokenCounts(conversationOf([compressionRecord, placeholder])),
+      ).toBeUndefined();
+      expect(
+        getResumeTokenCounts(conversationOf([placeholder])),
+      ).toBeUndefined();
     });
 
     it.each([

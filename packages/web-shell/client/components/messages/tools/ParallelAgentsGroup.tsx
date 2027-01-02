@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRightIcon } from 'lucide-react';
 import type { ACPToolCall, PermissionRequest } from '../../../adapters/types';
-import { hasActiveAgents } from '../../../adapters/toolClassification';
+import {
+  hasActiveAgents,
+  isBackgroundSubAgentToolCall,
+} from '../../../adapters/toolClassification';
 import { useWebShellCustomization } from '../../../customization';
 import { useI18n } from '../../../i18n';
 import { useSubagentDetails } from '../../../subagentDetailsContext';
@@ -22,6 +25,11 @@ import {
   toolContainsCallId,
 } from '../toolFormatting';
 import { SubAgentPanel } from './SubAgentPanel';
+import {
+  AutoApprovalBadge,
+  AutoApprovalDisclosure,
+  visibleAutoApproval,
+} from '../AutoApprovalDetails';
 import styles from './ParallelAgentsGroup.module.css';
 
 interface ParallelAgentsGroupProps {
@@ -161,6 +169,13 @@ export function ParallelAgentsGroup({
       )
     : undefined;
   const hasApprovalAgent = !!approvalAgent;
+  const foregroundActiveAgents = agents.filter(
+    (agent) =>
+      isActiveToolStatus(agent.status) && !isBackgroundSubAgentToolCall(agent),
+  );
+  const summaryAgent =
+    foregroundActiveAgents.length === 1 ? foregroundActiveAgents[0] : undefined;
+  const summaryApproval = visibleAutoApproval(summaryAgent);
   const approvalAgentRef = useRef(approvalAgent);
   approvalAgentRef.current = approvalAgent;
   const deferAutomaticCollapseRef = useRef(deferAutomaticCollapse);
@@ -425,6 +440,14 @@ export function ParallelAgentsGroup({
           <span className={styles.summaryDot}>·</span>
           {t('parallelAgents.done', { done: doneCount, total })}
         </span>
+        {import.meta.env.MODE !== 'transcript' &&
+          !hasApprovalAgent &&
+          summaryApproval && (
+            <AutoApprovalBadge
+              key={summaryApproval.id}
+              snapshot={summaryApproval}
+            />
+          )}
         <span
           className={showGroup ? styles.chevronDown : styles.chevronRight}
           aria-hidden="true"
@@ -451,6 +474,8 @@ export function ParallelAgentsGroup({
                   const desc = getAgentDescription(agent);
                   const unavailableReason =
                     getSubagentDetailsUnavailableReason(agent);
+                  const detailsDrawerAvailable =
+                    !!subagentDetails && !documentMode && !unavailableReason;
                   const toolHint = getAgentCurrentToolHint(agent, t);
                   const stats = getAgentStats(agent, now);
                   const activity = toolHint || stats.cancellationReason;
@@ -474,6 +499,7 @@ export function ParallelAgentsGroup({
                   // non-interactive, mirroring ToolLine's pending guard.
                   const approvalPending =
                     pendingApproval?.toolCallId === agent.callId;
+                  const rowApproval = visibleAutoApproval(agent);
                   const statusLabel = approvalPending
                     ? t('subagent.pending')
                     : rowStatusLabel;
@@ -520,6 +546,12 @@ export function ParallelAgentsGroup({
                           </span>
                         )}
                       </span>
+                      {import.meta.env.MODE !== 'transcript' && rowApproval && (
+                        <AutoApprovalBadge
+                          key={rowApproval.id}
+                          snapshot={rowApproval}
+                        />
+                      )}
                       {(stats.duration || stats.tokens) && (
                         <span className={styles.rowStats}>
                           {stats.duration && <span>{stats.duration}</span>}
@@ -582,6 +614,12 @@ export function ParallelAgentsGroup({
                           />
                         </button>
                       )}
+                      {import.meta.env.MODE !== 'transcript' &&
+                        !approvalPending &&
+                        !detailsDrawerAvailable &&
+                        rowApproval && (
+                          <AutoApprovalDisclosure snapshot={rowApproval} />
+                        )}
                       {!approvalPending &&
                         (!subagentDetails || documentMode) &&
                         isExpanded && (

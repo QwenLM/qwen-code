@@ -652,6 +652,10 @@ function matchesSchemaFallbackArgs(
  * Options for the generateJson utility function.
  */
 export interface GenerateJsonOptions {
+  onResponse?: (
+    model: string,
+    usage?: GenerateContentResponseUsageMetadata,
+  ) => void;
   /** The input prompt or history. */
   contents: Content[];
   /** The required JSON schema for the output. */
@@ -823,6 +827,7 @@ export class BaseLlmClient {
         },
       });
 
+      options.onResponse?.(requestModel, result.usageMetadata);
       const functionCalls = getFunctionCalls(result);
       if (functionCalls && functionCalls.length > 0) {
         const functionCall =
