@@ -113,7 +113,9 @@ export function StreamingStatus({
   const { t } = useI18n();
   const estimateDescriptionId = useId();
   const backgroundDescriptionId = useId();
-  const [elapsed, setElapsed] = useState(0);
+  const [elapsed, setElapsed] = useState(() =>
+    startedAt === undefined ? 0 : elapsedSeconds(startedAt),
+  );
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
   const [, setRetryTick] = useState(0);
@@ -364,7 +366,16 @@ export function StreamingStatus({
                 </span>
               ) : (
                 <>
-                  {timeStr}
+                  {backgroundStatus ? (
+                    timeStr
+                  ) : (
+                    <>
+                      <span className={styles.elapsed}>{timeStr}</span>
+                      <span className={styles.compactLabel}>
+                        {t('turn.processing')}
+                      </span>
+                    </>
+                  )}
                   {tokenStr}
                   {tokenRateStr}
                 </>

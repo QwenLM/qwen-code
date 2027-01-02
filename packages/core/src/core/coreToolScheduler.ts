@@ -36,7 +36,7 @@ import { logToolResultSize } from '../telemetry/loggers.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import {
   attachToolOutputProvenance,
-  getShellReadKey,
+  getShellStallKeys,
   getToolOutputProvenance,
   isToolOutputTruncated,
   measureToolOutput,
@@ -8124,14 +8124,14 @@ export class CoreToolScheduler {
             );
           }
         }
-        const shellReadKey = hookReplacedOutput
-          ? undefined
+        const shellStallKeys = hookReplacedOutput
+          ? {}
           : canonicalName === ToolNames.SHELL
-            ? await getShellReadKey(invocation.params, toolResult)
+            ? await getShellStallKeys(invocation.params, toolResult)
             : canonicalName === ToolNames.EXEC
-              ? toolResult.shellReadKey
-              : undefined;
-        const shellReadDurationMs = !shellReadKey
+              ? { shellReadKey: toolResult.shellReadKey }
+              : {};
+        const shellReadDurationMs = !shellStallKeys.shellReadKey
           ? undefined
           : canonicalName === ToolNames.SHELL
             ? executionDurationMs
@@ -8151,12 +8151,20 @@ export class CoreToolScheduler {
           return;
         }
         observeProducerOutput(successResponse);
-        if (shellReadKey && successResponse.responseParts[0]) {
+        if (
+          (shellStallKeys.shellReadKey || shellStallKeys.shellUnknownKey) &&
+          successResponse.responseParts[0]
+        ) {
           const source = getToolOutputProvenance(
             successResponse.responseParts[0],
           );
           if (source) {
-            source.shellReadKey = shellReadKey;
+            if (shellStallKeys.shellReadKey) {
+              source.shellReadKey = shellStallKeys.shellReadKey;
+            }
+            if (shellStallKeys.shellUnknownKey) {
+              source.shellUnknownKey = shellStallKeys.shellUnknownKey;
+            }
             if (shellReadDurationMs !== undefined) {
               source.shellReadDurationMs = shellReadDurationMs;
             }

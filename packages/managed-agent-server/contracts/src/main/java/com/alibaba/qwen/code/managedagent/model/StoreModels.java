@@ -517,7 +517,20 @@ public final class StoreModels {
 
     /** The fields of a Turn that its public view shows, without its input. */
     public record TurnSummary(String sessionId, String turnId, String status,
-            long createdAt, Long completedAt, String errorCode) {
+            long createdAt, Long completedAt, String errorCode,
+            int consecutiveFailures, Long retryAfter) {
+        public TurnSummary(String sessionId, String turnId, String status,
+                long createdAt, Long completedAt, String errorCode) {
+            this(sessionId, turnId, status, createdAt, completedAt, errorCode,
+                    0, null);
+        }
+    }
+
+    /** Batched summary counters shown on Web Shell session cards and tooltips. */
+    public record SessionSummaryMetrics(int queuedMessageCount,
+            boolean hasRunningBackgroundTasks, int childSessionCount) {
+        public static final SessionSummaryMetrics EMPTY =
+                new SessionSummaryMetrics(0, false, 0);
     }
 
     public record TurnPage(List<TurnSummary> turns, boolean hasMore) {

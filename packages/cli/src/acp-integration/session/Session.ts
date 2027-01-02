@@ -78,7 +78,7 @@ import {
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 import {
-  getShellReadKey,
+  getShellStallKeys,
   getToolOutputProvenance,
   isToolOutputTruncated,
   recordShellFailure,
@@ -17703,12 +17703,12 @@ export class Session implements SessionContext {
           ) {
             const source = getToolOutputProvenance(responseParts[0]);
             if (source?.truncated === false) {
-              const shellReadKey =
+              const shellStallKeys =
                 policyToolName === ToolNames.SHELL
-                  ? await getShellReadKey(invocation.params, toolResult)
-                  : toolResult.shellReadKey;
-              if (shellReadKey) {
-                source.shellReadKey = shellReadKey;
+                  ? await getShellStallKeys(invocation.params, toolResult)
+                  : { shellReadKey: toolResult.shellReadKey };
+              if (shellStallKeys.shellReadKey) {
+                source.shellReadKey = shellStallKeys.shellReadKey;
                 const shellReadDurationMs =
                   policyToolName === ToolNames.SHELL
                     ? lifecycleExecutionDurationMs
@@ -17716,6 +17716,9 @@ export class Session implements SessionContext {
                 if (shellReadDurationMs !== undefined) {
                   source.shellReadDurationMs = shellReadDurationMs;
                 }
+              }
+              if (shellStallKeys.shellUnknownKey) {
+                source.shellUnknownKey = shellStallKeys.shellUnknownKey;
               }
             }
           }
