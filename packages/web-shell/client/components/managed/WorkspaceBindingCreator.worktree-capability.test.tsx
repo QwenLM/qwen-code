@@ -162,6 +162,7 @@ it('keeps a rejected directory usable without promising or enabling isolation du
   expect(list).not.toHaveBeenCalled();
   await click(chip());
   expect(isolation().disabled).toBe(true);
+  expect(isolation().textContent).toContain('Choose another workspace.');
   await tick();
   expect(isolation().disabled).toBe(true);
   expect(document.body.textContent).not.toContain('Creates an isolated copy');
@@ -179,6 +180,19 @@ it('keeps a rejected directory usable without promising or enabling isolation du
   );
   expect(createSession.mock.calls[0][0]).not.toHaveProperty('worktree');
   expect(onCreated).toHaveBeenCalledWith('s', worker.workspaceId);
+});
+
+it('refreshes the creation hint without exposing an unknown reason code', async () => {
+  const { options } = await setup();
+  options.mockResolvedValueOnce({ ...denied, reason: 'worktree_not_git' });
+  await tick();
+  options.mockResolvedValue({ ...denied, reason: 'future_reason' });
+  await click(chip());
+  expect(isolation().textContent).toContain('not in a Git repository');
+  await tick();
+  expect(isolation().disabled).toBe(true);
+  expect(isolation().textContent).toContain('Worktree creation is unavailable');
+  expect(isolation().textContent).not.toContain('future_reason');
 });
 
 it('does not infer a denial from a personal ID, a pending probe or a transport failure', async () => {
@@ -230,6 +244,12 @@ it('keeps local retained worktrees accessible even when creation is disabled', a
   expect(chip().textContent).toContain('main');
   await click(chip());
   expect(isolation().disabled).toBe(true);
+  // The same popover still offers the manager for these retained trees, so the
+  // hint must stay creation-scoped rather than deny the capability outright.
+  expect(isolation().textContent).toContain('Worktree creation is unavailable');
+  expect(isolation().textContent).not.toContain(
+    'does not support session worktrees',
+  );
   await click(manage()!);
   expect(list).toHaveBeenCalledWith(
     local.workspaceId,

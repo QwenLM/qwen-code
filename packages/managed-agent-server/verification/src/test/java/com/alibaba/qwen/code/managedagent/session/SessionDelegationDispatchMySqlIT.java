@@ -4,13 +4,21 @@ import com.alibaba.qwen.code.managedagent.MySqlLockProbe;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
+import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Row;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestContext;
+import org.springframework.test.context.TestExecutionListeners;
+import org.springframework.test.context.support.AbstractTestExecutionListener;
+import org.springframework.test.context.support.DirtiesContextTestExecutionListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
@@ -27,15 +35,40 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest(properties = {
-        "spring.datasource.url=${mysql.url}",
-        "spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
-        "spring.datasource.username=${mysql.user}",
-        "spring.datasource.password=${mysql.password:}",
-        "qwen.managed-agent.harness.enabled=false"
-})
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@TestExecutionListeners(listeners = SessionDelegationDispatchMySqlIT.OwnedDatabaseCleanup.class,
+        mergeMode = TestExecutionListeners.MergeMode.MERGE_WITH_DEFAULTS)
 class SessionDelegationDispatchMySqlIT extends SessionDelegationDispatchTest {
     private static final int ROUNDS = 12;
+    private static IsolatedManagedSchemaMySqlTestDatabase database;
+
+    @DynamicPropertySource
+    static void nativeDatabase(DynamicPropertyRegistry registry) {
+        // Cached sibling Spring contexts run unmocked sessionWorktreeScheduler ticks against the shared DB.
+        database = new IsolatedManagedSchemaMySqlTestDatabase();
+        var source = (DriverManagerDataSource) database.source();
+        registry.add("spring.datasource.url", source::getUrl);
+        registry.add("spring.datasource.username", source::getUsername);
+        registry.add("spring.datasource.password", source::getPassword);
+        registry.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
+    }
+
+    static class OwnedDatabaseCleanup extends AbstractTestExecutionListener {
+        @Override
+        public int getOrder() {
+            // After-class listeners run in reverse order: stop Spring before dropping its database.
+            return DirtiesContextTestExecutionListener.ORDER - 1;
+        }
+
+        @Override
+        public void afterTestClass(TestContext testContext) {
+            var owned = database;
+            database = null;
+            if (owned != null) {
+                owned.close();
+            }
+        }
+    }
 
     @Override
     void completeDelivery(String parent, String target, Runnable completion) throws Exception {

@@ -883,6 +883,8 @@ export interface DaemonBrand {
 /** Capabilities envelope returned from `GET /capabilities`. */
 export interface DaemonCapabilities {
   v: 1;
+  /** Public generation shared with this daemon's Managed boot response. */
+  managedSubSessionBinding?: string;
   /** The default local home has no project store yet. */
   firstTaskAvailable?: true;
   /**
@@ -1966,6 +1968,8 @@ export interface DaemonForkSessionResult {
  * (`POST /session/:id/sub-sessions`, capability `session_sub_session_send`).
  */
 export interface SendToSubSessionRequest {
+  /** Expected instance for a managed:<workspaceId> selected via a provider. */
+  managedSubSessionBinding?: string;
   /** Reuse on retries of one Managed send. 1–256 visible ASCII characters. */
   idempotencyKey?: string;
   prompt: string;
@@ -2745,6 +2749,8 @@ export interface DaemonWorkspaceMcpServerStatus extends DaemonStatusCell {
   transport: DaemonMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
+  /** Whether a saved OAuth login belongs to this server's endpoint. */
+  hasOAuthTokensForEndpoint?: boolean;
   requiresAuth?: boolean;
   approvalState?: 'pending' | 'rejected';
   authenticationState?: 'pending' | 'succeeded' | 'failed';
@@ -3857,6 +3863,8 @@ export interface DaemonSessionSupportedCommandsStatus {
     /** Whether `run-saved` reads `args` and `sourceRef` from the request. */
     runSavedArgs?: boolean;
     runSavedBudget?: boolean;
+    saveCopy?: boolean;
+    captureRun?: boolean;
     /** Whether the `run-script` action exists. */
     runScript?: boolean;
     /**
@@ -4087,11 +4095,15 @@ export interface DaemonWorkflowCallTrace {
 }
 
 /**
- * Start input for the `run-saved` and `run-script` workflow actions. The
- * control actions ignore it: a retry or rerun replays the original run's own
- * `args` and `sourceRef`. Mirrors the daemon's `ServeWorkflowActionInput`.
+ * Input for the workflow actions. `run-saved` and `run-saved-with-budget` read
+ * `args` and `sourceRef` (`run-saved-with-budget` also reads `budget`);
+ * `run-script` reads `args`, `sourceRef` and `script`; `preview-run` takes
+ * none; `save-run` reads `capture`; `save-copy` reads `script`. A retry or
+ * rerun replays the original run's own `args` and `sourceRef`. Mirrors the
+ * daemon's `ServeWorkflowActionInput`.
  */
 export interface DaemonWorkflowActionInput {
+  capture?: { name: string; digest: string };
   /** Only for run-saved with runSavedBudget. In-flight agents can overshoot output limits. */
   budget?: {
     maxAgents?: number;
@@ -4103,11 +4115,12 @@ export interface DaemonWorkflowActionInput {
   args?: unknown;
   /** The caller's own definition id and revision, recorded on the run. */
   sourceRef?: { id: string; revision: string };
-  /** `run-script` only: the script source to run. */
+  /** Script to run (`run-script`) or create under taskId (`save-copy`). */
   script?: string;
 }
 
 export interface DaemonSessionWorkflowTaskStatus {
+  captureAvailable?: true;
   sourceRef?: { id: string; revision: string };
   workflowCalls?: DaemonWorkflowCallTrace[];
   workflowCallsTruncated?: boolean;

@@ -1,7 +1,74 @@
 import { describe, expect, it } from 'vitest';
-import { getSendWorkspace, parseSendCommand } from './sendCommand';
+import {
+  getSendWorkspace,
+  isManagedSend,
+  parseSendCommand,
+  resolveSendWorkspace,
+  shouldRefuseManagedDraft,
+} from './sendCommand';
+
+it('refuses a Managed send with an inline Codex chip but allows literal @codex text', () => {
+  const draftText = '/send --workspace managed:docs ask @codex';
+  const hidden = new Set<string>();
+  expect(shouldRefuseManagedDraft(draftText, { draftText }, hidden)).toBe(
+    false,
+  );
+  expect(
+    shouldRefuseManagedDraft(
+      draftText,
+      { draftText, codexTags: [{ id: 'builtin:codex', serialized: '@codex' }] },
+      hidden,
+    ),
+  ).toBe(true);
+});
 
 describe('parseSendCommand', () => {
+  it.each([
+    '--session-id --workspace managed:docs run',
+    '--session-id a --session-id b --workspace managed:docs run',
+    '--session-id= --workspace managed:docs run',
+    '--session-id\n--workspace managed:docs run',
+    '--workspace="managed:docs" run',
+  ])(
+    'finds a later Managed --workspace even after an earlier option error: %s',
+    (args) => {
+      expect(isManagedSend(args)).toBe(true);
+      expect(getSendWorkspace(args)).toBeNull();
+    },
+  );
+
+  it('agrees with parseSendCommand on space-separated equals syntax', () => {
+    expect(isManagedSend('--workspace = "managed:docs" run')).toBe(false);
+    expect(parseSendCommand('--workspace = "managed:docs" run')).toMatchObject({
+      workspace: '=',
+    });
+  });
+
+  it('does not match managed: text inside another option value', () => {
+    const args = '--session-id "x --workspace managed:docs" hello';
+    expect(isManagedSend(args)).toBe(false);
+    expect(getSendWorkspace(args)).not.toBeNull();
+  });
+
+  it('never completes a Managed target as a local workspace', () => {
+    const args = '--workspace " managed:ws " look';
+    expect(getSendWorkspace(args)).toBeNull();
+    const local = {
+      id: 'local',
+      displayName: 'managed:ws',
+      cwd: '/work/local',
+      trusted: true,
+      primary: true,
+    };
+    expect(resolveSendWorkspace([local], 'managed:ws')).toBe('managed:ws');
+    expect(resolveSendWorkspace([local], 'local')).toBe('/work/local');
+    expect(parseSendCommand(args)).toEqual({
+      ok: true,
+      workspace: 'managed:ws',
+      message: 'look',
+    });
+  });
+
   it('takes everything after the options as the message', () => {
     expect(
       parseSendCommand(

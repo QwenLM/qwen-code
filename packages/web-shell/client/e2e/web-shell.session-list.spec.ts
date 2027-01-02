@@ -1,7 +1,10 @@
 import { expect, test, type Locator } from './utils/test';
 import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 import {
+  createPrAttentionActivity,
+  createPrBinding,
   createSessionListDensityScenario,
+  getCompactPrRowContentWidth,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
 import { createWebShellDaemonScenario } from './utils/mockDaemon';
@@ -185,19 +188,7 @@ function createCompactBackgroundPrScenario() {
   const session = scenario.sessions[0]!;
   scenario.sessions = [session];
   session.displayName = LONG_SESSION_TITLE;
-  session.prs = [
-    {
-      number: 23377,
-      url: 'https://github.com/QwenLM/qwen-code/pull/23377',
-      state: 'open',
-      activity: {
-        observedAt: new Date().toISOString(),
-        checks: 'failing',
-        failingChecks: ['CI'],
-        reviewDecision: 'changes_requested',
-      },
-    },
-  ];
+  session.prs = [createPrBinding(23377, createPrAttentionActivity())];
   return scenario;
 }
 
@@ -319,6 +310,7 @@ test('compact PR rows keep the title and menu inside the sidebar @smoke', async 
           }),
       );
       await expect(control).toHaveCSS('height', '34px');
+      const rowContentWidth = await getCompactPrRowContentWidth(row);
       await expect(cluster).toHaveAttribute(
         'data-compact-pr-mode',
         expectedMode,
@@ -344,6 +336,9 @@ test('compact PR rows keep the title and menu inside the sidebar @smoke', async 
         if (expectedMode === 'inline') {
           await expect(row).toHaveCSS('height', '34px');
         }
+        await expect(pr.locator(':scope > svg')).toBeVisible({
+          visible: rowContentWidth > 244,
+        });
       }
       await expect(row.locator('div[class*="sessionActions"]')).toHaveCSS(
         'opacity',

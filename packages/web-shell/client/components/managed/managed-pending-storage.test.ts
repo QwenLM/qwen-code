@@ -5,10 +5,28 @@ import {
   readManagedPending,
   saveManagedPending,
 } from './managed-pending-storage';
+import { readPending } from './managed-pending-prompt';
 
 afterEach(() => {
   sessionStorage.clear();
   vi.unstubAllGlobals();
+});
+
+describe('managed pending validation', () => {
+  it('accepts only a boolean outcomeUnknown', () => {
+    const base = { idempotencyKey: 'key', text: 'hello' };
+    expect(
+      readPending('pending', { ...base, outcomeUnknown: true })?.outcomeUnknown,
+    ).toBe(true);
+    expect(
+      readPending('pending', { ...base, outcomeUnknown: false })
+        ?.outcomeUnknown,
+    ).toBe(false);
+    expect(readPending('pending', base)?.outcomeUnknown).toBeUndefined();
+    expect(
+      readPending('pending', { ...base, outcomeUnknown: 'yes' }),
+    ).toBeUndefined();
+  });
 });
 
 describe('managed-pending-storage', () => {

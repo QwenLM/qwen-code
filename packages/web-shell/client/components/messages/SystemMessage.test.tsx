@@ -1291,6 +1291,22 @@ describe('background continuation', () => {
   });
 
   it.each([
+    ['automation', 'Background task·Scheduled task'],
+    ['session_message', 'Background task·Message from another session'],
+    ['a_later_source', 'Background task·a_later_source'],
+  ])('names %s as what started a Managed Turn', (startedBy, text) => {
+    const container = render(
+      <SystemMessage
+        content={startedBy}
+        variant="info"
+        source="background_notification_turn_started"
+        data={{ startedBy }}
+      />,
+    );
+    expect(container.textContent).toBe(text);
+  });
+
+  it.each([
     ['failed', 'Background task failed'],
     ['cancelled', 'Background task cancelled'],
     [undefined, 'Background result'],
