@@ -14,6 +14,14 @@ export const ARCHIVED_SKILLS_RELATIVE_DIR = path.join(
 );
 export const SKILL_FILE_NAME = 'SKILL.md';
 
+/**
+ * Ceiling for reading a SKILL.md manifest. A real manifest is a small
+ * frontmatter plus body, so anything larger is not one; capping the read
+ * keeps a crafted or symlinked manifest from driving an unbounded parse.
+ * Shared by the skill curator and the read-permission manifest re-check.
+ */
+export const MAX_SKILL_MANIFEST_BYTES = 4 * 1024 * 1024;
+
 export function getProjectSkillsRoot(projectRoot: string): string {
   return path.join(projectRoot, PROJECT_SKILLS_RELATIVE_DIR);
 }

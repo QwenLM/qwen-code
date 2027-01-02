@@ -15,12 +15,118 @@ import {
 } from '../memory/paths.js';
 import type { CanRead } from '../permissions/shell-read-scope.js';
 import type { PermissionDecision } from '../permissions/types.js';
+import { parseSkillContent } from '../skills/skill-load.js';
+import {
+  MAX_SKILL_MANIFEST_BYTES,
+  SKILL_FILE_NAME,
+} from '../skills/skill-paths.js';
+import type { SkillConfig } from '../skills/types.js';
+import { openSyncNoFollow } from '../utils/no-follow-open.js';
 import {
   isSubpath,
   isSubpaths,
   realpathNearestExisting,
 } from '../utils/paths.js';
 import { globPatternLeavesRoots } from './glob-native.js';
+
+/**
+ * Read a manifest without following a symlink: openSyncNoFollow refuses a
+ * symlinked final component atomically where O_NOFOLLOW exists and falls
+ * back to an lstat/open/fstat identity check where it does not (Windows),
+ * so there is no lstat-to-open swap window on either path. The size bound
+ * is taken from an fstat on the descriptor actually read; nonBlocking
+ * keeps a FIFO from hanging the open, and the fstat then rejects it as
+ * non-regular.
+ */
+function readSkillManifest(manifest: string): string {
+  const fd = openSyncNoFollow(manifest, { nonBlocking: true });
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_SKILL_MANIFEST_BYTES) {
+      throw new Error(`Refusing unsafe skill manifest ${manifest}.`);
+    }
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, buffer, offset, stat.size - offset, null);
+      if (read === 0) break;
+      offset += read;
+    }
+    // The file may have grown past the bound after the fstat; one extra
+    // byte proves it, and a manifest that changed under us is not trusted.
+    const extra = Buffer.alloc(1);
+    if (fs.readSync(fd, extra, 0, 1, null) !== 0) {
+      throw new Error(`Skill manifest grew while reading ${manifest}.`);
+    }
+    return buffer.toString('utf8', 0, offset);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Canonical roots of user skills that skill discovery has already validated
+ * (a loaded SKILL.md with the required frontmatter). A user skill is commonly
+ * a top-level symlink into a dotfiles repo, so canonicalizing only the parent
+ * skills dir leaves its companion files outside every allowed root.
+ *
+ * Trust comes from the discovery cache, never from scanning the skills dirs
+ * here: canonicalizing every top-level entry would let a planted
+ * `evil -> ~/.aws` widen the roots (#8635). The SKILL.md re-check at the
+ * canonical target keeps a stale cache entry from trusting a link that was
+ * retargeted after discovery. A nested symlink inside the skill still
+ * resolves outside this root and stays gated.
+ */
+export function getValidatedUserSkillRoots(
+  config: Config,
+  candidatePath?: string,
+): string[] {
+  let skills: SkillConfig[];
+  try {
+    // No level argument: collectCachedSkills already applies the
+    // project > user > extension > bundled precedence dedupe, so this is
+    // exactly the invocable set. A user skill shadowed by a same-named
+    // project skill is absent here and contributes no trusted root,
+    // without re-deriving that precedence rule in this file.
+    skills = config.getSkillManager?.()?.getCachedSkills?.() ?? [];
+  } catch {
+    return [];
+  }
+  const roots = new Set<string>();
+  for (const skill of skills) {
+    if (skill.level !== 'user') continue;
+    if (config.isSkillEnabled && !config.isSkillEnabled(skill)) continue;
+    const skillRoot = skill.skillRoot ?? path.dirname(skill.filePath);
+    if (!skillRoot || !path.isAbsolute(skillRoot)) continue;
+    const canonical = realpathNearestExisting(path.resolve(skillRoot));
+    // When the caller only needs a decision for one candidate, containment
+    // on the already-canonical root comes first: re-reading and re-parsing
+    // every cached manifest for a path inside none of them is wasted work
+    // that grows with the skill count. The candidate must already be
+    // canonical, like the roots compared here. Callers that need the full
+    // list (the ACP local-read roots) omit it and pay the re-check for
+    // every skill.
+    if (
+      candidatePath !== undefined &&
+      !isSubpaths([canonical], candidatePath)
+    ) {
+      continue;
+    }
+    try {
+      // Re-validate the manifest itself, not just its presence: a link
+      // retargeted after discovery to a directory that merely contains a
+      // file named SKILL.md (or a symlinked manifest) must not inherit the
+      // cached skill's trust. The parsed name must still be this skill.
+      const manifest = path.join(canonical, SKILL_FILE_NAME);
+      const parsed = parseSkillContent(readSkillManifest(manifest), manifest);
+      if (parsed.name !== skill.name) continue;
+    } catch {
+      continue;
+    }
+    roots.add(canonical);
+  }
+  return [...roots];
+}
 
 function isSubpathCaseAware(parent: string, child: string): boolean {
   return process.platform === 'win32' || process.platform === 'darwin'
@@ -95,14 +201,24 @@ export function isAllowedManagedReadPath(
     return true;
   }
   const targetDir = config.getTargetDir?.() ?? config.getCwd?.() ?? '';
+  if (isSubpaths(getManagedReadRoots(config, options), filePath)) {
+    return true;
+  }
+  // Consulted after the cheap roots: validating skill roots costs a
+  // realpath plus a manifest re-parse per cached user skill, so reads
+  // already covered above must not pay for it. These roots are canonical
+  // and discovery-validated, so they bypass the workspace-escape filter
+  // in getManagedReadRoots, which guards roots derived from paths alone.
+  if (isSubpaths(getValidatedUserSkillRoots(config, filePath), filePath)) {
+    return true;
+  }
   return (
-    isSubpaths(getManagedReadRoots(config, options), filePath) ||
     // Asymmetric on purpose: filePath is canonicalized, the memory roots stay
     // lexical. In local-memory mode that root sits under a repo-tracked
     // `.qwen/`, so canonicalizing it would let a checked-in `.qwen -> /outside`
     // relocate the allowed root (see getAutoMemoryTrustedAnchor).
-    (Boolean(targetDir) &&
-      isAnyAutoMemPath(filePath, targetDir, config.getProjectMemoryOwner?.()))
+    Boolean(targetDir) &&
+    isAnyAutoMemPath(filePath, targetDir, config.getProjectMemoryOwner?.())
   );
 }
 
@@ -166,6 +282,9 @@ export function resolveAuthorizedGlobSearchDir(
   const authRoot =
     wsDirs.find((d) => isSubpathCaseAware(d, canonical)) ??
     getManagedReadRoots(config).find((r) => isSubpathCaseAware(r, canonical)) ??
+    getValidatedUserSkillRoots(config, canonical).find((r) =>
+      isSubpathCaseAware(r, canonical),
+    ) ??
     memRoots.find((r) => isSubpathCaseAware(r, canonical));
   if (!authRoot) return undefined;
 

@@ -392,6 +392,7 @@ async function expectAcpLocalReadRoots(
   sessionId: string,
   expectedLocalReadRoots: string[],
   runtimeBaseDir = '/runtime-a',
+  validatedSkillRoot?: string,
 ): Promise<void> {
   const fsCapabilities = { readTextFile: true, writeTextFile: true };
   const fallbackFileSystem: Record<string, never> = {};
@@ -403,6 +404,27 @@ async function expectAcpLocalReadRoots(
     getProjectAutoMemoryRoot: vi.fn().mockReturnValue('/project/.qwen/memory'),
     getFileSystemService: vi.fn().mockReturnValue(fallbackFileSystem),
     setFileSystemService: vi.fn(),
+    // Opt-in: one discovery-validated user skill, so the mirrored
+    // validated-skill root in the ACP local-read list is pinned. Without
+    // it the helper returns [] and dropping that spread stays green.
+    ...(validatedSkillRoot
+      ? {
+          isSkillEnabled: vi.fn().mockReturnValue(true),
+          getSkillManager: vi.fn().mockReturnValue({
+            getCachedSkills: (level?: string) =>
+              level === undefined || level === 'user'
+                ? [
+                    {
+                      level: 'user',
+                      name: 'demo-skill',
+                      skillRoot: validatedSkillRoot,
+                      filePath: path.join(validatedSkillRoot, 'SKILL.md'),
+                    },
+                  ]
+                : [],
+          }),
+        }
+      : {}),
     storage: {
       getProjectRoot: vi.fn().mockReturnValue('/project'),
       getProjectTempDir: vi.fn().mockReturnValue('/project/.qwen/tmp'),

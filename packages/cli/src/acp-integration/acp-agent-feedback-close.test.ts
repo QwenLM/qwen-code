@@ -590,6 +590,40 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('includes validated user skill roots in ACP file system fallback roots', async () => {
+    const previousRoots = process.env[acpLocalReadRootsEnv];
+    delete process.env[acpLocalReadRootsEnv];
+    const skillRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-acp-skill-'),
+    );
+    const canonicalSkillRoot = await fs.realpath(skillRoot);
+
+    try {
+      await fs.writeFile(
+        path.join(skillRoot, 'SKILL.md'),
+        '---\nname: demo-skill\ndescription: demo\n---\nbody\n',
+        'utf8',
+      );
+      const expected = expectedDefaultAcpLocalReadRoots();
+      // The validated root sits right after the user skills dir, mirroring
+      // the read_file root order.
+      expected.splice(
+        expected.indexOf('/home/test/.qwen/skills') + 1,
+        0,
+        canonicalSkillRoot,
+      );
+      await expectAcpLocalReadRoots(
+        'session-with-fs-skill',
+        expected,
+        '/runtime-a',
+        skillRoot,
+      );
+    } finally {
+      restoreOptionalEnv(acpLocalReadRootsEnv, previousRoots);
+      await fs.rm(skillRoot, { recursive: true, force: true });
+    }
+  });
+
   it('does not reuse another runtime root for ACP file system fallback', async () => {
     const previousRoots = process.env[acpLocalReadRootsEnv];
     delete process.env[acpLocalReadRootsEnv];

@@ -15,6 +15,7 @@ import { parse as parseYaml } from '../utils/yaml-parser.js';
 import {
   getArchivedSkillsRoot,
   getProjectSkillsRoot,
+  MAX_SKILL_MANIFEST_BYTES,
   SKILL_FILE_NAME,
 } from './skill-paths.js';
 import type { SkillConfig } from './types.js';
@@ -54,10 +55,6 @@ const CURATOR_LOCK_FILE = 'skill-curator.lock';
 // A real state file is a few KB even with hundreds of skills. Cap the read so
 // a crafted oversized regular file cannot drive an unbounded JSON parse.
 const MAX_STATE_FILE_BYTES = 1024 * 1024;
-// A managed SKILL.md is a small frontmatter + body. Cap the read so a crafted
-// or symlinked manifest (e.g. a git-mode-120000 link to /dev/zero) cannot drive
-// an unbounded read; the ceiling is well above any real manifest.
-const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 
 // O_NOFOLLOW refuses a symlink atomically at open (ELOOP) — closing the
 // lstat→read TOCTOU window a bare readFile leaves open — and O_NONBLOCK keeps a
@@ -405,7 +402,7 @@ async function readManagedSkill(
     // and the fstat bounds the read, so a crafted manifest cannot OOM the scan.
     const { content, stat: manifestStat } = await readRegularFileNoFollow(
       manifestPath,
-      MAX_MANIFEST_BYTES,
+      MAX_SKILL_MANIFEST_BYTES,
     );
     const skillName = parseAutoSkillName(content);
     if (!skillName) return undefined;
