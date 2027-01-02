@@ -11,6 +11,7 @@ import {
   buildReattachParts,
   countAllInlineImages,
   prepareImagePayloadsForRequest,
+  shouldEvictImagePayloads,
   replaceImagePayloadsInPlace,
   trailingReattachPartCount,
 } from './image-payload-references.js';
@@ -229,6 +230,19 @@ describe('countAllInlineImages', () => {
 
   it('returns zero for text-only history', () => {
     expect(countAllInlineImages([userText('hello'), modelText('hi')])).toBe(0);
+  });
+});
+
+describe('shouldEvictImagePayloads', () => {
+  const history: Content[] = [toolImageTurn('shot-a'), toolImageTurn('shot-b')];
+
+  it('is false at threshold 0 so disabling the setting never evicts', () => {
+    expect(shouldEvictImagePayloads(0, history)).toBe(false);
+  });
+
+  it('applies at or above the threshold', () => {
+    expect(shouldEvictImagePayloads(2, history)).toBe(true);
+    expect(shouldEvictImagePayloads(3, history)).toBe(false);
   });
 });
 

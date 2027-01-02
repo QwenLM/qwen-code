@@ -190,7 +190,7 @@ import {
 import {
   InMemoryImagePayloadStore,
   buildReattachParts,
-  countAllInlineImages,
+  shouldEvictImagePayloads,
   hasImagePayloadReferences,
   replaceImagePayloadsInPlace,
 } from '../services/image-payload-references.js';
@@ -2964,7 +2964,7 @@ export class LlmChat {
       this.config.getChatCompression(),
     );
     let replaced: ReturnType<typeof replaceImagePayloadsInPlace> = [];
-    if (countAllInlineImages(curatedHistory) >= imagePayloadThreshold) {
+    if (shouldEvictImagePayloads(imagePayloadThreshold, curatedHistory)) {
       const skipEntry = currentUserContent
         ? curatedHistory.find(
             (c) =>
