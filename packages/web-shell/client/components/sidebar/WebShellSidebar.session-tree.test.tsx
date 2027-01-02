@@ -285,11 +285,14 @@ describe('WebShellSidebar session tree enhancements', () => {
     expect(children()).toHaveLength(5);
     expect(rowOf('Task 52')).toBeDefined();
     expect(rowOf('Task 53')).toBeDefined();
-    expect(more().textContent).toContain('49');
+    expect(more().textContent).toContain('Show 10 more');
     act(() => more().focus());
-    act(() => click(more()));
-    expect(children()).toHaveLength(54);
-    expect(document.activeElement).toBe(more());
+    for (const count of [15, 25, 35, 45, 54]) {
+      act(() => click(more()));
+      expect(children()).toHaveLength(count);
+      expect(document.activeElement).toBe(more());
+    }
+    expect(more().textContent).toBe('Collapse');
     act(() => click(more()));
     expect(children()).toHaveLength(5);
     expect(document.activeElement).toBe(more());

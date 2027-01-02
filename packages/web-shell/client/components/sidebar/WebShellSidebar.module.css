@@ -1402,6 +1402,24 @@ button.livePendingSession:hover {
   );
 }
 
+.childPreviewActions {
+  display: flex;
+  gap: 8px;
+}
+
+.childPreviewActions > .showAllSessions {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.childPreviewActions > .showAllSessions + .showAllSessions {
+  --more-indent: 0px;
+  width: auto;
+  flex: none;
+  align-self: stretch;
+}
+
 .showAllSessions {
   --more-indent: 30px;
   align-self: flex-start;
@@ -1429,6 +1447,7 @@ button.livePendingSession:hover {
   --more-indent: 30px;
 }
 
+.sidebar:not([data-action-sheet]) .childPreviewActions .showAllSessions,
 .sidebar:not([data-action-sheet])
   .showAllSessions[data-web-shell-child-preview] {
   min-height: 24px;
@@ -1456,15 +1475,20 @@ button.livePendingSession:hover {
 }
 
 :where(.sessionTreeRow:not(.compactTreeRow))
-  + .showAllSessions[data-web-shell-child-preview] {
+  + .childPreviewActions
+  .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 44px;
 }
 
-.compactTreeRow + .showAllSessions[data-web-shell-child-preview] {
+.compactTreeRow
+  + .childPreviewActions
+  .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 30px;
 }
 
-.selectionRow + .showAllSessions[data-web-shell-child-preview] {
+.selectionRow
+  + .childPreviewActions
+  .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 60px;
 }
 
@@ -3522,6 +3546,7 @@ button.livePendingSession:hover {
   }
 
   :where(.sidebar.mobileOpen[data-narrow])
+    .childPreviewActions
     .showAllSessions[data-web-shell-child-preview] {
     --more-indent: 42px;
   }
@@ -5725,6 +5750,28 @@ button.livePendingSession:hover {
   border-radius: 8px;
 }
 
+.sidebar.mobileOpen .childPreviewActions {
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  padding-inline-end: 8px;
+}
+
+.sidebar.mobileOpen .childPreviewActions > .showAllSessions:first-child {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.sidebar.mobileOpen .childPreviewActions > .showAllSessions + .showAllSessions {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: var(--sidebar-touch-target);
+  margin-inline-start: 0;
+  justify-content: center;
+}
+
 .sidebar.mobileOpen .showAllSessions {
   align-self: stretch;
   width: calc(100% - var(--more-indent));
@@ -5771,6 +5818,28 @@ button.livePendingSession:hover {
     min-height: var(--sidebar-touch-target);
     flex: 0 0 var(--sidebar-touch-target);
     border-radius: 8px;
+  }
+
+  .childPreviewActions {
+    align-items: stretch;
+    gap: 8px;
+    width: 100%;
+    box-sizing: border-box;
+    padding-inline-end: 8px;
+  }
+
+  .childPreviewActions > .showAllSessions:first-child {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+  }
+
+  .childPreviewActions > .showAllSessions + .showAllSessions {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: var(--sidebar-touch-target);
+    margin-inline-start: 0;
+    justify-content: center;
   }
 
   .showAllSessions {

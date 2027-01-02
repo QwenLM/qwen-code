@@ -125,8 +125,7 @@ export interface SessionTreeControllers {
   menuAnchorSessionId: string | null;
   focusDisclosure: (parentId: string, element: HTMLElement) => void;
   blurDisclosure: () => void;
-  toggleAll: (parentId: string) => void;
-  clearShowAll: (parentId: string) => void;
+  setChildPreview: (parentId: string, count?: number) => void;
   /** Rows for one surface (a flat list or one group section). */
   buildRows: (
     sessions: readonly DaemonSessionSummary[],
@@ -175,9 +174,9 @@ export function useSessionTree(
     isSessionUnread,
     stackPageSessions,
   } = options;
-  const [showAllParentIds, setShowAllParentIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const [childVisibleCounts, setChildVisibleCounts] = useState<
+    ReadonlyMap<string, number>
+  >(() => new Map());
   const [menuAnchorSessionId, setMenuAnchorSessionId] = useState<string | null>(
     null,
   );
@@ -243,26 +242,24 @@ export function useSessionTree(
       if (current?.parentId === parentId && current.element === element) {
         return;
       }
+      const sameConnectedParent =
+        current?.parentId === parentId &&
+        current.element.isConnected &&
+        element.isConnected;
       focusedDisclosureRef.current = { parentId, element };
-      invalidateFocusedRow();
+      if (!sameConnectedParent) invalidateFocusedRow();
     },
     [invalidateFocusedRow],
   );
   const blurDisclosure = useCallback(() => {
     scheduleFocusReconcile();
   }, [scheduleFocusReconcile]);
-  const toggleAll = useCallback((parentId: string) => {
-    setShowAllParentIds((current) => {
-      const next = new Set(current);
-      if (!next.delete(parentId)) next.add(parentId);
-      return next;
-    });
-  }, []);
-  const clearShowAll = useCallback((parentId: string) => {
-    setShowAllParentIds((current) => {
-      if (!current.has(parentId)) return current;
-      const next = new Set(current);
-      next.delete(parentId);
+  const setChildPreview = useCallback((parentId: string, count?: number) => {
+    setChildVisibleCounts((current) => {
+      if (current.get(parentId) === count) return current;
+      const next = new Map(current);
+      if (count === undefined) next.delete(parentId);
+      else next.set(parentId, count);
       return next;
     });
   }, []);
@@ -298,7 +295,7 @@ export function useSessionTree(
     if (previousStorageIdRef.current === storageId) return;
     previousStorageIdRef.current = storageId;
     setExpandedParentIds(readSessionTreeExpanded(storageId));
-    setShowAllParentIds(new Set());
+    setChildVisibleCounts(new Map());
     setMenuAnchorSessionId(null);
     focusedChildRowRef.current = null;
     focusedDisclosureRef.current = null;
@@ -364,7 +361,7 @@ export function useSessionTree(
       const isSearchForced =
         !isSearchDismissed && searchForced.parentIds.has(parentId);
       if (isStored || isAutoExpanded || isSearchForced) {
-        clearShowAll(parentId);
+        setChildPreview(parentId);
         if (
           activeSessionId &&
           (isStored || (!isSearchForced && activeChildParentId === parentId))
@@ -433,7 +430,7 @@ export function useSessionTree(
       activeAutoExpandedParentId,
       activeChildParentId,
       activeSessionId,
-      clearShowAll,
+      setChildPreview,
       dismissedAutoExpand,
       searchDismissedParentIds,
       searchForced,
@@ -493,7 +490,7 @@ export function useSessionTree(
         editingSessionId,
         focusedChildSessionId,
         menuAnchorSessionId,
-        showAllParentIds,
+        childVisibleCounts,
         childLimit: searchActive ? undefined : isTouchActions ? 3 : 5,
         ...(expandedForRender
           ? { forceExpandedParentIds: expandedForRender }
@@ -513,7 +510,7 @@ export function useSessionTree(
       isSessionUnread,
       isTouchActions,
       searchActive,
-      showAllParentIds,
+      childVisibleCounts,
       stacks,
     ],
   );
@@ -549,20 +546,18 @@ export function useSessionTree(
       stacks,
       buildRows,
       renderOptions,
-      toggleAll,
-      clearShowAll,
+      setChildPreview,
     }),
     [
       blurDisclosure,
       buildRows,
-      clearShowAll,
       focusDisclosure,
       focusedChildSessionId,
       focusedDisclosureParentId,
       menuAnchorSessionId,
       renderOptions,
       stacks,
-      toggleAll,
+      setChildPreview,
     ],
   );
 }
