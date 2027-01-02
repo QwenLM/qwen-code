@@ -1205,18 +1205,19 @@ const {
       onChatEditorLayout: null as ((props: ChatEditorTestProps) => void) | null,
       latestToastHostElevated: false,
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
+      renderRealTaskChips: false,
       latestTaskChipsTasks: null as
-        | readonly DaemonSessionTaskWithWorkflowStatus[]
+        | readonly import('../utils/composerTasks').ComposerChipTask[]
         | null,
       latestTaskChipsIncludeAgents: null as boolean | null,
       latestTaskChipsOnSelectTask: null as
         | ((
-            task: DaemonSessionTaskWithWorkflowStatus,
+            task: import('../utils/composerTasks').ComposerChipTask,
             toggle?: boolean,
           ) => void)
         | null,
       latestTaskChipsIsTaskOpen: null as
-        | ((task: DaemonSessionTaskWithWorkflowStatus) => boolean)
+        | ((task: import('../utils/composerTasks').ComposerChipTask) => boolean)
         | null,
       latestTaskChipsOnExplainTask: null as
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
@@ -1230,7 +1231,9 @@ const {
         current: HTMLElement | null;
       } | null,
       latestTaskChipsSessionKey: null as string | null,
-      latestTaskChipsSubSessionFleet: null as Record<string, unknown> | null,
+      latestTaskChipsSubSessionFleet: null as
+        | import('../components/ComposerTaskChips').ComposerSubSessionFleetProps
+        | null,
       latestTaskChipsTaskSnapshotAt: undefined as number | undefined,
       openTurnCalls: undefined as
         | ((
@@ -3398,25 +3401,13 @@ vi.doMock('../components/ComposerTaskChips', async () => {
   >('../components/ComposerTaskChips');
   return {
     ...actual,
-    ComposerTaskChips: React.forwardRef(function ComposerTaskChips(props: {
-      tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
-      includeAgents: boolean;
-      onSelectTask: (
-        task: DaemonSessionTaskWithWorkflowStatus,
-        toggle?: boolean,
-      ) => void;
-      isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
-      onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
-      onCancelTask?: (
-        task: DaemonSessionTaskWithWorkflowStatus,
-      ) => Promise<void> | void;
-      mainPromptIdle?: boolean;
-      onReturnToInput?: (text?: string) => void;
-      sessionKey?: string;
-      subSessionFleet?: Record<string, unknown>;
-      listContainerRef?: { current: HTMLElement | null };
-      taskSnapshotAt?: number;
-    }) {
+    ComposerTaskChips: React.forwardRef<
+      import('../components/ComposerTaskChips').ComposerTaskChipsHandle,
+      React.ComponentProps<typeof actual.ComposerTaskChips>
+    >(function ComposerTaskChips(props, ref) {
+      if (testState.renderRealTaskChips) {
+        return React.createElement(actual.ComposerTaskChips, { ...props, ref });
+      }
       testState.latestTaskChipsTasks = props.tasks;
       testState.latestTaskChipsTaskSnapshotAt = props.taskSnapshotAt;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
@@ -5131,6 +5122,7 @@ beforeEach(() => {
   testState.onChatEditorLayout = null;
   testState.latestToastHostElevated = false;
   testState.toastRequestScopes = [];
+  testState.renderRealTaskChips = false;
   testState.latestTaskChipsTasks = null;
   testState.latestTaskChipsIncludeAgents = null;
   testState.latestTaskChipsOnSelectTask = null;
