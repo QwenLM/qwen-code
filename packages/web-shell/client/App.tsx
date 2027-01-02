@@ -29347,7 +29347,7 @@ export function App({
             workspaceContextActive && mainView === 'chat' &&
             !showMissingSessionState
               ? {
-                  sessionKey: logicalSessionKey ?? activeWorkspaceCwd,
+                  sessionKey: composerMenuScopeKey,
                   blocked: dialogOpen,
                   attach(image) {
                     const editor = editorRef.current;

@@ -11,6 +11,50 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
+test('retains the reviewed before image when the first prompt creates the session', async ({
+  page,
+  baseURL,
+}) => {
+  const scenario = createWebShellDaemonScenario({ sessions: [] });
+  const daemon = await installMockDaemon(page, scenario, { baseURL: baseURL! });
+  await page.route('http://localhost:38891/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: 'Preview' }),
+  );
+  await page.goto('/?language=en');
+  const button = (name: string) =>
+    page.getByRole('button', { name, exact: true });
+  await button('Toggle right panel').click();
+  await page.getByTestId('right-panel-open-web-preview').click();
+  await page
+    .getByRole('textbox', { name: 'Development URL' })
+    .fill('http://localhost:38891');
+  await button('Open').click();
+  await button('Capture preview').click();
+  const dialog = page.getByRole('dialog', { name: 'Capture preview' });
+  await dialog.locator('input[type=file]').setInputFiles({
+    name: 'before.png',
+    mimeType: 'image/png',
+    buffer: await page.screenshot(),
+  });
+  await dialog.getByRole('spinbutton').nth(2).fill('50');
+  await dialog.getByRole('spinbutton').nth(3).fill('40');
+  await button('Crop').click();
+  await button('Set as before').click();
+  const before = dialog.getByRole('img', { name: 'Before' });
+  await expect(before).toBeVisible();
+  const src = await before.getAttribute('src');
+  await page.keyboard.press('Escape');
+  await page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .fill('Keep preview');
+  await page.locator('[data-web-shell-composer-submit]').click();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await expect(page).toHaveURL(/\/session\//);
+  await button('Capture preview').click();
+  await expect(dialog).toBeVisible();
+  await expect(before).toHaveAttribute('src', src!);
+});
+
 test('@smoke compares reviewed crops without changing the draft until saved', async ({
   page,
   baseURL,
