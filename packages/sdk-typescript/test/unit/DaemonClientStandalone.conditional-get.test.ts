@@ -6,7 +6,10 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
-import type { DaemonTransport } from '../../src/daemon/DaemonTransport.js';
+import {
+  type DaemonTransport,
+  DaemonTransportClosedError,
+} from '../../src/daemon/DaemonTransport.js';
 import { DaemonStandaloneProtocolError } from '../../src/daemon/standalone-sessions.js';
 import {
   SESSION_ID,
@@ -464,7 +467,10 @@ describe('conditional GET ETag / 304 caching', () => {
     // Start an in-flight call on clientA, then dispose before it settles.
     const inFlight = clientA.listStandaloneSessionsPage();
     await vi.waitFor(() => expect(listAttempt).toBe(3));
+    const entries = clientA['etagCache']['entries'];
+    expect(entries.size).toBe(1);
     clientA.dispose();
+    expect(entries.size).toBe(0);
     resolvePending(
       etagJsonResponse(
         { sessions: [standaloneSummary(SECOND_SESSION_ID)] },
@@ -473,11 +479,11 @@ describe('conditional GET ETag / 304 caching', () => {
     );
     expect((await inFlight).sessions[0]!.sessionId).toBe(SECOND_SESSION_ID);
 
-    // After dispose(), clientA's ETag cache must be empty and not repopulated
-    // by the late in-flight response.
-    expect(
-      (await clientA.listStandaloneSessionsPage()).sessions[0]!.sessionId,
-    ).toBe(SESSION_ID);
+    // The late response can resolve, but must not repopulate the cache.
+    expect(entries.size).toBe(0);
+    await expect(clientA.listStandaloneSessionsPage()).rejects.toBeInstanceOf(
+      DaemonTransportClosedError,
+    );
 
     // Non-list standalone GET and mutation routes must never send If-None-Match.
     await clientB.getStandaloneSession(SESSION_ID);
@@ -500,7 +506,6 @@ describe('conditional GET ETag / 304 caching', () => {
       undefined, // clientB isolated prime
       'W/"sl-shared"', // clientA aborted call
       'W/"sl-shared"', // clientA in-flight call after aborted call preserved validator
-      undefined, // clientA post-dispose call after cache clear
     ]);
 
     const lookupCalls = calls.filter(
