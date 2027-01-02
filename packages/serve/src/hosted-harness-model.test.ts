@@ -20,10 +20,13 @@ import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tra
 import * as telemetrySdk from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import type { Span } from '@opentelemetry/api';
 import { createHash } from 'node:crypto';
+import { externalDelivery } from './__fixtures__/hosted-external-text-fixture.js';
+import { runHostedExternalText } from './hosted-external-text.js';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { TurnBudget } from '@qwen-code/qwen-code-core/core/turn-budget.js';
+import { TurnToolCallCap } from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
 import type { Content, Part } from '@google/genai';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
 import type { ConfigInitializeOptions } from '@qwen-code/qwen-code-core/config/config.js';
@@ -52,6 +55,7 @@ import {
 } from './hosted-harness-model.js';
 import { HostedModelUnavailableError } from './hosted-agent-definition.js';
 import { HostedSkillCatalog } from './hosted-skill-catalog.js';
+import type { HostedWorkspaceRules } from './hosted-workspace-rules.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type { HostedModelRequest } from './hosted-model-recovery.js';
 import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
@@ -59,6 +63,7 @@ import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-ru
 
 const state = vi.hoisted(() => ({
   getSettingsStopHookBlockingCap: vi.fn<() => number | undefined>(),
+  getSettingsModelProviders: vi.fn(),
   config: undefined as unknown as {
     [key: string]: unknown;
     setUserMemory: ReturnType<typeof vi.fn>;
@@ -70,7 +75,10 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
-    merged: { stopHookBlockingCap: state.getSettingsStopHookBlockingCap() },
+    merged: {
+      stopHookBlockingCap: state.getSettingsStopHookBlockingCap(),
+      modelProviders: state.getSettingsModelProviders(),
+    },
     getSystemHooks: () => undefined,
     getUserHooks: () => undefined,
     getProjectHooks: () => undefined,
@@ -148,6 +156,7 @@ function config(
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
+    getMaxToolCallsPerTurn: () => 1000,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory,
@@ -841,10 +850,7 @@ describe('Hosted Harness model boundary', () => {
       );
       let route = { ...setChildModelRoute.mock.calls[0]![1] };
       if (scenario === 'legacy-explicit-same') {
-        expect(explicitRoute).toEqual({
-          ...route,
-          origin: { modelId: generation.model, ...route },
-        });
+        expect(explicitRoute).toEqual(route);
         expect(modelConfig).not.toHaveBeenCalled();
         expect(
           vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9],
@@ -1005,7 +1011,7 @@ describe('Hosted Harness model boundary', () => {
     },
   );
 
-  it.each(['same', 'origin-drift', 'target-drift'])(
+  it.each(['same', 'same-with-effort', 'origin-drift', 'target-drift'])(
     'rebuilds a fallback from its pinned origin in an isolated runtime frame (%s)',
     async (scenario) => {
       const model = config([]);
@@ -1015,8 +1021,20 @@ describe('Hosted Harness model boundary', () => {
         baseUrl: 'https://same.test/v1',
         contextWindowSize: 100_000,
         samplingParams: { temperature: 0.2 },
+        ...(scenario === 'same-with-effort' && {
+          reasoning: { effort: 'high' as const },
+        }),
       };
-      const fallback = { ...base, model: 'fallback-model' };
+      const fallback = {
+        ...base,
+        model: 'fallback-model',
+        // The parent's own fallback request keeps this model's effort.
+        ...(scenario === 'same-with-effort' && {
+          reasoning: { effort: 'low' as const },
+        }),
+      };
+      state.config['setReasoningEffort'] = vi.fn();
+      state.config['getReasoningEffort'] = () => 'high';
       const endpointDigest = createHash('sha256')
         .update(base.baseUrl)
         .digest('hex');
@@ -1084,10 +1102,14 @@ describe('Hosted Harness model boundary', () => {
       );
       const result = runHostedHarnessTextTurn({
         ...input,
-        modelSelection: { modelId: fallback.model, revision: 1 },
+        modelSelection: {
+          modelId: fallback.model,
+          revision: 1,
+          ...(scenario === 'same-with-effort' && { reasoningEffort: 'high' }),
+        },
         publicChildModelRoute: route,
       });
-      if (scenario === 'same') {
+      if (scenario.startsWith('same')) {
         await expect(result).resolves.toMatchObject({
           text: 'done',
           model: fallback.model,
@@ -1149,6 +1171,29 @@ describe('Hosted Harness model boundary', () => {
       { text: 'updated guidance' },
       ...attachments,
     ]);
+  });
+
+  it('sends exact external text to a configured model and omits it on ordinary input', async () => {
+    const model = config([{ type: LlmEventType.Finished }]);
+    const local = { id: 'test-model', authType: 'openai' };
+    state.getSettingsModelProviders.mockReturnValueOnce({ openai: [local] });
+    state.config['getAllConfiguredModels'] = () => [local];
+    state.config['switchModel'] = vi.fn();
+    const { target, snapshot } = externalDelivery();
+    const { text } = snapshot;
+    const take = vi.fn().mockResolvedValueOnce({ target, snapshot });
+    await runHostedExternalText(target, input.cwd, input.signal, 'fresh', take);
+    expect(state.config['switchModel']).toHaveBeenCalledWith(
+      'openai',
+      target.modelId,
+      { requireCachedCredentials: true },
+    );
+    expect(take).toHaveBeenCalledOnce();
+    expect(model.requests).toEqual([
+      [{ text: 'Attached file "dir/a.txt" (text/plain):' }, { text }],
+    ]);
+    await runHostedHarnessTextTurn({ ...input, sessionId: target.sessionId });
+    expect(model.requests[1]).toEqual([{ text: input.prompt }]);
   });
 
   it('passes attachments as real model parts while a prompt Hook only replaces the text', async () => {
@@ -2053,6 +2098,26 @@ describe('Hosted Harness model boundary', () => {
     });
   });
 
+  it('describes the selected Worker independently of model Shell access', async () => {
+    const hooks = config([
+      { type: LlmEventType.Content, value: 'answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    await runHostedHarnessTextTurn({
+      ...input,
+      toolTurn: {
+        declarations: async () => [{ name: 'read_file' }],
+        workerInstructions: async () => 'Worker: linux arm64, bash',
+        execute: vi.fn(),
+        consumeResults: vi.fn(),
+      },
+      workspaceContext: { read: () => 'project rules' },
+    });
+    expect(hooks.setUserMemory).toHaveBeenLastCalledWith(
+      'Worker: linux arm64, bash\nModel Shell tool: not declared this round.\n\nproject rules',
+    );
+  });
+
   it('injects the Workspace context fetched before the turn', async () => {
     const order: string[] = [];
     const hooks = config([
@@ -2622,6 +2687,9 @@ describe('Hosted Harness model boundary', () => {
       }),
       input.signal,
       undefined,
+      undefined,
+      undefined,
+      undefined,
     );
   });
 
@@ -2789,6 +2857,9 @@ describe('Hosted Harness model boundary', () => {
         error_details: '[API Error: provider failed]',
       }),
       input.signal,
+      undefined,
+      undefined,
+      undefined,
       undefined,
     );
 
@@ -4114,13 +4185,23 @@ it('preserves pinned instruction sources when Todo changes after a tool batch', 
       },
     ];
   });
+  const activate = vi.fn<HostedWorkspaceRules['activate']>(async () => {});
   await runHostedHarnessTextTurn({
     ...input,
     agentInstructions: 'AGENT_SECTION',
     extensionInstructions: 'EXTENSION_SECTION',
     skills,
     workspaceContext: { read: () => 'WORKSPACE_SECTION' },
+    rules: {
+      baseline: 'BASELINE_RULES',
+      get active() {
+        return round === 0 ? '' : 'ACTIVE_RULES';
+      },
+      activate,
+    },
+    hostInstructions: 'HOST_SECTION',
     toolTurn: {
+      projectDirectory: async () => 'queries',
       declarations: async () => [{ name: call.name }],
       consumeResults: async () => undefined,
       execute,
@@ -4129,7 +4210,11 @@ it('preserves pinned instruction sources when Todo changes after a tool batch', 
     },
   });
   expect(execute).toHaveBeenCalledOnce();
+  expect(activate).toHaveBeenCalledOnce();
+  expect(activate.mock.calls[0][0][0].functionCall?.id).toBe(call.callId);
+  expect(await activate.mock.calls[0][2]()).toBe('queries');
   expect(observed).toHaveLength(2);
+  expect(observed[0]).not.toContain('ACTIVE_RULES');
   for (const [index, prompt] of observed.entries()) {
     let position = -1;
     for (const marker of [
@@ -4139,6 +4224,9 @@ it('preserves pinned instruction sources when Todo changes after a tool batch', 
       'PLAN_SECTION',
       index === 0 ? 'TODO_FIRST' : 'TODO_UPDATED',
       'WORKSPACE_SECTION',
+      'BASELINE_RULES',
+      ...(index === 0 ? [] : ['ACTIVE_RULES']),
+      'HOST_SECTION',
     ]) {
       const next = prompt.indexOf(marker);
       expect(next).toBeGreaterThan(position);
@@ -4287,7 +4375,7 @@ describe('createHostedLoopFireClassifier', () => {
       sessionId: input.sessionId,
       modelConfig: async () => sessionModelConfig as never,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     expect(vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9]).toMatchObject({
       modelConfiguration: sessionModelConfig,
@@ -4307,7 +4395,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     // loadCliConfig alone leaves no content generator; without initialize +
     // refreshAuth the side query always reports unavailable (the dead gate).
@@ -4333,7 +4421,7 @@ describe('createHostedLoopFireClassifier', () => {
       sessionId: input.sessionId,
       model: { id: 'definition-model' },
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     // With no digest the fire must pin the definition model exactly like the
     // turn does; reverting the pin to undefined leaves switchModel uncalled.
@@ -4350,7 +4438,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(false);
     expect(verdict.unavailable).toBe(true);
   });
@@ -4364,7 +4452,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.unavailable).toBe(true);
     // A persistent build/auth failure must be diagnosable, not silent (N-3).
     expect(log).toHaveBeenCalledWith(expect.stringContaining('config boom'));
@@ -4383,7 +4471,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(false);
     expect(verdict.unavailable).toBe(true);
   });
@@ -4429,7 +4517,11 @@ describe('Hosted model round on the shared loop (#17248)', () => {
     expect(result.text).toBe('hello world');
     expect(model.requests).toEqual([[{ text: 'hello' }]]);
     expect(model.sendOptions).toEqual([
-      { type: SendMessageType.UserQuery, retractDeliveredOutputOnRetry: true },
+      expect.objectContaining({
+        type: SendMessageType.UserQuery,
+        retractDeliveredOutputOnRetry: true,
+        toolCallCap: expect.any(TurnToolCallCap),
+      }),
     ]);
   });
 

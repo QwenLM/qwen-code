@@ -51,6 +51,7 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from '../config/config.js';
+import { onMcpEventAttendance } from '@qwen-code/qwen-code-core/mcp/events/attendance.js';
 import {
   SERVE_STATUS_EXT_METHODS,
   SERVE_CONTROL_EXT_METHODS,
@@ -1078,6 +1079,51 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it.each([true, false])(
+    'reports attendance only from a trusted parent (%s)',
+    async (trusted) => {
+      const sessionId = 'session-A';
+      await setupSessionMocks(sessionId);
+      const { agent, agentPromise } = await bootInitializedAcpAgent(
+        makeSessionSettings(),
+        trusted ? 'trusted-capability' : undefined,
+      );
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        const attended = vi.fn();
+        onMcpEventAttendance(lastSessionMock!.getConfig(), attended);
+        const method = SERVE_CONTROL_EXT_METHODS.sessionUserMessageAccepted;
+        const attendanceKeys = ['a'.repeat(64)];
+        if (trusted) {
+          await expect(
+            agent.extMethod(method, { sessionId: 'other' }),
+          ).rejects.toThrow(/Unknown session/);
+          expect(attended).not.toHaveBeenCalled();
+          await expect(
+            agent.extMethod(method, { sessionId, attendanceKeys: ['invalid'] }),
+          ).rejects.toThrow(/Invalid event IDs/);
+          expect(attended).not.toHaveBeenCalled();
+          await expect(
+            agent.extMethod(method, { sessionId, attendanceKeys }),
+          ).resolves.toEqual({});
+          await expect(
+            agent.extMethod(method, { sessionId, attendanceKeys }),
+          ).resolves.toEqual({});
+          expect(attended).toHaveBeenCalledOnce();
+        } else {
+          await expect(
+            agent.extMethod(method, { sessionId, attendanceKeys }),
+          ).rejects.toThrow(/trusted private ACP parent/);
+          expect(attended).not.toHaveBeenCalled();
+        }
+        expect(lastSessionMock!.prompt).not.toHaveBeenCalled();
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it('lets the trusted daemon bridge write a session agent record', async () => {
     const sessionId = 'session-A';
     await setupSessionMocks(sessionId);
@@ -1152,6 +1198,65 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('reports whether the workspace MCP login belongs to the configured endpoint', async () => {
+    const savedEndpoint = 'https://calendar.example.test/mcp';
+    setMockConfig({
+      ...mockConfig,
+      getMcpServers: () => ({
+        matching: { httpUrl: savedEndpoint, oauth: { enabled: true } },
+        different: {
+          httpUrl: 'https://other.example.test/mcp',
+          oauth: { enabled: true },
+        },
+      }),
+      isMcpServerDisabled: () => false,
+      getResourceRegistry: () => undefined,
+      getPromptRegistry: () => undefined,
+    } as unknown as Config);
+    vi.mocked(MCPOAuthTokenStorage).mockImplementationOnce(
+      () =>
+        ({
+          getCredentials: vi
+            .fn()
+            .mockResolvedValue({ mcpServerUrl: savedEndpoint }),
+        }) as unknown as MCPOAuthTokenStorage,
+    );
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await vi.mocked(getMCPServerStatus).withImplementation(
+        () => MCPServerStatus.DISCONNECTED,
+        async () => {
+          const status = await agent.extMethod(
+            SERVE_STATUS_EXT_METHODS.workspaceMcp,
+            {},
+          );
+          expect(status).toMatchObject({
+            servers: [
+              {
+                name: 'matching',
+                mcpStatus: 'disconnected',
+                hasOAuthTokens: true,
+                hasOAuthTokensForEndpoint: true,
+              },
+              {
+                name: 'different',
+                mcpStatus: 'disconnected',
+                hasOAuthTokens: true,
+                hasOAuthTokensForEndpoint: false,
+              },
+            ],
+          });
+          expect(status['servers']).not.toContainEqual(
+            expect.objectContaining({ requiresAuth: true }),
+          );
+        },
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
   });
 
   it('status ext methods expose workspace and session snapshots without secrets', async () => {

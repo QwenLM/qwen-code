@@ -35,10 +35,12 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { sessionCommandId } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-command-operations.js';
+import { LoopType } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { HostedAutomationSession } from './hosted-automation-session.js';
 import { HostedChannelSession } from './hosted-channel-session.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { HostedSessionCommandSession } from './hosted-session-command-session.js';
+import { HostedLoopDetectedError } from './hosted-turn-tool-call-cap.js';
 
 /**
  * Arms a two-step lost-ack journal fault: the first append throws unsettled
@@ -310,6 +312,70 @@ describe('Hosted Harness route store-fault classification', () => {
       },
       { timeout: settleTimeoutMs() },
     );
+  });
+
+  it('retries delivery planning for a capped channel wake while keeping the turn failed', async () => {
+    const server = await app(true);
+    const created = await headers(supertest(server).post('/session'))
+      .send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        managedSessionStore: store(),
+      })
+      .expect(200);
+    const authorize = (request: supertest.Test) =>
+      headers(request).set('X-Qwen-Client-Id', created.body.clientId as string);
+    const postChannel = (payload: Record<string, unknown>) =>
+      authorize(
+        supertest(server).post(`/session/${SESSION_ID}/channels/operations`),
+      ).send(payload);
+    const turnId = 'chin-tool-call-cap';
+    const loopStop = {
+      loopType: LoopType.TURN_TOOL_CALL_CAP,
+      toolCallCount: 1001,
+      toolCallLimit: 1000,
+    };
+    state.model.mockRejectedValueOnce(new HostedLoopDetectedError(loopStop));
+    const plan = vi
+      .spyOn(HostedChannelSession.prototype, 'planReply')
+      .mockRejectedValueOnce(new Error('reply plan interrupted'));
+    await postChannel(channelSubmitBody(randomUUID(), turnId, 94)).expect(202);
+
+    await vi.waitFor(
+      async () => {
+        const claimed = await postChannel({
+          operationId: randomUUID(),
+          kind: 'claim_delivery',
+          deliveryId: `${turnId}:reply`,
+        }).expect(202);
+        expect(claimed.body.reply).toMatchObject({
+          replyContext: { parent: '<a@example.com>', references: [] },
+          text: expect.stringContaining('`model.maxToolCallsPerTurn` (1000)'),
+        });
+      },
+      { timeout: settleTimeoutMs() },
+    );
+    expect(plan.mock.calls).toEqual([[turnId], [turnId]]);
+
+    const transcript = await authorize(
+      supertest(server).get(`/session/${SESSION_ID}/transcript`),
+    ).expect(200);
+    const events = transcript.body.events as Array<{
+      type: string;
+      promptId?: string;
+    }>;
+    expect(
+      events.filter(
+        (event) =>
+          event.promptId === turnId &&
+          (event.type === 'turn_error' || event.type === 'turn_complete'),
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        type: 'turn_error',
+        data: expect.objectContaining({ code: 'loop_detected', ...loopStop }),
+      }),
+    ]);
   });
 
   it('answers an unsettled or fenced child append with 503 instead of 409', async () => {

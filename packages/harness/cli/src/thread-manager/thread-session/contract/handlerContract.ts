@@ -106,6 +106,10 @@ export interface ThreadSessionInternals {
    * handler 不需要也不允许设置它；返回后队列会继续派发。
    */
   runInlineTurn(message: unknown): Promise<void>;
+  runSettingsWhenIdle<T>(
+    operation: () => Promise<T>,
+    interrupt: boolean,
+  ): Promise<T | undefined>;
   runFileRewindWhenIdle<T>(operation: () => Promise<T>): Promise<T | undefined>;
   /**
    * goal 的 idle 续跑：空闲立即 kickoff，result 已出但 turn 仍在收尾时登记 pending，

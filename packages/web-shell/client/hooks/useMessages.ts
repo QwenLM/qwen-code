@@ -32,6 +32,12 @@ import {
   recordMessageProjectionDelta,
   type MessageProjectionDelta,
 } from '../utils/modelSwitchMessages';
+import {
+  enrichModelChangeLabels,
+  parseModelChangeDividerData,
+  parseReasoningEffortChangeDividerData,
+} from '../utils/timeline-dividers';
+import type { DaemonPendingTimelineChange } from '../daemon/session/types';
 
 // Re-exported for existing callers. The projection itself lives in a leaf module
 // so the read-only transcript entry does not pull this file's daemon imports —
@@ -494,6 +500,101 @@ export function reconcileBackgroundAgentResolutions(
     return { ...message, tools };
   });
   return changed ? reconciled : messages;
+}
+
+function hasConversationMessage(messages: readonly Message[]): boolean {
+  return messages.some(
+    (message) =>
+      message.role === 'user' ||
+      message.role === 'assistant' ||
+      message.role === 'tool_group' ||
+      message.role === 'user_shell' ||
+      message.role === 'plan',
+  );
+}
+
+function appendPendingTimelineDivider(
+  messages: Message[],
+  pending: DaemonPendingTimelineChange | undefined,
+  sessionId: string | undefined,
+): Message[] {
+  if (!pending || !sessionId || pending.sessionId !== sessionId) {
+    return messages;
+  }
+  if (!hasConversationMessage(messages)) return messages;
+  const startedAt = pending.startedAt;
+  const firstNewerIndex =
+    startedAt === undefined
+      ? -1
+      : messages.findIndex(
+          (message) =>
+            message.timestamp !== undefined && message.timestamp > startedAt,
+        );
+  const insertAt = firstNewerIndex === -1 ? messages.length : firstNewerIndex;
+  const insertPending = (pendingMessage: Message): Message[] => [
+    ...messages.slice(0, insertAt),
+    pendingMessage,
+    ...messages.slice(insertAt),
+  ];
+  const tail = messages[messages.length - 1];
+  if (pending.kind === 'model') {
+    const isMatchingCommitted = (message: Message) =>
+      message.role === 'system' &&
+      message.source === 'model_change' &&
+      parseModelChangeDividerData(message.data)?.modelId === pending.modelId;
+    if (tail && isMatchingCommitted(tail)) return messages;
+    if (
+      insertAt < messages.length &&
+      messages.slice(insertAt).some(isMatchingCommitted)
+    ) {
+      return messages;
+    }
+    return insertPending({
+      id: `pending-timeline-model:${pending.token}`,
+      role: 'system',
+      variant: 'info',
+      source: 'model_change',
+      content: `Model switched: ${pending.modelId}`,
+      data: {
+        modelId: pending.modelId,
+        ...(pending.previousModelId
+          ? { previousModelId: pending.previousModelId }
+          : {}),
+        ...(pending.modelLabel ? { modelLabel: pending.modelLabel } : {}),
+        ...(pending.previousModelLabel
+          ? { previousModelLabel: pending.previousModelLabel }
+          : {}),
+        pending: true,
+      },
+      timestamp: startedAt ?? Date.now(),
+    });
+  }
+  const isMatchingCommittedEffort = (message: Message) =>
+    message.role === 'system' &&
+    message.source === 'reasoning_effort_change' &&
+    parseReasoningEffortChangeDividerData(message.data)?.next === pending.next;
+  if (tail && isMatchingCommittedEffort(tail)) return messages;
+  if (
+    insertAt < messages.length &&
+    messages.slice(insertAt).some(isMatchingCommittedEffort)
+  ) {
+    return messages;
+  }
+  return insertPending({
+    id: `pending-timeline-effort:${pending.token}`,
+    role: 'system',
+    variant: 'info',
+    source: 'reasoning_effort_change',
+    content: pending.previous
+      ? `Thinking Effort: ${pending.previous} → ${pending.next}`
+      : `Thinking Effort: ${pending.next}`,
+    data: {
+      ...(pending.previous ? { previous: pending.previous } : {}),
+      next: pending.next,
+      pending: true,
+    },
+    timestamp: startedAt ?? Date.now(),
+  });
 }
 
 export function useMessagesFromBlocks(
@@ -962,7 +1063,26 @@ export function useMessagesFromBlocks(
     workspace.client,
   ]);
 
-  return reconciledMessages;
+  const decoratedMessages = useMemo(() => {
+    const withLabels = enrichModelChangeLabels(
+      reconciledMessages,
+      connection.models,
+    );
+    const withPending = appendPendingTimelineDivider(
+      withLabels,
+      connection.pendingTimelineChange,
+      connection.sessionId,
+    );
+    if (withPending === reconciledMessages) return reconciledMessages;
+    return withPending;
+  }, [
+    connection.models,
+    connection.pendingTimelineChange,
+    connection.sessionId,
+    reconciledMessages,
+  ]);
+
+  return decoratedMessages;
 }
 
 export function useMessages(t: Translator): Message[] {

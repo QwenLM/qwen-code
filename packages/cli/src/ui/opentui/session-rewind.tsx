@@ -407,6 +407,39 @@ export function OpentuiRewindSelector(props: OpentuiRewindSelectorProps) {
         flexShrink={0}
         overflow="hidden"
         flexDirection="column"
+        onMouseScroll={(e) => {
+          const direction = e.scroll?.direction;
+          if (direction !== 'up' && direction !== 'down') return;
+          e.stopPropagation?.();
+          if (picking) {
+            if (direction === 'up') {
+              pickIndexRef.current = Math.max(0, pickIndexRef.current - 1);
+              dispatch({ type: 'select-up' });
+            } else {
+              pickIndexRef.current = Math.min(
+                Math.max(0, userTurns.length - 1),
+                pickIndexRef.current + 1,
+              );
+              dispatch({ type: 'select-down' });
+            }
+          } else if (optionPhase && !loadingDiff && !isRestoring) {
+            const delta = direction === 'up' ? -1 : 1;
+            const next = Math.max(
+              0,
+              Math.min(
+                Math.max(0, restoreOptions.length - 1),
+                restoreOptionRef.current + delta,
+              ),
+            );
+            if (next !== restoreOptionRef.current) {
+              restoreOptionRef.current = next;
+              dispatch({
+                type: direction === 'up' ? 'option-up' : 'option-down',
+                optionCount: restoreOptions.length,
+              });
+            }
+          }
+        }}
       >
         {picking ? (
           userTurns

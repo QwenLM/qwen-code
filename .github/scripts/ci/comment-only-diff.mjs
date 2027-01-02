@@ -9,8 +9,9 @@ import { realpathSync } from 'node:fs';
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CI_META_READ_EXACT,
   CI_META_READ_MARKDOWN,
-  SATELLITE_ONLY_ROOTS,
+  CI_META_READ_PREFIXES,
   TEST_READ_MARKDOWN,
   isInertMarkdownFile,
 } from './classify-profile.mjs';
@@ -46,41 +47,7 @@ const VALID_CHANGE_STATUSES = new Set([
   'renamed',
 ]);
 
-// Mirrored from `.github/scripts/ci/pr-test-scope.mjs` so this standalone
-// module fails closed on any product path read directly by CI/workflow meta
-// tests without editing `pr-test-scope.mjs`.
-export const CI_META_READ_PREFIXES = [
-  'packages/core/src/skills/bundled/autofix-pr/',
-  'packages/core/src/skills/bundled/review/',
-  'packages/serve/src/support/commands/autofix-pr/',
-  'packages/browser-use/scripts/',
-  'packages/chrome-extension/config/',
-  'packages/chrome-extension/scripts/',
-  'integrations/generated-ui/scripts/',
-  'integrations/test-failure-explorer/scripts/',
-  'packages/managed-agent-server/',
-  'packages/sdk-java/',
-  'integration-tests/',
-  'packages/web-shell/client/e2e/visuals/',
-  ...SATELLITE_ONLY_ROOTS,
-];
-
-export const CI_META_READ_EXACT = new Set([
-  'packages/web-shell/client/styles/globals.css',
-  'packages/web-shell/client/pwa-registration.ts',
-  'packages/web-shell/client/sw.js',
-  'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
-  'packages/web-shell/playwright.config.ts',
-  'packages/web-shell/playwright.visuals.config.ts',
-  'packages/cli/src/commands/review/lib/prebuild.ts',
-  'packages/cli/src/commands/review/lib/sandbox-trust.ts',
-  'packages/cli/src/commands/review/lib/sandboxed-exec.ts',
-  'packages/cli/src/commands/review/run.ts',
-  'packages/cli/src/ui/utils/textUtils.ts',
-  'packages/core/src/utils/errorParsing.ts',
-  'packages/audio-capture/install.js',
-  'packages/browser-use/build.mjs',
-]);
+export { CI_META_READ_EXACT, CI_META_READ_PREFIXES };
 
 const EXCLUDED_CODE_PATH_PATTERNS = [
   /(?:^|\/)(?:[^/]*\.)?config\.[cm]?[jt]sx?$/i,
@@ -91,10 +58,10 @@ const EXCLUDED_CODE_PATH_PATTERNS = [
 // Directive / semantic comments that MUST NEVER be stripped because compilers,
 // linters, test runners, bundlers, formatters, or license scanners read them.
 const UNIVERSAL_DIRECTIVE_PATTERNS = [
-  /@ts-(?:expect-error|ignore|nocheck|check)\b/,
+  /@ts-(?:expect-error|ignore|nocheck|check)\b/i,
   /@internal\b/,
   /@(?:vitest|jest)-environment\b/,
-  /@jsx(?:Frag|ImportSource|Runtime)?\b/,
+  /@jsx(?:Frag|ImportSource|Runtime)?\b/i,
   /\beslint\b/i,
   /^\s*\/\*\s*(?:globals?|exported)\b/,
   /\boxlint\b/i,

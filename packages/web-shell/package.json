@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/web-shell",
-  "version": "0.32.0",
+  "version": "0.36.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/QwenLM/qwen-code.git",
@@ -42,7 +42,7 @@
     "preview": "vite preview",
     "build": "cross-env NODE_OPTIONS=\"--max-old-space-size=4096\" npm run build:steps",
     "build:steps": "node scripts/build-steps.mjs",
-    "build:managed-host": "vite build --config vite.lib.config.ts --mode managed-host",
+    "build:managed-host": "cross-env NODE_OPTIONS=\"--max-old-space-size=4096\" vite build --config vite.lib.config.ts --mode managed-host",
     "lint": "cd ../.. && oxlint packages/web-shell && eslint packages/web-shell --ext .ts,.tsx",
     "lint:fix": "cd ../.. && oxlint --fix packages/web-shell && eslint packages/web-shell --ext .ts,.tsx --fix",
     "format:check": "cd ../.. && prettier --experimental-cli --check packages/web-shell",
@@ -77,6 +77,7 @@
     "@tanstack/react-virtual": "^3.13.26",
     "@types/hast": "^3.0.5",
     "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-search": "^0.16.0",
     "@xterm/xterm": "^6.0.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -123,6 +124,7 @@
     "@pierre/trees": "1.0.0-beta.6",
     "@playwright/test": "1.61.1",
     "@qwen-code/acp-bridge": "file:../acp-bridge",
+    "@qwen-code/channel-base": "file:../channels/base",
     "@qwen-code/channel-email": "file:../channels/email",
     "@qwen-code/channel-github": "file:../channels/github",
     "@qwen-code/sdk": "file:../sdk-typescript",

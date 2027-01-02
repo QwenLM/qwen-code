@@ -17,7 +17,7 @@ Long-running `qwen serve` daemons currently suffer from two independent resource
 This slice delivers two orthogonal, self-contained improvements with zero file overlap against Slice 1 (PR #19834, which governs worktree retention, delta snapshots, and snapshot lifecycle pruning), with only additive edits to `packages/core` (project-directory cleanup abort support and its tests, plus the shared OpenAI-retention default), and without touching `packages/cli/src/serve/server.ts` (which sits at its TypeScript file-size ratchet ceiling of `4962` lines):
 
 - **In scope (Capability A):** A stoppable daemon housekeeping controller wired into `qwen serve` runtime lifecycle (`run-qwen-serve.ts` + `serveAppLifecycle`) that reuses existing housekeeping cleaners, `runThrottledOnce` cross-process locks/markers, and retention settings (`general.cleanupPeriodDays`, `model.openAILogRetentionDays`, `model.openAILoggingDir`).
-- **In scope (Capability B):** Pre-rejection LRU eviction of eligible idle zero-subscriber sessions in `packages/acp-bridge` before throwing `SessionLimitExceededError` on session creation, restore, and branch/side-task admission.
+- **In scope (Capability B):** Pre-rejection LRU eviction of eligible idle sessions (zero-subscriber sessions, plus idle `sourceType: 'channel'` sessions pinned only by their worker SSE pump) in `packages/acp-bridge` before throwing `SessionLimitExceededError` on session creation, restore, and branch/side-task admission.
 - **Out of scope:** Worktree retention, snapshot pruning, archive-triggered worktree reclamation (Slice 1 / Slice 2), deleting user `.jsonl` main session transcripts, managed npm update GC, and disk-pressure HTTP endpoints.
 
 ## 3. Capability A: Daemon Background Housekeeping
@@ -70,12 +70,12 @@ A new helper module `packages/acp-bridge/src/idle-session-eviction.ts` encapsula
 Before throwing `SessionLimitExceededError`, the bridge searches live sessions in `byId` for an eviction candidate. A session is eligible **only if every condition below holds**:
 
 1. Not excluded (`excludeSessionId`, e.g., the source/parent session of `branchSession` or `createSideTaskSession`) and not already tried in the current admission pass.
-2. Passes `entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: false })`, which verifies:
+2. Passes `entryIsAutoCloseCandidate` under the `worker-only` subscriber policy, which verifies:
    - Still registered in `byId` and not closing / already authorizing close (`!closing && !activeWorkCloseInFlight`);
    - `!entryHasLocalWork(entry)` (no `mcpAppCalls`, `pendingPromptCount === 0`, `pendingAgentNotificationCount === 0`, `sideRequestCount === 0`, `!backgroundTurn`);
    - Not pending restore;
    - Negotiated child active-work hold categories are complete;
-   - **Zero active SSE/event-stream subscribers (`entry.events.subscriberCount === 0`)**;
+   - **Zero active subscribers**, except for a `channel` session with exactly one stream matching one of the [worker role's issued client IDs](channel-session-idle-reclaim.md). A viewer, an anonymous stream, or any additional subscriber blocks capacity eviction.
    - No active-work retry backoff or `sessionPromptSettledCloseGraceMs` hold;
    - Child does not report any fresh held work (`!childReportsHeldWork(entry)`).
 3. Additional explicit local-state guards:
@@ -147,5 +147,5 @@ All three `maxSessions` admission points (`restoreSession`, `spawnOrAttach`, `br
 ### Acceptance Criteria
 
 - `qwen serve` runs daily background housekeeping via a single `.unref()` timer per daemon, cleanly drained on shutdown, without deleting `.jsonl` main session transcripts or conflicting with ACP child OpenAI log housekeeping.
-- At `maxSessions`, creating, loading, or branching a session first evicts at most one LRU eligible idle zero-subscriber session (respecting all local and child active-work holds) and otherwise throws `SessionLimitExceededError` (HTTP 503) without ever exceeding `maxSessions` under concurrency.
+- At `maxSessions`, creating, loading, or branching a session first evicts at most one LRU eligible idle session (zero-subscriber, or `sourceType: 'channel'` with only channel SSE pump subscription, respecting all local and child active-work holds) and otherwise throws `SessionLimitExceededError` (HTTP 503) without ever exceeding `maxSessions` under concurrency.
 - Zero file conflicts with PR #19834, zero TS file-size ratchet regressions, and all targeted + build/typecheck/lint checks green.

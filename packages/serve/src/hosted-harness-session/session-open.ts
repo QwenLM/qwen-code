@@ -73,9 +73,14 @@ import {
   type HostedAutomationGateRunnerOptions,
 } from '../hosted-automation-gate.js';
 import { HostedAutomationSession } from '../hosted-automation-session.js';
-import { reattachAndDrainBackgroundDeliveries } from '../hosted-background-delivery-recovery.js';
+import {
+  followStagedDeliveries,
+  reattachAndDrainBackgroundDeliveries,
+  recoverStagedDeliveries,
+} from '../hosted-background-delivery-recovery.js';
 import { HostedChannelSession } from '../hosted-channel-session.js';
 import { HostedChildAgentSession } from '../hosted-child-agent-session.js';
+import { parseChildRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
 import { HostedChildRunSession } from '../hosted-child-run-session.js';
 import { HostedCronSession } from '../hosted-cron-session.js';
 import { createHostedDeliverableTrackingState } from '../hosted-deliverable-publisher.js';
@@ -100,7 +105,6 @@ import {
 import { createHostedLoopFireClassifier } from '../hosted-harness-model.js';
 import { hostedRecoveryImages } from '../hosted-harness-profile.js';
 import {
-  hostedConfigScopedOwnerId,
   HostedHookSession,
   parseHostedHookPin,
 } from '../hosted-hook-session.js';
@@ -188,6 +192,7 @@ import {
   isHostedWorkspacePublicShellProfile,
   isHostedWorkspaceReadProfile,
 } from '../hosted-workspace-profiles.js';
+import { HostedWorkspaceRules } from '../hosted-workspace-rules.js';
 import {
   HOSTED_WORKSPACE_FILE_PROFILE,
   HostedToolRecoveryRequiredError,
@@ -242,7 +247,12 @@ import {
   savedToolResults,
   startHostedToolRecovery,
 } from './tool-recovery.js';
-import { hostedOriginalPromptText, startHostedRecoveredTurn } from './turn.js';
+import {
+  hostedOriginalPromptText,
+  hostedTurnModelSelection,
+  hostedTurnSkills,
+  startHostedRecoveredTurn,
+} from './turn.js';
 import {
   hasUnsettledInput,
   isPumpOwnedToolTurn,
@@ -512,6 +522,25 @@ export function registerHostedSessionOpenRoutes({
 
   /** The Turn whose stopped writer was dropped, until a recovery opened it. */
   const replacedWriters = new Map<string, string>();
+  const openChildAgents = (session: HostedSession): HostedChildAgentSession =>
+    new HostedChildAgentSession(
+      {
+        authority: session.managed.authority,
+        resources: session.managed.resources,
+      },
+      session.managed.authority.sessionHeader.sessionKey,
+      (promptId) =>
+        session.managed.authority
+          .eventsInSequenceRange(1, session.managed.authority.committedSequence)
+          .some(
+            (event) =>
+              event.kind === 'cancel.requested' &&
+              (event.payload['target'] as { turnId?: string } | undefined)
+                ?.turnId === promptId,
+          ),
+      () => session.publicChildLaunchEnabled !== false,
+    );
+
   /** Lets this load open the Session again from its journal, or refuses. */
   const dropForReopen = async (
     sessionId: string,
@@ -612,6 +641,7 @@ export function registerHostedSessionOpenRoutes({
     let sessionSkillsRef: ManagedSessionDurableRef | undefined;
     let workspaceInstructionsRef: ManagedSessionDurableRef | undefined;
     let userInstructionsRef: ManagedSessionDurableRef | undefined;
+    let workspaceRulesRef: ManagedSessionDurableRef | undefined;
     try {
       modelConfigDigest = parseHostedModelConfigDigest(
         body?.['modelConfigDigest'],
@@ -622,7 +652,8 @@ export function registerHostedSessionOpenRoutes({
       if (
         !create &&
         (body?.['workspaceInstructionsRef'] !== undefined ||
-          body?.['userInstructionsRef'] !== undefined)
+          body?.['userInstructionsRef'] !== undefined ||
+          body?.['workspaceRulesRef'] !== undefined)
       )
         throw new Error('Instruction references are creation-only.');
       workspaceInstructionsRef = parseHostedInstructionsRef(
@@ -632,6 +663,10 @@ export function registerHostedSessionOpenRoutes({
       userInstructionsRef = parseHostedInstructionsRef(
         body?.['userInstructionsRef'],
         'user',
+      );
+      workspaceRulesRef = parseHostedInstructionsRef(
+        body?.['workspaceRulesRef'],
+        'rules',
       );
       agentDefinition = parseHostedAgentDefinition(
         body?.['agentDefinition'],
@@ -992,6 +1027,10 @@ export function registerHostedSessionOpenRoutes({
     const stopMessages = body?.['stopMessages'] === true;
     const childWorkspaces = body?.['childWorkspaces'] === true;
     const childSnapshots = childWorkspaces && body?.['childSnapshots'] === true;
+    const sameWorkspaceWorktreeDelegation =
+      body?.['sameWorkspaceWorktreeDelegation'] === true;
+    const crossWorkspaceDelegation =
+      body?.['crossWorkspaceDelegation'] === true;
     if (
       resident &&
       requestedForegroundOnly !== undefined &&
@@ -1404,20 +1443,33 @@ export function registerHostedSessionOpenRoutes({
       }
     }
     if (resident !== undefined && !create) {
+      // A Session opened without its child agents has no messages funnel for
+      // them, so its next cold load offers them, not this one.
+      const launchEnabled =
+        body?.['suppressChildAgents'] !== true &&
+        (resident.publicChildAgentsVersion === 1 ||
+          resident.messages !== undefined);
       if (resident.childAgents) {
         const attached = resident;
         await resident.childAgents.serialized(async () => {
-          attached.publicChildLaunchEnabled =
-            body?.['suppressChildAgents'] !== true;
+          attached.publicChildLaunchEnabled = launchEnabled;
         });
       } else {
-        resident.publicChildLaunchEnabled =
-          body?.['suppressChildAgents'] !== true;
+        resident.publicChildLaunchEnabled = launchEnabled;
+        if (
+          (crossWorkspaceDelegation || sameWorkspaceWorktreeDelegation) &&
+          resident.childRuns &&
+          (resident.shell || resident.backgroundLane)
+        )
+          resident.childAgents = openChildAgents(resident);
       }
       if (resident.publicChildAgentsVersion === 1)
         await resident.childAgents?.stopCancelledSources();
       resident.childWorkspaces = childWorkspaces;
       resident.childSnapshots = childSnapshots;
+      resident.crossWorkspaceDelegation = crossWorkspaceDelegation;
+      resident.sameWorkspaceWorktreeDelegation =
+        sameWorkspaceWorktreeDelegation;
       if (
         !resident.active &&
         brokerOptions &&
@@ -1540,8 +1592,8 @@ export function registerHostedSessionOpenRoutes({
       }
       if (sessions.get(sessionId) !== resident)
         return error(res, 404, 'hosted_session_not_found');
-      // Another recheck began to rebuild the Session meanwhile.
-      if (openings.inFlight.has(sessionId))
+      // Another recheck began to reconcile or rebuild the Session meanwhile.
+      if (recheck === 'busy' || openings.inFlight.has(sessionId))
         return error(res, 409, 'hosted_session_already_attached');
       if (recheck === 'blocked') {
         if (stopMessages) resident.messagesStopped = true;
@@ -2084,6 +2136,7 @@ export function registerHostedSessionOpenRoutes({
                     ? { workspaceInstructionsRef }
                     : {}),
                   ...(userInstructionsRef ? { userInstructionsRef } : {}),
+                  ...(workspaceRulesRef ? { workspaceRulesRef } : {}),
                   ...(toolProfile ? { toolProfile } : {}),
                   ...(foregroundOnly ? { foregroundOnly: true } : {}),
                   ...(askUserQuestionEnabled
@@ -2224,6 +2277,7 @@ export function registerHostedSessionOpenRoutes({
       let skills: HostedSkillCatalog | undefined;
       let workspaceInstructions: string | undefined;
       let userInstructions: string | undefined;
+      let rules: HostedWorkspaceRules | undefined;
       try {
         if (
           parseHostedModelConfigDigest(definition?.['modelConfigDigest']) !==
@@ -2264,6 +2318,12 @@ export function registerHostedSessionOpenRoutes({
           ),
           managed.resources,
         );
+        const rulesRef = parseHostedInstructionsRef(
+          definition?.['workspaceRulesRef'],
+          'rules',
+        );
+        if (rulesRef)
+          rules = await HostedWorkspaceRules.open(rulesRef, managed);
         const effectiveSkillsRef =
           savedSessionSkillsRef ?? savedAgentDefinition?.skillsRef;
         if (effectiveSkillsRef)
@@ -2452,6 +2512,7 @@ export function registerHostedSessionOpenRoutes({
         // The Session's pinned layers are known before any Turn starts.
         workspaceContext: workspaceInstructions ?? '',
         ...(userInstructions ? { userInstructions } : {}),
+        ...(rules ? { rules } : {}),
         clientId: randomUUID(),
         cwd,
         streams: new Set(),
@@ -2469,6 +2530,8 @@ export function registerHostedSessionOpenRoutes({
         ...(lifecycle ? { lifecycleProtocolVersion, mcpClosing: true } : {}),
         ...(childWorkspaces ? { childWorkspaces: true } : {}),
         ...(childSnapshots ? { childSnapshots: true } : {}),
+        ...(crossWorkspaceDelegation ? { crossWorkspaceDelegation: true } : {}),
+        sameWorkspaceWorktreeDelegation,
         ...(toolProfile ? { toolProfile } : {}),
         ...(foregroundOnly ? { foregroundOnly: true } : {}),
         ...(askUserQuestionEnabled ? {} : { askUserQuestionEnabled: false }),
@@ -2744,10 +2807,7 @@ export function registerHostedSessionOpenRoutes({
         if (extensionBundle)
           await HostedMcpSession.releaseSupersededDrained(
             managed,
-            hostedConfigScopedOwnerId(
-              managed.authority.sessionHeader.sessionKey,
-              extensionBundle.configRevision,
-            ),
+            extensionManagement!.ownerId(extensionBundle.configRevision),
           );
         session.mcp = new HostedMcpSession(
           { ...brokerOptions, lifecycleAuthority: () => session.lifecycle },
@@ -2765,12 +2825,8 @@ export function registerHostedSessionOpenRoutes({
           effectiveHookCatalog,
           session.mcp?.broker,
           () => session.lifecycleProtocolVersion === 2,
-          extensionBundle
-            ? hostedConfigScopedOwnerId(
-                session.managed.authority.sessionHeader.sessionKey,
-                extensionBundle.configRevision,
-              )
-            : undefined,
+          extensionBundle &&
+            extensionManagement!.ownerId(extensionBundle.configRevision),
           !!(externalPackageChildren && publicChildExtensionAgent),
         );
       if (extensionBundle && extensionManagement)
@@ -2803,36 +2859,26 @@ export function registerHostedSessionOpenRoutes({
         // Public Shell admission suppresses the child agent tool; a private
         // Shell lane that omits the flag keeps it. Team attachment stays.
         if (session.shell || session.backgroundLane) {
+          const attachesChildAgents = hostedShellLaneAttachesChildAgents(
+            true,
+            publicChildAgentsVersion !== 1 &&
+              body?.['suppressChildAgents'] === true,
+          );
+          // #22906: a delegation's record needs the same funnel, also after
+          // the control plane stopped offering the tool. Without the child
+          // agents only delegations use it: publicChildLaunchEnabled is off.
           if (
-            hostedShellLaneAttachesChildAgents(
-              true,
-              publicChildAgentsVersion !== 1 &&
-                body?.['suppressChildAgents'] === true,
-            )
+            attachesChildAgents ||
+            sameWorkspaceWorktreeDelegation ||
+            crossWorkspaceDelegation ||
+            session.managed.authority
+              .extensionRecordsInDomain('child_run')
+              .some(
+                (entry) =>
+                  parseChildRun(entry.record).kind === 'session_delegation',
+              )
           )
-            session.childAgents = new HostedChildAgentSession(
-              {
-                authority: session.managed.authority,
-                resources: session.managed.resources,
-              },
-              session.managed.authority.sessionHeader.sessionKey,
-              (promptId) =>
-                session.managed.authority
-                  .eventsInSequenceRange(
-                    1,
-                    session.managed.authority.committedSequence,
-                  )
-                  .some(
-                    (event) =>
-                      event.kind === 'cancel.requested' &&
-                      (
-                        event.payload['target'] as
-                          | { turnId?: string }
-                          | undefined
-                      )?.turnId === promptId,
-                  ),
-              () => session.publicChildLaunchEnabled !== false,
-            );
+            session.childAgents = openChildAgents(session);
           if (publicChildAgentsVersion !== 1)
             session.teams = new HostedTeamSession(
               {
@@ -2842,7 +2888,7 @@ export function registerHostedSessionOpenRoutes({
               session.managed.authority.sessionHeader.sessionKey,
               // H4e-b3 decision 10: request_shutdown commits the stop an
               // H4f cancel would, through the child funnel's own chain.
-              session.childAgents,
+              attachesChildAgents ? session.childAgents : undefined,
             );
           // H4d-b: the Session messages along its lineage on the same
           // writes chain; a child names its parent from its definition.
@@ -2858,7 +2904,11 @@ export function registerHostedSessionOpenRoutes({
           // H4d-b: messages share the child orchestrator's write chain, so
           // a Shell lane that suppressed the agent tool has no funnel. The
           // commands funnel (H4e-b3) rides the same guard.
-          if (session.childAgents && publicChildAgentsVersion !== 1) {
+          if (
+            attachesChildAgents &&
+            session.childAgents &&
+            publicChildAgentsVersion !== 1
+          ) {
             session.messages = new HostedSessionMessageSession(
               {
                 authority: session.managed.authority,
@@ -2899,6 +2949,23 @@ export function registerHostedSessionOpenRoutes({
           },
           session.managed.authority.sessionHeader.sessionKey,
         );
+      const stagedInput =
+        brokerOptions && session.backgroundLane && session.stores?.publication
+          ? {
+              managed,
+              lane: session.backgroundLane,
+              writerOwner: session.stores.publication,
+              brokerOptions: {
+                ...brokerOptions,
+                lifecycleAuthority: () => session.lifecycle,
+              },
+              childRuns: session.childRuns,
+              monitors: session.monitors,
+            }
+          : undefined;
+      if (stagedInput)
+        stagedInput.lane.followStaged = () =>
+          followStagedDeliveries(stagedInput);
       // #13801 A3: settle records claimed but provably never started
       // before any route can read this reopened Session.
       if (session.childRuns && brokerOptions)
@@ -2962,6 +3029,12 @@ export function registerHostedSessionOpenRoutes({
             sessionId,
             modelConfig: session.modelConfig,
             model: session.agentDefinition?.model,
+            // A child's route names the endpoint of its model, which the
+            // review cannot take: it stays on the definition's model.
+            modelSelection: async (turnId) =>
+              session.publicChildModelRoute
+                ? undefined
+                : await hostedTurnModelSelection(session, turnId),
           }),
         },
       );
@@ -3098,7 +3171,7 @@ export function registerHostedSessionOpenRoutes({
             sessionId,
             cwd,
             promptId: unsettled,
-            skills: session.skills,
+            skills: await hostedTurnSkills(session, unsettled),
             hooks: session.hooks,
             children: session.childAgents,
             teams: session.teams,
@@ -3397,7 +3470,7 @@ export function registerHostedSessionOpenRoutes({
               sessionId,
               cwd,
               promptId: unsettled,
-              skills: session.skills,
+              skills: await hostedTurnSkills(session, unsettled),
               hooks: session.hooks,
             });
           const projected = (await managed.sink.project()).filter(
@@ -3669,7 +3742,7 @@ export function registerHostedSessionOpenRoutes({
             sessionId,
             cwd,
             promptId,
-            skills: session.skills,
+            skills: await hostedTurnSkills(session, promptId),
             hooks: session.hooks,
             children: session.childAgents,
             teams: session.teams,
@@ -3823,12 +3896,15 @@ export function registerHostedSessionOpenRoutes({
           brokerOptions!,
           fileHistory,
         );
+      const followsStaged =
+        stagedInput && (await recoverStagedDeliveries(stagedInput));
       const deliveryRecoveryLane = session.backgroundLane ?? session.shell;
       // A resumed approval can share its park with a background hold. Restore
       // the publisher now so that hold can deliver its terminal to this resident.
       if (
         brokerOptions &&
         deliveryRecoveryLane &&
+        !followsStaged &&
         session.stores?.publication &&
         (!unsettledPromptId(session) || resumeApproval !== undefined)
       ) {
@@ -3841,6 +3917,8 @@ export function registerHostedSessionOpenRoutes({
           monitors: session.monitors,
         });
       }
+      if (stagedInput && followsStaged === undefined)
+        followStagedDeliveries(stagedInput);
       if (
         brokerOptions &&
         hasHostedCleanupDebt(managed) &&
@@ -3869,7 +3947,8 @@ export function registerHostedSessionOpenRoutes({
       // undefined and this restore runs even for a Session that later settles
       // as v2 (R28-1). A load cannot know which protocol will close it, so the
       // protection lives at release. A v1 detach can drain a restored Hook
-      // owner only with its current mount claim. Terminal close can release it.
+      // owner only with its current mount claim. A v2 close leaves a live Hook or
+      // MCP owner to that owner's own terminal close (#23127).
       if (
         !create &&
         brokerOptions &&
@@ -4041,9 +4120,11 @@ export function registerHostedSessionOpenRoutes({
         }) as typeof res.end;
       }
     }
-    // The control plane may push without an attachment; the push route itself
-    // still rejects an empty or foreign client ID.
-    const unattachedPush = req.method === 'POST' && req.path === '/events/push';
+    // The control plane may push or wake queued send-now without an attachment;
+    // the route itself still rejects an empty or foreign client ID.
+    const unattachedPush =
+      req.method === 'POST' &&
+      (req.path === '/events/push' || req.path === '/user-messages:send-now');
     if (instance && session && req.method !== 'GET') {
       if (!identity(req, sessions, req.method === 'DELETE' || unattachedPush))
         return error(res, 404, 'hosted_session_not_found');
@@ -4056,6 +4137,7 @@ export function registerHostedSessionOpenRoutes({
             '/prompt',
             '/heartbeat',
             '/cancel',
+            '/user-messages:send-now',
             '/managed-runtime/cancel',
             '/lifecycle',
             '/detach',
@@ -4101,7 +4183,13 @@ export function registerHostedSessionOpenRoutes({
     if (
       session &&
       req.method !== 'GET' &&
-      !['/lifecycle', '/detach', '/heartbeat', '/cancel'].includes(req.path) &&
+      ![
+        '/lifecycle',
+        '/detach',
+        '/heartbeat',
+        '/cancel',
+        '/user-messages:send-now',
+      ].includes(req.path) &&
       !session.lifecycle
     ) {
       const legacyClose = req.method === 'DELETE' && req.path === '/';
@@ -4256,7 +4344,7 @@ async function waitsForSkillsOnly(
  */
 async function recheckBlockedTurn(
   session: HostedSession,
-): Promise<'blocked' | 'drive' | 'rebuild'> {
+): Promise<'blocked' | 'busy' | 'drive' | 'rebuild'> {
   const { hooks, managed } = session;
   const promptId = unsettledPromptId(session);
   const parked = () =>
@@ -4271,29 +4359,32 @@ async function recheckBlockedTurn(
   // Only a new writer can commit again. A Turn without progress gets one, and
   // not another, because each may repeat a model call. A cancellation reopens
   // the Session by itself.
-  if (managed.authority.writesStopped)
+  if (managed.authority.writesStopped) {
+    if (session.hooksBusy) return 'busy';
     return session.recoveryCancelPromptId !== promptId &&
-      !session.hooksBusy &&
       // Without Hooks, a cold load ends an MCP Turn that has to call its model.
       (!session.mcp || hooks !== undefined) &&
       (!takenUp?.replacedWriter || (await progressed())) &&
       parked()
       ? 'rebuild'
       : 'blocked';
+  }
   if (!hooks) {
     if (session.mcp) return 'drive';
     if (await findHostedModelRequest(managed, promptId))
       return (await progressed()) ? 'drive' : 'blocked';
-    // The resident recovery would decline these, and a decline ends the Turn.
+    // The resident recovery would leave the first blocked. It would decline the
+    // other two, and a decline ends the Turn.
     const coldOnly =
+      session.unansweredPromptId === promptId ||
       (await findHostedUnstartedPrompt(managed, promptId)) !== undefined ||
       (session.skills !== undefined &&
         (await parkNeedsNoRuntimeSettlement(managed)) &&
         (await waitsForSkillsOnly(managed, promptId)));
     return coldOnly && parked() ? 'rebuild' : 'drive';
   }
-  if (session.recoveryCancelPromptId === promptId || session.hooksBusy)
-    return 'blocked';
+  if (session.hooksBusy) return 'busy';
+  if (session.recoveryCancelPromptId === promptId) return 'blocked';
   if (hooks.hasPendingOperations) {
     session.hooksBusy = true;
     try {

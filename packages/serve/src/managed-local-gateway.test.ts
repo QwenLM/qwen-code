@@ -12,7 +12,14 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Duplex } from 'node:stream';
@@ -267,6 +274,26 @@ describe('managed-local pure gateway', () => {
     });
   }
 
+  it('returns JSON for release parser errors without forwarding the body', async () => {
+    gateway = await startGateway();
+    for (const [body, status] of [
+      ['{"ids":', 400],
+      [JSON.stringify({ ids: ['a'.repeat(128 * 1024)] }), 413],
+    ] as const) {
+      const response = await authedFetch('/managed/local/resources/release', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+      expect(response.status).toBe(status);
+      expect(response.headers.get('content-type')).toContain(
+        'application/json',
+      );
+      expect(await response.json()).toEqual({ error: 'invalid_resources' });
+    }
+    expect(javaCalls).toEqual([]);
+  });
+
   it('serves static WebShell, enforces bearer auth, exposes process-global routes, blocks legacy daemon routes, and manages discovery lifecycle', async () => {
     gateway = await startGateway({ managedOnlyWorkspaces: [rootDir] });
 
@@ -286,6 +313,7 @@ describe('managed-local pure gateway', () => {
       '/health',
       '/capabilities',
       '/daemon/status',
+      '/daemon/audit',
       '/managed/boot',
       '/managed/local/ops/status',
       '/managed/local/ops/logs?source=server',
@@ -333,6 +361,7 @@ describe('managed-local pure gateway', () => {
       productScope: 'local:test-install',
       enableWorkspaceBinding: true,
     });
+    expect(boot).not.toHaveProperty('managedSubSessionBinding');
     expect(JSON.stringify(boot)).not.toContain(SIGNING_KEY);
 
     // Local diagnostics endpoints work with redacted logs.
@@ -412,6 +441,7 @@ describe('managed-local pure gateway', () => {
       web: true,
       requireAuth: true,
       logPath: path.join(dataDir, 'logs', 'server.log'),
+      auditLogPath: path.join(dataDir, 'logs', 'audit.log'),
       managedLocal: {
         enabled: true,
         dataDirectory: dataDir,
@@ -423,6 +453,168 @@ describe('managed-local pure gateway', () => {
     await gateway.close();
     gateway = undefined;
     expect(readDaemonDiscoveries(discoveryDir).entries).toEqual([]);
+  });
+
+  it('persists the team restart marker in discovery', async () => {
+    gateway = await startGateway({ team: true });
+    expect(
+      readDaemonDiscoveries(discoveryDir).entries[0]?.record.managedLocal,
+    ).toMatchObject({ team: true, managedOnly: true, dataDirectory: dataDir });
+  });
+
+  it('honors QWEN_DAEMON_LOG_FILE=off in managed-only mode', async () => {
+    vi.stubEnv('QWEN_DAEMON_LOG_FILE', 'off');
+    gateway = await startGateway();
+    expect((await authedFetch('/capabilities')).status).toBe(200);
+    const discovery = readDaemonDiscoveries(discoveryDir).entries.find(
+      (entry) => entry.record.port === gateway!.port,
+    )?.record;
+    expect(discovery?.logPath).toBe(path.join(dataDir, 'logs', 'server.log'));
+    expect(discovery?.auditLogPath).toBeUndefined();
+    for (const targetPath of ['/daemon/audit', '/daemon/audit?alerts=1']) {
+      const res = await authedFetch(targetPath);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ error: 'audit_disabled' });
+    }
+    await gateway.close();
+    gateway = undefined;
+    await expect(
+      stat(path.join(dataDir, 'logs', 'audit.log')),
+    ).rejects.toThrow();
+    await expect(
+      stat(path.join(dataDir, 'logs', 'server.log')),
+    ).resolves.toBeDefined();
+  });
+
+  it('records access history and WebSocket decisions for the managed-only gateway', async () => {
+    gateway = await startGateway({
+      allowOrigins: ['https://allowed.example'],
+    });
+    const auditPath = path.join(dataDir, 'logs', 'audit.log');
+
+    expect((await fetch(`${gateway.url}/capabilities`)).status).toBe(401);
+    expect((await authedFetch('/capabilities')).status).toBe(200);
+
+    const acpUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/acp',
+      headers: {
+        Host: `127.0.0.1:${gateway.port}`,
+        Origin: `http://127.0.0.1:${gateway.port}`,
+        'Sec-WebSocket-Protocol': 'qwen-bearer.ticket-audit',
+      },
+    });
+    expect(acpUpgrade.status).toBe(101);
+
+    const unknownUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/managed/acp',
+      headers: {
+        Host: `127.0.0.1:${gateway.port}`,
+        'Sec-WebSocket-Protocol': 'qwen-bearer.ticket-unknown',
+      },
+    });
+    expect(unknownUpgrade.status).toBe(404);
+
+    const noTicketUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/acp',
+      headers: { Host: `127.0.0.1:${gateway.port}` },
+    });
+    expect(noTicketUpgrade.status).toBe(404);
+
+    const proxiedCreate = await authedFetch(
+      '/api/agent/web-shell/v1/sessions/create',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      },
+    );
+    expect(proxiedCreate.status).toBeGreaterThanOrEqual(200);
+    expect(proxiedCreate.status).toBeLessThan(500);
+
+    const badOriginUpgrade = await sendRawUpgrade({
+      protocol: 'http',
+      port: gateway.port,
+      targetPath: '/acp',
+      headers: {
+        Host: `127.0.0.1:${gateway.port}`,
+        Origin: 'https://evil.example',
+        'Sec-WebSocket-Protocol': 'qwen-bearer.ticket-origin',
+      },
+    });
+    expect(badOriginUpgrade.status).toBe(403);
+    for (const socket of javaUpgradeSockets) socket.destroy();
+
+    await vi.waitFor(async () => {
+      const snapshotRes = await authedFetch('/daemon/audit');
+      expect(snapshotRes.status).toBe(200);
+      const snapshot = await snapshotRes.json();
+      expect(snapshot.active).toEqual([]);
+      expect(snapshot.records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            route: '/capabilities',
+            auth: 'bearer',
+            status: 200,
+            outcome: 'allowed',
+          }),
+          expect.objectContaining({
+            route: '/capabilities',
+            auth: 'rejected',
+            status: 401,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            auth: 'managed-ticket',
+            status: 101,
+            outcome: 'opened',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            auth: 'managed-ticket',
+            outcome: 'closed',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/managed/acp',
+            status: 404,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            status: 404,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            transport: 'websocket',
+            route: '/acp',
+            status: 403,
+            outcome: 'rejected',
+          }),
+          expect.objectContaining({
+            route: '/api/agent/*',
+            auth: 'bearer',
+          }),
+        ]),
+      );
+      expect(JSON.stringify(snapshot)).not.toContain(BROWSER_TOKEN);
+    });
+
+    await gateway.close();
+    gateway = undefined;
+    const file = await readFile(auditPath, 'utf8');
+    expect(file).toContain('"route":"/capabilities"');
+    expect(file).not.toContain(BROWSER_TOKEN);
+    expect(file).not.toContain('ticket-audit');
   });
 
   it('forwards /acp and terminal WebSocket upgrades while enforcing Host and CSWSH Origin checks', async () => {

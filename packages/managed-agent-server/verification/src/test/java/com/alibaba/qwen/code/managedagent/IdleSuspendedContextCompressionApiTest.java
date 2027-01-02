@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,7 +24,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -37,14 +38,16 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.RETURNS_DEFAULTS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.withSettings;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -117,15 +120,36 @@ class IdleSuspendedContextCompressionApiTest {
     @Autowired
     @Qualifier("managedAgentTransactionManager")
     private PlatformTransactionManager txManager;
-    @MockitoBean
+    @TestBean(methodName = "createHarness")
     private HarnessConnector harness;
+
+    private static final Map<String, Function<Map<?, ?>, HarnessConnector.ContextCompressionSubmission>>
+            COMPRESSION_HANDLERS = new ConcurrentHashMap<>();
+
+    // Scheduled coordinators poll harness.isAvailable() concurrently, so configure
+    // answers at mock creation instead of mutating Mockito stubbing during tests.
+    static HarnessConnector createHarness() {
+        return mock(HarnessConnector.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
+            case "isAvailable", "isWorkspaceFilesAvailable", "supportsContextCompression" -> true;
+            case "prepareContextCompression" -> {
+                var handler = COMPRESSION_HANDLERS.get(handlerKey(call.getArgument(0), call.getArgument(1)));
+                yield handler == null ? null : handler.apply(call.getArgument(2));
+            }
+            default -> RETURNS_DEFAULTS.answer(call);
+        }));
+    }
+
+    @AfterEach
+    void clearCompressionHandlers() {
+        COMPRESSION_HANDLERS.clear();
+    }
+
+    private static String handlerKey(String tenantId, String sessionId) {
+        return tenantId + ":" + sessionId;
+    }
 
     @Test
     void publicAndWebShellAllowCompressionAfterCleanIdleSuspensionAndContinueSameSession() throws Exception {
-        when(harness.isAvailable()).thenReturn(true);
-        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
-        when(harness.supportsContextCompression()).thenReturn(true);
-
         String tenant = UUID.randomUUID().toString();
         String sessionId = createWorkspaceSession(tenant, "ws-compress", "actor-a");
 
@@ -155,11 +179,10 @@ class IdleSuspendedContextCompressionApiTest {
         assertThat(webSession.path("compactionRevision").asLong()).isZero();
 
         // Simulate Harness waking on demand and committing a settled compressed outcome at revision 12.
-        when(harness.prepareContextCompression(eq(tenant), eq(sessionId), any())).thenAnswer(invocation -> {
-            Map<?, ?> body = invocation.getArgument(2);
+        COMPRESSION_HANDLERS.put(handlerKey(tenant, sessionId), body -> {
             String opId = String.valueOf(body.get("operationId"));
             long expected = ((Number) body.get("expectedCompactionRevision")).longValue();
-            return (HarnessConnector.ContextCompressionSubmission) () -> {
+            return () -> {
                 wakeAndAcquireWriter(tenant, sessionId, "ws-compress", expected == 0L ? 2L : 3L);
                 try {
                     if (expected == 0L) {
@@ -273,25 +296,20 @@ class IdleSuspendedContextCompressionApiTest {
     @Test
     void suspendedCompressionFailsWithinBoundedClaimDeadlineWhenCapacityUnavailableAndRecoversOnRetry()
             throws Exception {
-        when(harness.isAvailable()).thenReturn(true);
-        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
-        when(harness.supportsContextCompression()).thenReturn(true);
-
         String tenant = UUID.randomUUID().toString();
         String sessionId = createWorkspaceSession(tenant, "ws-capacity", "actor-b");
         seedCompletedTurn(tenant, sessionId, "turn-cap-1");
         sealCleanIdleSuspension(tenant, sessionId, "ws-capacity", 1L, 0L, 1L);
 
         AtomicBoolean capacityAvailable = new AtomicBoolean(false);
-        when(harness.prepareContextCompression(eq(tenant), eq(sessionId), any())).thenAnswer(invocation -> {
+        COMPRESSION_HANDLERS.put(handlerKey(tenant, sessionId), body -> {
             if (!capacityAvailable.get()) {
                 jdbc.update("UPDATE ma_session SET harness_claim_requested_at = COALESCE(harness_claim_requested_at, ?)"
                         + " WHERE tenant_id = ? AND session_id = ?", System.currentTimeMillis(), tenant, sessionId);
                 throw new HarnessClaimWait(2_000L);
             }
-            Map<?, ?> body = invocation.getArgument(2);
             String opId = String.valueOf(body.get("operationId"));
-            return (HarnessConnector.ContextCompressionSubmission) () -> {
+            return () -> {
                 wakeAndAcquireWriter(tenant, sessionId, "ws-capacity", 2L);
                 try {
                     writeHistoryMaintenanceRecord(tenant, "ws-capacity", sessionId, opId, "noop", null, 0L);

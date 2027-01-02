@@ -4,7 +4,7 @@
 
 ## State lifetime
 
-A message and call ID locate an occurrence, not a version of its data. Keep those IDs for navigation and duplicate detection. Scope local preferences and pending jumps to the validated `data-result/v1` value as well. Compare bounded data in a fixed field order so replay and object key order do not reset state. Never put the payload in DOM attributes or persistent storage.
+A message and call ID locate an occurrence, not a version of its data. Keep those IDs for navigation and duplicate detection. Scope local preferences and pending jumps to the validated `data-result` (v1 or v2) value as well. Compare bounded data in a fixed field order so replay and object key order do not reset state. `resultValue` keeps the v1 encoding unchanged and appends optional v2 `execution` metadata in a fixed order, so equivalent replays keep pins, names, selections, comparison mappings and pending jumps; changing any field, including metadata, counts as payload replacement and resets that result's local state. Never put the payload in DOM attributes or persistent storage.
 
 Replacing a selected result removes it from the pair and clears the field mappings. Other selections, names and pins survive.
 

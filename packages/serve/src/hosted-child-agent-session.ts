@@ -8,15 +8,18 @@ import { MonitorWakeTransientReadError } from './hosted-monitor-wake.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type {
+  AcceptedResultRun,
   ChildAgentRun,
   ChildAgentStopReason,
   ChildCompletion,
   ChildSessionRun,
   ChildWorkspaceMode,
+  SessionDelegationRun,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
 import {
   isChildSessionRun,
   parseChildRun,
+  returnsAcceptedResult,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
 import type { ChildAcceptance } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-acceptance-record.js';
 import { parseChildAcceptance } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-acceptance-record.js';
@@ -56,6 +59,13 @@ import {
   type PublicChildLaunchSnapshot,
   type WorkflowLaunchEnvelope,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
+import {
+  decodeDelegationLaunchEnvelope,
+  delegationLaunchBody,
+  encodeDelegationLaunchEnvelope,
+  type DelegationLaunchEnvelope,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-delegation-operations.js';
+import type { ManagedTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import {
   MANAGED_SESSION_MESSAGE_RUNTIME_LIMITS,
   isUndeliveredMessage,
@@ -126,7 +136,7 @@ export interface HostedChildAgentStore {
   };
 }
 
-export interface ChildAgentLaunchParams {
+export interface ChildAgentLaunchParams extends ManagedTurnSettings {
   readonly publicLaunch?: PublicChildLaunchSnapshot;
   readonly childRunId: string;
   readonly ownerScopeId: string;
@@ -145,7 +155,7 @@ export interface ChildAgentLaunchParams {
  * and its arguments ride the envelope; the pin the admission computed from
  * those exact bytes opens the chain (K3).
  */
-export interface WorkflowLaunchParams {
+export interface WorkflowLaunchParams extends ManagedTurnSettings {
   readonly childRunId: string;
   readonly ownerScopeId: string;
   readonly rootSessionId: string;
@@ -319,16 +329,20 @@ export function childWorkspaceOutcomeText(
 }
 
 /**
- * #13753 I2: what a foreground answer ends with for a worktree run — its
- * merge outcome, read from the receipt the acceptance names. Empty for a
- * `shared` run. Both the live wait and the recovery gap fill use it.
+ * What a foreground answer ends with: for a worktree run its merge outcome,
+ * read from the receipt the acceptance names (#13753 I2); for a delegation
+ * the Session, whose ID a follow-up needs (#22906). Empty for the rest. Both
+ * the live wait and the recovery gap fill use it.
  */
-export async function childWorkspaceAnswerSuffix(
-  record: ChildAgentRun | undefined,
+export async function childAnswerSuffix(
+  record: AcceptedResultRun | undefined,
   acceptance: ChildAcceptance,
   read: (ref: ManagedSessionDurableRef) => Promise<Buffer>,
 ): Promise<string> {
-  if (record?.workspaceMode !== 'worktree') return '';
+  if (record?.kind === 'session_delegation')
+    return `\n\n[delegated session] This is the answer of Session ${record.targetSessionId} in Workspace ${record.targetWorkspaceId}; to continue it, pass its ID as sessionId.`;
+  if (record?.kind !== 'child_agent' || record.workspaceMode !== 'worktree')
+    return '';
   return `\n\n[child workspace] ${childWorkspaceOutcomeText(
     parseChildWorkspaceReceipt(await read(acceptance.terminalReceiptRef)),
   )}`;
@@ -352,9 +366,26 @@ export function childWorkspaceEndedSuffix(record: ChildSessionRun): string {
 /** The model-facing name of a child Session kind, defined once so every
  * answer about a run names the kind its record carries. */
 export function childKindLabel(
-  kind: ChildSessionRun['kind'],
-): 'Child agent' | 'Workflow child' {
-  return kind === 'workflow' ? 'Workflow child' : 'Child agent';
+  kind: AcceptedResultRun['kind'],
+): 'Child agent' | 'Workflow child' | 'Delegated Session' {
+  switch (kind) {
+    case 'workflow':
+      return 'Workflow child';
+    case 'session_delegation':
+      return 'Delegated Session';
+    default:
+      return 'Child agent';
+  }
+}
+
+/** What an ended delegation leaves behind: its Session, if one started. */
+function delegationEndedSuffix(record: SessionDelegationRun): string {
+  if (record.targetSessionId === null) return ' Nothing was started.';
+  return `${
+    record.stopReason === 'quota_exceeded'
+      ? ' Its result is too large to return here.'
+      : ''
+  } Session ${record.targetSessionId} stays open in Workspace ${record.targetWorkspaceId}.`;
 }
 
 /**
@@ -363,7 +394,7 @@ export function childKindLabel(
  * (decision 7), so the sentence is defined once, here, and names the kind
  * the record itself carries.
  */
-export function childRunEndedText(record: ChildSessionRun): string {
+export function childRunEndedText(record: AcceptedResultRun): string {
   // #14387: a blocked run never ended — its outcome is unwitnessed, so the
   // sentence says blocked, never a terminal shape it did not take.
   const blocked = record.run.state === 'recovery_blocked';
@@ -371,7 +402,11 @@ export function childRunEndedText(record: ChildSessionRun): string {
     ? 'recovery blocked'
     : record.run.state.replace(/^\w/, (letter) => letter.toLowerCase());
   const reason = blocked ? 'outcome unknown' : (record.stopReason ?? 'unknown');
-  return `${childKindLabel(record.kind)} run ${state} (${reason}).${childWorkspaceEndedSuffix(record)}`;
+  const suffix =
+    record.kind === 'session_delegation'
+      ? delegationEndedSuffix(record)
+      : childWorkspaceEndedSuffix(record);
+  return `${childKindLabel(record.kind)} run ${state} (${reason}).${suffix}`;
 }
 
 /**
@@ -397,8 +432,10 @@ export function childResultNotificationText(params: {
    * can follow the child's terminal list surface — never the internal
    * `promptId:callId` marker. */
   readonly taskId: string;
-  /** The record kind of the child that finished ('child_agent' | 'workflow'). */
-  readonly kind: 'child_agent' | 'workflow';
+  /** The record kind of the run that finished. */
+  readonly kind: AcceptedResultRun['kind'];
+  /** The Session that did the work, if it is one the user opens by itself. */
+  readonly sessionId?: string;
   readonly description: string;
   readonly text: string;
   /** H4e-b1: the member name of a child run on a team roster. */
@@ -416,6 +453,9 @@ export function childResultNotificationText(params: {
     '<task-notification>',
     `<task-id>${escapeXml(params.taskId)}</task-id>`,
     `<kind>${params.kind}</kind>`,
+    ...(params.sessionId === undefined
+      ? []
+      : [`<session-id>${escapeXml(params.sessionId)}</session-id>`]),
     ...(params.teammate === undefined
       ? []
       : [`<teammate>${escapeXml(params.teammate)}</teammate>`]),
@@ -522,7 +562,9 @@ export class HostedChildAgentSession {
     return record !== undefined && this.cancelledLaunch(record);
   }
 
-  private async cancelledLaunch(record: ChildSessionRun): Promise<boolean> {
+  /** Whether a public child's source prompt was cancelled. A delegation is no
+   * child: once started it outlives the Turn that asked for it (#22906). */
+  private async cancelledLaunch(record: AcceptedResultRun): Promise<boolean> {
     if (record.kind !== 'child_agent') return false;
     let bytes: Buffer;
     try {
@@ -596,13 +638,27 @@ export class HostedChildAgentSession {
   /** The last committed body of one child run, parsed. Both child Session
    * kinds answer: the relay and cascade verbs are kind-blind (#13803 K2). */
   record(childRunId: string): ChildSessionRun | undefined {
+    const record = this.acceptedRun(childRunId);
+    return record !== undefined && isChildSessionRun(record)
+      ? record
+      : undefined;
+  }
+
+  /** The last committed body of one delegation (#22906), parsed. */
+  delegation(childRunId: string): SessionDelegationRun | undefined {
+    const record = this.acceptedRun(childRunId);
+    return record?.kind === 'session_delegation' ? record : undefined;
+  }
+
+  /** The last committed body of a run that returns a result, of any kind. */
+  acceptedRun(childRunId: string): AcceptedResultRun | undefined {
     const existing = this.store.authority.extensionRecord(
       'child_run',
       childRunId,
     );
     if (existing === undefined) return undefined;
     const record = parseChildRun(existing.record);
-    return isChildSessionRun(record) ? record : undefined;
+    return returnsAcceptedResult(record) ? record : undefined;
   }
 
   /** The last committed acceptance of one child run, parsed. */
@@ -644,6 +700,28 @@ export class HostedChildAgentSession {
         // launch-admission slot (matching the relay's hasLiveTurn gate).
         record.run.state !== 'recovery_blocked',
     );
+  }
+
+  /** What the launch limits of one owner scope count: its child Sessions and
+   * its delegations share them. */
+  launchCounts(
+    ownerScopeId: string,
+    chains: HostedChildChains = new HostedChildChains(
+      this.store.authority.extensionRecordsInDomain('child_run'),
+    ),
+  ): { readonly activeInScope: number; readonly launchedInScope: number } {
+    const delegations = chains
+      .delegations()
+      .filter((record) => record.ownerScopeId === ownerScopeId);
+    return {
+      activeInScope:
+        this.activeChildRunsOf(ownerScopeId, chains).length +
+        delegations.filter((record) => !isTerminalRunState(record.run.state))
+          .length,
+      launchedInScope:
+        this.launchedChildRunsOf(ownerScopeId, chains).length +
+        delegations.length,
+    };
   }
 
   /** The task id a launch answered for one child run. */
@@ -755,6 +833,10 @@ export class HostedChildAgentSession {
     /** #13753 I3: the host also serves snapshots, which a continued
      * snapshot run needs likewise. */
     readonly childSnapshots?: boolean;
+    /** What a continuation takes over, as from a first launch. */
+    readonly shellEnvironment?: ManagedTurnSettings['shellEnvironment'];
+    readonly hostInstructionsRef?: ManagedTurnSettings['hostInstructionsRef'];
+    readonly disabledSkills?: ManagedTurnSettings['disabledSkills'];
   }): Promise<ChildMessageRoute> {
     return this.inWrites(async () => {
       const content = Buffer.from(params.text, 'utf8');
@@ -903,9 +985,9 @@ export class HostedChildAgentSession {
                 ),
             ) + params.text;
       // The bound is the smaller carrier: the continuation's launch
-      // envelope, built from the chain's own description and definition,
-      // which no later state changes — so a running and a completed task
-      // answer the same text alike.
+      // envelope, built from the chain's own description and definition and
+      // the sending Turn's settings, which no later state changes —
+      // so a running and a completed task answer the same text alike.
       const launch = decodeChildLaunchEnvelope(
         await this.store.resources.read(run.inputRef),
       );
@@ -915,6 +997,9 @@ export class HostedChildAgentSession {
           description: launch.description,
           prompt: instruction,
           definition: launch.definition,
+          shellEnvironment: params.shellEnvironment,
+          hostInstructionsRef: params.hostInstructionsRef,
+          disabledSkills: params.disabledSkills,
         });
       } catch (cause) {
         if (!(cause instanceof ManagedSessionRecordError)) throw cause;
@@ -1057,9 +1142,7 @@ export class HostedChildAgentSession {
         childSnapshots: params.childSnapshots === true,
         sameDefinition: true,
         closing: params.closing,
-        activeInScope: this.activeChildRunsOf(head.ownerScopeId, chains).length,
-        launchedInScope: this.launchedChildRunsOf(head.ownerScopeId, chains)
-          .length,
+        ...this.launchCounts(head.ownerScopeId, chains),
         envelopeBytes: envelope.byteLength,
       });
       if (!admission.admitted) {
@@ -1282,6 +1365,15 @@ export class HostedChildAgentSession {
       prompt: params.prompt,
       definition: params.definition,
       ...(params.publicLaunch ? { publicLaunch: params.publicLaunch } : {}),
+      ...(params.shellEnvironment
+        ? { shellEnvironment: params.shellEnvironment }
+        : {}),
+      ...(params.hostInstructionsRef
+        ? { hostInstructionsRef: params.hostInstructionsRef }
+        : {}),
+      ...(params.disabledSkills
+        ? { disabledSkills: params.disabledSkills }
+        : {}),
     };
     const replay = await this.admitLaunch(params, {
       bytes: () => encodeChildLaunchEnvelope(envelope),
@@ -1330,6 +1422,15 @@ export class HostedChildAgentSession {
       definition: params.definition,
       script: params.script,
       args: params.args ?? null,
+      ...(params.shellEnvironment
+        ? { shellEnvironment: params.shellEnvironment }
+        : {}),
+      ...(params.hostInstructionsRef
+        ? { hostInstructionsRef: params.hostInstructionsRef }
+        : {}),
+      ...(params.disabledSkills
+        ? { disabledSkills: params.disabledSkills }
+        : {}),
     };
     const { inputRef } = await this.admitLaunch(
       { ...params, workspaceMode: 'shared' as const },
@@ -1351,8 +1452,69 @@ export class HostedChildAgentSession {
     return { inputRef, envelope };
   }
 
+  /**
+   * Revision 1 of a delegation (#22906): the launch intent, before the control
+   * plane is asked for a target. A restated launch names the same record.
+   */
+  async admitDelegation(params: {
+    readonly childRunId: string;
+    readonly completion: ChildCompletion;
+    readonly envelope: DelegationLaunchEnvelope;
+  }): Promise<ManagedSessionDurableRef> {
+    const { childRunId, completion, envelope } = params;
+    const existing = this.acceptedRun(childRunId);
+    if (existing !== undefined) {
+      if (
+        existing.kind !== 'session_delegation' ||
+        existing.completion !== completion ||
+        !isDeepStrictEqual(
+          decodeDelegationLaunchEnvelope(
+            await this.store.resources.read(existing.inputRef),
+          ),
+          envelope,
+        )
+      ) {
+        throw new ManagedSessionConflictError(
+          `Child run ${childRunId} was launched with different evidence.`,
+        );
+      }
+      return existing.inputRef;
+    }
+    const inputRef = await this.store.resources.publish(
+      'managed-input',
+      encodeDelegationLaunchEnvelope(envelope),
+    );
+    await this.commit(
+      childRunId,
+      delegationLaunchBody({
+        childRunId,
+        ownerScopeId: this.key.sessionId,
+        completion,
+        targetWorkspaceId: envelope.targetWorkspaceId,
+        inputRef,
+      }),
+      childRunId,
+      'startChildRun',
+    );
+    return inputRef;
+  }
+
+  /** One step of a delegation's own record; a step that changes nothing
+   * commits nothing. */
+  reviseDelegation(
+    childRunId: string,
+    step: (previous: SessionDelegationRun) => SessionDelegationRun,
+  ): Promise<void> {
+    return this.revise(childRunId, (previous) => {
+      if (previous.kind !== 'session_delegation') {
+        throw new Error(`Child run ${childRunId} is not a delegation.`);
+      }
+      return step(previous);
+    });
+  }
+
   /** A restated launch names the same record. The shared launch path of
-   * both kinds — publish, commit, replay by matching evidence (byte
+   * both child kinds — publish, commit, replay by matching evidence (byte
    * identity, or the sent-instruction reading a restated child launch
    * tolerates): anything else conflicts, never a second chain. */
   private async admitLaunch(
@@ -1429,7 +1591,7 @@ export class HostedChildAgentSession {
       };
     },
   ): Promise<void> {
-    return this.revise(childRunId, (previous) => {
+    return this.reviseChild(childRunId, (previous) => {
       if (previous.run.execution !== 'intent') {
         if (
           previous.run.dispatchId === params.dispatchId &&
@@ -1447,7 +1609,7 @@ export class HostedChildAgentSession {
 
   /** The child Session's Harness is confirmed live, once and identically. */
   attach(childRunId: string, childSessionId: string): Promise<void> {
-    return this.revise(childRunId, (previous) => {
+    return this.reviseChild(childRunId, (previous) => {
       if (previous.childSessionId !== null) {
         if (previous.childSessionId === childSessionId) return previous;
         throw new ManagedSessionConflictError(
@@ -1492,7 +1654,7 @@ export class HostedChildAgentSession {
       if (existing === undefined) {
         throw new Error(`Child run ${childRunId} has no record to revise.`);
       }
-      const previous = this.parseSessionRun(existing.record, childRunId);
+      const previous = this.parseAcceptedRun(existing.record, childRunId);
       if (previous.resultRef != null && previous.terminalReceiptRef != null) {
         const committedResult = await this.store.resources.read(
           previous.resultRef,
@@ -1561,7 +1723,7 @@ export class HostedChildAgentSession {
       readonly messageCount?: number;
     },
   ): Promise<void> {
-    return this.revise(childRunId, (previous) => {
+    return this.reviseChild(childRunId, (previous) => {
       if (
         params.messageCount !== undefined &&
         !isTerminalRunState(previous.run.state)
@@ -1595,7 +1757,10 @@ export class HostedChildAgentSession {
       if (existing === undefined) {
         throw new Error(`Child run ${childRunId} has no record to revise.`);
       }
-      const previous = this.parseSessionRun(existing.record, childRunId);
+      const previous = this.parseAcceptedRun(existing.record, childRunId);
+      if (!isChildSessionRun(previous)) {
+        throw new Error(`Child run ${childRunId} is not a child Session run.`);
+      }
       const next = childRecoveryBlockedBody(previous, params);
       if (isDeepStrictEqual(previous, next)) return;
       // The line renders the blocked revision this commit lands, never
@@ -1680,7 +1845,7 @@ export class HostedChildAgentSession {
     childRunId: string,
     params: { readonly started: boolean; readonly childSessionId?: string },
   ): Promise<void> {
-    return this.revise(childRunId, (previous) =>
+    return this.reviseChild(childRunId, (previous) =>
       childCancelBody(previous, params),
     );
   }
@@ -1803,7 +1968,7 @@ export class HostedChildAgentSession {
 
   private async buildResultNotification(
     childRunId: string,
-    child: ChildSessionRun,
+    child: AcceptedResultRun,
     params: { readonly description: string },
   ): Promise<ManagedSessionInputRequest> {
     const resultRef = child.resultRef;
@@ -1842,7 +2007,9 @@ export class HostedChildAgentSession {
     // #13753 I2: a worktree child's receipt reports its merge, which the
     // waiting turn must see beside the result.
     const workspace =
-      child.workspaceMode === 'worktree' && child.terminalReceiptRef !== null
+      isChildSessionRun(child) &&
+      child.workspaceMode === 'worktree' &&
+      child.terminalReceiptRef !== null
         ? childWorkspaceOutcomeText(
             parseChildWorkspaceReceipt(
               await this.store.resources.read(child.terminalReceiptRef),
@@ -1862,7 +2029,15 @@ export class HostedChildAgentSession {
             text: childResultNotificationText({
               taskId: this.taskIdOf(childRunId),
               kind: child.kind,
-              description: params.description,
+              ...(child.kind === 'session_delegation'
+                ? {
+                    sessionId: child.targetSessionId!,
+                    description:
+                      decodeDelegationLaunchEnvelope(
+                        await this.store.resources.read(child.inputRef),
+                      ).name ?? child.targetWorkspaceId,
+                  }
+                : { description: params.description }),
               text: (await this.store.resources.read(resultRef)).toString(
                 'utf8',
               ),
@@ -1917,8 +2092,8 @@ export class HostedChildAgentSession {
     }
   }
 
-  private mustRecord(childRunId: string): ChildSessionRun {
-    const record = this.record(childRunId);
+  private mustRecord(childRunId: string): AcceptedResultRun {
+    const record = this.acceptedRun(childRunId);
     if (record === undefined) {
       throw new Error(`Child run ${childRunId} has no record to revise.`);
     }
@@ -1936,9 +2111,22 @@ export class HostedChildAgentSession {
     return run;
   }
 
-  private revise(
+  /** {@link revise} for the verbs only a child Session run has. */
+  private reviseChild(
     childRunId: string,
     step: (previous: ChildSessionRun) => ChildSessionRun,
+  ): Promise<void> {
+    return this.revise(childRunId, (previous) => {
+      if (!isChildSessionRun(previous)) {
+        throw new Error(`Child run ${childRunId} is not a child Session run.`);
+      }
+      return step(previous);
+    });
+  }
+
+  private revise(
+    childRunId: string,
+    step: (previous: AcceptedResultRun) => AcceptedResultRun,
     evidence?: {
       readonly operation?: string;
       readonly commandId?: string;
@@ -1952,7 +2140,7 @@ export class HostedChildAgentSession {
       const previousParsed =
         existing === undefined
           ? undefined
-          : this.parseSessionRun(existing.record, childRunId);
+          : this.parseAcceptedRun(existing.record, childRunId);
       if (previousParsed === undefined) {
         throw new Error(`Child run ${childRunId} has no record to revise.`);
       }
@@ -1974,20 +2162,20 @@ export class HostedChildAgentSession {
     return write;
   }
 
-  private parseSessionRun(
+  private parseAcceptedRun(
     record: unknown,
     childRunId: string,
-  ): ChildSessionRun {
+  ): AcceptedResultRun {
     const parsed = parseChildRun(record);
-    if (!isChildSessionRun(parsed)) {
-      throw new Error(`Child run ${childRunId} is not a child Session run.`);
+    if (!returnsAcceptedResult(parsed)) {
+      throw new Error(`Child run ${childRunId} returns no accepted result.`);
     }
     return parsed;
   }
 
   private commit(
     childRunId: string,
-    record: ChildSessionRun,
+    record: AcceptedResultRun,
     commandId: string,
     operation: string,
   ): Promise<void> {
@@ -2010,11 +2198,12 @@ export class HostedChildAgentSession {
   ): Promise<void> {
     const write = this.writes.then(async () => {
       const existing = this.store.authority.extensionRecord(domain, recordId);
+      const launch = record as AcceptedResultRun;
       if (
         operation === 'startChildRun' &&
         existing === undefined &&
-        ((await this.cancelledLaunch(record as ChildSessionRun)) ||
-          !this.launchEnabled())
+        launch.kind !== 'session_delegation' &&
+        ((await this.cancelledLaunch(launch)) || !this.launchEnabled())
       ) {
         throw new ManagedSessionConflictError(
           'New child launches are disabled or the source prompt was cancelled.',

@@ -27,6 +27,7 @@ import {
   MODEL_CATALOG_REFRESH_ENV,
   MODEL_CATALOG_URL_ENV,
 } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
+import { parseBooleanEnvFlag } from '@qwen-code/qwen-code-core/telemetry/config.js';
 import { BWRAP_MIGRATION_MESSAGE } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { randomBytes } from 'node:crypto';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
@@ -86,7 +87,7 @@ export const BUILTIN_SEATBELT_PROFILES = [
 export function getSandboxPassthroughEnvArgs(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
-  return [
+  const args = [
     'QWEN_DEBUG_LOG_FILE',
     'QWEN_CODE_LEGACY_MCP_BLOCKING',
     MODEL_CATALOG_ENV,
@@ -111,6 +112,13 @@ export function getSandboxPassthroughEnvArgs(
   ].flatMap((envVar) =>
     env[envVar] === undefined ? [] : ['--env', `${envVar}=${env[envVar]}`],
   );
+  // Only forward an ambient opt-out: an ambient opt-in in a shared daemon env
+  // must not override a workspace's mounted settings.privacy opt-out (#12770).
+  const usageStatistics = env['QWEN_USAGE_STATISTICS_ENABLED'];
+  if (parseBooleanEnvFlag(usageStatistics) === false) {
+    args.push('--env', `QWEN_USAGE_STATISTICS_ENABLED=${usageStatistics}`);
+  }
+  return args;
 }
 
 export function resolveSeatbeltProfileFile(

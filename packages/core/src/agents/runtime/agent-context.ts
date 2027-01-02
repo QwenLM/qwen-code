@@ -26,7 +26,10 @@ import type {
   ContentGeneratorConfig,
 } from '../../core/contentGenerator.js';
 import { isTeammate } from '../team/identity.js';
-import { isInForkExecution } from '../../tools/agent/fork-subagent.js';
+import {
+  isInForkExecution,
+  runOutsideForkContext,
+} from '../../tools/agent/fork-subagent.js';
 
 export interface RuntimeContentGeneratorView {
   readonly contentGenerator: ContentGenerator;
@@ -194,7 +197,8 @@ export function getRuntimeContentGenerator():
 /**
  * Runs `fn` with NO agent frame on the async-local stack, so
  * `Config.getModel()` / `getContentGeneratorConfig()` resolve to the main
- * session's configuration and `getCurrentAgentId()` returns null.
+ * session's configuration and `getCurrentAgentId()` returns null. It also
+ * leaves a fork, whose limits (no agents, no images) are not the session's.
  *
  * AsyncLocalStorage context propagates through every async continuation
  * started inside `fn` — React state updates, queued microtasks, timers —
@@ -205,7 +209,9 @@ export function getRuntimeContentGenerator():
  * with this helper.
  */
 export function runOutsideAgentContext<T>(fn: () => T): T {
-  return storage.exit(() => runOutsideHookExecutionOwner(fn));
+  return storage.exit(() =>
+    runOutsideForkContext(() => runOutsideHookExecutionOwner(fn)),
+  );
 }
 
 /**

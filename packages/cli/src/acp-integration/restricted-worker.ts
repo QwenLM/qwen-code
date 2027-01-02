@@ -14,26 +14,30 @@ import {
 } from '@agentclientprotocol/sdk';
 import { z } from 'zod';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { runWithRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
+import { createContentGenerator } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { subscribeModelRouteHealth } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { isTurnResultRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
   danglingInFlightPromptIds,
   isPromptLedgerTerminalRecord,
+  isUndeliveredInboxPrompt,
   readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
-import { RESTRICTED_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+  RESTRICTED_TURN_METHOD,
+} from '@qwen-code/acp-protocol/child/methods.js';
+import { notifyDaemon } from './child-protocol.js';
 import { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import { isReasoningSelectionSupported } from './model-configuration.js';
 import { Session } from './session/Session.js';
 import { runRestrictedTurn } from './session/tool-ceiling.js';
 
-const opening = z.strictObject({
-  cwd: z.string().refine(isAbsolute),
-  runtimeBaseDir: z.string().refine(isAbsolute),
-  sessionId: z.uuidv4(),
-  sourceId: z.uuidv4(),
-  restore: z.boolean(),
+const route = z.strictObject({
   model: z.string().trim().min(1),
   contextWindowSize: z.number().int().positive(),
   apiKey: z.string().trim().min(1),
@@ -47,6 +51,15 @@ const opening = z.strictObject({
     );
   }),
 });
+
+const opening = route.extend({
+  cwd: z.string().refine(isAbsolute),
+  runtimeBaseDir: z.string().refine(isAbsolute),
+  sessionId: z.uuidv4(),
+  sourceId: z.uuidv4(),
+  restore: z.boolean(),
+});
+const turnRoute = route.extend({ modelServiceId: z.string().min(1) });
 
 type Opening = z.infer<typeof opening>;
 function check(ok: unknown): asserts ok {
@@ -167,7 +180,20 @@ async function history(service: SessionService, input: Opening) {
     new Set(turns.map((entry) => entry.promptId)).size === turns.length &&
       new Set(turns.map((entry) => entry.turnId)).size === turns.length,
   );
-  const terminals = ledger.filter(isPromptLedgerTerminalRecord);
+  const allTerminals = ledger.filter(isPromptLedgerTerminalRecord);
+  check(
+    new Set(allTerminals.map((entry) => entry.promptId)).size ===
+      allTerminals.length,
+  );
+  const terminals = allTerminals.filter(
+    (entry) =>
+      !isUndeliveredInboxPrompt(entry) &&
+      !(
+        entry.terminal === 'interrupted' &&
+        entry.code === 'daemon_lost' &&
+        entry.turnId === undefined
+      ),
+  );
   check(
     terminals.length === turns.length &&
       terminals.every(
@@ -323,19 +349,69 @@ export async function runRestrictedWorker() {
           }
           const current = session;
           if (!current || method !== RESTRICTED_TURN_METHOD) return deny();
+          const { modelRoute, ...turn } = params;
           return await runRestrictedTurn(
-            params,
+            turn,
             current.config,
             () => current.isIdle(),
-            (request, capture) =>
-              current.prompt(
-                request,
-                undefined,
-                undefined,
-                undefined,
-                undefined,
-                capture,
-              ),
+            async (request, capture) => {
+              const prompt = () =>
+                current.prompt(
+                  request,
+                  undefined,
+                  undefined,
+                  undefined,
+                  undefined,
+                  capture,
+                );
+              const override = capture.modelOverride;
+              if (!override && modelRoute === undefined) return prompt();
+              const parsed = turnRoute.safeParse(modelRoute);
+              if (
+                !override ||
+                !parsed.success ||
+                parsed.data.modelServiceId !== override.modelServiceId
+              ) {
+                throw RequestError.invalidParams({
+                  errorKind: 'model_config_invalid',
+                });
+              }
+              const { model, apiKey, baseUrl, contextWindowSize } = parsed.data;
+              const effort = override.reasoningEffort;
+              if (effort && !isReasoningSelectionSupported(model, effort)) {
+                throw RequestError.invalidParams({
+                  errorKind: 'model_context_incompatible',
+                });
+              }
+              const contentGeneratorConfig = {
+                model,
+                apiKey,
+                baseUrl,
+                contextWindowSize,
+                authType: AuthType.USE_OPENAI,
+                isolatedRoute: true,
+                ...(effort ? { reasoning: { effort } } : {}),
+              };
+              const contentGenerator = await createContentGenerator(
+                contentGeneratorConfig,
+                current.config,
+              );
+              const unsubscribe = subscribeModelRouteHealth((event) => {
+                void notifyDaemon(
+                  client,
+                  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+                  event,
+                ).catch(() => undefined);
+              });
+              try {
+                return await runWithRuntimeContentGenerator(
+                  { contentGenerator, contentGeneratorConfig },
+                  prompt,
+                );
+              } finally {
+                unsubscribe();
+              }
+            },
           );
         } catch {
           throw RequestError.invalidParams(

@@ -96,14 +96,24 @@ describe('AcpWsTransport', () => {
         configurable: true,
         value: FakeWebSocket,
       });
-      const restFetch = vi.fn(async () =>
-        synthesizeResponse(200, {
-          v: 1,
-          mode: 'http-bridge',
-          features: ['session_id_override'],
-          transports: ['acp-ws'],
-        }),
-      );
+      const restFetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(
+          synthesizeResponse(200, {
+            v: 1,
+            mode: 'http-bridge',
+            features: ['session_id_override'],
+            transports: ['acp-ws'],
+          }),
+        )
+        .mockResolvedValueOnce(
+          synthesizeResponse(200, {
+            v: 1,
+            mode: 'http-bridge',
+            features: { standbyBind: true, bootstrapAndPromptV1: false },
+            transports: ['acp-ws'],
+          }),
+        );
       Object.defineProperty(globalThis, 'fetch', {
         configurable: true,
         value: restFetch,
@@ -117,7 +127,13 @@ describe('AcpWsTransport', () => {
         await expect(response.json()).resolves.toMatchObject({
           features: ['session_id_override'],
         });
-        expect(restFetch).toHaveBeenCalledOnce();
+        const standbyRes = await transport.fetch('http://daemon/capabilities', {
+          method: 'GET',
+        });
+        await expect(standbyRes.json()).resolves.toMatchObject({
+          features: { standbyBind: true, bootstrapAndPromptV1: false },
+        });
+        expect(restFetch).toHaveBeenCalledTimes(2);
       } finally {
         transport.dispose();
         Object.defineProperty(globalThis, 'WebSocket', {

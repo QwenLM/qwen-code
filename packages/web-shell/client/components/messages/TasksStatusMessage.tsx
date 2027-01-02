@@ -44,6 +44,8 @@ import {
 import { PlanExecutionView } from './PlanExecutionView';
 import type { OpenSubagentDetails } from '../../subagentDetailsContext';
 import { WorkflowExecutionView } from './WorkflowExecutionView';
+import { canCaptureWorkflow, WorkflowCapture } from './WorkflowCapture';
+import { WorkflowRecoveryAction } from './WorkflowRecoveryAction';
 import {
   localizeAgentTypeName,
   localizeToolDisplayName,
@@ -402,6 +404,7 @@ export function TasksStatusMessage({
   manageActiveEvent = true,
   keyboardShortcuts = true,
   syncSnapshot = false,
+  reloadGenerationRef,
   includeWorkflows = false,
   taskView = 'all',
   emptyLabel,
@@ -418,6 +421,7 @@ export function TasksStatusMessage({
   manageActiveEvent?: boolean;
   keyboardShortcuts?: boolean;
   syncSnapshot?: boolean;
+  reloadGenerationRef?: React.RefObject<number>;
   includeWorkflows?: boolean;
   taskView?: TasksStatusView;
   emptyLabel?: string;
@@ -437,15 +441,12 @@ export function TasksStatusMessage({
   const supportsTasks =
     resolveWebShellBackendCapabilities(backendCapabilities).tasks;
   const actions = useActions();
+  const connection = useConnection();
+  const sessionCurrent = connection.sessionId === message.snapshot.sessionId;
   const shouldIncludeWorkflows =
     taskView !== 'all' ||
     includeWorkflows ||
     message.snapshot.tasks.some((task) => task.kind === 'workflow');
-  const loadTasks = useCallback(
-    async (): Promise<DaemonSessionWorkflowTasksStatus> =>
-      shouldIncludeWorkflows ? actions.getWorkflowTasks() : actions.getTasks(),
-    [actions, shouldIncludeWorkflows],
-  );
   const [videoTasks, setVideoTasks] = useState(message.snapshot.videoTasks);
   const videos =
     taskView === 'all'
@@ -472,6 +473,29 @@ export function TasksStatusMessage({
   const pausedRef = useRef(false);
   const expectedSessionIdRef = useRef(message.snapshot.sessionId);
   expectedSessionIdRef.current = message.snapshot.sessionId;
+  const loadTasks = useCallback(
+    async (apply: (snapshot: DaemonSessionWorkflowTasksStatus) => void) => {
+      const sessionId = expectedSessionIdRef.current;
+      const generation = reloadGenerationRef?.current;
+      const isCurrent = () =>
+        expectedSessionIdRef.current === sessionId &&
+        reloadGenerationRef?.current === generation;
+      try {
+        const snapshot = shouldIncludeWorkflows
+          ? await actions.getWorkflowTasks(
+              reloadGenerationRef ? { isCurrent } : undefined,
+            )
+          : await actions.getTasks();
+        if (!isCurrent() || snapshot.sessionId !== sessionId) return;
+        setAllTasks(snapshot.tasks);
+        onTasksChange?.(snapshot);
+        apply(snapshot);
+      } catch (error) {
+        if (isCurrent()) throw error;
+      }
+    },
+    [actions, onTasksChange, reloadGenerationRef, shouldIncludeWorkflows],
+  );
   const initialDetailStatusRef = useRef<{
     taskId: string;
     status: TaskStatus;
@@ -490,6 +514,10 @@ export function TasksStatusMessage({
     setPendingCancelId(null);
     setStep('list');
   }, [message.snapshot.sessionId]);
+
+  useEffect(() => {
+    if (!sessionCurrent) setPendingCancelId(null);
+  }, [sessionCurrent]);
 
   const selectedIndex = selectedTaskId
     ? tasks.findIndex((task) => task.id === selectedTaskId)
@@ -517,21 +545,14 @@ export function TasksStatusMessage({
         return;
       refreshInFlightRef.current = true;
       const requestedSessionId = expectedSessionIdRef.current;
-      loadTasks()
-        .then((snapshot) => {
-          if (
-            expectedSessionIdRef.current !== requestedSessionId ||
-            snapshot.sessionId !== requestedSessionId
-          ) {
-            return;
-          }
-          setVideoTasks(snapshot.videoTasks);
-          setAllTasks(snapshot.tasks);
-          onTasksChange?.(snapshot);
-          setRefreshError(false);
-        })
+      const generation = reloadGenerationRef?.current;
+      loadTasks((snapshot) => {
+        setVideoTasks(snapshot.videoTasks);
+        setRefreshError(false);
+      })
         .catch((error: unknown) => {
           if (
+            generation !== reloadGenerationRef?.current ||
             expectedSessionIdRef.current !== requestedSessionId ||
             isDaemonUnavailableError(error) ||
             (availability && availability.getSnapshot() !== 'available')
@@ -560,7 +581,7 @@ export function TasksStatusMessage({
     documentMode,
     isOpen,
     loadTasks,
-    onTasksChange,
+    reloadGenerationRef,
     supportsTasks,
   ]);
 
@@ -630,7 +651,7 @@ export function TasksStatusMessage({
 
   const handleCancel = useCallback(
     async (task: DaemonSessionTaskStatus) => {
-      if (documentMode || busy) return;
+      if (documentMode || busy || !sessionCurrent) return;
       const sessionId = expectedSessionIdRef.current;
       const isRunning = task.status === 'running';
       const isAbandonable = task.kind === 'agent' && task.status === 'paused';
@@ -650,23 +671,21 @@ export function TasksStatusMessage({
       setPendingCancelId(null);
       setBusy(true);
       try {
-        const result = await actions.cancelTask(task.id, task.kind);
+        const result = await actions.cancelTask(
+          task.id,
+          task.kind,
+          undefined,
+          sessionId,
+        );
         if (expectedSessionIdRef.current !== sessionId) return;
         if (!result.cancelled) {
           setActionError(t('tasks.alreadyStopped'));
           return;
         }
-        const snapshot = await loadTasks();
-        if (
-          expectedSessionIdRef.current !== sessionId ||
-          snapshot.sessionId !== sessionId
-        ) {
-          return;
-        }
-        setAllTasks(snapshot.tasks);
-        onTasksChange?.(snapshot);
-        if (taskView === 'workflow-active') setStep('list');
         setActionError(null);
+        await loadTasks(() => {
+          if (taskView === 'workflow-active') setStep('list');
+        });
       } catch (error: unknown) {
         if (expectedSessionIdRef.current !== sessionId) return;
         console.warn('[web-shell] failed to cancel task:', error);
@@ -681,8 +700,8 @@ export function TasksStatusMessage({
       blockingIds,
       documentMode,
       loadTasks,
-      onTasksChange,
       pendingCancelId,
+      sessionCurrent,
       t,
       taskView,
     ],
@@ -697,7 +716,11 @@ export function TasksStatusMessage({
       const sessionId = expectedSessionIdRef.current;
       setBusy(true);
       try {
-        const result = await actions.controlWorkflowTask(task.id, action);
+        const result = await actions.controlWorkflowTask(
+          task.id,
+          action,
+          sessionId,
+        );
         if (expectedSessionIdRef.current !== sessionId) return;
         if (!result.changed) {
           setActionError(t('workflow.action.unavailable'));
@@ -706,22 +729,16 @@ export function TasksStatusMessage({
         if (action === 'retry' || action === 'rerun') {
           onWorkflowRunStarted?.();
         }
-        const snapshot = await loadTasks();
-        if (
-          expectedSessionIdRef.current !== sessionId ||
-          snapshot.sessionId !== sessionId
-        ) {
-          return;
-        }
-        const nextTasks = tasksForView(snapshot.tasks, taskView);
-        setAllTasks(snapshot.tasks);
-        onTasksChange?.(snapshot);
-        if (result.taskId) {
-          if (nextTasks.some((candidate) => candidate.id === result.taskId)) {
+        setActionError(null);
+        await loadTasks((snapshot) => {
+          const nextTasks = tasksForView(snapshot.tasks, taskView);
+          if (
+            result.taskId &&
+            nextTasks.some((candidate) => candidate.id === result.taskId)
+          ) {
             setSelectedTaskId(result.taskId);
           }
-        }
-        setActionError(null);
+        });
       } catch (error: unknown) {
         if (expectedSessionIdRef.current !== sessionId) return;
         console.warn('[web-shell] failed to control workflow:', error);
@@ -732,16 +749,7 @@ export function TasksStatusMessage({
         if (expectedSessionIdRef.current === sessionId) setBusy(false);
       }
     },
-    [
-      actions,
-      busy,
-      documentMode,
-      loadTasks,
-      onTasksChange,
-      onWorkflowRunStarted,
-      t,
-      taskView,
-    ],
+    [actions, busy, documentMode, loadTasks, onWorkflowRunStarted, t, taskView],
   );
 
   const handleWorkflowHistoryDelete = useCallback(
@@ -753,23 +761,17 @@ export function TasksStatusMessage({
         const result = await actions.controlWorkflowTask(
           runId,
           'delete-history',
+          sessionId,
         );
         if (expectedSessionIdRef.current !== sessionId) return;
         if (!result.changed) {
           setActionError(t('workflow.history.deleteUnavailable'));
           return;
         }
-        const snapshot = await loadTasks();
-        if (
-          expectedSessionIdRef.current !== sessionId ||
-          snapshot.sessionId !== sessionId
-        ) {
-          return;
-        }
-        setAllTasks(snapshot.tasks);
-        onTasksChange?.(snapshot);
-        if (selectedTask?.id === runId) setStep('list');
         setActionError(null);
+        await loadTasks(() => {
+          if (selectedTask?.id === runId) setStep('list');
+        });
       } catch (error: unknown) {
         if (expectedSessionIdRef.current !== sessionId) return;
         console.warn('[web-shell] failed to delete workflow history:', error);
@@ -778,15 +780,7 @@ export function TasksStatusMessage({
         if (expectedSessionIdRef.current === sessionId) setBusy(false);
       }
     },
-    [
-      actions,
-      busy,
-      documentMode,
-      loadTasks,
-      onTasksChange,
-      selectedTask?.id,
-      t,
-    ],
+    [actions, busy, documentMode, loadTasks, selectedTask?.id, t],
   );
 
   useDelayedGlobalKeyDown(
@@ -868,6 +862,7 @@ export function TasksStatusMessage({
       }
 
       if (event.key === 'x' && !event.ctrlKey && !event.metaKey) {
+        if (!sessionCurrent) return;
         event.preventDefault();
         event.stopPropagation();
         if (selectedTask) {
@@ -894,6 +889,7 @@ export function TasksStatusMessage({
   if (!documentMode && !isOpen) return null;
 
   const showCancelConfirm =
+    sessionCurrent &&
     pendingCancelId !== null &&
     selectedTask !== null &&
     pendingCancelId === selectedTask.id;
@@ -905,9 +901,13 @@ export function TasksStatusMessage({
   } else {
     listHints.push(t('tasks.shortcut.select'));
     listHints.push(t('tasks.shortcut.view'));
-    if (selectedTask?.kind === 'agent' && selectedTask?.status === 'paused') {
+    if (
+      sessionCurrent &&
+      selectedTask?.kind === 'agent' &&
+      selectedTask?.status === 'paused'
+    ) {
       listHints.push(t('tasks.shortcut.abandon'));
-    } else if (selectedTask && isActive(selectedTask)) {
+    } else if (sessionCurrent && selectedTask && isActive(selectedTask)) {
       listHints.push(t('tasks.shortcut.stop'));
     }
     listHints.push(t('tasks.shortcut.listClose'));
@@ -920,9 +920,13 @@ export function TasksStatusMessage({
   } else {
     detailHints.push(t('tasks.shortcut.detailBack'));
     detailHints.push(t('tasks.shortcut.detailClose'));
-    if (selectedTask?.kind === 'agent' && selectedTask?.status === 'paused') {
+    if (
+      sessionCurrent &&
+      selectedTask?.kind === 'agent' &&
+      selectedTask?.status === 'paused'
+    ) {
       detailHints.push(t('tasks.shortcut.abandon'));
-    } else if (selectedTask && isActive(selectedTask)) {
+    } else if (sessionCurrent && selectedTask && isActive(selectedTask)) {
       detailHints.push(t('tasks.shortcut.stop'));
     }
   }
@@ -1155,6 +1159,7 @@ export function TasksStatusMessage({
                 {expanded && (
                   <div className={styles.inlineDetail} data-kind={task.kind}>
                     <TaskDetail
+                      sessionId={message.snapshot.sessionId}
                       task={task}
                       onOpenSubagent={onOpenSubagent}
                       t={t}
@@ -1210,11 +1215,12 @@ export function TasksStatusMessage({
         <>
           {actionError && <div className={styles.error}>{actionError}</div>}
           <TaskDetail
+            sessionId={message.snapshot.sessionId}
             task={selectedTask}
             onOpenSubagent={onOpenSubagent}
             t={t}
             busy={busy}
-            showCancelConfirm={pendingCancelId === selectedTask.id}
+            showCancelConfirm={showCancelConfirm}
             onCancel={() => void handleCancel(selectedTask)}
             sourceWorkflowTask={findWorkflowSourceTask(selectedTask, allTasks)}
             workflowHistoryTasks={findWorkflowHistoryTasks(
@@ -1307,6 +1313,7 @@ export function shellTaskPanelTitle(
 }
 
 function TaskDetail({
+  sessionId,
   task,
   onOpenSubagent,
   t,
@@ -1320,6 +1327,7 @@ function TaskDetail({
   onDeleteWorkflowHistory,
   onCancelConfirmDismiss,
 }: {
+  sessionId: string;
   task: DaemonSessionTaskStatus;
   onOpenSubagent?: OpenSubagentDetails;
   t: ReturnType<typeof useI18n>['t'];
@@ -1339,9 +1347,28 @@ function TaskDetail({
   // Restarting a run restored from history is a daemon capability: an older
   // daemon answers those actions with `{changed: false}`, so without the flag
   // the controls stay hidden for history the way they were before it existed.
+  const connection = useConnection();
   const retryHistorical =
-    useConnection().supportedCommands?.workflowToolFeatures?.retryHistorical ===
+    connection.supportedCommands?.workflowToolFeatures?.retryHistorical ===
     true;
+  const sessionCurrent = connection.sessionId === sessionId;
+  const recovery = (action: 'resume' | 'retry' | 'rerun') =>
+    onWorkflowAction &&
+    sessionCurrent && (
+      <WorkflowRecoveryAction
+        key={JSON.stringify([
+          sessionId,
+          task.id,
+          task.startTime,
+          task.status,
+          action,
+        ])}
+        runId={task.id}
+        action={action}
+        busy={busy}
+        onConfirm={() => onWorkflowAction(action)}
+      />
+    );
   const terminalIcon = terminalStatusIcon(task.status);
   const stClass = statusClassName(task.status);
   const isAbandonable = task.kind === 'agent' && task.status === 'paused';
@@ -1354,7 +1381,8 @@ function TaskDetail({
     task.kind === 'workflow' &&
     task.isBackgrounded &&
     task.status === 'running';
-  const canResume = task.kind === 'workflow' && task.status === 'paused';
+  const canResume =
+    task.kind === 'workflow' && !task.isHistorical && task.status === 'paused';
   // A run restored from history restarts like a live one, as long as the
   // daemon takes those actions for history and its history has the args to
   // start it with -- which covers a run whose args were too large to keep and
@@ -1461,9 +1489,13 @@ function TaskDetail({
 
   const promptLines =
     task.kind === 'agent' && task.prompt ? task.prompt.split('\n') : [];
+  const canCapture =
+    task.kind === 'workflow' && canCaptureWorkflow(task, sessionId, connection);
   const actionControls =
     !documentMode &&
+    sessionCurrent &&
     ((canCancel && onCancel) ||
+      (canCapture && onWorkflowAction) ||
       restartWithheld ||
       ((canPause || canResume || canRetry || canRerun) && onWorkflowAction)) ? (
       <div className={styles.actionBar} data-plan-interactive>
@@ -1490,16 +1522,14 @@ function TaskDetail({
           </>
         ) : (
           <>
-            {(canPause || canResume) && onWorkflowAction && (
+            {canPause && onWorkflowAction && (
               <button
                 type="button"
                 className={styles.actionButton}
                 disabled={busy}
-                onClick={() => onWorkflowAction(canPause ? 'pause' : 'resume')}
+                onClick={() => onWorkflowAction('pause')}
               >
-                {canPause
-                  ? t('workflow.action.pause')
-                  : t('workflow.action.resume')}
+                {t('workflow.action.pause')}
               </button>
             )}
             {restartWithheld && (
@@ -1507,26 +1537,16 @@ function TaskDetail({
                 {t('workflow.action.argsUnavailable')}
               </span>
             )}
-            {canRetry && onWorkflowAction && (
-              <button
-                type="button"
-                className={`${styles.actionButton} ${styles.primaryActionButton}`}
-                data-tone="primary"
-                disabled={busy}
-                onClick={() => onWorkflowAction('retry')}
-              >
-                {t('workflow.action.retry')}
-              </button>
-            )}
-            {canRerun && onWorkflowAction && (
-              <button
-                type="button"
-                className={styles.actionButton}
-                disabled={busy}
-                onClick={() => onWorkflowAction('rerun')}
-              >
-                {t('workflow.action.rerun')}
-              </button>
+            {canResume && recovery('resume')}
+            {canRetry && recovery('retry')}
+            {canRerun && recovery('rerun')}
+            {canCapture && onWorkflowAction && (
+              <WorkflowCapture
+                key={JSON.stringify([sessionId, task.id, task.startTime])}
+                sessionId={sessionId}
+                runId={task.id}
+                busy={busy}
+              />
             )}
             {canCancel && onCancel && (
               <button
@@ -1710,7 +1730,7 @@ function TaskDetail({
           sourceTask={sourceWorkflowTask}
           historyTasks={workflowHistoryTasks}
           historyActionBusy={busy}
-          onDeleteHistory={onDeleteWorkflowHistory}
+          onDeleteHistory={sessionCurrent ? onDeleteWorkflowHistory : undefined}
           actions={actionControls}
         />
       )}

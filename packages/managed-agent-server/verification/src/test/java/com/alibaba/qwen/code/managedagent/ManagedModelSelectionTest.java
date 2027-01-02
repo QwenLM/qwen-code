@@ -5,14 +5,20 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
+import com.alibaba.qwen.code.managedagent.model.ReasoningDeclaration;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore.CatalogEntry;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -54,6 +60,7 @@ class ManagedModelSelectionTest {
     @Autowired private @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc;
     @Autowired private ObjectMapper json;
     @Autowired private JdbcManagedWorkspaceRegistry registry;
+    @Autowired private JdbcManagedAgentDefinitionStore definitions;
     @Autowired private PlatformTransactionManager manager;
     private String tenant;
     private String session;
@@ -139,7 +146,7 @@ class ManagedModelSelectionTest {
     }
 
     @Test
-    void initialModelRefusesUnsupportedCatalogCapabilityAndCustomAgentWithoutCreatingSession() {
+    void initialModelRefusesUnsupportedCatalogCapabilityWithoutCreatingSession() {
         int before = jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id=?", Integer.class, tenant);
         assertCode(() -> transaction().execute(status -> service.createWorkspaceSession(tenant, "actor", "unknown",
                 "qwen-code", null, null, null, List.of(), new WorkspaceSelection("ws", "."), null, null, null,
@@ -149,12 +156,90 @@ class ManagedModelSelectionTest {
                 "qwen-code", null, null, null, List.of(), new WorkspaceSelection("ws", "."), null, null, null,
                 "model-a")), "unsupported_feature");
         when(harness.supportsModelSelection()).thenReturn(true);
-        assertCode(() -> transaction().execute(status -> service.createWorkspaceSession(tenant, "actor", "custom",
-                "agent-custom", null, null, null, List.of(), new WorkspaceSelection("ws", "."), null, null, null,
-                "model-a")), "unsupported_feature");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id=?", Integer.class, tenant))
                 .isEqualTo(before);
         assertThat(service.queryWebShellSessionOptions(tenant, "actor", "qwen-code").modelSelectionSupported()).isTrue();
+    }
+
+    @Test
+    void publishedDefinitionSelectsCatalogModelOnLocalWorkspaceAndRefusesWhenFilesOff() throws Exception {
+        String agent = "agent_" + UUID.randomUUID().toString().replace("-", "");
+        var content = Map.of(
+                "model", Map.of("id", "definition-model"),
+                "instructions", "Local model agent",
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", WorkspaceToolProfiles.FILES)),
+                "permission_policy", Map.of("approval_mode", "default"));
+        String body = json.writeValueAsString(content);
+        String digest = new RequestDigests().digest(content);
+        var definition = definitions.create(
+                tenant, "def-" + agent, digest, agent, digest.substring(7), body, 1).revision();
+
+        var enabledProps = new ManagedAgentProperties();
+        enabledProps.getHarness().setWorkspaceFilesEnabled(true);
+        enabledProps.setDefinitionToolProfiles(List.of(WorkspaceToolProfiles.FILES));
+        enabledProps.setDefinitionModels(List.of("definition-model"));
+        enabledProps.getRuntimeBroker().setWorkspaceMounts(List.of(
+                new ManagedAgentProperties.RuntimeBroker.WorkspaceMount(tenant, "storage", "/tmp/model-selection")));
+        enabledProps.setModelCatalog(List.of(option("model-a"), option("model-b")));
+        var enabledStore = VerificationFixtures.managedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {},
+                registry, enabledProps, new SdkHarnessRules(), definitions, null);
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        var enabledService = service(enabledStore);
+
+        var options = enabledService.queryWebShellSessionOptions(tenant, "actor", definition.agentId());
+        assertThat(options.modelSelectionSupported()).isTrue();
+        assertThat(options.models()).extracting(option -> option.modelId()).containsExactly("model-a", "model-b");
+
+        var input = List.of(new InputBlock("input_text", "first"));
+        var admitted = transaction().execute(status -> enabledService.createWorkspaceSession(tenant, "actor",
+                "def-local-model", definition.agentId(), Long.toString(definition.revision()), null, null, input,
+                new WorkspaceSelection("ws", "."), null, null, null, "model-a"));
+        var created = enabledStore.requireSession(tenant, admitted.sessionId());
+        assertThat(created.agentId()).isEqualTo(definition.agentId());
+        assertThat(created.agentDefinitionDigest()).isEqualTo(definition.digest());
+        var turn = enabledStore.findTurn(tenant, admitted.sessionId(), admitted.turnId()).orElseThrow();
+        assertThat(enabledStore.findTurnModelSelection(tenant, admitted.sessionId(), turn.promptId()))
+                .isEqualTo(new WebShellModelSelection("model-a", 1));
+        assertThat(enabledService.getWebShellSession(tenant, "actor", admitted.sessionId()).modelSelection())
+                .isEqualTo(new WebShellModelSelection("model-a", 1));
+
+        when(harness.supportsHostModelCatalog()).thenReturn(true);
+        when(harness.supportsReasoningEffort()).thenReturn(true);
+        when(harness.supportsModelReasoning()).thenReturn(true);
+        var catalogs = new ManagedModelCatalogStore(jdbc, json, enabledProps);
+        catalogs.putCatalog(tenant, null, List.of(new CatalogEntry("declared", "Declared", null, null, null,
+                new ReasoningDeclaration("dashscope-thinking", null, null, null))));
+        var thinkingOff = transaction().execute(status -> enabledService.createWorkspaceSession(tenant, "actor",
+                "def-thinking-off", definition.agentId(), Long.toString(definition.revision()), null, null, input,
+                new WorkspaceSelection("ws", "."), null, null, null, "declared", null, null, null, null, null, null,
+                "none"));
+        assertThat(enabledService.getWebShellSession(tenant, "actor", thinkingOff.sessionId()).modelSelection())
+                .isEqualTo(new WebShellModelSelection("declared", 1, "none"));
+        catalogs.deleteCatalog(tenant, null);
+
+        var filesOffProps = new ManagedAgentProperties();
+        filesOffProps.getHarness().setWorkspaceFilesEnabled(false);
+        filesOffProps.setDefinitionToolProfiles(List.of(WorkspaceToolProfiles.FILES));
+        filesOffProps.setDefinitionModels(List.of("definition-model"));
+        filesOffProps.getRuntimeBroker().setWorkspaceMounts(List.of(
+                new ManagedAgentProperties.RuntimeBroker.WorkspaceMount(tenant, "storage", "/tmp/model-selection")));
+        filesOffProps.setModelCatalog(List.of(option("model-a"), option("model-b")));
+        var filesOffStore = VerificationFixtures.managedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {},
+                registry, filesOffProps, new SdkHarnessRules(), definitions, null);
+        var filesOffService = service(filesOffStore);
+
+        assertThat(filesOffService.queryWebShellSessionOptions(tenant, "actor", definition.agentId())
+                .modelSelectionSupported()).isFalse();
+        int before = jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id=?", Integer.class, tenant);
+        assertThatThrownBy(() -> transaction().execute(status -> filesOffService.createWorkspaceSession(tenant, "actor",
+                "def-local-files-off", definition.agentId(), Long.toString(definition.revision()), null, null,
+                List.of(), new WorkspaceSelection("ws", "."), null, null, null, "model-a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(400);
+                    assertThat(error.getCode()).isEqualTo("unsupported_model");
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id=?", Integer.class, tenant))
+                .isEqualTo(before);
     }
 
     @Test

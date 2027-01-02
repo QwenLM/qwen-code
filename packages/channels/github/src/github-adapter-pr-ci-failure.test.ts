@@ -44,7 +44,11 @@ import {
   makeBridge,
   makeConfig,
 } from './__tests__/github-adapter-fixture.js';
-import { readInboundTasks } from './__tests__/inbound-task-store-harness.js';
+import {
+  makeInboundTaskRecord,
+  readInboundTasks,
+  writeInboundTasks,
+} from './__tests__/inbound-task-store-harness.js';
 
 vi.mock('@octokit/rest', async () => {
   const { createOctokitMock } = await import(
@@ -83,6 +87,11 @@ const PATROL_BODY =
   '</details>\n\n' +
   `<!-- qwen-ci-flaky-rerun v=5 pr=42 head=${HEAD_SHA} run=9001 attempt=2 workflow=CI check=unit%20tests action=comment key=check-0123456789abcdef count=1 -->`;
 
+const PATROL_MENTION = PATROL_BODY.replace(
+  'unit tests failed',
+  '@test-bot unit tests failed',
+);
+
 class TestGithubChannel extends GithubChannel {
   protected override startPollLoop(): void {}
 }
@@ -98,6 +107,7 @@ type InternalChannel = {
   runInboundTask(
     task: ReturnType<typeof readInboundTasks>[number],
   ): Promise<boolean>;
+  readInboundTasks(): ReturnType<typeof readInboundTasks>;
   deliverToBoundSession(
     task: ReturnType<typeof readInboundTasks>[number],
   ): Promise<{ kind: string; reason?: string; sessionId?: string }>;
@@ -106,6 +116,7 @@ type InternalChannel = {
     onlyMentioned: boolean,
     directed?: boolean,
   ): Promise<void>;
+  processAggregateLane(ctx: NotificationContext): Promise<void>;
   watchPrComments(
     key: string,
     chatId: string,
@@ -199,6 +210,303 @@ describe('GithubChannel CI-failure notice routing', () => {
     };
   }
 
+  function notificationContext(
+    reason: NotificationContext['reason'],
+    lastReadAt: string | null = '2026-07-01T00:00:00.000Z',
+  ): NotificationContext {
+    return {
+      chatId: 'owner/repo',
+      threadId: 'pr:42',
+      issueNumber: 42,
+      lastReadAt,
+      windowSince: '2026-07-01T00:00:00.000Z',
+      boundaryComments: null,
+      metaFloor: '2026-07-01T00:00:00.000Z',
+      maxUpdatedAt: '2026-07-01T00:10:00.000Z',
+      subjectTitle: 'PR 42',
+      reason,
+    };
+  }
+
+  function polledComment(
+    id: number,
+    body: string,
+    type: 'User' | 'Bot' = 'User',
+    login = type === 'Bot' ? 'app-account' : 'alice',
+  ) {
+    return {
+      id,
+      node_id: `comment-${id}`,
+      user: { login, type },
+      body,
+      created_at: '2026-07-01T00:05:00.000Z',
+    };
+  }
+
+  async function initBoundChannel(
+    trustedCiBotLogin?: string,
+  ): Promise<InternalChannel> {
+    const internal = await initChannel(
+      { deliverToBoundSessions: true, trustedCiBotLogin },
+      { boundSessions },
+    );
+    await internal.refreshBoundSessions();
+    return internal;
+  }
+
+  it.each([
+    ['human mention', polledComment(1, '@test-bot please check'), 'human'],
+    [
+      'machine mention',
+      polledComment(1, '@test-bot please check', 'Bot'),
+      undefined,
+    ],
+    [
+      'configured CI account mention',
+      polledComment(1, PATROL_MENTION, 'User', 'PaTrOl'),
+      undefined,
+    ],
+    ['unaddressed comment', polledComment(1, 'please check'), undefined],
+    [
+      'unknown author',
+      { ...polledComment(1, '@test-bot please check'), user: undefined },
+      undefined,
+    ],
+  ] as const)(
+    'classifies bound input (%s)',
+    async (_label, comment, attendance) => {
+      const internal = await initBoundChannel('patrol');
+      mockOctokit.paginate.mockResolvedValue([comment]);
+
+      await internal.processCommentLane(
+        notificationContext('comment'),
+        false,
+        true,
+      );
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledOnce();
+      expect(boundSessions.deliverPrompt.mock.calls[0]?.slice(2)).toEqual([
+        'github:owner/repo:1',
+        ...(attendance === undefined ? [] : [attendance]),
+      ]);
+    },
+  );
+
+  it.each([
+    ['human', 'starter', 'User', ['human']],
+    ['GitHub App bot', 'app-account', 'Bot', []],
+    ['configured CI account', 'patrol', 'User', []],
+  ] as const)(
+    'classifies a bound first-contact body by a %s',
+    async (_label, login, type, attendance) => {
+      const internal = await initBoundChannel('PaTrOl');
+      mockOctokit.paginate.mockResolvedValue([]);
+      mockOctokit.rest.issues.get.mockResolvedValue({
+        data: {
+          title: 'First contact',
+          body: '@test-bot please review',
+          user: { login, type },
+        },
+      });
+
+      await internal.processCommentLane(
+        notificationContext('mention', null),
+        true,
+      );
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledOnce();
+      expect(boundSessions.deliverPrompt.mock.calls[0]?.slice(3)).toEqual(
+        attendance,
+      );
+    },
+  );
+
+  it.each([
+    [
+      'a machine mentions the bot beside an unaddressed human comment',
+      'ambient human',
+      polledComment(2, '@test-bot red build', 'Bot'),
+      0,
+      [],
+    ],
+    [
+      'a human mentions the bot beside a machine mention',
+      '@test-bot please review',
+      polledComment(2, '@test-bot red build', 'Bot'),
+      0,
+      ['human'],
+    ],
+    [
+      'the configured CI account mentions the bot beside an unaddressed human',
+      'ambient human',
+      polledComment(2, '@test-bot red build', 'User', 'Patrol'),
+      0,
+      [],
+    ],
+    [
+      'a human and the configured CI account both mention the bot',
+      '@test-bot please review',
+      polledComment(2, '@test-bot red build', 'User', 'patrol'),
+      0,
+      ['human'],
+    ],
+    [
+      'the only human mention is outside the rendered comment cap',
+      '@test-bot please review',
+      polledComment(2, '@test-bot red build', 'Bot'),
+      20,
+      [],
+    ],
+  ] as const)(
+    'classifies a bound aggregate when %s',
+    async (_label, firstBody, machineComment, trailing, attendance) => {
+      const internal = await initBoundChannel('patrol');
+      mockOctokit.paginate.mockResolvedValue([
+        polledComment(1, firstBody),
+        machineComment,
+        ...Array.from({ length: trailing }, (_, index) =>
+          polledComment(index + 3, 'ordinary update'),
+        ),
+      ]);
+
+      await internal.processAggregateLane(notificationContext('comment'));
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledOnce();
+      expect(boundSessions.deliverPrompt.mock.calls[0]?.slice(3)).toEqual(
+        attendance,
+      );
+    },
+  );
+
+  it.each([
+    ['alice', ['human']],
+    ['patrol', []],
+  ] as const)(
+    'retries an undecided bound admission from %s with the same event and attendance',
+    async (login, attendance) => {
+      const internal = await initBoundChannel('patrol');
+      boundSessions.deliverPrompt.mockRejectedValueOnce(
+        new Error('request failed'),
+      );
+      mockOctokit.paginate.mockResolvedValue([
+        polledComment(1, '@test-bot please check', 'User', login),
+      ]);
+
+      await internal.processCommentLane(notificationContext('mention'), true);
+      const [task] = readInboundTasks();
+      expect(task.attempts).toBe(1);
+      await internal.runInboundTask(task);
+
+      expect(
+        boundSessions.deliverPrompt.mock.calls.map((call) => call.slice(2)),
+      ).toEqual([
+        ['github:owner/repo:1', ...attendance],
+        ['github:owner/repo:1', ...attendance],
+      ]);
+    },
+  );
+
+  it.each([
+    ['known legacy automation', { automated: true }, 'automated'],
+    ['missing legacy source', {}, undefined],
+    [
+      'invalid legacy source',
+      { automated: 'bad', inputSource: 'bad' },
+      'automated',
+    ],
+    [
+      'recognized legacy CI notice',
+      { ciFailure: EXPECTED_FAILURE },
+      'automated',
+    ],
+    [
+      'stored mention from the configured CI account',
+      {
+        senderId: 'patrol',
+        senderName: 'Patrol',
+        inputSource: 'human-mention',
+      },
+      'automated',
+    ],
+  ] as const)(
+    'keeps a legacy bound replay quiet (%s)',
+    async (_label, stored, inputSource) => {
+      const internal = await initBoundChannel('PaTrOl');
+      const envelope = {
+        ...makeCommentEnvelope('old', 'alice', 'please review my patch'),
+        isExplicitMention: true,
+      };
+      writeInboundTasks([
+        makeInboundTaskRecord({
+          source: {
+            chatId: envelope.chatId,
+            threadId: 'pr:42',
+            messageId: 'old',
+          },
+          envelope: { ...envelope, ...stored },
+          delivery: { kind: 'bound-session', sessionId: 'bound-session' },
+        }),
+      ]);
+
+      const [task] = internal.readInboundTasks();
+      const {
+        automated: _legacy,
+        inputSource: _storedSource,
+        ...legacyExtras
+      } = stored as Record<string, unknown>;
+      expect(task?.envelope).toEqual({
+        ...envelope,
+        ...legacyExtras,
+        ...(inputSource ? { inputSource } : {}),
+      });
+      await internal.runInboundTask(task!);
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledExactlyOnceWith(
+        'bound-session',
+        expect.stringContaining('please review my patch'),
+        'github:owner/repo:old',
+      );
+    },
+  );
+
+  it.each([
+    ['comment', '@test-bot please check'],
+    ['aggregate', '@test-bot please check'],
+    ['aggregate', PATROL_BODY],
+  ] as const)(
+    'keeps updates by the configured CI account automated in the public %s lane (%#)',
+    async (lane, body) => {
+      const internal = await initChannel({
+        trustedCiBotLogin: 'patrol',
+        deliverToBoundSessions: false,
+      });
+      const handleInbound = vi
+        .spyOn(
+          channel as unknown as {
+            handleInbound: (env: Envelope) => Promise<void>;
+          },
+          'handleInbound',
+        )
+        .mockResolvedValue(undefined);
+      const ids = lane === 'comment' ? [1] : [1, 2];
+      mockOctokit.paginate.mockResolvedValue(
+        ids.map((id) => polledComment(id, body, 'User', 'Patrol')),
+      );
+
+      const ctx = notificationContext('comment');
+      if (lane === 'comment') {
+        await internal.processCommentLane(ctx, false, true);
+      } else {
+        await internal.processAggregateLane(ctx);
+      }
+      await channel.whenPublicTasksIdle();
+
+      expect(handleInbound).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ inputSource: 'automated' }),
+      );
+    },
+  );
+
   it('flips privateOnly to true for CI failure notices on incomplete bindings while leaving plain comments public', async () => {
     boundSessions.listPrBindings.mockResolvedValue({
       bindings: [],
@@ -222,6 +530,7 @@ describe('GithubChannel CI-failure notice routing', () => {
     await internal.refreshBoundSessions();
 
     const notice = makeCommentEnvelope('IC_ci_1', 'patrol-bot', PATROL_BODY);
+    notice.inputSource = 'automated';
     identifyNotice(notice, 'patrol-bot', PATROL_BODY, 42, 'https://github.com');
     expect(notice.ciFailure).toBeDefined();
 
@@ -237,6 +546,7 @@ describe('GithubChannel CI-failure notice routing', () => {
     const noticeTask = tasks.find((t) => t.source.messageId === 'IC_ci_1');
     const plainTask = tasks.find((t) => t.source.messageId === 'IC_plain_1');
     expect(noticeTask?.privateOnly).toBe(true);
+    expect(noticeTask?.envelope?.inputSource).toBe('automated');
     expect(plainTask?.privateOnly).toBeFalsy();
     expect(handleInboundSpy).not.toHaveBeenCalled();
 
@@ -419,6 +729,7 @@ describe('GithubChannel CI-failure notice routing', () => {
 
     expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
     const secondCallKey = boundSessions.deliverPrompt.mock.calls[0]?.[2];
+    expect(boundSessions.deliverPrompt.mock.calls[0]).toHaveLength(3);
     expect(secondCallKey).toMatch(/^github:owner\/repo:comment-digest:42:/);
     expect(secondCallKey).not.toBe(expectedKey);
   });

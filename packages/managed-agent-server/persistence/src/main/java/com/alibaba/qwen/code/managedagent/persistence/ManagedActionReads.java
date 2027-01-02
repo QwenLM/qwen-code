@@ -17,7 +17,9 @@ import static com.alibaba.qwen.code.managedagent.persistence.ManagedActionJourna
 final class ManagedActionReads {
     private static final String RESPONSE_FAILURE_SELECT =
             ", CASE WHEN r.state = 'requested' THEN o.failure_code ELSE NULL END"
-                    + " AS response_failure_code";
+                    + " AS response_failure_code"
+                    + ", CASE WHEN d.receipt_key IS NOT NULL THEN 1 ELSE 0 END"
+                    + " AS decision_admitted";
     private static final String RESPONSE_FAILURE_JOIN =
             " LEFT JOIN ma_request_receipt d ON d.namespace = 'ACTION_DECISION'"
                     + " AND d.tenant_id = r.tenant_id AND d.session_id = r.session_id"
@@ -32,7 +34,8 @@ final class ManagedActionReads {
             read(row.getString("options_json")),
             row.getString("decision_receipt_id"),
             row.getString("decision_digest"),
-            row.getString("response_failure_code"));
+            row.getString("response_failure_code"),
+            row.getBoolean("decision_admitted"));
 
     private ManagedActionReads() { }
 

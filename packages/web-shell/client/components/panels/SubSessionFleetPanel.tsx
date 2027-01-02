@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionSummary,
@@ -23,14 +23,18 @@ import { PrQuickSignalBadge } from '../monitor/PrQuickSignalBadge';
 import {
   buildSubSessionFleetEntries,
   filterSubSessionFleet,
+  fleetStatusNotes,
   summarizeSubSessionFleet,
   type SubSessionFleetBucket,
   type SubSessionFleetFilter,
 } from './sub-session-fleet-model';
+import { SubSessionProgress } from './SubSessionProgress';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './EnvironmentPanel.module.css';
 
 export interface SubSessionFleetPanelProps {
   subSessions: readonly DaemonSessionSubSessionTaskStatus[];
+  acknowledged?: ReadonlySet<DaemonSessionSubSessionTaskStatus>;
   baseWorkspaceCwd?: string;
   catalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
   onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
@@ -43,11 +47,15 @@ export interface SubSessionFleetPanelProps {
 function statusLabelKey(bucket: SubSessionFleetBucket): string {
   switch (bucket) {
     case 'waiting':
-      return 'tasks.waitingForInput';
+      return 'sidebar.userInputNeeded';
     case 'running':
       return 'tasks.running';
     case 'completed':
       return 'tasks.completed';
+    case 'unknown':
+      return 'subSessionFleet.unknown';
+    case 'interrupted':
+      return 'restartRecovery.interrupted';
     case 'failed':
       return 'tasks.failed';
     case 'cancelled':
@@ -57,12 +65,12 @@ function statusLabelKey(bucket: SubSessionFleetBucket): string {
 
 function SubSessionBucketIcon({ bucket }: { bucket: SubSessionFleetBucket }) {
   switch (bucket) {
+    case 'unknown':
+    case 'interrupted':
     case 'waiting':
       return <CircleHelpIcon aria-hidden="true" />;
     case 'running':
-      return (
-        <LoaderCircleIcon className={styles.statusRunning} aria-hidden="true" />
-      );
+      return <RunningRingIcon />;
     case 'completed':
       return <CheckCircle2Icon aria-hidden="true" />;
     case 'failed':
@@ -73,6 +81,7 @@ function SubSessionBucketIcon({ bucket }: { bucket: SubSessionFleetBucket }) {
 
 export function SubSessionFleetPanel({
   subSessions,
+  acknowledged,
   baseWorkspaceCwd,
   catalogSummaries,
   onOpenSubSession,
@@ -81,6 +90,7 @@ export function SubSessionFleetPanel({
 }: SubSessionFleetPanelProps) {
   const { t } = useI18n();
   const [filter, setFilter] = useState<SubSessionFleetFilter>('all');
+  const selectionHadMatchesRef = useRef(false);
 
   const entries = useMemo(
     () =>
@@ -91,12 +101,32 @@ export function SubSessionFleetPanel({
     [baseWorkspaceCwd, catalogSummaries, subSessions],
   );
 
-  const summary = useMemo(() => summarizeSubSessionFleet(entries), [entries]);
-  const filteredEntries = useMemo(
-    () => filterSubSessionFleet(entries, filter),
-    [entries, filter],
-  );
+  const history = entries.filter(({ task }) => acknowledged?.has(task));
+  const current = entries.filter(({ task }) => !acknowledged?.has(task));
+  const summary = summarizeSubSessionFleet(current);
+  const filteredEntries = filterSubSessionFleet(current, filter);
+  const selectFilter = (nextFilter: SubSessionFleetFilter) => {
+    selectionHadMatchesRef.current =
+      nextFilter === 'all' ||
+      filterSubSessionFleet(current, nextFilter).length > 0;
+    setFilter(nextFilter);
+  };
+  useLayoutEffect(() => {
+    if (filter === 'all') return;
+    if (summary.total < 2) {
+      setFilter('all');
+      return;
+    }
+    if (filteredEntries.length > 0) {
+      selectionHadMatchesRef.current = true;
+      return;
+    }
+    if (selectionHadMatchesRef.current) {
+      setFilter('all');
+    }
+  }, [filter, filteredEntries.length, summary.total]);
 
+  const notes = fleetStatusNotes(summary, t);
   const showFleetOverview = summary.total >= 2;
   const totalSafe = Math.max(summary.total, 1);
 
@@ -115,6 +145,11 @@ export function SubSessionFleetPanel({
       id: 'waiting',
       label: t('subSessionFleet.filter.waiting'),
       count: summary.waiting,
+    },
+    {
+      id: 'issues',
+      label: t('subSessionFleet.filter.issues'),
+      count: summary.failed + summary.interrupted + summary.unknown,
     },
     {
       id: 'failed',
@@ -157,6 +192,9 @@ export function SubSessionFleetPanel({
                   })}
                 </span>
               )}
+              {notes && (
+                <span className="text-[var(--warning-color)]">{notes}</span>
+              )}
               {summary.failed > 0 && (
                 <span className="text-[var(--error-color)]">
                   {t('subSessionFleet.count.failed', {
@@ -172,13 +210,18 @@ export function SubSessionFleetPanel({
             aria-valuemin={0}
             aria-valuemax={summary.total}
             aria-valuenow={summary.completed}
-            aria-label={t('subSessionFleet.progressLabel', {
-              completed: summary.completed,
-              running: summary.running,
-              waiting: summary.waiting,
-              failed: summary.failed,
-              total: summary.total,
-            })}
+            aria-label={[
+              t('subSessionFleet.progressLabel', {
+                completed: summary.completed,
+                running: summary.running,
+                waiting: summary.waiting,
+                failed: summary.failed,
+                total: summary.total,
+              }),
+              notes,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
             className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted"
           >
             {summary.completed > 0 && (
@@ -197,6 +240,14 @@ export function SubSessionFleetPanel({
               <span
                 className="h-full bg-[var(--warning-color)] transition-all"
                 style={{ width: `${(summary.waiting / totalSafe) * 100}%` }}
+              />
+            )}
+            {summary.interrupted + summary.unknown > 0 && (
+              <span
+                className="h-full bg-[var(--warning-color)] transition-all"
+                style={{
+                  width: `${((summary.interrupted + summary.unknown) / totalSafe) * 100}%`,
+                }}
               />
             )}
             {summary.failed > 0 && (
@@ -220,12 +271,12 @@ export function SubSessionFleetPanel({
                   type="button"
                   aria-pressed={active}
                   data-testid={`sub-session-fleet-filter-${chip.id}`}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
+                  className={`${styles.fleetFilterChip} inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
                     active
                       ? 'border-primary bg-primary text-primary-foreground'
                       : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground'
                   }`}
-                  onClick={() => setFilter(chip.id)}
+                  onClick={() => selectFilter(chip.id)}
                 >
                   <span>{chip.label}</span>
                   <span>{chip.count}</span>
@@ -236,131 +287,153 @@ export function SubSessionFleetPanel({
         </div>
       )}
 
-      {filteredEntries.length === 0 ? (
+      {filteredEntries.length > 0 ? (
+        renderRows(filteredEntries)
+      ) : summary.total > 0 ? (
         <div className="space-y-1.5 py-2 text-center text-xs text-muted-foreground">
           <p>{t('subSessionFleet.filterEmpty')}</p>
           {filter !== 'all' && (
             <button
               type="button"
-              className="text-xs font-medium text-primary hover:underline"
-              onClick={() => setFilter('all')}
+              className={`${styles.fleetFilterReset} text-xs font-medium text-primary hover:underline`}
+              onClick={() => selectFilter('all')}
             >
               {t('subSessionFleet.filterReset')}
             </button>
           )}
         </div>
-      ) : (
-        <ul className={styles.tasks}>
-          {filteredEntries.map((entry) => {
-            const { task, bucket } = entry;
-            const statusText = t(statusLabelKey(bucket));
-            const cancelling =
-              cancellingSubSessionIds?.has(task.sessionId) ?? false;
-            const hasDetails =
-              Boolean(entry.gitBranch) || Boolean(entry.prSignal);
-
-            return (
-              <li
-                key={task.id}
-                className="flex flex-col gap-1"
-                data-testid="sub-session-fleet-row"
-                data-bucket={bucket}
-              >
-                <div className="flex min-w-0 items-center gap-1">
-                  <button
-                    type="button"
-                    className={`${styles.task} flex-1`}
-                    data-testid="environment-sub-session"
-                    disabled={!onOpenSubSession}
-                    onClick={() => onOpenSubSession?.(task)}
-                  >
-                    <span className={styles.taskIcon}>
-                      <MessageSquareIcon aria-hidden="true" />
-                    </span>
-                    <span className={styles.taskLabel}>
-                      <span
-                        className={styles.taskName}
-                        title={entry.displayLabel}
-                      >
-                        {entry.displayLabel}
-                      </span>
-                      {entry.location && (
-                        <span
-                          className={styles.agentTag}
-                          data-testid="environment-sub-session-location"
-                          title={task.daemonLink ?? task.workspaceCwd}
-                        >
-                          {entry.location}
-                        </span>
-                      )}
-                    </span>
-                    <span
-                      className={styles.taskStatus}
-                      data-status={
-                        bucket === 'waiting' ? 'waiting' : task.status
-                      }
-                      data-tracking-status={task.trackingStatus}
-                    >
-                      <SubSessionBucketIcon bucket={bucket} />
-                      <span>{statusText}</span>
-                    </span>
-                  </button>
-
-                  {entry.canCancel && onCancelSubSession && (
-                    <button
-                      type="button"
-                      disabled={cancelling}
-                      data-testid="sub-session-fleet-stop"
-                      aria-label={t('subSessionFleet.stopAction', {
-                        name: entry.displayLabel,
-                      })}
-                      title={
-                        cancelling
-                          ? t('subSessionFleet.stopping')
-                          : t('subSessionFleet.stopShort')
-                      }
-                      className="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 sm:size-7"
-                      onClick={() => void onCancelSubSession(task)}
-                    >
-                      {cancelling ? (
-                        <LoaderCircleIcon
-                          className="size-3.5 animate-spin"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <SquareStopIcon
-                          className="size-3.5"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
-                  )}
-                </div>
-
-                {hasDetails && (
-                  <div className="flex flex-wrap items-center gap-1.5 ps-6 pb-1">
-                    {entry.gitBranch && (
-                      <span
-                        className="inline-flex max-w-full items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-                        title={entry.gitBranch}
-                      >
-                        <GitBranchIcon
-                          className="size-2.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{entry.gitBranch}</span>
-                      </span>
-                    )}
-                    {entry.prSignal && (
-                      <PrQuickSignalBadge signal={entry.prSignal} />
-                    )}
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+      ) : null}
+      {history.length > 0 && (
+        <details className="mt-2 text-xs text-muted-foreground">
+          <summary className="cursor-pointer py-2">
+            {t('subSessionFleet.history')} · {history.length}
+          </summary>
+          {renderRows(history)}
+        </details>
       )}
     </div>
   );
+
+  function renderRows(rows: typeof entries) {
+    return (
+      <ul className={styles.tasks}>
+        {rows.map((entry) => {
+          const { task, bucket } = entry;
+          const statusText = t(
+            task.status === 'running' && task.trackingStatus === 'lost-contact'
+              ? 'sessionsOverview.subSessions.tracking.lostContact'
+              : statusLabelKey(bucket),
+          );
+          const cancelling =
+            cancellingSubSessionIds?.has(task.sessionId) ?? false;
+          const hasDetails =
+            Boolean(entry.gitBranch) || Boolean(entry.prSignal);
+
+          return (
+            <li
+              key={task.id}
+              className="flex flex-col gap-1"
+              data-testid="sub-session-fleet-row"
+              data-bucket={bucket}
+            >
+              <div className="flex min-w-0 items-center gap-1">
+                <button
+                  type="button"
+                  className={`${styles.task} flex-1`}
+                  data-testid="environment-sub-session"
+                  disabled={!onOpenSubSession}
+                  onClick={() => onOpenSubSession?.(task)}
+                >
+                  <span className={styles.taskIcon}>
+                    <MessageSquareIcon aria-hidden="true" />
+                  </span>
+                  <span className={styles.taskLabel}>
+                    <span
+                      className={styles.taskName}
+                      title={entry.displayLabel}
+                    >
+                      {entry.displayLabel}
+                    </span>
+                    {entry.location && (
+                      <span
+                        className={styles.agentTag}
+                        data-testid="environment-sub-session-location"
+                        title={task.daemonLink ?? task.workspaceCwd}
+                      >
+                        {entry.location}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={styles.taskStatus}
+                    data-status={bucket}
+                    data-tracking-status={task.trackingStatus}
+                  >
+                    <SubSessionBucketIcon bucket={bucket} />
+                    <span>{statusText}</span>
+                  </span>
+                </button>
+
+                {entry.canCancel && onCancelSubSession && (
+                  <button
+                    type="button"
+                    disabled={cancelling}
+                    data-testid="sub-session-fleet-stop"
+                    aria-label={t('subSessionFleet.stopAction', {
+                      name: [
+                        entry.displayLabel,
+                        entry.location,
+                        ...(entry.displayLabel.includes(entry.task.id)
+                          ? []
+                          : [entry.task.id]),
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
+                    })}
+                    title={
+                      cancelling
+                        ? t('subSessionFleet.stopping')
+                        : t('subSessionFleet.stopShort')
+                    }
+                    className="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 sm:size-7"
+                    onClick={() => void onCancelSubSession(task)}
+                  >
+                    {cancelling ? (
+                      <LoaderCircleIcon
+                        className="size-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <SquareStopIcon className="size-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                )}
+              </div>
+
+              <SubSessionProgress entry={entry} />
+              {hasDetails && (
+                <div className="flex flex-wrap items-center gap-1.5 ps-6 pb-1">
+                  {entry.gitBranch && (
+                    <span
+                      className="inline-flex max-w-full items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                      title={entry.gitBranch}
+                    >
+                      <GitBranchIcon
+                        className="size-2.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{entry.gitBranch}</span>
+                    </span>
+                  )}
+                  {entry.prSignal && (
+                    <PrQuickSignalBadge signal={entry.prSignal} />
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
 }

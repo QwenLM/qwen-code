@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
+import type { SessionTitleSuggestParams } from '@qwen-code/acp-protocol/child/families/generation.js';
 import { SessionConflictError, SessionNotFoundError } from '../bridgeErrors.js';
 import type {
   BridgeClientRequestContext,
@@ -14,6 +15,7 @@ import type {
   BridgeSessionTitleSuggestionResult,
   BridgeSuggestSessionTitleOptions,
 } from '../bridgeTypes.js';
+import { requestChild } from '../channel/request-child.js';
 import { SERVE_CONTROL_EXT_METHODS } from '../status.js';
 
 export const SESSION_TITLE_SUGGESTION_TIMEOUT_MS = 30_000;
@@ -147,9 +149,9 @@ export async function runGenerateSessionRecap<
   const endSideRequest = deps.beginSideRequest(entry);
   let response: BridgeSessionRecapResult;
   try {
-    response = (await deps.raceLongLived(
+    response = await deps.raceLongLived(
       deps.withTimeout(
-        entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionRecap, {
+        requestChild(entry.connection, SERVE_CONTROL_EXT_METHODS.sessionRecap, {
           sessionId,
           ...(trigger && { trigger }),
         }),
@@ -157,7 +159,7 @@ export async function runGenerateSessionRecap<
         SERVE_CONTROL_EXT_METHODS.sessionRecap,
       ),
       deps.getTransportClosedReject(entry),
-    )) as unknown as BridgeSessionRecapResult;
+    );
   } finally {
     endSideRequest();
   }
@@ -188,7 +190,7 @@ export async function runSuggestSessionTitle<
   }
 
   const requestId = randomUUID();
-  const payload: Record<string, unknown> = {
+  const payload: SessionTitleSuggestParams = {
     sessionId,
     requestId,
     ...(options?.archiveState !== undefined
@@ -219,11 +221,11 @@ export async function runSuggestSessionTitle<
     const onAbort = () => {
       if (!cancelSent) {
         cancelSent = true;
-        void connection
-          .extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitleSuggestCancel, {
-            requestId,
-          })
-          .catch(() => undefined);
+        void requestChild(
+          connection,
+          SERVE_CONTROL_EXT_METHODS.sessionTitleSuggestCancel,
+          { requestId },
+        ).catch(() => undefined);
       }
       resolveAbort?.({ sessionId, title: null, reason: 'aborted' });
     };
@@ -232,7 +234,8 @@ export async function runSuggestSessionTitle<
     const rpcPromise = deps
       .raceLongLived(
         deps.withTimeout(
-          connection.extMethod(
+          requestChild(
+            connection,
             SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest,
             payload,
           ),

@@ -238,9 +238,9 @@ const IMPLICIT_SUBCOMMAND_TREE_ZH: Record<string, SubcommandNode[]> = {
     { name: 'schema', description: '显示工具参数 schema' },
   ],
   memory: [
-    { name: 'show', description: '查看 memory 文件' },
-    { name: 'add', description: '新增 memory' },
-    { name: 'refresh', description: '刷新 memory 文件列表' },
+    { name: 'show', description: '查看记忆文件' },
+    { name: 'add', description: '新增记忆' },
+    { name: 'refresh', description: '刷新记忆文件列表' },
   ],
 };
 
@@ -262,9 +262,9 @@ const IMPLICIT_SUBCOMMAND_TREE_ZH_TW: Record<string, SubcommandNode[]> = {
     { name: 'schema', description: '顯示工具參數 schema' },
   ],
   memory: [
-    { name: 'show', description: '檢視 memory 檔案' },
-    { name: 'add', description: '新增 memory' },
-    { name: 'refresh', description: '重新整理 memory 檔案列表' },
+    { name: 'show', description: '檢視記憶檔案' },
+    { name: 'add', description: '新增記憶' },
+    { name: 'refresh', description: '重新整理記憶檔案列表' },
   ],
 };
 

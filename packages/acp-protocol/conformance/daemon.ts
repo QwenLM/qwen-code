@@ -11,12 +11,19 @@ import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 import {
+  CLIENT_METHODS,
   ClientSideConnection,
   ndJsonStream,
   RequestError,
+  type AnyMessage,
   type InitializeRequest,
+  type LoadSessionResponse,
+  type NewSessionResponse,
   type PromptResponse,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
   type SessionNotification,
+  type SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import {
   MID_TURN_GOAL_HANDOFF_METHOD,
@@ -38,11 +45,21 @@ import type { Sandbox } from './sandbox.js';
 
 type Params = Record<string, unknown>;
 type Answer = (params: Params) => Params | Promise<Params>;
+type Decide = (
+  request: RequestPermissionRequest,
+) => RequestPermissionResponse | Promise<RequestPermissionResponse>;
 
 const DEFAULT_WAIT_MS = 10_000;
 
+const STANDARD_METHODS: ReadonlySet<string> = new Set(
+  Object.values(CLIENT_METHODS),
+);
+
 /** What the hook on the user's prompts prints for the terminal: a title. */
 export const TERMINAL_SEQUENCE = '\u001b]0;conformance\u0007';
+
+/** How many MCP servers the operator wants connected at most. */
+export const MCP_BUDGET = 8;
 
 // What the daemon answers unless a case says otherwise.
 const DEFAULT_ANSWERS: ReadonlyArray<readonly [string, Answer]> = [
@@ -55,12 +72,21 @@ const DEFAULT_ANSWERS: ReadonlyArray<readonly [string, Answer]> = [
   ],
 ];
 
+export const ALLOW_ONCE: Decide = ({ options }) => {
+  const once = options.find(({ kind }) => kind === 'allow_once');
+  return {
+    outcome: once
+      ? { outcome: 'selected', optionId: once.optionId }
+      : { outcome: 'cancelled' },
+  };
+};
+
 /** The child did not send this in time. */
 export class NotReceivedError extends Error {
   constructor(
     readonly kind: MessageKind,
     readonly method: MethodName,
-    /** What it sent instead. */
+    /** What the child sent during the case. */
     readonly received: readonly Received[],
     waitMs: number,
   ) {
@@ -99,12 +125,17 @@ export async function startDaemon(
     hookOutput,
     JSON.stringify({ terminalSequence: TERMINAL_SEQUENCE }),
   );
+  const toolHookOutput = path.join(sandbox.home, 'tool-hook.json');
+  const afterTools = (output: Params): Promise<void> =>
+    writeFile(toolHookOutput, JSON.stringify(output));
+  await afterTools({});
   const { command, args, env } = await child.launch({
     home: sandbox.home,
     cwd: sandbox.project,
     modelBaseUrl: services.modelBaseUrl,
     videoBaseUrl: services.videoBaseUrl,
     promptHook: `cat '${hookOutput}'`,
+    toolHook: `cat '${toolHookOutput}'`,
     env: {
       ...sandbox.env,
       NODE_EXTRA_CA_CERTS: services.videoCaFile,
@@ -114,6 +145,8 @@ export async function startDaemon(
       QWEN_CODE_PRIVATE_ACP_CAPABILITY:
         initializeRequest._meta[PRIVATE_PARENT_CAPABILITY_META_KEY],
       QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
+      QWEN_SERVE_MCP_CLIENT_BUDGET: String(MCP_BUDGET),
+      QWEN_SERVE_MCP_BUDGET_MODE: 'warn',
     },
   });
   signal.throwIfAborted();
@@ -138,41 +171,68 @@ export async function startDaemon(
   });
   const waitMs = child.waitMs ?? DEFAULT_WAIT_MS;
   let received: Received[] = [];
+  let unread: Received[] = [];
   let nextSequence = 0;
   let updates: SessionNotification[] = [];
   let answers = new Map(DEFAULT_ANSWERS);
+  let decide = ALLOW_ONCE;
   /** Maps each method-not-found error to the request that produced it. */
   const notImplemented = new Map<unknown, MethodName>();
-  const record = (kind: MessageKind, method: string, params: Params): void => {
-    received.push({ kind, method, params, sequence: nextSequence++ });
+  /** The child's answers to requests, with their positions in its stream. */
+  const answered = new WeakMap<object, number>();
+  /**
+   * Notes a message as it comes in. The connection starts to handle the next
+   * one before it is done with this one, so a handler cannot tell the order.
+   */
+  const note = (message: AnyMessage): void => {
+    if ('method' in message) {
+      const { method } = message;
+      if (STANDARD_METHODS.has(method)) return;
+      const entry: Received = {
+        kind: 'id' in message ? 'request' : 'notification',
+        method,
+        params: (message.params ?? {}) as Params,
+        sequence: nextSequence++,
+      };
+      received.push(entry);
+      unread.push(entry);
+    } else if ('result' in message && message.result instanceof Object) {
+      answered.set(message.result, nextSequence++);
+    }
   };
   /** Unsettled prompts that still need cancel/cleanup on reset or stop. */
   const inFlightPrompts = new Map<Promise<PromptResponse>, string>();
 
+  const { writable, readable } = ndJsonStream(
+    Writable.toWeb(childProcess.stdin) as WritableStream<Uint8Array>,
+    Readable.toWeb(childProcess.stdout) as ReadableStream<Uint8Array>,
+  );
   const connection = new ClientSideConnection(
     () => ({
       sessionUpdate: async (update) => void updates.push(update),
-      requestPermission: async ({ options }) => {
-        const once = options.find(({ kind }) => kind === 'allow_once');
-        return {
-          outcome: once
-            ? { outcome: 'selected', optionId: once.optionId }
-            : { outcome: 'cancelled' },
-        };
+      requestPermission: async (request) => decide(request),
+      writeTextFile: async ({ path, content }) => {
+        await writeFile(path, content);
+        return {};
       },
       extMethod: async (method, params) => {
-        record('request', method, params);
         const answer = answers.get(method);
         if (!answer) throw RequestError.methodNotFound(method);
         return answer(params);
       },
-      extNotification: async (method, params) =>
-        record('notification', method, params),
+      extNotification: async () => {},
     }),
-    ndJsonStream(
-      Writable.toWeb(childProcess.stdin) as WritableStream<Uint8Array>,
-      Readable.toWeb(childProcess.stdout) as ReadableStream<Uint8Array>,
-    ),
+    {
+      writable,
+      readable: readable.pipeThrough(
+        new TransformStream<AnyMessage, AnyMessage>({
+          transform(message, controller) {
+            note(message);
+            controller.enqueue(message);
+          },
+        }),
+      ),
+    },
   );
 
   const canSendCancel = (): boolean =>
@@ -265,13 +325,13 @@ export async function startDaemon(
       ) {
         throw childExited(connection.signal.reason);
       }
-      const index = received.findIndex(
+      const index = unread.findIndex(
         (message) =>
           message.kind === kind &&
           message.method === method &&
           matches(message.params),
       );
-      if (index >= 0) return received.splice(index, 1)[0]!;
+      if (index >= 0) return unread.splice(index, 1)[0]!;
       if (Date.now() >= deadline) {
         throw new NotReceivedError(kind, method, received, withinMs);
       }
@@ -287,6 +347,20 @@ export async function startDaemon(
       withinMs?: number,
     ): Promise<Params> =>
       (await nextMessage(kind, method, matches, withinMs)).params;
+
+  /** The child's whole answer to a new session. */
+  const openSession = (
+    requestedId: string = randomUUID(),
+    cwd: string = sandbox.project,
+    meta: Params = {},
+  ): Promise<NewSessionResponse> =>
+    settled(
+      connection.newSession({
+        cwd,
+        mcpServers: [],
+        _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId, ...meta },
+      }),
+    );
 
   return {
     /** The child's answer to the handshake. */
@@ -307,27 +381,58 @@ export async function startDaemon(
         );
       }
       received = [];
+      unread = [];
       updates = [];
       answers = new Map(DEFAULT_ANSWERS);
+      decide = ALLOW_ONCE;
       notImplemented.clear();
+      await afterTools({});
     },
 
-    /** Opens a session, under this id as the daemon can ask for one. */
-    async newSession(requestedId: string = randomUUID()): Promise<string> {
-      const { sessionId } = await settled(
-        connection.newSession({
+    openSession,
+
+    /**
+     * Opens a session, under this id as the daemon can ask for one, in the
+     * workspace or in this directory.
+     */
+    newSession: async (
+      requestedId?: string,
+      cwd?: string,
+      meta?: Params,
+    ): Promise<string> => (await openSession(requestedId, cwd, meta)).sessionId,
+
+    /** The child sends the history as updates, unless this asks otherwise. */
+    loadSession: (
+      sessionId: string,
+      meta?: Params,
+    ): Promise<LoadSessionResponse> =>
+      settled(
+        connection.loadSession({
+          sessionId,
           cwd: sandbox.project,
           mcpServers: [],
-          _meta: { [REQUESTED_SESSION_ID_META_KEY]: requestedId },
+          ...(meta && { _meta: meta }),
         }),
+      ),
+
+    /** What the hook after a tool call prints for the rest of the case. */
+    afterTools,
+
+    async setMode(sessionId: string, modeId: string): Promise<void> {
+      await settled(connection.setSessionMode({ sessionId, modeId }));
+    },
+
+    async setModel(sessionId: string, modelId: string): Promise<void> {
+      await settled(
+        connection.unstable_setSessionModel({ sessionId, modelId }),
       );
-      return sessionId;
     },
 
     prompt(
       sessionId: string,
       text: string,
       promptId: string = randomUUID(),
+      meta: Params = {},
     ): Promise<PromptResponse> {
       const tracked: { promise?: Promise<PromptResponse> } = {};
       const pending = (async () => {
@@ -342,6 +447,7 @@ export async function startDaemon(
                   sessionId,
                   promptId,
                 },
+                ...meta,
               },
             }),
           );
@@ -357,6 +463,12 @@ export async function startDaemon(
 
     cancel: (sessionId: string): Promise<void> =>
       connection.cancel({ sessionId }),
+
+    /** The standard updates of this session during this case. */
+    updates: (sessionId: string): SessionUpdate[] =>
+      updates
+        .filter((update) => update.sessionId === sessionId)
+        .map(({ update }) => update),
 
     /** The agent's text in this session during this case. */
     answerText: (sessionId: string): string =>
@@ -382,10 +494,28 @@ export async function startDaemon(
       }
     },
 
+    /** Where this answer to `request` was in the child's stream. */
+    sequenceOf(answer: Params): number {
+      const sequence = answered.get(answer);
+      if (sequence === undefined) throw new Error('not an answer of the child');
+      return sequence;
+    },
+
     /** Answers a private request from the child, for the rest of the case. */
     answer(method: MethodName, answer: Answer): void {
       answers.set(method, answer);
     },
+
+    /** Decides about permission requests, for the rest of the case. */
+    onPermission(decision: Decide): void {
+      decide = decision;
+    },
+
+    /** Whether the child sent this during the case, even if it was read. */
+    hasReceived: (kind: MessageKind, method: MethodName): boolean =>
+      received.some(
+        (message) => message.kind === kind && message.method === method,
+      ),
 
     /** The matching message and its position in the child's stream. */
     nextMessage,

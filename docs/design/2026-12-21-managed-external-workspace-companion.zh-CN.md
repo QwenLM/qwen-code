@@ -63,7 +63,10 @@
   - Public：`POST /v1/agents/sessions/{sessionId}/recovery/confirm-reattach`（`Idempotency-Key` 请求头，可选请求体 `{ "reason": "..." }`）
   - WebShell：`POST /api/agent/web-shell/v1/session-recovery/confirm-reattach`（请求体 `{ "sessionId", "idempotencyKey", "reason", "requestId" }`）
   - `SessionRecoveryActions` 仅在满足双重门禁且存在可恢复外部 binding 时输出可选字段 `confirmReattach: true`。
-- **原子围栏与持久化证据**：`RuntimeOwnerLossDeclaration` 先获取 binding 操作租约，在调用 `ToolExecutionRepository.hasActiveByBinding` 之前将 `READY` 原子 CAS 为 `RECOVERY_BLOCKED`（若存在任何活跃或 `UNKNOWN` 执行则拒绝并返回 `409 external_owner_recovery_active_execution`，绝不静默重放未落定执行），随后在 `ma_runtime_binding` 写入 `JOURNAL_LOST` + `WRITERS_STOPPED` 两种 `RuntimeRecoveryEvidence`（`loss_evidence_json` / `stop_evidence_json`），调用 `provisioner.recoverResources` 释放持有者，并通过 `finishLostRecovery` 退槽以便下次重连。
+- 本地托管启动器随外部工作区伴生模式启用部署开关，存储仍须显式开启自助恢复。确认弹窗说明恢复也会清理同一私有存储上其他会话的空闲绑定。
+- 首次请求固定同一租户、工作区和存储下的绑定 ID 与代次。每次尝试先取得所有剩余目标的操作租约，再改变状态。若其中某个绑定正被其他操作持有（例如仍在进行的排空），代理会在设置任何围栏前返回 `503 runtime_broker_busy`。若提供方说原来的 Worker 仍在运行，代理同样在设置围栏前返回 `409 external_owner_recovery_worker_running`（[设计](2027-01-01-managed-external-close-after-worker-restart.zh-CN.md)）。否则，代理逐个将就绪绑定从 `READY` 原子切换到 `RECOVERY_BLOCKED`，在写入证据或释放存储前检查整组目标的未落定工具调用。执行冲突会返回 `409 external_owner_recovery_active_execution` 并保留围栏。
+- 处于 `CLOSING` 或 `DELETING` 的会话同样可以确认；没有操作持有的 `DRAINING` 绑定按就绪绑定的方式恢复。关闭流程会先将绑定标记为 `DRAINING` 再停止 Worker，因此 Worker 已丢失时，若不允许确认，关闭操作和该存储上后续的所有会话都会被阻塞。服务端不会自行推断丢失：仅凭找不到 Worker 并不能证明其写入方已停止。恢复查询只在这类会话自己的绑定已经停滞后才提供该操作，因此正常关闭时不会显示。确认后关闭操作可以完成；若关闭操作已失败，则可以重试。
+- 代理为每个绑定记录 `JOURNAL_LOST` 和 `WRITERS_STOPPED`。新证据 ID 的摘要包含操作 ID、绑定 ID 和代次。代理逐个释放持有者并退槽。重试只处理已固定的目标，能识别已退役的绑定，包括使用旧版证据 ID 的绑定。
 - **零 DDL 持久化审计与幂等**：`JdbcExternalOwnerRecoveryRepository` 将已完成操作写入既有 `ma_operation` 表（`operation_kind = 'WORKSPACE_RECOVERY'`、`scope_kind = 'SESSION'`、`target_kind = 'EXTERNAL_OWNER_REATTACH'`、`state = 'COMPLETED'`），原生兼容 H2 与 MySQL 8.4。
 
 ## 约束、风险与权衡
@@ -78,6 +81,7 @@
   - 私有外部工作区隔离：`privateOwnerActorId` 注册校验、物化归属不匹配拒绝（`409`）、跨 Actor 在列表/详情/解析/会话/终端/恢复各入口一律折叠为 `404`（即使存在带外 `ma_workspace_access` 行）。
   - `web-terminal` 与 `external-web-terminal` 双向隔离、`TerminalRelayHandler` 严格 origin 与禁重定向校验、静态 digest 不翻转。
   - 双重门禁 `confirm-reattach`：任一门禁关闭即拒绝、原子 `READY -> RECOVERY_BLOCKED` 围栏、存在活跃/`UNKNOWN` 执行时拒绝且保持围栏、持久化 `loss_evidence_json` 与 `ma_operation` 记录、幂等回放与冲突检测。
+  - 验证最后一个绑定有未落定工具调用、排空仍在进行，以及成功恢复两个首代绑定的场景。验证绑定处于 `DRAINING` 或 `LOST` 的 `CLOSING` 或 `DELETING` 会话可以确认、完成关闭，并释放存储供新会话使用。拒绝时检查存储所有权，重试时检查不同绑定的证据 ID 互异且稳定。
 - **真实 MySQL 8.4 集成测试（`*MySqlIT`）**：
   - 在真实 MySQL 8.4 严格模式（`READ-COMMITTED`）下验证并发 `confirm-reattach`、私有注册与物化，确认零 500、仅单赢家、幂等回放以及审计与丢失证据落库。
 - **仓库门禁**：

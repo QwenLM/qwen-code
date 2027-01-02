@@ -2,7 +2,7 @@
 
 [English](2026-12-26-ci-comment-only-fast-path.md) | [简体中文](2026-12-26-ci-comment-only-fast-path.zh-CN.md)
 
-- **Status**: Standalone detector implemented & verified locally; workflow wiring into `.github/workflows/ci.yml` deferred to a follow-up PR
+- **Status** Updated for the PR classifier integration in #18998.
 - **Date**: 2026-12-26
 - **Related**: PR `#22583` (`docs(sdk,web-shell): align agent identity contract comments with shipped behavior`)
 
@@ -20,11 +20,11 @@ At the same time, any fast-path classifier that skips build or test lanes carrie
 2. Guarantee **fail-closed** classification (`{ commentOnly: false, reason }`) on every ambiguous, malformed, truncated, oversized, or excluded input.
 3. Preserve all semantic/directive comments and ASI-relevant line-break boundaries so only genuinely non-directive comment edits compare equal.
 4. Allow inert Markdown docs (outside `TEST_READ_MARKDOWN`, `CI_META_READ_MARKDOWN`, and `GITHUB_CI_ONLY_FILES`) alongside modified comment-only JS/TS files.
-5. Keep this initial delivery completely isolated from `.github/workflows/ci.yml` and existing CI scripts so it lands with zero merge conflicts against concurrent CI work.
+5. Keep lint and formatting active for eligible PRs and validate intentional skips in both required checks.
 
 ### Non-Goals
 
-- Wiring the detector into `.github/workflows/ci.yml` or introducing a new CI profile (`comment_only` / `docs_only` extension) in this change — that belongs to the follow-up integration PR once this detector is reviewed.
+- Changes to the review profile or to push, merge queue and manual runs.
 - Supporting non-JS/TS source languages (Java, Python, Swift, Rust, CSS, JSON, YAML).
 - Detecting semantically equivalent code refactors (renaming locals, reordering imports, etc.).
 
@@ -94,7 +94,7 @@ It runs `git diff --name-status -z <base> <head>`, reads each modified eligible 
 
 1. **`Function.prototype.toString()` or exact line-number assertions**: Removing or wrapping comments shifts line numbers and changes `fn.toString()` output. Any file known to be read as raw text by CI/product tests is excluded via `CI_META_READ_EXACT` / `CI_META_READ_PREFIXES` / `fixtures/` / `scripts/` / `.github/`. Tests that rely on exact stack-frame line numbers in product files remain a known narrow caveat (and post-merge `main` CI still runs the full suite).
 2. **Conservative false negatives**: Ambiguous `/` after `}` / `++` / `--` / `yield` / `await` / `of`, generic JSX tags (`<List<Item> />`), or `.tsx` generic arrow functions (`<T,>(...)`) fail closed to `commentOnly: false`. This is intentional: a false negative only runs standard CI, whereas a false positive would skip required checks.
-3. **Constant duplication before wiring**: `CI_META_READ_EXACT` and `CI_META_READ_PREFIXES` are mirrored from `.github/scripts/ci/pr-test-scope.mjs` to honor the zero-overlap constraint in this standalone delivery. The follow-up wiring PR should extract them into a single shared module imported by both `pr-test-scope.mjs` and `comment-only-diff.mjs`.
+3. **Shared exclusions**. Both selectors read the same product path exclusions from `classify-profile.mjs`. The detector and its tests receive full CI when edited.
 
 ## Validation & Live Proof
 
@@ -153,10 +153,10 @@ Negative control against `origin/main~1..origin/main` (`17bed8095f95cc54fd690501
 }
 ```
 
-## Follow-Up Integration Plan
+## PR workflow integration
 
-In a dedicated follow-up PR (after this standalone detector lands):
+The trusted base classifier only considers a successful full-profile PR comparison. Its file count must match the event and the latest trial-merge target must still match the event base. Missing patches and edits without a possible comment marker on a changed line keep normal CI. For remaining candidates the detector reads regular files at the common ancestor and pinned head through GitHub, checks the head blob against the comparison, and requires the base tip to have the same input as the common ancestor. TypeScript and JSX pragmas are matched case-insensitively. Changed modes, ambiguous responses, truncated text, and read errors keep normal CI. PR content is data only. The classifier has a 20-second lookup budget.
 
-1. Deduplicate `CI_META_READ_EXACT` and `CI_META_READ_PREFIXES` into a single shared module used by both `pr-test-scope.mjs` and `comment-only-diff.mjs`.
-2. Add `.github/scripts/ci/comment-only-diff.test.mjs` to `HELPER_TESTS_DEP_FREE` and `HELPER_TESTS` in `.github/workflows/ci.yml` and `CORE_CI_SCRIPTS` in `.github/scripts/ci/classify-profile.mjs`.
-3. Wire `comment-only-diff.mjs` into `classify_pr` (reading blobs from the trusted base/head compare SHAs or shallow fetches) so qualifying comment-only PRs skip heavy `test_build` / unit shards / `integration_no_ak` / `web_shell_e2e_smoke` while keeping `lint_and_static` (Prettier + ESLint + Oxlint) active.
+A positive result lets the build, unit shards, no-AK shards and browser smoke skip together. Full lint, including Prettier, ESLint and Oxlint, remains active. Both required summaries accept skipped jobs only after successful lint and trusted classification. Both helper lists run the detector tests.
+
+A separate scope rule covers script tests and GitHub metadata, including PR and issue templates. These changes can require compiled output for their tests. They keep their existing build and unit scope and skip the no-AK payload. Changes to CI gates, local actions, and mixed product changes retain their integration coverage. Check both paths of a rename.

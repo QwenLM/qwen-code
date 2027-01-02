@@ -171,6 +171,10 @@
   font-weight: 500;
 }
 
+.advancedContent[data-state='closed'] {
+  display: none;
+}
+
 .advancedContent {
   display: flex;
   flex-direction: column;

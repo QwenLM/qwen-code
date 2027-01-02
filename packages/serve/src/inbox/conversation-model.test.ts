@@ -6,7 +6,7 @@
 
 import { once } from 'node:events';
 import * as http from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as cm from './conversation-model.js';
 import { deferred, sig } from './inbox-fixtures.test-helper.js';
 const {
@@ -368,6 +368,267 @@ it('completeInboxDecision extracts only text from completed Anthropic thinking r
       invalid,
     );
   }
+});
+
+describe('completeInboxDecisionWithUsage', () => {
+  const replies = {
+    openai: {
+      choices: [{ finish_reason: 'stop', message: msg('assistant', 'ok') }],
+    },
+    anthropic: {
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'ok' }],
+    },
+    gemini: {
+      candidates: [
+        { finishReason: 'STOP', content: { parts: [{ text: 'ok' }] } },
+      ],
+    },
+  };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [
+      'openai',
+      {
+        prompt_tokens: 20,
+        completion_tokens: 7,
+        prompt_tokens_details: { cached_tokens: 8 },
+      },
+    ],
+    [
+      'gemini',
+      {
+        promptTokenCount: 20,
+        candidatesTokenCount: 7,
+        cachedContentTokenCount: 8,
+      },
+    ],
+    [
+      'anthropic',
+      { input_tokens: 20, output_tokens: 7, cache_read_input_tokens: 8 },
+    ],
+    [
+      'anthropic',
+      {
+        input_tokens: 12,
+        output_tokens: 7,
+        cache_read_input_tokens: 8,
+        cache_creation_input_tokens: 0,
+      },
+    ],
+    [
+      'anthropic',
+      {
+        input_tokens: 9,
+        output_tokens: 7,
+        cache_read_input_tokens: 8,
+        cache_creation_input_tokens: 3,
+      },
+    ],
+  ] as const)(
+    'keeps cache within input and isolates %s metadata',
+    async (protocol, usage) => {
+      const route = mkRoute(protocol, 'alias');
+      const payload = {
+        ...replies[protocol],
+        id: 'private-id',
+        extra: route.endpoint,
+        ...(protocol === 'gemini'
+          ? { modelVersion: 'served-v2', usageMetadata: usage }
+          : { model: 'served-v2', usage }),
+      };
+      const fetch = vi.fn(async () => Response.json(payload));
+      vi.stubGlobal('fetch', fetch);
+      expect(
+        await cm.completeInboxDecisionWithUsage(route, 'private', sig()),
+      ).toStrictEqual({
+        text: 'ok',
+        metadata: {
+          configuredModel: 'alias',
+          responseModel: 'served-v2',
+          inputTokens: 20,
+          outputTokens: 7,
+          cacheReadTokens: 8,
+          ...('cache_creation_input_tokens' in usage
+            ? { cacheCreationTokens: usage.cache_creation_input_tokens }
+            : {}),
+        },
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(await cm.completeInboxDecision(route, 'private', sig())).toBe(
+        'ok',
+      );
+      expect(fetch).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    ['openai', {}],
+    ['openai', { model: 'not a model id' }],
+    ['gemini', { modelVersion: 'a'.repeat(129) }],
+    ['openai', { usage: { prompt_tokens: '2' } }],
+    [
+      'openai',
+      {
+        usage: {
+          prompt_tokens: 1,
+          prompt_tokens_details: { cached_tokens: 2 },
+        },
+      },
+    ],
+    [
+      'anthropic',
+      {
+        usage: {
+          input_tokens: Number.MAX_SAFE_INTEGER,
+          cache_creation_input_tokens: 1,
+        },
+      },
+    ],
+    ['anthropic', { usage: { output_tokens: -1 } }],
+    ['gemini', { usageMetadata: { candidatesTokenCount: 1.5 } }],
+    ['gemini', { usageMetadata: null }],
+  ] as const)(
+    'preserves %s text without inventing missing or invalid evidence',
+    async (protocol, fields) => {
+      const route = mkRoute(protocol, 'alias');
+      vi.stubGlobal('fetch', async () =>
+        Response.json({
+          ...replies[protocol],
+          model: route.apiKey,
+          modelVersion: route.endpoint,
+          ...fields,
+        }),
+      );
+      expect(
+        await cm.completeInboxDecisionWithUsage(route, 'private', sig()),
+      ).toStrictEqual({ text: 'ok', metadata: { configuredModel: 'alias' } });
+    },
+  );
+
+  it('retains a partial count but still rejects truncated decisions', async () => {
+    const route = mkRoute('openai', 'alias');
+    const usage = { completion_tokens: 0 };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ ...replies.openai, usage }))
+        .mockResolvedValueOnce(
+          Response.json({
+            choices: [{ message: msg('assistant', 'ok') }],
+            usage,
+          }),
+        ),
+    );
+    expect(
+      (await cm.completeInboxDecisionWithUsage(route, 'hi', sig())).metadata,
+    ).toStrictEqual({ configuredModel: 'alias', outputTokens: 0 });
+    await expect(
+      cm.completeInboxDecisionWithUsage(route, 'hi', sig()),
+    ).rejects.toMatchObject({ code: 'invalid' });
+  });
+
+  it('extracts text and sanitized usage from Anthropic thinking replies and explicit HTTP routes', async () => {
+    const antRoute = mkRoute('anthropic', 'kimi-k2');
+    const [httpRoute] = cm.inboxRoutes({
+      modelProviders: {
+        gemini: [
+          {
+            id: 'gemini-flash',
+            name: 'Flash',
+            baseUrl: 'http://models.example:8080/team/v1beta',
+            envKey: 'KEY',
+          },
+        ],
+      },
+      env: { KEY: 'secret-http-key' },
+      inboxHttpModelBaseUrls: ['http://models.example:8080/team/v1beta'],
+    });
+    expect(httpRoute?.id).toMatch(/^inbox-http:/);
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({
+            role: 'assistant',
+            stop_reason: 'end_turn',
+            model: 'kimi-k2-thinking',
+            content: [
+              { type: 'thinking', thinking: 'SECRET_THOUGHT' },
+              { type: 'redacted_thinking', data: 'OPAQUE' },
+              { type: 'text', text: '{"ok":true}' },
+            ],
+            usage: {
+              input_tokens: 9,
+              output_tokens: 7,
+              cache_read_input_tokens: 8,
+              cache_creation_input_tokens: 3,
+              reasoning_tokens: 99,
+            },
+          }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            ...replies.gemini,
+            modelVersion: httpRoute!.id,
+            usageMetadata: {
+              promptTokenCount: 12,
+              candidatesTokenCount: 4,
+              cachedContentTokenCount: 3,
+              thoughtsTokenCount: 55,
+            },
+          }),
+        ),
+    );
+    expect(
+      await cm.completeInboxDecisionWithUsage(antRoute, 'decide', sig()),
+    ).toStrictEqual({
+      text: '{"ok":true}',
+      metadata: {
+        configuredModel: 'kimi-k2',
+        responseModel: 'kimi-k2-thinking',
+        inputTokens: 20,
+        outputTokens: 7,
+        cacheReadTokens: 8,
+        cacheCreationTokens: 3,
+      },
+    });
+    expect(
+      await cm.completeInboxDecisionWithUsage(httpRoute!, 'decide', sig()),
+    ).toStrictEqual({
+      text: 'ok',
+      metadata: {
+        configuredModel: 'gemini-flash',
+        inputTokens: 12,
+        outputTokens: 59,
+        cacheReadTokens: 3,
+      },
+    });
+    expect(
+      cm.sanitizeInboxDecisionUsage({
+        configuredModel: 'alias',
+        responseModel: 'inbox-http:leaked',
+        inputTokens: 10,
+        cacheReadTokens: 8,
+        cacheCreationTokens: 3,
+        reason: 'SECRET',
+        thinking: 'SECRET',
+        cost: 0.5,
+      }),
+    ).toStrictEqual({ configuredModel: 'alias' });
+    expect(
+      cm.sanitizeInboxDecisionUsage({
+        responseModel: 'https://secret.example/v1',
+        outputTokens: -1,
+      }),
+    ).toBeUndefined();
+  });
 });
 
 describe('complete', () => {

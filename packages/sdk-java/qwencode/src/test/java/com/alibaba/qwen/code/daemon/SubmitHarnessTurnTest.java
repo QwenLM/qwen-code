@@ -49,6 +49,34 @@ class SubmitHarnessTurnTest {
     }
 
     @Test
+    void carriesTheShellEnvironmentWithRemovalsAndOmitsItWithoutOne() {
+        assertEquals(false, turn().build().toJson().containsKey("shellEnvironment"));
+        assertEquals(false, turn().shellEnvironment(null).build().toJson().containsKey("shellEnvironment"));
+        var environment = new java.util.HashMap<String, String>();
+        environment.put("RESOURCE_GROUP_ID", null);
+        environment.put("PROJECT_ID", "alpha");
+        var wire = turn().shellEnvironment(environment).build().toJson().get("shellEnvironment");
+        environment.put("PROJECT_ID", "changed");
+        assertEquals("{\"PROJECT_ID\":\"alpha\",\"RESOURCE_GROUP_ID\":null}", JsonSupport.encode(wire));
+    }
+
+    @Test
+    void carriesTheHostInstructionsReferenceAndOmitsItWithoutOne() {
+        assertEquals(false, turn().build().toJson().containsKey("hostInstructionsRef"));
+        assertEquals(false, turn().hostInstructionsRef(null).build().toJson().containsKey("hostInstructionsRef"));
+        Map<String, Object> ref = Map.of("resourceId", "host-instructions-a", "byteLength", 5L);
+        assertEquals(ref, turn().hostInstructionsRef(ref).build().toJson().get("hostInstructionsRef"));
+    }
+
+    @Test
+    void carriesTheDisabledSkillsAndOmitsThemWithoutAList() {
+        assertEquals(false, turn().build().toJson().containsKey("disabledSkills"));
+        assertEquals(false, turn().disabledSkills(null).build().toJson().containsKey("disabledSkills"));
+        assertEquals(List.of("export"),
+                turn().disabledSkills(List.of("export")).build().toJson().get("disabledSkills"));
+    }
+
+    @Test
     void requestsEventIngestOnlyWhenAsked() {
         assertEquals(false, turn().build().toJson().containsKey("eventDelivery"));
         assertEquals(Map.of("mode", "ingest", "turnId", "turn-1"),

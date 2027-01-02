@@ -136,6 +136,10 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         }
         sources = Map.copyOf(registry);
         platformSource = platforms.isEmpty() ? null : platforms.getFirst();
+        if (hasPlatformPackages() && !supported()) {
+            throw new IllegalStateException("Platform packages need qwen.managed-agent.extensions.enabled"
+                    + " and qwen.managed-agent.extensions.artifact-directory");
+        }
         skillSources = new TreeMap<>(registry).values().stream().filter(ManagedSkillCatalogSource.class::isInstance)
                 .map(ManagedSkillCatalogSource.class::cast).toList();
     }
@@ -344,6 +348,9 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
 
     private void authorizeSource(String tenant, String actor, String workspace, Package entry) {
         if (entry.source() != null) {
+            if (isPlatform(entry.source().reference())) {
+                throw missing();
+            }
             var resolved = resolveSource(context(tenant, actor, workspace, UUID.randomUUID().toString()), entry.source().reference());
             if (!entry.source().reference().equals(resolved.reference())) {
                 throw new ManagedAgentException(409, "extension_source_changed", "The saved source identity has changed.");

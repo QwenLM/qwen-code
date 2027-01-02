@@ -17,6 +17,7 @@ import {
   getStartupContextLength,
   markCompressedHistory,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
+import { resolveSlimmingConfig } from '@qwen-code/qwen-code-core/services/compactionInputSlimming.js';
 import { estimateContentTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { forceFlushTraces } from '@qwen-code/qwen-code-core/telemetry/sdk.js';
@@ -45,7 +46,13 @@ import { loadCliConfig, type CliArgs } from './support/config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getSeparatedHookSettings } from './support/config/hook-approvals.js';
-import { applyHostedModelPin } from './hosted-harness-model.js';
+import {
+  applyHostedCatalogContextWindow,
+  applyHostedModelPin,
+  prepareHostedCatalogContextWindow,
+  readExplicitSettingsContextWindow,
+  resolveHostedCatalogModelConfiguration,
+} from './hosted-harness-model.js';
 import type { HostedAgentDefinition } from './hosted-agent-definition.js';
 import {
   canProjectHostedHistoryFromCompaction,
@@ -69,7 +76,7 @@ export interface HostedCompressionIntent {
 }
 
 interface CompressionRequest extends HostedCompressionIntent {
-  version: 1;
+  version: 1 | 2;
   historyCutSequence: number;
   providerPin: string;
   policyPin: string;
@@ -266,13 +273,13 @@ export class HostedContextCompression {
       try {
         requestRef = await this.publish({
           ...intent,
-          version: 1,
+          version: 2,
           historyCutSequence,
           instructions,
           providerPin: llmPreparedProviderPin(
             config.getContentGeneratorConfig(),
           ),
-          policyPin: this.policyPin(config),
+          policyPin: this.policyPin(config, true),
           history: history.apiHistory,
           historyPromptIds: history.apiHistory.map(
             (entry) => getApiHistoryPromptId(entry) ?? null,
@@ -350,11 +357,20 @@ export class HostedContextCompression {
     await this.running;
   }
 
-  private policyPin(config: Awaited<ReturnType<typeof loadCliConfig>>): string {
+  private policyPin(
+    config: Awaited<ReturnType<typeof loadCliConfig>>,
+    includeContextWindow = true,
+  ): string {
     return digest({
       compression: config.getChatCompression(),
       compactionModel: config.getCompactionModel(),
       fastModel: config.getFastModel(),
+      ...(includeContextWindow
+        ? {
+            contextWindowSize:
+              config.getContentGeneratorConfig()?.contextWindowSize,
+          }
+        : {}),
       models: config
         .getAllConfiguredModels()
         .map(({ id, authType, registryBaseUrl }) => ({
@@ -390,6 +406,13 @@ export class HostedContextCompression {
     ) {
       throw new Error('Session model configuration conflicts.');
     }
+    const catalogModelConfig = !sessionModelConfig
+      ? resolveHostedCatalogModelConfiguration(
+          settings.merged,
+          intent.modelSelection,
+        )
+      : undefined;
+    const effectiveModelConfig = sessionModelConfig ?? catalogModelConfig;
     const config = await loadCliConfig(
       settings.merged,
       argv,
@@ -403,19 +426,31 @@ export class HostedContextCompression {
       {
         toolInvocationGuard: () => ({ allowed: false }),
         lspDisabled: true,
-        ...(sessionModelConfig
-          ? { modelConfiguration: sessionModelConfig }
+        ...(effectiveModelConfig
+          ? { modelConfiguration: effectiveModelConfig }
           : {}),
       },
     );
     try {
-      if (!sessionModelConfig)
+      if (!effectiveModelConfig)
         await applyHostedModelPin(
           config,
           intent.modelSelection
             ? { id: intent.modelSelection.modelId }
             : this.options.agentDefinition?.model,
+          {
+            excludeAccountAuthTypes: Boolean(
+              intent.modelSelection?.hostCatalog,
+            ),
+          },
         );
+      const effectiveCatalogWindow = !effectiveModelConfig
+        ? prepareHostedCatalogContextWindow(
+            config,
+            intent.modelSelection?.contextWindowSize,
+            readExplicitSettingsContextWindow(settings.merged),
+          )
+        : undefined;
       config.setUserMemory(instructions);
       await config.initialize({
         skipHooks: true,
@@ -455,12 +490,17 @@ export class HostedContextCompression {
       if (!authType)
         throw new Error('Hosted compression authentication is unavailable.');
       await config.refreshAuth(authType, true);
+      applyHostedCatalogContextWindow(config, effectiveCatalogWindow);
       const requestedReasoningEffort = sessionModelConfig
         ? sessionModelConfig.reasoning
           ? sessionModelConfig.reasoning.effort
           : undefined
         : intent.modelSelection?.reasoningEffort;
-      applyHostedReasoningEffort(config, requestedReasoningEffort);
+      applyHostedReasoningEffort(
+        config,
+        requestedReasoningEffort,
+        sessionModelConfig ? undefined : intent.modelSelection,
+      );
       return config;
     } catch (cause) {
       await config.shutdown({
@@ -547,13 +587,19 @@ export class HostedContextCompression {
     try {
       const request = await this.read<CompressionRequest>(current.requestRef);
       config = await this.createConfig(request, request.instructions);
+      const policyMatches =
+        request.version === 2
+          ? request.policyPin === this.policyPin(config, true)
+          : request.version === 1 &&
+            (request.policyPin === this.policyPin(config, false) ||
+              request.policyPin === this.policyPin(config, true));
       if (
-        request.version !== 1 ||
+        (request.version !== 1 && request.version !== 2) ||
         request.operationId !== current.operationId ||
         request.historyCutSequence !== current.historyCutSequence ||
         request.providerPin !==
           llmPreparedProviderPin(config.getContentGeneratorConfig()) ||
-        request.policyPin !== this.policyPin(config)
+        !policyMatches
       )
         throw new Error('Saved compression configuration is unavailable.');
       const chat = config.getLlmClient().getChat();
@@ -575,13 +621,21 @@ export class HostedContextCompression {
           failureCode: null,
         };
         await this.commit(current);
+        const { authType, baseUrl } = config.getContentGeneratorConfig();
         const result = await new ChatCompressionService().compress(chat, {
           promptId: current.operationId,
           force: true,
           trigger: 'manual',
           config,
           consecutiveFailures: 0,
-          originalTokenCount: estimateContentTokens(request.history),
+          originalTokenCount: estimateContentTokens(
+            request.history,
+            resolveSlimmingConfig(config.getChatCompression())
+              .imageTokenEstimate,
+            undefined,
+            authType,
+            baseUrl,
+          ),
           signal,
           restoreRecentFiles: false,
           onPreparedCompaction: async (prepared) => {
@@ -640,6 +694,7 @@ export class HostedContextCompression {
       }
       const session = this.options.session;
       const uuid = randomUUID();
+      const activeModel = config.getContentGeneratorConfig()?.model;
       const record = {
         ...session.authority.recordEnvelope,
         uuid,
@@ -648,6 +703,7 @@ export class HostedContextCompression {
         timestamp: new Date().toISOString(),
         type: 'system',
         subtype: 'chat_compression',
+        ...(activeModel ? { model: activeModel } : {}),
         systemPayload: {
           info: candidate.info,
           compressedHistory: candidate.newHistory,

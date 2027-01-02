@@ -23,6 +23,15 @@ export {
 };
 
 import { sessionFamilyEntries } from '../components/sidebar/session-family-time.js';
+import { WEB_SHELL_SESSION_SOURCE_TYPE } from '../constants/sessions.js';
+import {
+  hasCachedListingPage,
+  isDefaultCatalogRow,
+  isFreshLandedPage,
+  isFreshRevisionEntry,
+  isListingHeadOptions,
+  listingScopeTier,
+} from './session-catalog-listing.js';
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
@@ -140,7 +149,7 @@ interface Subscriber {
 
 interface Waiter {
   revision: number;
-  liveStateCoordinated: boolean;
+  mode: 'direct' | 'live' | 'interactive-live';
   resolve: (page: DaemonSessionListPage) => void;
   reject: (error: Error) => void;
 }
@@ -174,10 +183,13 @@ interface CatalogEntry {
   waiters: Waiter[];
   retryAt?: number;
   invalidated: boolean;
+  /** Last `invalidateWorkspace` has not landed here yet (mutations, not polls). */
+  contentInvalidated: boolean;
   liveStateCatalogVerifiedAt?: number;
   lastCommittedSeq?: number;
   loadedRequest?: number;
   stagedRequest?: number;
+  stagedArchiveRevision?: number;
   pollTimer?: ReturnType<typeof setTimeout>;
   nextPollAt?: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
@@ -355,6 +367,7 @@ function getPollInterval(entry: CatalogEntry): number | undefined {
 }
 
 const MAX_KNOWN_SESSION_DISPLAY_NAMES = 500;
+const MAX_SESSION_VISIBILITY_MARKS = 10_000;
 
 export class SessionCatalogStore {
   private readonly entries = new Map<string, CatalogEntry>();
@@ -369,6 +382,10 @@ export class SessionCatalogStore {
   private readonly knownDisplayNamesBySessionId = new Map<string, string>();
   private readonly deletedSessionIdsByWorkspace = new Map<string, true>();
   private readonly deletedSessionIds = new Map<string, true>();
+  private readonly deletedStandaloneSessionIds = new Map<string, true>();
+  private readonly archivedSessionIdsByWorkspace = new Map<string, number>();
+  private readonly archivedSessionIds = new Map<string, number>();
+  private archiveMarkRevision = 0;
   /**
    * Prompt-derived titles for sessions whose rename has not landed yet.
    * Applied to every published page so periodic and in-flight catalog reads
@@ -480,6 +497,66 @@ export class SessionCatalogStore {
       if (oldest === undefined) break;
       map.delete(oldest);
     }
+  }
+
+  private rememberVisibilityMark<T>(
+    map: Map<string, T>,
+    key: string,
+    value: T,
+  ): void {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > MAX_SESSION_VISIBILITY_MARKS) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  private patchSessionsInWorkspace(
+    workspaceCwd: string,
+    sessionIds: ReadonlySet<string>,
+    isArchived: boolean,
+  ): boolean {
+    let patched = false;
+    const normalizedWorkspaceCwd = normalizeWorkspaceRouteCwd(workspaceCwd);
+    for (const entry of this.entries.values()) {
+      if (
+        normalizeWorkspaceRouteCwd(entry.query.workspaceCwd) !==
+        normalizedWorkspaceCwd
+      ) {
+        continue;
+      }
+      const page = entry.snapshot.page;
+      if (!page) continue;
+      let changed = false;
+      const sessions = page.sessions.map((session) => {
+        const sessionMatches =
+          !session.workspaceCwd ||
+          normalizeWorkspaceRouteCwd(session.workspaceCwd) ===
+            normalizedWorkspaceCwd;
+        if (
+          sessionMatches &&
+          sessionIds.has(session.sessionId) &&
+          Boolean(session.isArchived) !== isArchived
+        ) {
+          changed = true;
+          return {
+            ...session,
+            workspaceCwd: session.workspaceCwd || normalizedWorkspaceCwd,
+            isArchived,
+          };
+        }
+        return session;
+      });
+      if (!changed) continue;
+      patched = true;
+      this.setSnapshot(entry, {
+        ...entry.snapshot,
+        page: { ...page, sessions },
+      });
+    }
+    return patched;
   }
 
   rememberSessionDisplayName(
@@ -614,7 +691,8 @@ export class SessionCatalogStore {
       };
       if (
         preferredWorkspaceCwd &&
-        entry.query.workspaceCwd === preferredWorkspaceCwd
+        normalizeWorkspaceRouteCwd(entry.query.workspaceCwd) ===
+          normalizeWorkspaceRouteCwd(preferredWorkspaceCwd)
       ) {
         if (outranks(ranked, preferred)) preferred = ranked;
       } else if (outranks(ranked, fallback)) {
@@ -629,41 +707,209 @@ export class SessionCatalogStore {
     workspaceCwd?: string,
   ): void {
     let changed = false;
+    const scopedWorkspaceCwd = workspaceCwd
+      ? normalizeWorkspaceRouteCwd(workspaceCwd)
+      : undefined;
     for (const rawId of sessionIds) {
       const sessionId = rawId.trim();
       if (!sessionId) continue;
-      if (workspaceCwd) {
-        const key = `${workspaceCwd}\0${sessionId}`;
+      if (scopedWorkspaceCwd) {
+        const key = `${scopedWorkspaceCwd}\0${sessionId}`;
         if (!this.deletedSessionIdsByWorkspace.has(key)) {
-          this.rememberBounded(this.deletedSessionIdsByWorkspace, key, true);
           changed = true;
         }
+        this.rememberVisibilityMark(
+          this.deletedSessionIdsByWorkspace,
+          key,
+          true,
+        );
         this.knownDisplayNamesByWorkspace.delete(key);
       } else {
         if (!this.deletedSessionIds.has(sessionId)) {
-          this.rememberBounded(this.deletedSessionIds, sessionId, true);
           changed = true;
         }
+        this.rememberVisibilityMark(this.deletedSessionIds, sessionId, true);
         this.knownDisplayNamesBySessionId.delete(sessionId);
       }
     }
     if (!changed) return;
+    if (scopedWorkspaceCwd) {
+      this.notifyWorkspacePageListeners(scopedWorkspaceCwd);
+      return;
+    }
     this.catalogRevision += 1;
     for (const listener of [...this.catalogPageListeners]) {
       listener();
     }
   }
 
+  markStandaloneSessionsDeleted(sessionIds: readonly string[]): void {
+    let changed = false;
+    for (const rawId of sessionIds) {
+      const sessionId = rawId.trim();
+      if (!sessionId) continue;
+      if (!this.deletedStandaloneSessionIds.has(sessionId)) changed = true;
+      this.rememberVisibilityMark(
+        this.deletedStandaloneSessionIds,
+        sessionId,
+        true,
+      );
+    }
+    if (!changed) return;
+    this.catalogRevision += 1;
+    for (const listener of [...this.catalogPageListeners]) listener();
+  }
+
   isSessionDeleted(sessionId: string, workspaceCwd?: string): boolean {
     if (!sessionId) return false;
     if (this.deletedSessionIds.has(sessionId)) return true;
-    if (
-      workspaceCwd &&
-      this.deletedSessionIdsByWorkspace.has(`${workspaceCwd}\0${sessionId}`)
-    ) {
-      return true;
+    if (workspaceCwd) {
+      return this.deletedSessionIdsByWorkspace.has(
+        `${normalizeWorkspaceRouteCwd(workspaceCwd)}\0${sessionId}`,
+      );
     }
-    return false;
+    return this.deletedStandaloneSessionIds.has(sessionId);
+  }
+
+  private notifySessionVisibilityChanged(workspaceCwd?: string): void {
+    if (workspaceCwd) {
+      this.notifyWorkspacePageListeners(workspaceCwd);
+      return;
+    }
+    this.catalogRevision += 1;
+    for (const listener of [...this.catalogPageListeners]) listener();
+  }
+
+  markSessionsArchived(
+    sessionIds: readonly string[],
+    workspaceCwd?: string,
+  ): void {
+    let changed = false;
+    const scopedWorkspaceCwd = workspaceCwd
+      ? normalizeWorkspaceRouteCwd(workspaceCwd)
+      : undefined;
+    const workspaceSessionIds = new Set<string>();
+    for (const rawId of sessionIds) {
+      const sessionId = rawId.trim();
+      if (!sessionId) continue;
+      if (scopedWorkspaceCwd) {
+        const key = `${scopedWorkspaceCwd}\0${sessionId}`;
+        if (!this.archivedSessionIdsByWorkspace.has(key)) changed = true;
+        this.rememberVisibilityMark(
+          this.archivedSessionIdsByWorkspace,
+          key,
+          ++this.archiveMarkRevision,
+        );
+        workspaceSessionIds.add(sessionId);
+      } else {
+        if (!this.archivedSessionIds.has(sessionId)) changed = true;
+        this.rememberVisibilityMark(
+          this.archivedSessionIds,
+          sessionId,
+          ++this.archiveMarkRevision,
+        );
+      }
+    }
+    if (
+      scopedWorkspaceCwd &&
+      workspaceSessionIds.size > 0 &&
+      this.patchSessionsInWorkspace(
+        scopedWorkspaceCwd,
+        workspaceSessionIds,
+        true,
+      )
+    ) {
+      changed = true;
+    }
+    if (changed) this.notifySessionVisibilityChanged(scopedWorkspaceCwd);
+  }
+
+  unmarkSessionsArchived(
+    sessionIds: readonly string[],
+    workspaceCwd?: string,
+  ): void {
+    let changed = false;
+    const scopedWorkspaceCwd = workspaceCwd
+      ? normalizeWorkspaceRouteCwd(workspaceCwd)
+      : undefined;
+    const workspaceSessionIds = new Set<string>();
+    for (const rawId of sessionIds) {
+      const sessionId = rawId.trim();
+      if (!sessionId) continue;
+      if (scopedWorkspaceCwd) {
+        if (
+          this.archivedSessionIdsByWorkspace.delete(
+            `${scopedWorkspaceCwd}\0${sessionId}`,
+          )
+        ) {
+          changed = true;
+        }
+        workspaceSessionIds.add(sessionId);
+      } else if (this.archivedSessionIds.delete(sessionId)) {
+        changed = true;
+      }
+    }
+    if (
+      scopedWorkspaceCwd &&
+      workspaceSessionIds.size > 0 &&
+      this.patchSessionsInWorkspace(
+        scopedWorkspaceCwd,
+        workspaceSessionIds,
+        false,
+      )
+    ) {
+      changed = true;
+    }
+    if (changed) this.notifySessionVisibilityChanged(scopedWorkspaceCwd);
+  }
+
+  reconcileActiveSessions(
+    sessions: readonly DaemonSessionSummary[],
+    revisionAtStart: number,
+    workspaceCwd?: string,
+  ): void {
+    const marks = workspaceCwd
+      ? this.archivedSessionIdsByWorkspace
+      : this.archivedSessionIds;
+    if (!marks.size) return;
+    const restored: string[] = [];
+    const cwd = workspaceCwd && normalizeWorkspaceRouteCwd(workspaceCwd);
+    const prefix = cwd ? `${cwd}\0` : '';
+    for (const session of sessions) {
+      if (session.isArchived) continue;
+      if (
+        cwd &&
+        session.workspaceCwd &&
+        normalizeWorkspaceRouteCwd(session.workspaceCwd) !== cwd
+      )
+        continue;
+      const revision = marks.get(prefix + session.sessionId);
+      if (revision && revision <= revisionAtStart)
+        restored.push(session.sessionId);
+    }
+    if (restored.length) this.unmarkSessionsArchived(restored, workspaceCwd);
+  }
+
+  getArchiveMarkRevision(): number {
+    return this.archiveMarkRevision;
+  }
+
+  getSessionArchivedRevision(sessionId: string, workspaceCwd?: string): number {
+    if (!sessionId) return 0;
+    return workspaceCwd
+      ? (this.archivedSessionIdsByWorkspace.get(
+          `${normalizeWorkspaceRouteCwd(workspaceCwd)}\0${sessionId}`,
+        ) ?? 0)
+      : (this.archivedSessionIds.get(sessionId) ?? 0);
+  }
+
+  isSessionArchived(sessionId: string, workspaceCwd?: string): boolean {
+    if (!sessionId) return false;
+    return workspaceCwd
+      ? this.archivedSessionIdsByWorkspace.has(
+          `${normalizeWorkspaceRouteCwd(workspaceCwd)}\0${sessionId}`,
+        )
+      : this.archivedSessionIds.has(sessionId);
   }
 
   getCatalogRevision(): number {
@@ -676,78 +922,76 @@ export class SessionCatalogStore {
       this.catalogPageListeners.delete(listener);
     };
   }
+
   /**
-   * Reads the cached page the caller's own session is listed on, scheduling
-   * nothing. The chat header derives stacked-sibling relations from it.
-   *
-   * A cache entry is one query, not one workspace: an archived section, a
-   * cursored "load more", a `sourceType`-filtered side-task query and the
-   * `pageSize: 1` reuse lookup all coexist for the same cwd. Ranking by commit
-   * order alone lets any of them drive the derivation. Require the page to hold
-   * `sessionId`, and prefer the fullest such page, so a partial or unrelated
-   * query cannot outvote the listing the session actually belongs to. Sorting
-   * and organization variants of the same listing stay eligible — they hold the
-   * same rows — which a hand-enumerated option filter would wrongly exclude.
+   * Reads one coherent cached listing page without fetching, so stack
+   * derivation and PR-watch classification never splice rows from different
+   * snapshots into a graph no single page holds. With `sessionId`, only pages
+   * containing it qualify. Default listings (`default`, then unscoped), then
+   * fuller pages, then error-free pages rank first, breaking ties by the stable
+   * query key so refreshes never switch pages. A failed page only yields to a
+   * healthy candidate of the same listing tier and size; `invalidateWorkspace`
+   * invalidated pages and failed live merges are never served.
    */
   peekWorkspaceSessions(
     workspaceCwd: string,
     sessionId?: string,
   ): readonly DaemonSessionSummary[] {
     interface Ranked {
-      sessions: readonly DaemonSessionSummary[];
-      /** A cursored entry is a continuation slice, never the listing head. */
-      head: boolean;
-      healthy: boolean;
-      commitSeq: number;
-      updatedAt: number;
+      sessions: DaemonSessionSummary[];
+      hasError: boolean;
+      scopeTier: number;
+      key: string;
     }
-    let best: Ranked | undefined;
+    const normalizedCwd = normalizeWorkspaceRouteCwd(workspaceCwd);
+    const pages: Ranked[] = [];
     for (const entry of this.entries.values()) {
-      if (entry.query.workspaceCwd !== workspaceCwd) continue;
-      const page = entry.snapshot.page;
-      if (!page) continue;
-      // A page can hold sessions from another workspace (the daemon merges
-      // live runtime state), so keep only this workspace's rows.
-      const sessions = page.sessions.filter(
-        (session) =>
-          !session.workspaceCwd || session.workspaceCwd === workspaceCwd,
-      );
+      if (
+        entry.query.workspaceCwd !== workspaceCwd ||
+        !isListingHeadOptions(entry.query.options) ||
+        !hasCachedListingPage(entry)
+      ) {
+        continue;
+      }
+      const defaultRows =
+        entry.query.options.sourceType === WEB_SHELL_SESSION_SOURCE_TYPE;
+      const sessions: DaemonSessionSummary[] = [];
+      for (const session of entry.snapshot.page.sessions) {
+        if (
+          (session.workspaceCwd &&
+            normalizeWorkspaceRouteCwd(session.workspaceCwd) !==
+              normalizedCwd) ||
+          (defaultRows && !isDefaultCatalogRow(session))
+        ) {
+          continue;
+        }
+        sessions.push(
+          session.workspaceCwd === workspaceCwd
+            ? session
+            : { ...session, workspaceCwd },
+        );
+      }
       if (
         sessionId !== undefined &&
         !sessions.some((session) => session.sessionId === sessionId)
       ) {
         continue;
       }
-      const candidate: Ranked = {
+      pages.push({
         sessions,
-        head: !entry.query.options?.cursor,
-        healthy: entry.snapshot.error === undefined,
-        commitSeq: entry.lastCommittedSeq ?? 0,
-        updatedAt: entry.snapshot.updatedAt ?? 0,
-      };
-      if (!best) {
-        best = candidate;
-        continue;
-      }
-      if (candidate.head !== best.head) {
-        if (candidate.head) best = candidate;
-        continue;
-      }
-      if (candidate.sessions.length !== best.sessions.length) {
-        if (candidate.sessions.length > best.sessions.length) best = candidate;
-        continue;
-      }
-      if (
-        candidate.commitSeq > best.commitSeq ||
-        (candidate.commitSeq === best.commitSeq &&
-          (candidate.healthy !== best.healthy
-            ? candidate.healthy
-            : candidate.updatedAt >= best.updatedAt))
-      ) {
-        best = candidate;
-      }
+        hasError: entry.snapshot.error !== undefined,
+        scopeTier: listingScopeTier(entry.query.options),
+        key: entry.key,
+      });
     }
-    const sessions = best?.sessions ?? [];
+    pages.sort(
+      (a, b) =>
+        b.scopeTier - a.scopeTier ||
+        b.sessions.length - a.sessions.length ||
+        Number(a.hasError) - Number(b.hasError) ||
+        (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+    );
+    const sessions = pages[0]?.sessions ?? [];
     if (
       sessions.length === 0 ||
       (this.deletedSessionIds.size === 0 &&
@@ -807,22 +1051,21 @@ export class SessionCatalogStore {
       }> = [];
       for (const entry of this.entries.values()) {
         const seen = seenByEntry.get(entry) ?? baseline;
+        const { page, error } = entry.snapshot;
         if (
           entry.loadedRequest === undefined ||
           entry.loadedRequest <= seen ||
           entry.query.routeKind !== 'qualified' ||
           entry.query.workspaceCwd !== workspaceCwd ||
           entry.query.options.cursor !== undefined ||
-          entry.invalidated ||
-          entry.snapshot.stale ||
-          entry.snapshot.error ||
-          entry.acceptedRevision < entry.desiredRevision ||
-          !entry.snapshot.page
+          !page ||
+          error !== undefined ||
+          !isFreshRevisionEntry(entry)
         )
           continue;
         ready.push({
           entry,
-          page: entry.snapshot.page,
+          page,
           options: entry.query.options,
           sequence: entry.loadedRequest,
         });
@@ -839,18 +1082,19 @@ export class SessionCatalogStore {
     workspaceCwd: string,
     listener: () => void,
   ): () => void {
-    let listeners = this.workspacePageListeners.get(workspaceCwd);
+    const key = normalizeWorkspaceRouteCwd(workspaceCwd);
+    let listeners = this.workspacePageListeners.get(key);
     if (!listeners) {
       listeners = new Set();
-      this.workspacePageListeners.set(workspaceCwd, listeners);
+      this.workspacePageListeners.set(key, listeners);
     }
     listeners.add(listener);
     return () => {
-      const current = this.workspacePageListeners.get(workspaceCwd);
+      const current = this.workspacePageListeners.get(key);
       if (!current) return;
       current.delete(listener);
       if (current.size === 0) {
-        this.workspacePageListeners.delete(workspaceCwd);
+        this.workspacePageListeners.delete(key);
       }
     };
   }
@@ -1190,10 +1434,13 @@ export class SessionCatalogStore {
     query: SessionCatalogQuery,
     options: { interactive?: boolean } = {},
   ): Promise<DaemonSessionListPage> {
-    return this.requestFresh(
-      this.getOrCreateEntry(query),
-      options.interactive === true,
-    );
+    const retryMode =
+      options.interactive === true
+        ? 'bypass'
+        : options.interactive === false
+          ? 'respect'
+          : undefined;
+    return this.requestFresh(this.getOrCreateEntry(query), retryMode);
   }
 
   async loadOnce(
@@ -1219,7 +1466,7 @@ export class SessionCatalogStore {
       options.fresh !== true &&
       (reusableRunningRequest || reusableQueuedRequest)
     ) {
-      request = this.createWaiter(entry, entry.desiredRevision, false);
+      request = this.createWaiter(entry, entry.desiredRevision);
       if (entry.queuedJob || entry.runningRevision !== entry.desiredRevision) {
         this.ensureScheduled(entry, PRIORITY.interactive, false);
       }
@@ -1248,10 +1495,13 @@ export class SessionCatalogStore {
         options.interactive === true,
       );
     }
+    let touchedEntry = false;
     for (const entry of this.entries.values()) {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      if (!entry.contentInvalidated) touchedEntry = true;
       entry.desiredRevision += 1;
       entry.invalidated = true;
+      entry.contentInvalidated = true;
       entry.liveStateCatalogVerifiedAt = undefined;
       entry.retryAt = undefined;
       this.setSnapshot(entry, { ...entry.snapshot, stale: true });
@@ -1268,7 +1518,7 @@ export class SessionCatalogStore {
         // flight) can never be resolved by the live-state reconcile path,
         // and their presence blocks `stageWorkspaceRefresh` for the whole
         // workspace — schedule a real job so they settle.
-        if (entry.waiters.some((waiter) => !waiter.liveStateCoordinated)) {
+        if (entry.waiters.some((waiter) => waiter.mode === 'direct')) {
           this.ensureScheduled(entry, PRIORITY.interactive, false);
         }
         continue;
@@ -1283,6 +1533,12 @@ export class SessionCatalogStore {
         );
       }
     }
+    if (touchedEntry) {
+      this.catalogRevision += 1;
+      for (const listener of [...this.catalogPageListeners]) {
+        listener();
+      }
+    }
   }
 
   patchSession(
@@ -1292,6 +1548,7 @@ export class SessionCatalogStore {
   ): void {
     const notifiesSummaryMetadata =
       'prs' in patch || 'prsUnreadable' in patch || 'displayName' in patch;
+    const normalizedWorkspaceCwd = normalizeWorkspaceRouteCwd(workspaceCwd);
     // Stamp each matching page with its own sequence, visited in the order of
     // the sequence it already holds. One shared stamp would tie the pages and
     // let the health tiebreak demote a fresher retained-error page below an
@@ -1300,10 +1557,13 @@ export class SessionCatalogStore {
     const matching = [...this.entries.values()]
       .filter(
         (entry) =>
-          entry.query.workspaceCwd === workspaceCwd &&
+          normalizeWorkspaceRouteCwd(entry.query.workspaceCwd) ===
+            normalizedWorkspaceCwd &&
           entry.snapshot.page?.sessions.some(
             (session) =>
-              session.workspaceCwd === workspaceCwd &&
+              (!session.workspaceCwd ||
+                normalizeWorkspaceRouteCwd(session.workspaceCwd) ===
+                  normalizedWorkspaceCwd) &&
               session.sessionId === sessionId,
           ),
       )
@@ -1313,7 +1573,10 @@ export class SessionCatalogStore {
       const page = entry.snapshot.page;
       if (!page) continue;
       const sessions = page.sessions.map((session) =>
-        session.workspaceCwd === workspaceCwd && session.sessionId === sessionId
+        (!session.workspaceCwd ||
+          normalizeWorkspaceRouteCwd(session.workspaceCwd) ===
+            normalizedWorkspaceCwd) &&
+        session.sessionId === sessionId
           ? { ...session, ...patch }
           : session,
       );
@@ -1560,17 +1823,10 @@ export class SessionCatalogStore {
     for (const entry of this.entries.values()) {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
       if (entry.query.options.archiveState === 'archived') continue;
-      const page = entry.snapshot.page;
-      if (
-        entry.invalidated ||
-        entry.snapshot.stale ||
-        entry.snapshot.error !== undefined ||
-        page === undefined ||
-        page.liveMergeFailed ||
-        entry.acceptedRevision < entry.desiredRevision
-      ) {
+      if (!isFreshLandedPage(entry)) {
         continue;
       }
+      const { page } = entry.snapshot;
       if (
         page.nextCursor !== undefined &&
         liveSessions !== undefined &&
@@ -1611,8 +1867,25 @@ export class SessionCatalogStore {
     return streak;
   }
 
-  recordLiveStateError(workspaceCwd: string, error: unknown): void {
+  recordLiveStateError(
+    workspaceCwd: string,
+    error: unknown,
+    failInteractiveRefresh = false,
+  ): void {
     const normalized = normalizeError(error);
+    // A manual refresh can outlive its poll if the catalog changed during
+    // reconciliation. Settle it before deduplicating repeated errors.
+    if (failInteractiveRefresh) {
+      for (const entry of this.entries.values()) {
+        if (!entry.waiters.length || entry.query.workspaceCwd !== workspaceCwd)
+          continue;
+        entry.waiters = entry.waiters.filter((waiter) => {
+          if (waiter.mode !== 'interactive-live') return true;
+          waiter.reject(normalized);
+          return false;
+        });
+      }
+    }
     const previous = this.liveStateErrors.get(workspaceCwd);
     if (previous?.message === normalized.message) return;
     this.liveStateErrors.set(workspaceCwd, normalized);
@@ -1908,7 +2181,7 @@ export class SessionCatalogStore {
     );
     if (
       workspaceEntries.some((entry) =>
-        entry.waiters.some((waiter) => !waiter.liveStateCoordinated),
+        entry.waiters.some((waiter) => waiter.mode === 'direct'),
       )
     ) {
       return { workspaceCwd, pages: [], complete: false };
@@ -2047,18 +2320,31 @@ export class SessionCatalogStore {
     for (const { entry, stagedPage } of entries) {
       entry.acceptedRevision = stagedPage.revision;
       entry.invalidated = false;
+      entry.contentInvalidated = false;
       entry.retryAt = undefined;
       entry.lastCommittedSeq = ++this.commitSeq;
       entry.loadedRequest = entry.stagedRequest;
       entry.snapshot = {
         page: this.applyPendingSessionTitlesToPage(
           staged.workspaceCwd,
-          stagedPage.page,
+          this.applyInFlightArchiveMarks(
+            entry.query,
+            stagedPage.page,
+            entry.stagedArchiveRevision ?? 0,
+          ),
         ),
         loading: false,
         stale: false,
         updatedAt: Date.now(),
       };
+    }
+    // Clearing marks can notify other pages. Install the whole stage first.
+    for (const { entry, stagedPage } of entries) {
+      this.reconcileCommittedPage(
+        entry.query,
+        stagedPage.page,
+        entry.stagedArchiveRevision ?? 0,
+      );
     }
     for (const { entry, stagedPage } of entries) {
       for (const subscriber of entry.subscribers) subscriber.listener();
@@ -2177,6 +2463,10 @@ export class SessionCatalogStore {
     this.knownDisplayNamesBySessionId.clear();
     this.deletedSessionIdsByWorkspace.clear();
     this.deletedSessionIds.clear();
+    this.deletedStandaloneSessionIds.clear();
+    this.archivedSessionIdsByWorkspace.clear();
+    this.archivedSessionIds.clear();
+    this.archiveMarkRevision = 0;
     this.entries.clear();
     this.peekIndex = null;
     this.queue.length = 0;
@@ -2201,6 +2491,7 @@ export class SessionCatalogStore {
       desiredRevision: 0,
       acceptedRevision: 0,
       invalidated: false,
+      contentInvalidated: false,
       waiters: [],
     };
     this.entries.set(key, entry);
@@ -2210,27 +2501,49 @@ export class SessionCatalogStore {
 
   private requestFresh(
     entry: CatalogEntry,
-    bypassRetry = false,
+    retryMode?: 'bypass' | 'respect',
   ): Promise<DaemonSessionListPage> {
     if (this.paused) return Promise.reject(new DaemonUnavailableError());
-    entry.desiredRevision += 1;
-    const revision = entry.desiredRevision;
-    this.setSnapshot(entry, { ...entry.snapshot, stale: true });
     const liveStateCoordinated = this.isWorkspaceLiveStateEnabled(
       entry.query.workspaceCwd,
     );
-    const promise = this.createWaiter(entry, revision, liveStateCoordinated);
+    if (
+      !liveStateCoordinated &&
+      retryMode === 'respect' &&
+      entry.retryAt !== undefined
+    ) {
+      const delay = entry.retryAt - Date.now();
+      if (delay > 0) {
+        if (entry.runningRevision !== undefined || entry.queuedJob) {
+          return this.createWaiter(entry, entry.desiredRevision);
+        }
+        if (!this.isHidden()) this.scheduleEntryTimer(entry, delay);
+        // Settles when the retry timer runs requestBackground (or an interactive
+        // refresh bypasses backoff) and bumps desiredRevision to this revision.
+        return this.createWaiter(entry, entry.desiredRevision + 1);
+      }
+    }
+    entry.desiredRevision += 1;
+    const revision = entry.desiredRevision;
+    this.setSnapshot(entry, { ...entry.snapshot, stale: true });
     if (liveStateCoordinated) {
+      const bypassRetry = retryMode === 'bypass';
+      const promise = this.createWaiter(
+        entry,
+        revision,
+        bypassRetry ? 'interactive-live' : 'live',
+      );
       this.requestLiveStateRefresh(
         entry.query.workspaceCwd,
         'interactive',
         bypassRetry,
       );
-      if (entry.waiters.some((waiter) => !waiter.liveStateCoordinated)) {
+      if (entry.waiters.some((waiter) => waiter.mode === 'direct')) {
         this.ensureScheduled(entry, PRIORITY.interactive, false);
       }
       return promise;
     }
+    const promise = this.createWaiter(entry, revision);
     this.ensureScheduled(entry, PRIORITY.interactive, false);
     return promise;
   }
@@ -2238,12 +2551,12 @@ export class SessionCatalogStore {
   private createWaiter(
     entry: CatalogEntry,
     revision: number,
-    liveStateCoordinated: boolean,
+    mode: Waiter['mode'] = 'direct',
   ): Promise<DaemonSessionListPage> {
     return new Promise<DaemonSessionListPage>((resolve, reject) => {
       entry.waiters.push({
         revision,
-        liveStateCoordinated,
+        mode,
         resolve,
         reject,
       });
@@ -2374,6 +2687,7 @@ export class SessionCatalogStore {
 
     const sequence = job.sequence + 1;
     entry.runningRequest = sequence;
+    const archiveRevision = this.archiveMarkRevision;
     const request = this.fetchPage(entry.query);
     let completion: Promise<void>;
     if (job.staged) {
@@ -2384,6 +2698,7 @@ export class SessionCatalogStore {
         .then(
           (page) => {
             entry.stagedRequest = sequence;
+            entry.stagedArchiveRevision = archiveRevision;
             result = page;
           },
           (error: unknown) => {
@@ -2411,7 +2726,13 @@ export class SessionCatalogStore {
               entry.acceptedRevision = revision;
               entry.loadedRequest = sequence;
               entry.invalidated = false;
+              entry.contentInvalidated = false;
               entry.retryAt = undefined;
+              page = this.applyInFlightArchiveMarks(
+                entry.query,
+                page,
+                archiveRevision,
+              );
               this.setSnapshot(
                 entry,
                 {
@@ -2422,6 +2743,7 @@ export class SessionCatalogStore {
                 },
                 { notifyWorkspacePages: true },
               );
+              this.reconcileCommittedPage(entry.query, page, archiveRevision);
               this.clearLiveStateError(entry.query.workspaceCwd);
               this.resolveWaiters(entry, page);
             }
@@ -2436,12 +2758,16 @@ export class SessionCatalogStore {
               return;
             }
             entry.retryAt = Date.now() + SESSION_CATALOG_ERROR_RETRY_MS;
-            this.setSnapshot(entry, {
-              ...entry.snapshot,
-              loading: false,
-              stale: true,
-              error: normalized,
-            });
+            this.setSnapshot(
+              entry,
+              {
+                ...entry.snapshot,
+                loading: false,
+                stale: true,
+                error: normalized,
+              },
+              { notifyWorkspacePages: true },
+            );
             this.rejectWaiters(entry, revision, normalized);
           },
         )
@@ -2514,6 +2840,43 @@ export class SessionCatalogStore {
       this.sortQueue();
       this.drainQueue();
     });
+  }
+
+  private reconcileCommittedPage(
+    query: SessionCatalogQuery,
+    page: DaemonSessionListPage,
+    archiveRevision: number,
+  ): void {
+    if ((query.options.archiveState ?? 'active') === 'active') {
+      this.reconcileActiveSessions(
+        page.sessions,
+        archiveRevision,
+        query.workspaceCwd,
+      );
+    }
+  }
+
+  private applyInFlightArchiveMarks(
+    query: SessionCatalogQuery,
+    page: DaemonSessionListPage,
+    archiveRevision: number,
+  ): DaemonSessionListPage {
+    if (
+      this.archiveMarkRevision === archiveRevision ||
+      !this.archivedSessionIdsByWorkspace.size ||
+      (query.options.archiveState ?? 'active') !== 'active'
+    )
+      return page;
+    const cwd = normalizeWorkspaceRouteCwd(query.workspaceCwd);
+    return {
+      ...page,
+      sessions: page.sessions.map((row) =>
+        normalizeWorkspaceRouteCwd(row.workspaceCwd) === cwd &&
+        this.getSessionArchivedRevision(row.sessionId, cwd) > archiveRevision
+          ? { ...row, isArchived: true }
+          : row,
+      ),
+    };
   }
 
   private async fetchPage(
@@ -2596,7 +2959,9 @@ export class SessionCatalogStore {
   private notifyWorkspacePageListeners(workspaceCwd: string): void {
     this.catalogRevision += 1;
     for (const listener of [...this.catalogPageListeners]) listener();
-    const listeners = this.workspacePageListeners.get(workspaceCwd);
+    const listeners = this.workspacePageListeners.get(
+      normalizeWorkspaceRouteCwd(workspaceCwd),
+    );
     if (!listeners || listeners.size === 0) return;
     for (const listener of [...listeners]) listener();
   }
@@ -2720,10 +3085,14 @@ export class SessionCatalogStore {
         this.scheduleCleanup(entry);
         return;
       }
+      const hadPage = entry.snapshot.page !== undefined;
       this.entries.delete(entry.key);
       // Drop the index too: it is the last reference keeping the evicted
       // page's summaries alive between this cleanup and the next peek.
       this.peekIndex = null;
+      if (hadPage) {
+        this.notifyWorkspacePageListeners(entry.query.workspaceCwd);
+      }
     }, SESSION_CATALOG_RETENTION_MS);
   }
 
@@ -2778,15 +3147,7 @@ export class SessionCatalogStore {
         continue;
       }
       const { snapshot } = entry;
-      if (
-        entry.invalidated ||
-        snapshot.stale ||
-        snapshot.error !== undefined ||
-        snapshot.page === undefined ||
-        snapshot.page.liveMergeFailed ||
-        snapshot.updatedAt === undefined ||
-        entry.acceptedRevision < entry.desiredRevision
-      ) {
+      if (!isFreshLandedPage(entry) || snapshot.updatedAt === undefined) {
         continue;
       }
       const liveVerifiedAt =
@@ -3034,7 +3395,7 @@ export function subscribeSessionCatalogWorkspacePages(
   );
 }
 
-/** Sync read of the cached page listing `sessionId`; see `SessionCatalogStore.peekWorkspaceSessions`. */
+/** Sync read of one coherent cached listing page; see `SessionCatalogStore.peekWorkspaceSessions`. */
 export function peekSessionCatalogWorkspaceSessions(
   client: DaemonClient,
   workspaceCwd: string | undefined,
@@ -3057,6 +3418,14 @@ export function markSessionCatalogDeleted(
   getSessionCatalogStore(client).markSessionsDeleted(sessionIds, workspaceCwd);
 }
 
+export function markStandaloneSessionCatalogDeleted(
+  client: DaemonClient,
+  sessionIds: readonly string[],
+): void {
+  if (sessionIds.length === 0) return;
+  getSessionCatalogStore(client).markStandaloneSessionsDeleted(sessionIds);
+}
+
 export function isSessionCatalogDeleted(
   client: DaemonClient,
   sessionId: string | undefined,
@@ -3064,6 +3433,39 @@ export function isSessionCatalogDeleted(
 ): boolean {
   if (!sessionId) return false;
   return getSessionCatalogStore(client).isSessionDeleted(
+    sessionId,
+    workspaceCwd,
+  );
+}
+
+export function markSessionCatalogArchived(
+  client: DaemonClient,
+  sessionIds: readonly string[],
+  workspaceCwd?: string,
+): void {
+  if (sessionIds.length === 0) return;
+  getSessionCatalogStore(client).markSessionsArchived(sessionIds, workspaceCwd);
+}
+
+export function unmarkSessionCatalogArchived(
+  client: DaemonClient,
+  sessionIds: readonly string[],
+  workspaceCwd?: string,
+): void {
+  if (sessionIds.length === 0) return;
+  getSessionCatalogStore(client).unmarkSessionsArchived(
+    sessionIds,
+    workspaceCwd,
+  );
+}
+
+export function isSessionCatalogArchived(
+  client: DaemonClient,
+  sessionId: string | undefined,
+  workspaceCwd?: string,
+): boolean {
+  if (!sessionId) return false;
+  return getSessionCatalogStore(client).isSessionArchived(
     sessionId,
     workspaceCwd,
   );

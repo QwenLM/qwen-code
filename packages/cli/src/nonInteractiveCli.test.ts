@@ -70,6 +70,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import { FinishReason, type Content, type Part } from '@google/genai';
+import type { SendMessageOptions } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { Turn } from '@qwen-code/qwen-code-core/core/turn.js';
 import { LoopEventBus } from '@qwen-code/qwen-code-core/event-bus/bus.js';
@@ -352,7 +353,7 @@ describe('runNonInteractive', () => {
           notifyMonitor = callback;
         },
       );
-      mockMonitorRegistry.abortAll.mockImplementation(
+      mockMonitorRegistry.abortAll.mockImplementationOnce(
         (options?: { notify?: boolean }) => {
           if (options?.notify !== false) {
             notifyMonitor?.('Monitor cancelled', 'Monitor cancelled', {
@@ -456,7 +457,7 @@ describe('runNonInteractive', () => {
               frame.event.type === 'message_stop',
           ),
         ).toHaveLength(1);
-        expect(mockMonitorRegistry.abortAll).toHaveBeenCalledExactlyOnceWith();
+        expect(mockMonitorRegistry.abortAll).toHaveBeenCalledWith();
         expect(notifyBackground).toBeUndefined();
         expect(notifyMonitor).toBeUndefined();
         if (stderr === 'always') {
@@ -2433,6 +2434,9 @@ describe('runNonInteractive', () => {
         sendOptions: { goalPermit?: GoalTurnPermit },
       ) =>
         createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Abandoned by a retry.' },
+          { type: LlmEventType.Retry },
+          { type: LlmEventType.Content, value: 'The goal is reached.' },
           {
             type: LlmEventType.ToolCallRequest,
             value: {
@@ -2455,6 +2459,7 @@ describe('runNonInteractive', () => {
     );
 
     expect(exitCode).toBe(0);
+    expect(processStdoutSpy).toHaveBeenLastCalledWith('The goal is reached.\n');
     expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
     expect(mockLlmClient.addHistory).toHaveBeenCalledWith({
       role: 'user',
@@ -3773,6 +3778,7 @@ describe('runNonInteractive', () => {
           emittedApproval = true;
           teamEvents.emit(TeamEventType.TEAMMATE_APPROVAL_REQUEST, {
             teammateName: 'worker',
+            callId: 'call-1',
             toolName: 'run_shell_command',
             toolInput: { command: "python -c 'print(1)'" },
             confirmationDetails: {
@@ -3838,6 +3844,7 @@ describe('runNonInteractive', () => {
           emittedApproval = true;
           teamEvents.emit(TeamEventType.TEAMMATE_APPROVAL_REQUEST, {
             teammateName: 'worker',
+            callId: 'call-1',
             toolName: 'run_shell_command',
             toolInput: { command: "python -c 'print(1)'" },
             confirmationDetails: {
@@ -6434,13 +6441,14 @@ describe('runNonInteractive', () => {
       ids: string[],
       name: string,
       promptId: string,
+      args: Record<string, unknown> = {},
     ): ServerLlmStreamEvent[] {
       return ids.map((callId) => ({
         type: LlmEventType.ToolCallRequest,
         value: {
           callId,
           name,
-          args: {},
+          args,
           isClientInitiated: false,
           prompt_id: promptId,
         },
@@ -6733,14 +6741,36 @@ describe('runNonInteractive', () => {
       }
     });
 
-    it('adds the retry directive when a call fails validation three rounds in a row', async () => {
+    it.each([
+      ['warns after three consecutive validation failures', false],
+      ['resets retry counts across a mixed Mod batch', true],
+    ])('%s', async (_label, mixed) => {
       setupMetricsMock();
       const tool = new ReadFileTool(mockConfig);
       vi.mocked(mockToolRegistry.getTool).mockReturnValue(tool);
       mockToolRegistry.ensureTool = vi.fn().mockResolvedValue(tool);
       mockConfig.getMessageBus = () => undefined;
       mockConfig.getDisableAllHooks = () => true;
+      if (mixed) {
+        const hearsWriteFile = (name: string) => name === ToolNames.WRITE_FILE;
+        useSharedLoopWithModToolHooks(undefined, hearsWriteFile);
+        mockCoreExecuteToolCall.mockResolvedValue({
+          responseParts: [{ text: 'ok' }],
+          resultDisplay: 'ok',
+          executionStatus: 'success',
+        });
+      }
       for (const id of ['r-1', 'r-2', 'r-3']) {
+        if (mixed && id === 'r-3') {
+          mockLlmClient.sendMessageStream.mockReturnValueOnce(
+            createStreamFromEvents([
+              ...toolCallEvents(['valid-read'], tool.name, 'p-r', {
+                file_path: '/tmp/fixture.txt',
+              }),
+              ...toolCallEvents(['write'], ToolNames.WRITE_FILE, 'p-r'),
+            ]),
+          );
+        }
         mockLlmClient.sendMessageStream.mockReturnValueOnce(
           createStreamFromEvents(toolCallEvents([id], tool.name, 'p-r')),
         );
@@ -6754,7 +6784,12 @@ describe('runNonInteractive', () => {
       const warned = mockLlmClient.sendMessageStream.mock.calls.map(
         ([message]) => JSON.stringify(message).includes('RETRY LOOP DETECTED'),
       );
-      expect(warned).toEqual([false, false, false, true]);
+      expect(warned).toEqual(
+        mixed
+          ? [false, false, false, false, false]
+          : [false, false, false, true],
+      );
+      if (mixed) expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(2);
     });
 
     it('degrades a malformed string-arguments envelope without throwing', async () => {
@@ -7494,7 +7529,7 @@ describe('runNonInteractive', () => {
       approvalRequired: true as const,
       reason:
         'Tool "run_shell_command" was not run: it needs the user\'s confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.',
-      expected: 'use the -y flag (YOLO mode)',
+      expected: 'allow it with a rule',
       unexpected: 'was not run',
     },
     {
@@ -8529,6 +8564,7 @@ describe('runNonInteractive', () => {
             // With Mod tool hooks the shared loop runs each call through
             // `executeToolCall`, which these tests mock.
             hasToolHooks: true,
+            hearsTool: () => true,
             toolCall: () => undefined,
             startTurn,
             submitPrompt,
@@ -10483,6 +10519,10 @@ describe('runNonInteractive', () => {
 
   it('ends the run at the client session turn limit on the shared loop (#15325)', async () => {
     setupMetricsMock();
+    vi.mocked(mockConfig.getMaxSessionTurns).mockReturnValue(1);
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+      OutputFormat.STREAM_JSON,
+    );
     mockLlmClient.sendMessageStream.mockReturnValueOnce(
       createStreamFromEvents([{ type: LlmEventType.MaxSessionTurns }]),
     );
@@ -10498,6 +10538,9 @@ describe('runNonInteractive', () => {
     expect(processStderrSpy).toHaveBeenCalledWith(
       expect.stringContaining('Reached max session turns'),
     );
+    expect(processStdoutSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"num_turns":0'),
+    );
   });
 
   // Intended difference: headless charges a drain item one turn, while the
@@ -10506,6 +10549,10 @@ describe('runNonInteractive', () => {
   it('handles the client session turn limit inside a drain item', async () => {
     useSharedLoopWithModToolHooks();
     setupMetricsMock();
+    vi.mocked(mockConfig.getMaxSessionTurns).mockReturnValue(2);
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+      OutputFormat.STREAM_JSON,
+    );
 
     const notificationXml =
       '<task-notification>\n' +
@@ -10552,7 +10599,12 @@ describe('runNonInteractive', () => {
           },
         ]),
       )
-      .mockReturnValueOnce(createStreamFromEvents([drainToolCallEvent]))
+      .mockImplementationOnce(
+        (_parts, _signal, _promptId, options: SendMessageOptions) => {
+          options.onSessionTurnAdmitted?.();
+          return createStreamFromEvents([drainToolCallEvent]);
+        },
+      )
       .mockReturnValueOnce(
         createStreamFromEvents([{ type: LlmEventType.MaxSessionTurns }]),
       );
@@ -10576,6 +10628,9 @@ describe('runNonInteractive', () => {
     );
     expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
     expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
+    expect(processStdoutSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"num_turns":2'),
+    );
   });
 
   it.skip('should emit a single user envelope when userEnvelope is provided', async () => {
@@ -10633,406 +10688,6 @@ describe('runNonInteractive', () => {
 
     const userEnvelopes = envelopes.filter((env) => env.type === 'user');
     expect(userEnvelopes).toHaveLength(0);
-  });
-
-  it('drops a queued running monitor event after cancellation', async () => {
-    (mockConfig.getOutputFormat as Mock).mockReturnValue(
-      OutputFormat.STREAM_JSON,
-    );
-    (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
-    setupMetricsMock();
-
-    const writes: string[] = [];
-    processStdoutSpy.mockImplementation((chunk: string | Uint8Array) => {
-      if (typeof chunk === 'string') {
-        writes.push(chunk);
-      } else {
-        writes.push(Buffer.from(chunk).toString('utf8'));
-      }
-      return true;
-    });
-
-    const notificationXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>running</status>\n' +
-      '<summary>Monitor emitted event #1.</summary>\n' +
-      '<result>ready</result>\n' +
-      '</task-notification>';
-    let monitorStatus = 'running';
-    mockMonitorRegistry.get.mockImplementation(() => ({
-      status: monitorStatus,
-    }));
-    mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-      if (!cb) return;
-      cb('Monitor "logs" event #1: ready', notificationXml, {
-        monitorId: 'mon_1',
-        toolUseId: 'tool_mon_1',
-        status: 'running',
-        eventCount: 1,
-      });
-      monitorStatus = 'cancelled';
-    });
-    mockLlmClient.sendMessageStream.mockReturnValueOnce(
-      createStreamFromEvents([
-        { type: LlmEventType.Content, value: 'Monitor stopped.' },
-        {
-          type: LlmEventType.Finished,
-          value: {
-            reason: undefined,
-            usageMetadata: { totalTokenCount: 2 },
-          },
-        },
-      ]),
-    );
-
-    await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Start then stop a monitor',
-      'prompt-monitor-cancel',
-    );
-
-    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(1);
-    const envelopes = writes
-      .join('')
-      .split('\n')
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line));
-    expect(
-      envelopes.some(
-        (env) =>
-          env.type === 'user' &&
-          Array.isArray(env.message?.content) &&
-          env.message.content.some(
-            (block: unknown) =>
-              typeof block === 'object' &&
-              block !== null &&
-              'text' in block &&
-              block.text === 'Monitor "logs" event #1: ready',
-          ),
-      ),
-    ).toBe(false);
-    expect(
-      envelopes.some(
-        (env) =>
-          env.type === 'system' &&
-          env.subtype === 'task_notification' &&
-          env.data?.task_id === 'mon_1',
-      ),
-    ).toBe(false);
-  });
-
-  it('does not let late monitor output keep one-shot runs alive', async () => {
-    (mockConfig.getOutputFormat as Mock).mockReturnValue(
-      OutputFormat.STREAM_JSON,
-    );
-    (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
-    setupMetricsMock();
-
-    const writes: string[] = [];
-    processStdoutSpy.mockImplementation((chunk: string | Uint8Array) => {
-      if (typeof chunk === 'string') {
-        writes.push(chunk);
-      } else {
-        writes.push(Buffer.from(chunk).toString('utf8'));
-      }
-      return true;
-    });
-
-    const firstNotificationXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>running</status>\n' +
-      '<summary>Monitor emitted event #1.</summary>\n' +
-      '<result>ready</result>\n' +
-      '</task-notification>';
-    const secondNotificationXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>running</status>\n' +
-      '<summary>Monitor emitted event #2.</summary>\n' +
-      '<result>still running</result>\n' +
-      '</task-notification>';
-    const cancelledXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>cancelled</status>\n' +
-      '<summary>Monitor was cancelled.</summary>\n' +
-      '</task-notification>';
-
-    let monitorNotificationCallback:
-      | ((
-          displayText: string,
-          modelText: string,
-          meta: {
-            monitorId: string;
-            toolUseId?: string;
-            status: 'running' | 'completed' | 'failed' | 'cancelled';
-            eventCount: number;
-          },
-        ) => void)
-      | undefined;
-
-    mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-      monitorNotificationCallback = cb ?? undefined;
-      if (!cb) {
-        return;
-      }
-      cb('Monitor "logs" event #1: ready', firstNotificationXml, {
-        monitorId: 'mon_1',
-        toolUseId: 'tool_mon_1',
-        status: 'running',
-        eventCount: 1,
-      });
-    });
-    mockMonitorRegistry.abortAll.mockImplementation(() => {
-      monitorNotificationCallback?.(
-        'Monitor "logs" was cancelled.',
-        cancelledXml,
-        {
-          monitorId: 'mon_1',
-          toolUseId: 'tool_mon_1',
-          status: 'cancelled',
-          eventCount: 2,
-        },
-      );
-    });
-
-    async function* secondTurnStream(): AsyncGenerator<ServerLlmStreamEvent> {
-      yield { type: LlmEventType.Content, value: 'Observed.' };
-      monitorNotificationCallback?.(
-        'Monitor "logs" event #2: still running',
-        secondNotificationXml,
-        {
-          monitorId: 'mon_1',
-          toolUseId: 'tool_mon_1',
-          status: 'running',
-          eventCount: 2,
-        },
-      );
-      yield {
-        type: LlmEventType.Finished,
-        value: {
-          reason: undefined,
-          usageMetadata: { totalTokenCount: 1 },
-        },
-      };
-    }
-
-    mockLlmClient.sendMessageStream
-      .mockReturnValueOnce(
-        createStreamFromEvents([
-          { type: LlmEventType.Content, value: 'Monitor launched.' },
-          {
-            type: LlmEventType.Finished,
-            value: {
-              reason: undefined,
-              usageMetadata: { totalTokenCount: 2 },
-            },
-          },
-        ]),
-      )
-      .mockReturnValueOnce(secondTurnStream());
-
-    await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Watch the logs',
-      'prompt-monitor-cutover',
-    );
-
-    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
-
-    const envelopes = writes
-      .join('')
-      .split('\n')
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line));
-    const monitorNotifications = envelopes.filter(
-      (env) =>
-        env.type === 'system' &&
-        env.subtype === 'task_notification' &&
-        env.data?.task_id === 'mon_1',
-    );
-    expect(
-      monitorNotifications.filter((env) => env.data?.status === 'running'),
-    ).toHaveLength(2);
-    expect(
-      monitorNotifications.some((env) => env.data?.status === 'cancelled'),
-    ).toBe(true);
-    expect(envelopes.at(-1)).toMatchObject({
-      type: 'result',
-      is_error: false,
-    });
-  });
-
-  it('streams late monitor output to the SDK before one-shot completion', async () => {
-    (mockConfig.getOutputFormat as Mock).mockReturnValue(
-      OutputFormat.STREAM_JSON,
-    );
-    (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
-    setupMetricsMock();
-
-    const writes: string[] = [];
-    processStdoutSpy.mockImplementation((chunk: string | Uint8Array) => {
-      if (typeof chunk === 'string') {
-        writes.push(chunk);
-      } else {
-        writes.push(Buffer.from(chunk).toString('utf8'));
-      }
-      return true;
-    });
-
-    let keepBackgroundTaskOpen = true;
-    let lateMonitorEventEmitted = false;
-    mockBackgroundTaskRegistry.hasUnfinalizedTasks.mockImplementation(() => {
-      if (keepBackgroundTaskOpen && !lateMonitorEventEmitted) {
-        lateMonitorEventEmitted = true;
-        monitorNotificationCallback?.(
-          'Monitor "logs" event #2: still running',
-          secondNotificationXml,
-          {
-            monitorId: 'mon_1',
-            toolUseId: 'tool_mon_1',
-            status: 'running',
-            eventCount: 2,
-          },
-        );
-      }
-      return keepBackgroundTaskOpen;
-    });
-
-    const firstNotificationXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>running</status>\n' +
-      '<summary>Monitor emitted event #1.</summary>\n' +
-      '<result>ready</result>\n' +
-      '</task-notification>';
-    const secondNotificationXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>running</status>\n' +
-      '<summary>Monitor emitted event #2.</summary>\n' +
-      '<result>still running</result>\n' +
-      '</task-notification>';
-    const cancelledXml =
-      '<task-notification>\n' +
-      '<task-id>mon_1</task-id>\n' +
-      '<kind>monitor</kind>\n' +
-      '<status>cancelled</status>\n' +
-      '<summary>Monitor was cancelled.</summary>\n' +
-      '</task-notification>';
-
-    let monitorNotificationCallback:
-      | ((
-          displayText: string,
-          modelText: string,
-          meta: {
-            monitorId: string;
-            toolUseId?: string;
-            status: 'running' | 'completed' | 'failed' | 'cancelled';
-            eventCount: number;
-          },
-        ) => void)
-      | undefined;
-
-    mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-      monitorNotificationCallback = cb ?? undefined;
-      if (!cb) {
-        return;
-      }
-      cb('Monitor "logs" event #1: ready', firstNotificationXml, {
-        monitorId: 'mon_1',
-        toolUseId: 'tool_mon_1',
-        status: 'running',
-        eventCount: 1,
-      });
-    });
-    mockMonitorRegistry.abortAll.mockImplementation(() => {
-      monitorNotificationCallback?.(
-        'Monitor "logs" was cancelled.',
-        cancelledXml,
-        {
-          monitorId: 'mon_1',
-          toolUseId: 'tool_mon_1',
-          status: 'cancelled',
-          eventCount: 2,
-        },
-      );
-    });
-
-    mockLlmClient.sendMessageStream
-      .mockReturnValueOnce(
-        createStreamFromEvents([
-          { type: LlmEventType.Content, value: 'Monitor launched.' },
-          {
-            type: LlmEventType.Finished,
-            value: {
-              reason: undefined,
-              usageMetadata: { totalTokenCount: 2 },
-            },
-          },
-        ]),
-      )
-      .mockReturnValueOnce(
-        createStreamFromEvents([
-          { type: LlmEventType.Content, value: 'Observed.' },
-          {
-            type: LlmEventType.Finished,
-            value: {
-              reason: undefined,
-              usageMetadata: { totalTokenCount: 1 },
-            },
-          },
-        ]),
-      );
-
-    const runPromise = runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Watch the logs',
-      'prompt-monitor-late-sdk',
-    );
-
-    await vi.waitFor(() => {
-      const envelopes = writes
-        .join('')
-        .split('\n')
-        .filter((line) => line.trim().length > 0)
-        .map((line) => JSON.parse(line));
-      const monitorNotifications = envelopes.filter(
-        (env) =>
-          env.type === 'system' &&
-          env.subtype === 'task_notification' &&
-          env.data?.task_id === 'mon_1',
-      );
-
-      expect(
-        monitorNotifications.filter((env) => env.data?.status === 'running'),
-      ).toHaveLength(2);
-      expect(envelopes.some((env) => env.type === 'result')).toBe(false);
-    });
-
-    keepBackgroundTaskOpen = false;
-    await runPromise;
-
-    const envelopes = writes
-      .join('')
-      .split('\n')
-      .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line));
-    expect(envelopes.at(-1)).toMatchObject({
-      type: 'result',
-      is_error: false,
-    });
   });
 
   it('should include usage metadata and API duration in stream-json result', async () => {

@@ -10,6 +10,7 @@ import {
   createReadStream,
   createWriteStream,
   promises as fs,
+  type BigIntStats,
 } from 'node:fs';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
@@ -21,12 +22,55 @@ import {
   MAX_ARCHIVE_EXPANDED_BYTES,
   MAX_ARCHIVE_PATH_BYTES,
 } from '@qwen-code/qwen-code-core/extension/archive-safety.js';
+import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
 export const MANAGED_EXTENSION_ARCHIVE_MAX_BYTES = 100 * 1024 * 1024;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const MATERIALIZED_DIR = 'materialized';
 const PROBE_CONCURRENCY = 6;
 const CLONE_CONCURRENCY = 16;
+
+export interface ManagedExtensionCacheScope {
+  readonly tenantId: string;
+  readonly workspaceId: string;
+  readonly workspaceGeneration: string;
+}
+
+export function resolveManagedExtensionConfigurationDirectory(
+  cacheRoot: string,
+  scope: ManagedExtensionCacheScope,
+): string {
+  return path.join(
+    cacheRoot,
+    createHash('sha256')
+      .update(
+        `${scope.tenantId}\0${scope.workspaceId}\0${scope.workspaceGeneration}`,
+      )
+      .digest('hex'),
+  );
+}
+
+/** Holds which packages each Session has prepared and activated. */
+export function resolveManagedExtensionInstallationsDirectory(
+  configurationDirectory: string,
+): string {
+  return path.join(configurationDirectory, 'sessions');
+}
+
+export function resolveManagedExtensionPackagesDirectory(
+  configurationDirectory: string,
+): string {
+  return path.join(configurationDirectory, 'packages');
+}
+
+export function resolveManagedExtensionPackagesCacheDir(
+  cacheRoot: string,
+  scope: ManagedExtensionCacheScope,
+): string {
+  return resolveManagedExtensionPackagesDirectory(
+    resolveManagedExtensionConfigurationDirectory(cacheRoot, scope),
+  );
+}
 
 async function runWithConcurrency<T>(
   items: readonly T[],
@@ -134,11 +178,199 @@ export class ManagedExtensionCache {
         throw new Error('Package archive digest mismatch.');
       await this.validateArchive(temporary);
       const target = this.archivePath(digest);
-      await fs.rename(temporary, target);
+      await this.publishArchive(temporary, target, digest);
       const fp = await this.statArchive(target);
       if (fp) setLru(this.verifiedArchives, digest, fp, MAX_VERIFIED_ARCHIVES);
     } finally {
       await fs.rm(temporary, { force: true });
+    }
+  }
+
+  private async publishArchive(
+    temporary: string,
+    target: string,
+    digest: string,
+  ): Promise<void> {
+    let existingTarget = false;
+    try {
+      await fs.link(temporary, target);
+      // Unlink the staging hard link before returning so nlink settles to 1
+      // and ctime is stable before statArchive snapshots the fingerprint.
+      await fs.rm(temporary, { force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code === 'EPERM' ||
+        code === 'EXDEV' ||
+        code === 'ENOTSUP' ||
+        code === 'ENOSYS'
+      ) {
+        // Filesystems without hard links still check whether target already
+        // holds a valid regular archive before replacing it.
+        const existing = await fs.lstat(target).catch(() => null);
+        if (!existing) {
+          await fs.rename(temporary, target);
+          return;
+        }
+        existingTarget = true;
+      } else if (code === 'EEXIST') {
+        existingTarget = true;
+      } else {
+        throw error;
+      }
+    }
+    if (existingTarget) {
+      const fp = await this.statArchive(target);
+      if (fp && sameFingerprint(this.verifiedArchives.get(digest), fp)) {
+        return;
+      }
+      try {
+        await this.hashAndValidateArchive(target, digest);
+        return;
+      } catch {
+        // Existing entry is corrupt, non-regular, or unreadable; replace it.
+      }
+    }
+    try {
+      await fs.rename(temporary, target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code !== 'EISDIR' &&
+        code !== 'ENOTEMPTY' &&
+        code !== 'EEXIST' &&
+        code !== 'EPERM'
+      ) {
+        throw error;
+      }
+    }
+    // Target may be an occupying directory (POSIX rename refuses file-over-dir).
+    // Serialize the directory-quarantine fallback with an exclusive lock file
+    // so a stale lstat decision can never move a freshly published archive
+    // aside or expose a transient ENOENT gap to concurrent readers.
+    const lockPath = path.join(this.directory, `.replace-lock-${digest}`);
+    const lock = await this.acquireReplaceLock(lockPath);
+    let quarantine: string | undefined;
+    let published = false;
+    try {
+      try {
+        const currentStat = await fs.lstat(target).catch(() => null);
+        if (!currentStat?.isDirectory()) {
+          if (currentStat?.isFile()) {
+            try {
+              await this.hashAndValidateArchive(target, digest);
+              return;
+            } catch {
+              // Existing non-directory target is corrupt; replace atomically.
+            }
+          }
+          await fs.rename(temporary, target);
+          published = true;
+          return;
+        }
+        if (!(await lock.isOwned())) {
+          await this.hashAndValidateArchive(target, digest);
+          return;
+        }
+        const quarantinePath = path.join(
+          this.directory,
+          `.replace-${randomUUID()}`,
+        );
+        try {
+          await fs.rename(target, quarantinePath);
+          quarantine = quarantinePath;
+        } catch (renameError) {
+          if ((renameError as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw renameError;
+          }
+        }
+        await fs.rename(temporary, target);
+        published = true;
+      } finally {
+        await lock.release();
+      }
+    } finally {
+      if (quarantine) {
+        const qStat = await fs.lstat(quarantine).catch(() => null);
+        if (published || qStat?.isDirectory()) {
+          await fs
+            .rm(quarantine, { recursive: true, force: true })
+            .catch(() => undefined);
+        } else {
+          await fs.link(quarantine, target).catch(() => undefined);
+          await fs.rm(quarantine, { force: true }).catch(() => undefined);
+        }
+      }
+    }
+  }
+
+  private async acquireReplaceLock(lockPath: string): Promise<{
+    isOwned: () => Promise<boolean>;
+    release: () => Promise<void>;
+  }> {
+    const staleMs = 5_000;
+    const deadline = Date.now() + 10_000;
+    while (true) {
+      try {
+        const token = randomUUID();
+        const handle = await fs.open(lockPath, 'wx', 0o600);
+        let dev: bigint;
+        let ino: bigint;
+        try {
+          await handle.writeFile(token, 'utf8');
+          ({ dev, ino } = await handle.stat({ bigint: true }));
+        } catch (statError) {
+          await handle.close().catch(() => undefined);
+          await fs.rm(lockPath, { force: true }).catch(() => undefined);
+          throw statError;
+        }
+        await handle.close();
+        const isOwned = async (): Promise<boolean> => {
+          const current = await fs
+            .lstat(lockPath, { bigint: true })
+            .catch(() => null);
+          if (
+            !current ||
+            !current.isFile() ||
+            current.dev !== dev ||
+            current.ino !== ino
+          ) {
+            return false;
+          }
+          const content = await fs.readFile(lockPath, 'utf8').catch(() => null);
+          return content === token;
+        };
+        const release = async (): Promise<void> => {
+          if (await isOwned()) {
+            await fs.rm(lockPath, { force: true }).catch(() => undefined);
+          }
+        };
+        return { isOwned, release };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+          throw error;
+        }
+        const stat = await fs.lstat(lockPath).catch(() => null);
+        if (stat && (!stat.isFile() || Date.now() - stat.mtimeMs > staleMs)) {
+          const removed = await fs
+            .rm(lockPath, { recursive: true, force: true })
+            .then(
+              () => true,
+              () => false,
+            );
+          if (removed && Date.now() < deadline) {
+            continue;
+          }
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(
+            'Timed out waiting for cache archive replacement lock.',
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
     }
   }
 
@@ -183,7 +415,41 @@ export class ManagedExtensionCache {
     return { present, missing };
   }
 
+  snapshotPath(digest: string): string {
+    this.assertDigest(digest);
+    return path.join(this.directory, MATERIALIZED_DIR, digest);
+  }
+
+  isSharedSnapshot(digest: string, directory: string): boolean {
+    if (!DIGEST.test(digest)) return false;
+    return directory === path.join(this.directory, MATERIALIZED_DIR, digest);
+  }
+
+  isAnySharedSnapshot(directory: string): boolean {
+    return (
+      path.dirname(directory) === path.join(this.directory, MATERIALIZED_DIR) &&
+      DIGEST.test(path.basename(directory))
+    );
+  }
+
+  isMaterializedPath(digest: string, directory: string): boolean {
+    if (!DIGEST.test(digest)) return false;
+    return (
+      this.isSharedSnapshot(digest, directory) ||
+      (path.dirname(directory) === this.directory &&
+        new RegExp(`^${digest}-[0-9a-f-]{36}$`, 'u').test(
+          path.basename(directory),
+        ))
+    );
+  }
+
   async prematerialize(digest: string): Promise<string> {
+    this.assertDigest(digest);
+    const template = await this.ensureTemplate(digest);
+    return template.dir;
+  }
+
+  async acquireSnapshot(digest: string): Promise<string> {
     this.assertDigest(digest);
     const template = await this.ensureTemplate(digest);
     return template.dir;
@@ -220,19 +486,14 @@ export class ManagedExtensionCache {
     const cached = this.verifiedTemplates.get(digest);
     if (cached && sameFingerprint(cached.archive, archiveFp)) {
       try {
-        if ((await fs.lstat(cached.dir)).isDirectory()) {
-          setLru(
-            this.verifiedTemplates,
-            digest,
-            cached,
-            MAX_VERIFIED_TEMPLATES,
-          );
-          return cached;
-        }
+        await this.verifyMaterialized(digest, cached.dir);
+        setLru(this.verifiedTemplates, digest, cached, MAX_VERIFIED_TEMPLATES);
+        return cached;
       } catch {
-        // Template vanished on disk; rebuild below.
+        // Template vanished or drifted on disk; rebuild below.
       }
       this.verifiedTemplates.delete(digest);
+      this.verifiedMaterialized.delete(cached.dir);
     }
     const existing = this.templateInFlight.get(digest);
     if (existing) {
@@ -267,6 +528,7 @@ export class ManagedExtensionCache {
       if (stat.isDirectory()) {
         const expected = (await fs.readFile(integrityPath, 'utf8')).trim();
         if (expected && (await this.treeDigest(templateDir)) === expected) {
+          await this.seedVerifiedMaterialized(templateDir, expected);
           return { dir: templateDir, integrity: expected, archive: archiveFp };
         }
       }
@@ -288,18 +550,39 @@ export class ManagedExtensionCache {
         mode: 0o600,
         flag: 'wx',
       });
+      const matchesExistingTemplate = async (): Promise<boolean> => {
+        try {
+          return (
+            (await fs.lstat(templateDir)).isDirectory() &&
+            (await this.treeDigest(templateDir)) === integrity
+          );
+        } catch {
+          return false;
+        }
+      };
+      const hasValidIntegrity = async (): Promise<boolean> => {
+        try {
+          const stat = await fs.lstat(integrityPath);
+          return (
+            stat.isFile() &&
+            (await fs.readFile(integrityPath, 'utf8')).trim() === integrity
+          );
+        } catch {
+          return false;
+        }
+      };
       // Publish directly first so a concurrent process's live templateDir is
       // never moved or deleted; quarantine only if an existing entry is corrupt.
       try {
         await fs.rename(stage, templateDir);
         await fs.rename(stageIntegrity, integrityPath);
       } catch (renameError) {
-        const existingValid = await this.treeDigest(templateDir)
-          .then((existingDigest) => existingDigest === integrity)
-          .catch(() => false);
-        if (existingValid) {
+        if (await matchesExistingTemplate()) {
           await fs.rename(stageIntegrity, integrityPath).catch(() => undefined);
-          return { dir: templateDir, integrity, archive: archiveFp };
+          if (await hasValidIntegrity()) {
+            return { dir: templateDir, integrity, archive: archiveFp };
+          }
+          throw renameError;
         }
         const stale = path.join(
           templateRoot,
@@ -313,14 +596,13 @@ export class ManagedExtensionCache {
           await fs.rename(stage, templateDir);
           await fs.rename(stageIntegrity, integrityPath);
         } catch {
-          const recoveredValid = await this.treeDigest(templateDir)
-            .then((existingDigest) => existingDigest === integrity)
-            .catch(() => false);
-          if (recoveredValid) {
+          if (await matchesExistingTemplate()) {
             await fs
               .rename(stageIntegrity, integrityPath)
               .catch(() => undefined);
-            return { dir: templateDir, integrity, archive: archiveFp };
+            if (await hasValidIntegrity()) {
+              return { dir: templateDir, integrity, archive: archiveFp };
+            }
           }
           throw renameError;
         } finally {
@@ -328,7 +610,7 @@ export class ManagedExtensionCache {
             .rm(stale, { recursive: true, force: true })
             .catch(() => undefined);
           await fs
-            .rm(`${stale}.integrity`, { force: true })
+            .rm(`${stale}.integrity`, { recursive: true, force: true })
             .catch(() => undefined);
         }
       }
@@ -341,33 +623,63 @@ export class ManagedExtensionCache {
     }
   }
 
+  private async seedVerifiedMaterialized(
+    directory: string,
+    integrity: string,
+  ): Promise<void> {
+    try {
+      const { statDigest, maxTimestampNs } =
+        await this.treeStatDigest(directory);
+      const nowNs = BigInt(Date.now()) * 1_000_000n;
+      if (nowNs - maxTimestampNs >= RACY_STAT_WINDOW_NS) {
+        setLru(
+          this.verifiedMaterialized,
+          directory,
+          { integrity, statDigest },
+          MAX_VERIFIED_MATERIALIZED,
+        );
+      }
+    } catch {
+      // Leave uncached; verifyMaterialized will check on demand.
+    }
+  }
+
   private async verifyArchiveFile(digest: string): Promise<ArchiveFingerprint> {
     const archive = this.archivePath(digest);
-    const fp = await this.statArchive(archive);
-    if (!fp) throw new Error('Cached package archive unavailable.');
-    const cachedArchive = this.verifiedArchives.get(digest);
-    if (sameFingerprint(cachedArchive, fp)) {
-      setLru(
-        this.verifiedArchives,
-        digest,
-        cachedArchive!,
-        MAX_VERIFIED_ARCHIVES,
-      );
-      return fp;
+    const maxAttempts = 4;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const fp = await this.statArchive(archive);
+      if (!fp) throw new Error('Cached package archive unavailable.');
+      const cachedArchive = this.verifiedArchives.get(digest);
+      if (sameFingerprint(cachedArchive, fp)) {
+        setLru(
+          this.verifiedArchives,
+          digest,
+          cachedArchive!,
+          MAX_VERIFIED_ARCHIVES,
+        );
+        return fp;
+      }
+      await this.hashAndValidateArchive(archive, digest);
+      const after = await this.statArchive(archive);
+      if (after && sameFingerprint(fp, after)) {
+        setLru(this.verifiedArchives, digest, after, MAX_VERIFIED_ARCHIVES);
+        return after;
+      }
     }
-    await this.hashAndValidateArchive(archive, digest);
-    const after = await this.statArchive(archive);
-    if (!after || !sameFingerprint(fp, after)) {
-      throw new Error('Cached package archive changed during verification.');
-    }
-    setLru(this.verifiedArchives, digest, after, MAX_VERIFIED_ARCHIVES);
-    return after;
+    throw new Error('Cached package archive changed during verification.');
   }
 
   private async statArchive(
     archive: string,
   ): Promise<ArchiveFingerprint | null> {
-    const stat = await fs.lstat(archive, { bigint: true });
+    let stat: BigIntStats;
+    try {
+      stat = await fs.lstat(archive, { bigint: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
     if (
       !stat.isFile() ||
       stat.size <= 0n ||
@@ -411,11 +723,9 @@ export class ManagedExtensionCache {
 
   async restoreMaterialized(digest: string, directory: string): Promise<void> {
     this.assertDigest(digest);
+    const isShared = this.isSharedSnapshot(digest, directory);
     if (
-      path.dirname(directory) !== this.directory ||
-      !new RegExp(`^${digest}-[0-9a-f-]{36}$`, 'u').test(
-        path.basename(directory),
-      ) ||
+      !this.isMaterializedPath(digest, directory) ||
       !(await fs.lstat(this.directory)).isDirectory()
     )
       throw new Error('Extension cache scope conflicts.');
@@ -426,6 +736,11 @@ export class ManagedExtensionCache {
       this.verifiedMaterialized.delete(directory);
       this.verifiedTemplates.delete(digest);
       // Only explicit preparation repairs assets; ordinary tool reads only verify.
+    }
+    if (isShared) {
+      await this.ensureTemplate(digest);
+      await this.verifyMaterialized(digest, directory);
+      return;
     }
     const fresh = await this.materialize(digest);
     const quarantine = path.join(this.directory, `.quarantine-${randomUUID()}`);
@@ -457,14 +772,16 @@ export class ManagedExtensionCache {
 
   async verifyMaterialized(digest: string, directory: string): Promise<void> {
     this.assertDigest(digest);
-    if (
-      path.dirname(directory) !== this.directory ||
-      !path.basename(directory).startsWith(`${digest}-`)
-    )
+    const isLegacyClone =
+      path.dirname(directory) === this.directory &&
+      path.basename(directory).startsWith(`${digest}-`);
+    if (!this.isSharedSnapshot(digest, directory) && !isLegacyClone)
       throw new Error('Extension cache scope conflicts.');
     if (!(await fs.lstat(directory)).isDirectory())
       throw new Error('Extension cache root is unsafe.');
-    const expected = await fs.readFile(`${directory}.integrity`, 'utf8');
+    const expected = (
+      await fs.readFile(`${directory}.integrity`, 'utf8')
+    ).trim();
     const { statDigest, maxTimestampNs } = await this.treeStatDigest(directory);
     const cached = this.verifiedMaterialized.get(directory);
     if (
@@ -571,7 +888,18 @@ export class ManagedExtensionCache {
     file: string,
     expectedDigest: string,
   ): Promise<void> {
-    const stream = createReadStream(file);
+    const opened = await openNoFollowRegularFileForRead(file);
+    if (!opened.ok) {
+      throw new Error('Cached package archive unavailable.');
+    }
+    if (
+      opened.stat.size <= 0 ||
+      opened.stat.size > MANAGED_EXTENSION_ARCHIVE_MAX_BYTES
+    ) {
+      await opened.handle.close().catch(() => undefined);
+      throw new Error('Cached package archive unavailable.');
+    }
+    const stream = opened.handle.createReadStream({ autoClose: true });
     const iterator = stream[Symbol.asyncIterator]();
     const hash = createHash('sha256');
     let eof = false;

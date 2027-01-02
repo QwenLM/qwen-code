@@ -23,6 +23,7 @@ import {
   jsonRpcErrorToHttpStatusWithData,
   isRecord,
 } from './acpTransportUtils.js';
+import { normalizeCapabilityFeatures } from './capabilities-cache.js';
 
 // ---------------------------------------------------------------------------
 // JSON-RPC message types
@@ -210,7 +211,10 @@ export class AcpWsTransport implements DaemonTransport {
           if (response.status !== 404) return response;
         } else {
           const envelope: unknown = await response.clone().json();
-          if (isRecord(envelope) && Array.isArray(envelope['features'])) {
+          if (
+            isRecord(envelope) &&
+            normalizeCapabilityFeatures(envelope['features']) !== undefined
+          ) {
             return response;
           }
         }

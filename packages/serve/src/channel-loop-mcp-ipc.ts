@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { isChannelAttendanceKeys } from '@qwen-code/acp-protocol/child/channel-attendance.js';
 import type { DaemonChannelLoopMcpHost } from '@qwen-code/channel-base';
 
 export const CHANNEL_LOOP_MCP_IPC_TIMEOUT_MS = 30_000;
@@ -26,6 +27,14 @@ export interface ChannelLoopMcpUnregisterMessage {
   id: string;
   sessionId: string;
 }
+
+type ChannelUserMessageAccepted = {
+  type: 'channel_user_message_accepted';
+  id: string;
+  sessionId: string;
+  clientId: string;
+  attendanceKeys: readonly string[];
+};
 
 export interface ChannelLoopMcpControlResultMessage {
   type: 'channel_loop_mcp_control_result';
@@ -51,7 +60,14 @@ export interface ChannelLoopMcpResultMessage {
 
 export type ChannelLoopMcpControlMessage =
   | ChannelLoopMcpRegisterMessage
-  | ChannelLoopMcpUnregisterMessage;
+  | ChannelLoopMcpUnregisterMessage
+  | ChannelUserMessageAccepted;
+
+type ChannelWorkerControlRequest<T = ChannelLoopMcpControlMessage> = T extends {
+  id: string;
+}
+  ? Omit<T, 'id'>
+  : never;
 
 export type ChannelLoopMcpIpcSend = (
   message: unknown,
@@ -79,9 +95,12 @@ export function isChannelLoopMcpControlMessage(
 ): value is ChannelLoopMcpControlMessage {
   return (
     isBaseMessage(value) &&
+    isBoundedString(value['sessionId'], MAX_SESSION_ID_LENGTH) &&
     (value['type'] === 'channel_loop_mcp_register' ||
-      value['type'] === 'channel_loop_mcp_unregister') &&
-    isBoundedString(value['sessionId'], MAX_SESSION_ID_LENGTH)
+      value['type'] === 'channel_loop_mcp_unregister' ||
+      (value['type'] === 'channel_user_message_accepted' &&
+        isBoundedString(value['clientId'], MAX_IPC_ID_LENGTH) &&
+        isChannelAttendanceKeys(value['attendanceKeys'])))
   );
 }
 
@@ -162,7 +181,7 @@ export class ChannelLoopMcpWorkerHost implements DaemonChannelLoopMcpHost {
   ): Promise<void> {
     this.handlers.set(sessionId, handler);
     try {
-      await this.sendControl('channel_loop_mcp_register', sessionId);
+      await this.sendControl({ type: 'channel_loop_mcp_register', sessionId });
     } catch (error) {
       if (this.handlers.get(sessionId) === handler) {
         this.handlers.delete(sessionId);
@@ -173,7 +192,25 @@ export class ChannelLoopMcpWorkerHost implements DaemonChannelLoopMcpHost {
 
   async unregister(sessionId: string): Promise<void> {
     this.handlers.delete(sessionId);
-    await this.sendControl('channel_loop_mcp_unregister', sessionId);
+    await this.sendControl({ type: 'channel_loop_mcp_unregister', sessionId });
+  }
+
+  async reportUserMessageAccepted(
+    sessionId: string,
+    clientId: string,
+    attendanceKeys: readonly string[],
+  ): Promise<boolean> {
+    try {
+      await this.sendControl({
+        type: 'channel_user_message_accepted',
+        sessionId,
+        clientId,
+        attendanceKeys,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   handleMessage(value: unknown): boolean {
@@ -202,21 +239,18 @@ export class ChannelLoopMcpWorkerHost implements DaemonChannelLoopMcpHost {
     this.pending.clear();
   }
 
-  private sendControl(
-    type: ChannelLoopMcpControlMessage['type'],
-    sessionId: string,
-  ): Promise<void> {
+  private sendControl(request: ChannelWorkerControlRequest): Promise<void> {
     if (this.disposed) {
       return Promise.reject(new Error('Channel loop MCP IPC is closed.'));
     }
-    if (!isBoundedString(sessionId, MAX_SESSION_ID_LENGTH)) {
+    if (!isBoundedString(request.sessionId, MAX_SESSION_ID_LENGTH)) {
       return Promise.reject(new Error('Invalid channel loop MCP session id.'));
     }
     if (this.pending.size >= MAX_CHANNEL_LOOP_MCP_IN_FLIGHT) {
       return Promise.reject(new Error('Channel loop MCP IPC queue is full.'));
     }
     const id = randomUUID();
-    const message: ChannelLoopMcpControlMessage = { type, id, sessionId };
+    const message: ChannelLoopMcpControlMessage = { ...request, id };
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);

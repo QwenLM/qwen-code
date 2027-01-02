@@ -220,7 +220,7 @@ it('ignores a late response after reopening and lists only running background wo
         { ...workflow, id: 'history', isHistorical: true },
         { ...workflow, id: 'done', status: 'completed' },
         { ...workflow, kind: 'agent', id: 'blocking', isBackgrounded: false },
-        { ...workflow, kind: 'agent', id: 'agent' },
+        { ...workflow, kind: 'agent', id: 'agent', isIdle: true },
         { kind: 'monitor', id: 'watch', command: 'watch', status: 'running' },
         { kind: 'shell', id: 'shell', command: 'build', status: 'running' },
       ],

@@ -7,6 +7,14 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type {
+  McpManageAction,
+  RestartMcpServerResult,
+  WorkspaceMcpManageParams,
+  WorkspaceMcpManageResult,
+  WorkspaceMcpReloadParams,
+  WorkspaceMcpRestartParams,
+} from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   clearProjectMcpJsonCache,
@@ -32,18 +40,24 @@ import {
   getSystemSettingsPath,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isLegacyFolderTrusted } from '../../legacy-folder-trust.js';
+import {
+  asWireRecord,
+  protocolEntry,
+  type ProtocolHandlerEntry,
+} from '../child-protocol.js';
 import type {
   DaemonMcpListLike,
   DaemonMcpServerSummaryLike,
   ServeMcpDiscoveryState,
 } from './workspace-mcp-status.js';
 
-export type WorkspaceMcpManageAction =
-  | 'approve'
-  | 'enable'
-  | 'disable'
-  | 'authenticate'
-  | 'clear-auth';
+export type WorkspaceMcpManageAction = McpManageAction;
+
+export type WorkspaceMcpControlMethod =
+  | typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize
+  | typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpReload
+  | typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart
+  | typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpManage;
 
 export interface WorkspaceMcpDiscoveryOverride {
   readonly initialized: boolean;
@@ -597,9 +611,10 @@ function isServerDisabledInSession(
 }
 
 export function handleWorkspaceMcpInitialize(
-  params: Record<string, unknown>,
+  rawParams: { cwd?: string },
   host: WorkspaceMcpControlHost,
 ): { accepted: boolean } {
+  const params = asWireRecord(rawParams);
   const workspaceCwd = resolveTargetWorkspaceCwd(params, host);
   if (host.discovery.isInitializedOrInFlight(workspaceCwd)) {
     return { accepted: false };
@@ -631,9 +646,10 @@ export function handleWorkspaceMcpInitialize(
 }
 
 export function handleWorkspaceMcpReload(
-  params: Record<string, unknown>,
+  rawParams: Omit<WorkspaceMcpReloadParams, 'cwd'> & { cwd?: string },
   host: WorkspaceMcpControlHost,
 ): { accepted: boolean } {
+  const params = asWireRecord(rawParams);
   const forceReconnectAll = params['forceReconnectAll'];
   const forceReconnectWhich = params['forceReconnectWhich'];
   if (
@@ -825,9 +841,10 @@ export function handleWorkspaceMcpReload(
 }
 
 export async function handleWorkspaceMcpRestart(
-  params: Record<string, unknown>,
+  rawParams: WorkspaceMcpRestartParams & { cwd?: string },
   host: WorkspaceMcpControlHost,
-): Promise<Record<string, unknown>> {
+): Promise<RestartMcpServerResult> {
+  const params = asWireRecord(rawParams);
   const serverName = requireServerName(params);
   let entryIndex: number | undefined;
   const rawEntryIndex = params['entryIndex'];
@@ -1097,9 +1114,10 @@ function clearInlineDisabledInFile(
 }
 
 export async function handleWorkspaceMcpManage(
-  params: Record<string, unknown>,
+  rawParams: WorkspaceMcpManageParams & { cwd?: string; redirectUri?: string },
   host: WorkspaceMcpControlHost,
-): Promise<Record<string, unknown>> {
+): Promise<WorkspaceMcpManageResult> {
+  const params = asWireRecord(rawParams);
   const serverName = requireServerName(params);
   const action = params['action'];
   if (
@@ -1489,30 +1507,26 @@ export async function handleWorkspaceMcpManage(
 
 export function createWorkspaceMcpControlHandlers(
   host: WorkspaceMcpControlHost,
-): Array<
-  [
-    string,
-    (
-      params: Record<string, unknown>,
-    ) => Promise<Record<string, unknown>> | Record<string, unknown>,
-  ]
-> {
+): readonly [
+  ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize>,
+  ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpReload>,
+  ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart>,
+  ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpManage>,
+] {
   return [
-    [
+    protocolEntry(
       SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize,
-      (params) => handleWorkspaceMcpInitialize(params, host),
-    ],
-    [
+      async (params) => handleWorkspaceMcpInitialize(params, host),
+    ),
+    protocolEntry(
       SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
-      (params) => handleWorkspaceMcpReload(params, host),
-    ],
-    [
-      SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
-      (params) => handleWorkspaceMcpRestart(params, host),
-    ],
-    [
-      SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
-      (params) => handleWorkspaceMcpManage(params, host),
-    ],
+      async (params) => handleWorkspaceMcpReload(params, host),
+    ),
+    protocolEntry(SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart, (params) =>
+      handleWorkspaceMcpRestart(params, host),
+    ),
+    protocolEntry(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, (params) =>
+      handleWorkspaceMcpManage(params, host),
+    ),
   ];
 }

@@ -117,9 +117,97 @@ describe('createJavaManagedAgentProvider reasoning effort', () => {
     ).not.toHaveProperty('reasoningEffort');
   });
 
+  it('reads back a selection with thinking turned off that no model option offers', async () => {
+    const options = {
+      models: [],
+      modelSelection: { modelId: 'A', revision: 1, reasoningEffort: 'none' },
+      supported: false,
+    };
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://product.example',
+      productScope: 'tenant:actor',
+      fetch: vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(options)),
+    });
+    expect(
+      await provider.modelChange!.queryOptions('s', { clientId: 'c' }),
+    ).toMatchObject(options);
+  });
+
+  it('forwards a declared model and turns its thinking off', async () => {
+    const options = {
+      models: [
+        {
+          modelId: 'tiered',
+          label: 'Tiered',
+          reasoningEfforts: ['low', 'high'],
+          reasoning: {
+            canDisable: true,
+            toggleOnly: false,
+            defaultEffort: 'high',
+          },
+        },
+        {
+          modelId: 'always',
+          label: 'Always',
+          reasoning: { canDisable: false, toggleOnly: true },
+        },
+      ],
+      modelSelection: { modelId: 'tiered', revision: 1 },
+      supported: true,
+      reasoningEffortSupported: true,
+    };
+    const changed = {
+      sessionId: 's',
+      modelSelection: {
+        modelId: 'tiered',
+        revision: 2,
+        reasoningEffort: 'none',
+      },
+      replayed: false,
+    };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(options))
+      .mockResolvedValueOnce(jsonResponse(changed));
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://product.example',
+      productScope: 'tenant:actor',
+      fetch: fetchImpl,
+    });
+    expect(
+      await provider.modelChange!.queryOptions('s', { clientId: 'c' }),
+    ).toEqual(options);
+    expect(
+      await provider.modelChange!.submit(
+        's',
+        { modelId: 'tiered', expectedRevision: 1, reasoningEffort: 'none' },
+        { clientId: 'c', idempotencyKey: 'k' },
+      ),
+    ).toEqual(changed);
+    expect(JSON.parse(String(fetchImpl.mock.calls[1][1]?.body))).toMatchObject({
+      modelId: 'tiered',
+      reasoningEffort: 'none',
+    });
+  });
+
   it.each([
+    ...[
+      null,
+      { canDisable: true },
+      { canDisable: 'yes', toggleOnly: false },
+      { canDisable: true, toggleOnly: false, defaultEffort: 'none' },
+    ].map((reasoning) => ({
+      models: [{ modelId: 'A', label: 'A', reasoning }],
+      modelSelection: { revision: 0 },
+      supported: true,
+    })),
     {
       models: [{ modelId: 'A', label: 'A', reasoningEfforts: ['invalid'] }],
+      modelSelection: { revision: 0 },
+      supported: true,
+    },
+    {
+      models: [{ modelId: 'A', label: 'A', reasoningEfforts: ['none'] }],
       modelSelection: { revision: 0 },
       supported: true,
     },
@@ -136,6 +224,11 @@ describe('createJavaManagedAgentProvider reasoning effort', () => {
     {
       models: [{ modelId: 'A', label: 'A' }],
       modelSelection: { revision: 0, reasoningEffort: 'low' },
+      supported: true,
+    },
+    {
+      models: [{ modelId: 'A', label: 'A' }],
+      modelSelection: { revision: 0, reasoningEffort: 'none' },
       supported: true,
     },
     {

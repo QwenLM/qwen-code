@@ -35,6 +35,7 @@ import {
 import {
   getSessionModelRouteIdentity,
   recordDaemonSessionModelFromConfig,
+  type SessionModelTransitionMeta,
 } from '../session-model-persistence.js';
 import {
   persistModelReasoningPreference,
@@ -99,6 +100,13 @@ export class SessionEffortPersistence {
     return this.persists && this.selection !== REASONING_EFFORT_DEFAULT
       ? this.selection
       : undefined;
+  }
+
+  get effectiveEffort(): SessionModelRecordPayload['previousReasoningEffort'] {
+    if (this.recorded !== undefined) return this.recorded;
+    const reasoning = this.config.getContentGeneratorConfig?.()?.reasoning;
+    if (reasoning === false) return REASONING_EFFORT_NONE;
+    return reasoning?.effort;
   }
 
   resolvePolicy(options: {
@@ -218,10 +226,24 @@ export class SessionEffortPersistence {
     return result;
   }
 
-  async setSelection(selection: ReasoningSelection | undefined): Promise<void> {
+  async setSelection(
+    selection: ReasoningSelection | undefined,
+    transition?: Pick<
+      SessionModelTransitionMeta,
+      'previousReasoningEffort' | 'nextReasoningEffort'
+    >,
+  ): Promise<void> {
     this.selection = selection;
     if (this.persists) {
-      await recordDaemonSessionModelFromConfig(this.config, this.recorded);
+      if (transition) {
+        await recordDaemonSessionModelFromConfig(
+          this.config,
+          this.recorded,
+          transition,
+        );
+      } else {
+        await recordDaemonSessionModelFromConfig(this.config, this.recorded);
+      }
     }
   }
 
@@ -240,14 +262,30 @@ export class SessionEffortPersistence {
   modelChangeHooks(): { recordModelChange?: () => Promise<void> } {
     if (!this.records) return {};
     const previousRoute = getSessionModelRouteIdentity(this.config);
+    const previousModelId = this.config.getModel()?.trim() || undefined;
+    const previousReasoningEffort = this.effectiveEffort;
     return {
-      recordModelChange: () => this.recordModelChange(previousRoute),
+      recordModelChange: () =>
+        this.recordModelChange(previousRoute, {
+          previousModelId,
+          previousReasoningEffort,
+        }),
     };
   }
 
-  async recordCurrentModel(): Promise<void> {
+  async recordCurrentModel(
+    transition?: SessionModelTransitionMeta,
+  ): Promise<void> {
     if (this.records) {
-      await recordDaemonSessionModelFromConfig(this.config, this.recorded);
+      if (transition) {
+        await recordDaemonSessionModelFromConfig(
+          this.config,
+          this.recorded,
+          transition,
+        );
+      } else {
+        await recordDaemonSessionModelFromConfig(this.config, this.recorded);
+      }
     }
   }
 
@@ -281,8 +319,12 @@ export class SessionEffortPersistence {
       persist?: boolean;
       forceReconcile?: boolean;
       recordOnlyOnRouteChange?: boolean;
+      previousModelId?: string;
+      previousReasoningEffort?: SessionModelRecordPayload['previousReasoningEffort'];
     } = {},
   ): Promise<void> {
+    const previousReasoningEffort =
+      options.previousReasoningEffort ?? this.effectiveEffort;
     const routeChanged =
       previousRoute !== undefined &&
       previousRoute !== getSessionModelRouteIdentity(this.config);
@@ -300,7 +342,19 @@ export class SessionEffortPersistence {
       routeChanged ||
       this.recorded !== recordedBefore
     ) {
-      await this.recordCurrentModel();
+      const nextReasoningEffort = this.effectiveEffort;
+      const effortChanged =
+        previousReasoningEffort !== undefined &&
+        nextReasoningEffort !== undefined &&
+        previousReasoningEffort !== nextReasoningEffort;
+      await this.recordCurrentModel({
+        ...(options.previousModelId
+          ? { previousModelId: options.previousModelId }
+          : {}),
+        ...(effortChanged
+          ? { previousReasoningEffort, nextReasoningEffort }
+          : {}),
+      });
     }
   }
 }

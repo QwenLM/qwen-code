@@ -10,6 +10,10 @@ on:
         description: 'Immutable source commit selected by the caller.'
         required: true
         type: 'string'
+      historical_broker_sha:
+        description: 'Pre-gate annotated tag commit verified by the Java release preflight.'
+        type: 'string'
+        default: ''
       tier:
         description: 'fast for the Linux Java checks; full for the background suite.'
         required: false
@@ -41,6 +45,7 @@ permissions:
 env:
   MAVEN_VERSION: '3.9.11'
   MAVEN_SHA512: 'bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978'
+  QWEN_USAGE_STATISTICS_ENABLED: 'false'
 
 concurrency:
   # Event and commit keys prevent a new pending fast/full run from replacing
@@ -572,6 +577,27 @@ jobs:
             mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test
           else
             mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -DforkCount=2 '-Dtest=com/alibaba/qwen/code/runtimebroker/**/Test*.java,com/alibaba/qwen/code/runtimebroker/**/*Test.java,com/alibaba/qwen/code/runtimebroker/**/*Tests.java,com/alibaba/qwen/code/runtimebroker/**/*TestCase.java' clean test
+          fi
+
+      - name: 'Verify Runtime Broker tenant cases'
+        if: "${{ matrix.java == '21' }}"
+        shell: 'bash'
+        env:
+          TIER: '${{ inputs.tier }}'
+          HISTORICAL_SHA: '${{ inputs.historical_broker_sha }}'
+          SOURCE_SHA: '${{ inputs.ref }}'
+        run: |-
+          # Match the producers exactly; Actions string comparisons ignore case.
+          if [[ "$TIER" == fast ]]; then exit 0; fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+                "$GITHUB_WORKFLOW_REF" == 'QwenLM/qwen-code/.github/workflows/release-sdk-java.yml@refs/heads/main' &&
+                "$HISTORICAL_SHA" =~ ^[0-9a-f]{40}$ && "$HISTORICAL_SHA" == "$SOURCE_SHA" &&
+                "$SOURCE_SHA" != "$GITHUB_SHA" && "$SOURCE_SHA" == "$(git rev-parse HEAD)" ]]; then
+            echo '::warning::Historical Java SDK release: Broker tenant cases unverified; original checks only.'
+          else
+            result=$(node .github/scripts/managed-agent-gate-unit-shards.mjs verify-broker packages/managed-agent-server)
+            echo "$result"
+            [[ "$result" == 'Verified both Broker tenant cases' ]]
           fi
 
       - name: 'Require Java SDK tests to have run'
@@ -1695,12 +1721,20 @@ jobs:
     # (HostedMonitorRunFaultGatesIT.fg8cBrokerRestartBackfillRetiresUnprovenHoldOnMySql)
     # adds 60 s (2x its ~30 s Linux budget covering Spring restart and the
     # 10 s writer-lease lapse), moving the fork to 14492 s and Verify to
-    # 252 minutes;
+    # 252 minutes; HostedDynamicModelCatalogProcessIT adds 60 s (~2x its
+    # measured ~28 s runtime), moving the fork to 14552 s and Verify to
+    # 253 minutes; HostedShellEnvironmentProcessIT adds 115 s (2x its
+    # measured 57.5 s on Linux JDK 21 + MySQL 8.4.4), moving the fork to
+    # 14667 s and Verify to 255 minutes; HostedSessionDelegationIT adds
+    # 120 s (measured 119.1 s on Linux JDK 21 + MySQL 8.4; the setup
+    # allowance below leaves no room for 2x), moving the fork to 14787 s
+    # and Verify to 257 minutes; its later cases take 402 s from classes
+    # that CI measured below their provisional budgets, so neither moves;
     # the Broker fault gates use 20,
-    # and admission plus O4 keep per-fork ceilings) plus an 18-minute
+    # and admission plus O4 keep per-fork ceilings) plus a 13-minute
     # allowance for the uncapped setup steps (Checkout.. cgroup delegation,
     # the report checks), which took under 10 minutes on every nightly from
-    # 10-14 to 10-30: 342 + 18. A Verify that timed out used to skip
+    # 10-14 to 10-30: 347 + 13. A Verify that timed out used to skip
     # admission, leaving that path 50 minutes spare; admission now runs
     # after it, so that path too can fill all four capped ceilings. The
     # allowance leaves time for slow setup and CLI install retries.
@@ -1936,10 +1970,10 @@ jobs:
         # fork leaves no per-test failure lines, so the main-CI failure
         # analyzer can only file an undiagnosable per-commit issue (#13503).
         # hosted-process-ci.test.js pins this ordering; the fork budget is
-        # 14492 s, so the step wraps to fork + 600 s plus margin (252 min,
-        # 28 s left before the step must move), including provisional
+        # 14787 s, so the step wraps to fork + 600 s plus margin (257 min,
+        # 33 s left before the step must move), including provisional
         # reservations for the pool fixture and Action parking slice cases.
-        timeout-minutes: 252
+        timeout-minutes: 257
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
           HOSTED_SELECTOR: '${{ steps.hosted_selector.outputs.selector }}'
@@ -2011,8 +2045,10 @@ jobs:
         # reports and the fg7-cases evidence the hosts upload above, so it
         # runs after the fixture. The hosted-harness-gates profile carries a
         # 2400 s failsafe fork budget for both admission witness classes
-        # (@Timeout(1800) each); the same killed-after-timeout pattern as the
-        # hosted-harness-mysql verify applies.
+        # (@Timeout(1800) each), HostedExternalBackgroundWorkGate, which
+        # took 410 s on one macOS host, and HostedSharedExternalWorkerGate,
+        # which took 140 s on one Linux host; the same killed-after-timeout
+        # pattern as the hosted-harness-mysql verify applies.
         # Like the fault gates it rebuilds the module and needs only what the
         # bundle step installs and builds, the installed SDK and the MySQL
         # service, so a red Hosted verify must not skip it: without this it

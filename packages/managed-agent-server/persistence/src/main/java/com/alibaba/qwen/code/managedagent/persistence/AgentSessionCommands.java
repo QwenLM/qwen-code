@@ -35,18 +35,14 @@ final class AgentSessionCommands {
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final JdbcManagedWorkspaceRegistry workspaces;
+    private final ManagedModelCatalogStore modelCatalog;
     private final boolean workspaceFilesEnabled;
     private final boolean workspaceShellEnabled;
 
-    AgentSessionCommands(AgentEventJournal eventJournal,
-            AgentSessionPolicies sessionPolicies,
-            AgentStoreRows storeRows,
-            WorktreeFiles worktreeFiles,
-            JdbcTemplate jdbc,
-            Clock clock,
-            JdbcManagedWorkspaceRegistry workspaces,
-            boolean workspaceFilesEnabled,
-            boolean workspaceShellEnabled) {
+    AgentSessionCommands(AgentEventJournal eventJournal, AgentSessionPolicies sessionPolicies,
+            AgentStoreRows storeRows, WorktreeFiles worktreeFiles, JdbcTemplate jdbc, Clock clock,
+            JdbcManagedWorkspaceRegistry workspaces, ManagedModelCatalogStore modelCatalog,
+            boolean workspaceFilesEnabled, boolean workspaceShellEnabled) {
         this.eventJournal = eventJournal;
         this.sessionPolicies = sessionPolicies;
         this.storeRows = storeRows;
@@ -54,6 +50,7 @@ final class AgentSessionCommands {
         this.jdbc = jdbc;
         this.clock = clock;
         this.workspaces = workspaces;
+        this.modelCatalog = modelCatalog;
         this.workspaceFilesEnabled = workspaceFilesEnabled;
         this.workspaceShellEnabled = workspaceShellEnabled;
     }
@@ -152,6 +149,7 @@ final class AgentSessionCommands {
                     "session_context_busy",
                     "The Session has an open operation.");
         }
+        modelCatalog.refreshSessionSelectionForNewWork(tenantId, actorId, sessionId);
         long now = clock.millis();
         String turnId = AgentStoreRows.publicId("turn");
         insertTurn(tenantId, sessionId, turnId,
@@ -653,13 +651,9 @@ final class AgentSessionCommands {
         if (row == null) {
             return Optional.empty();
         }
-        return Optional.of(
-                new CommandRecord(
-                        tenantId,
-                        operation,
-                        idempotencyKey,
-                        row.requestDigest(), row.sessionId(), row.turnId(), row.state(),
-                        row.sessionStatusBefore(), row.actorKey(), row.createdAt(), row.updatedAt()));
+        return Optional.of(new CommandRecord(tenantId, operation, idempotencyKey,
+                row.requestDigest(), row.sessionId(), row.turnId(), row.state(),
+                row.sessionStatusBefore(), row.actorKey(), row.createdAt(), row.updatedAt()));
     }
 
     void insertTurn(String tenantId, String sessionId,
@@ -668,9 +662,15 @@ final class AgentSessionCommands {
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id,"
                         + " turn_id, prompt_id, input_json, payload_digest,"
                         + " status, gmt_create, gmt_modified, traceparent, tracestate,"
-                        + " model_id, model_revision, reasoning_effort, approval_mode, approval_revision, is_plan_enabled, permission_rules_json) SELECT"
+                        + " model_id, model_revision, reasoning_effort, model_context_window, model_reasoning_efforts, is_host_catalog_model,"
+                        + " model_reasoning,"
+                        + " approval_mode, approval_revision, is_plan_enabled, permission_rules_json) SELECT"
                         + " ?, ?, ?, ?, ?, ?, 'ACCEPTED', ?, ?, ?, ?, model_id,"
                         + " CASE WHEN model_id IS NULL THEN NULL ELSE model_revision END, CASE WHEN model_id IS NULL THEN NULL ELSE reasoning_effort END,"
+                        + " CASE WHEN model_id IS NULL THEN NULL ELSE model_context_window END,"
+                        + " CASE WHEN model_id IS NULL THEN NULL ELSE model_reasoning_efforts END,"
+                        + " CASE WHEN model_id IS NULL THEN 0 ELSE is_host_catalog_model END,"
+                        + " CASE WHEN model_id IS NULL THEN NULL ELSE model_reasoning END,"
                         + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN COALESCE(selected_approval_mode, approval_mode) ELSE NULL END,"
                         + AgentTurnProjectionGuard.SESSION_GUARD
@@ -680,14 +680,9 @@ final class AgentSessionCommands {
                         + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN permission_rules_json ELSE NULL END"
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ?",
-                tenantId, sessionId, turnId, promptId, storeRows.writeJson(input),
-                payloadDigest, now, now,
-                storeRows.traceparent(), storeRows.tracestate(),
-                "qwen-code",
-                "qwen-code", "qwen-code",
-                "qwen-code", "qwen-code",
-                "qwen-code", "qwen-code",
-                "qwen-code", tenantId, sessionId);
+                tenantId, sessionId, turnId, promptId, storeRows.writeJson(input), payloadDigest, now, now,
+                storeRows.traceparent(), storeRows.tracestate(), "qwen-code", "qwen-code", "qwen-code",
+                "qwen-code", "qwen-code", "qwen-code", "qwen-code", "qwen-code", tenantId, sessionId);
     }
 
     void insertCommand(String tenantId, String operation,

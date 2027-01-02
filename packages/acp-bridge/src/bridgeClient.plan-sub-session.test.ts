@@ -77,7 +77,10 @@ function setup(policy: PermissionPolicy = 'first-responder') {
     create,
   );
   const permission = planPermission();
-  function vote(expectedPlanExecutionMode = 'auto-edit') {
+  function vote(
+    expectedPlanExecutionMode = 'auto-edit',
+    extraMetadata?: Record<string, unknown>,
+  ) {
     const [record] = request.mock.calls[0];
     return mediator.vote({
       requestId: record.requestId,
@@ -88,7 +91,7 @@ function setup(policy: PermissionPolicy = 'first-responder') {
       optionId: record.allowedOptionIds.has(optionId)
         ? optionId
         : CANCEL_VOTE_SENTINEL,
-      metadata: { expectedPlanExecutionMode },
+      metadata: { expectedPlanExecutionMode, ...(extraMetadata ?? {}) },
     });
   }
   function approve() {
@@ -305,4 +308,60 @@ describe('sub-session plan approval', () => {
     ).rejects.toThrow('no longer current');
     expect(create).not.toHaveBeenCalled();
   });
+
+  it('forwards voter-approved mode, model, and reasoning effort and ignores agent params', async () => {
+    const { client, entry, permission, vote, create } = setup();
+    const pending = client.requestPermission(permission);
+    vote('auto-edit', {
+      planExecutionMode: 'yolo',
+      subSessionModel: 'qwen3.8-max',
+      subSessionReasoningEffort: 'medium',
+    });
+    const acp = await pending;
+    await client.extMethod(method, {
+      ...params,
+      model: 'spoofed-model',
+      reasoningEffort: 'xhigh',
+      approvalMode: 'default',
+      planApprovalId: acp._meta?.['planApprovalId'],
+    });
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        callerSessionId: entry.sessionId,
+        model: 'qwen3.8-max',
+        reasoningEffort: 'medium',
+        approvedPlan: expect.objectContaining({
+          mode: 'yolo',
+          cwd: entry.effectiveCwd,
+        }),
+      }),
+    );
+  });
+
+  it.each([
+    { planExecutionMode: 'plan' },
+    { planExecutionMode: 'unknown' },
+    { subSessionModel: '   ' },
+    { subSessionModel: 'bad\u0000id' },
+    { subSessionReasoningEffort: 'ultra' },
+  ])(
+    'rejects invalid voter override %j as stale-approval',
+    async (override) => {
+      const { client, entry, permission, vote, resolved, create } = setup();
+      const pending = client.requestPermission(permission);
+      const result = vote('auto-edit', override);
+      const acp = await pending;
+      expect(acp.outcome).toEqual({ outcome: 'cancelled' });
+      expect(result).toEqual({
+        kind: 'resolved',
+        resolvedOptionId: CANCEL_VOTE_SENTINEL,
+      });
+      expect(resolved).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionId: entry.sessionId }),
+        { kind: 'cancelled', reason: 'agent_cancelled' },
+        { type: 'stale-approval' },
+      );
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
 });

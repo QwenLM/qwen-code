@@ -46,6 +46,8 @@ function fingerprintNode(overrides: Record<string, unknown> = {}) {
     },
     reviews: { totalCount: 1, nodes: [{ lastEditedAt: null }] },
     reviewThreads: { totalCount: 3 },
+    reviewRequests: { totalCount: 0 },
+    timelineItems: { totalCount: 0, nodes: [] },
     mergeQueueRemovals: { filteredCount: 0 },
     commits: {
       nodes: [
@@ -84,7 +86,7 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
     expect(quiet?.inFlight).toBe(false);
     expect(quiet?.status).toContain('OPEN MERGEABLE');
     expect(quiet?.status).toContain('SUCCESS:4');
-    expect(quiet?.remarks).toBe('2 2026-12-16T01:00:00Z 1  3');
+    expect(quiet?.remarks).toBe('2 2026-12-16T01:00:00Z 1  3 0 0 ');
 
     const pending = buildGitHubPullRequestWatchFingerprint(
       fingerprintNode({
@@ -115,6 +117,82 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
       fingerprintNode({ mergeable: 'UNKNOWN' }),
     );
     expect(unknownMergeable?.inFlight).toBe(true);
+  });
+
+  it('changes remarks when only pending or newly requested reviews change', () => {
+    const base = buildGitHubPullRequestWatchFingerprint(fingerprintNode())!;
+    const pending = buildGitHubPullRequestWatchFingerprint(
+      fingerprintNode({
+        reviewRequests: { totalCount: 1 },
+        timelineItems: {
+          totalCount: 1,
+          nodes: [
+            {
+              createdAt: '2026-12-16T02:00:00Z',
+              requestedReviewer: { login: 'alice' },
+            },
+          ],
+        },
+      }),
+    )!;
+    expect(pending.status).toBe(base.status);
+    expect(pending.remarks).not.toBe(base.remarks);
+    const rerequested = buildGitHubPullRequestWatchFingerprint(
+      fingerprintNode({
+        reviewRequests: { totalCount: 1 },
+        timelineItems: {
+          totalCount: 2,
+          nodes: [
+            {
+              createdAt: '2026-12-16T02:05:00Z',
+              requestedReviewer: { login: 'alice' },
+            },
+          ],
+        },
+      }),
+    )!;
+    expect(rerequested.status).toBe(base.status);
+    expect(rerequested.remarks).not.toBe(pending.remarks);
+    const otherReviewer = buildGitHubPullRequestWatchFingerprint(
+      fingerprintNode({
+        reviewRequests: { totalCount: 1 },
+        timelineItems: {
+          totalCount: 2,
+          nodes: [
+            {
+              createdAt: '2026-12-16T02:05:00Z',
+              requestedReviewer: { login: 'bob' },
+            },
+          ],
+        },
+      }),
+    )!;
+    expect(otherReviewer.remarks).not.toBe(rerequested.remarks);
+
+    const pendingEvent = {
+      createdAt: '2026-12-16T02:00:00Z',
+      requestedReviewer: { login: 'alice' },
+    };
+    const pendingOne = buildGitHubPullRequestWatchFingerprint(
+      fingerprintNode({
+        reviewRequests: { totalCount: 1 },
+        timelineItems: { totalCount: 1, nodes: [pendingEvent] },
+      }),
+    )!;
+    const clearedPending = buildGitHubPullRequestWatchFingerprint(
+      fingerprintNode({
+        reviewRequests: { totalCount: 0 },
+        timelineItems: { totalCount: 1, nodes: [pendingEvent] },
+      }),
+    )!;
+    expect(clearedPending.remarks).not.toBe(pendingOne.remarks);
+    const extraEventCount = buildGitHubPullRequestWatchFingerprint(
+      fingerprintNode({
+        reviewRequests: { totalCount: 1 },
+        timelineItems: { totalCount: 2, nodes: [pendingEvent] },
+      }),
+    )!;
+    expect(extraEventCount.remarks).not.toBe(pendingOne.remarks);
   });
 
   it('batches 25 PRs into a single GraphQL fingerprint request on github.com and omits mergeQueueRemovals on GHES', async () => {
@@ -149,6 +227,12 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
     );
     expect(mockExecFile).toHaveBeenCalledTimes(1);
     expect(queries[0]).toContain('mergeQueueRemovals');
+    expect(queries[0]).toContain('reviewRequests');
+    expect(queries[0]).toContain('REVIEW_REQUESTED_EVENT');
+    expect(queries[0]).toMatch(
+      /timelineItems\(last: 1, itemTypes: \[REVIEW_REQUESTED_EVENT\]\)\s*\{\s*totalCount\s*nodes\s*\{\s*\.\.\. on ReviewRequestedEvent \{/,
+    );
+    expect(queries[0]).not.toContain('pushedDate');
     expect(extractAliasedNumbers(queries[0]!)).toHaveLength(25);
     expect(results.size).toBe(25);
     expect(results.get(urls[0]!)?.kind).toBe('ok');

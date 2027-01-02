@@ -237,6 +237,7 @@ function streamFrames(stdout: string, dir: string): unknown[] {
               subtype: frame['subtype'],
               is_error: frame['is_error'],
               result: frame['result'],
+              error: frame['error'],
               num_turns: frame['num_turns'],
             },
             dir,
@@ -715,12 +716,11 @@ describe('headless agent loop', () => {
 
       expect(result.exitCode).toBe(scenario.exitCode ?? 0);
       const last = result.frames.filter(isResult).at(-1);
-      if (scenario.answer === undefined) expect(last).toBeUndefined();
-      else
-        expect(last).toMatchObject({
-          is_error: false,
-          result: scenario.answer,
-        });
+      expect(last).toMatchObject(
+        scenario.answer === undefined
+          ? { is_error: true, subtype: 'error_during_execution' }
+          : { is_error: false, result: scenario.answer },
+      );
       expect(result.subagentRounds).toBe(scenario.subagentRounds ?? 0);
       expect(result.subagentBatches).toBe(scenario.subagentBatches ?? 0);
       const recovery = scenario.subagentRecovery;
@@ -741,6 +741,43 @@ describe('headless agent loop', () => {
     },
     240_000,
   );
+
+  it('uses the operator tool-call cap in bare mode', async () => {
+    const result = await run({
+      name: 'bare mode tool-call cap',
+      prompt: 'Read both files.',
+      args: ['--bare'],
+      requests: 1,
+      settings: { model: { maxToolCallsPerTurn: 0 } },
+      prepare: (rig) => {
+        rig.createFile(
+          '.qwen-home/settings.json',
+          JSON.stringify({ model: { maxToolCallsPerTurn: 1 } }),
+        );
+        rig.createFile('a.txt', 'alpha\n');
+        rig.createFile('b.txt', 'beta\n');
+      },
+      reply: (messages, dir) =>
+        toolResults(messages) === 0
+          ? {
+              toolCalls: [
+                read(join(dir, 'a.txt'), 'call_a'),
+                read(join(dir, 'b.txt'), 'call_b'),
+              ],
+            }
+          : { content: 'Both read.' },
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.frames.filter(isResult)).toMatchObject([
+      {
+        is_error: true,
+        error: {
+          message: expect.stringContaining('`model.maxToolCallsPerTurn` (1)'),
+        },
+      },
+    ]);
+  }, 60_000);
 
   it('ends a stream-json message past --max-session-turns at the limit (#15325)', async () => {
     const scenario: Scenario = {
@@ -834,5 +871,7 @@ describe('headless agent loop', () => {
     // The whole batch is asked first, and the budget then stops the second
     // call before it runs.
     expect(result.approvals).toEqual(['call_one', 'call_two']);
+    // Only a one-shot run writes a result when it is stopped.
+    expect(result.frames.filter(isResult)).toEqual([]);
   }, 240_000);
 });

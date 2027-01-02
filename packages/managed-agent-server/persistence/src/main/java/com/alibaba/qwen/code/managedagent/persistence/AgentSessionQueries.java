@@ -11,8 +11,10 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSummaryMetrics;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -37,12 +39,12 @@ final class AgentSessionQueries {
     private final AgentStoreRows storeRows;
     private final WorktreeFiles worktreeFiles;
     private final JdbcTemplate jdbc;
-    private final List<WebShellModelOption> modelCatalog;
+    private final ManagedModelCatalogStore modelCatalog;
 
     AgentSessionQueries(AgentStoreRows storeRows,
             WorktreeFiles worktreeFiles,
             JdbcTemplate jdbc,
-            List<WebShellModelOption> modelCatalog) {
+            ManagedModelCatalogStore modelCatalog) {
         this.storeRows = storeRows;
         this.worktreeFiles = worktreeFiles;
         this.jdbc = jdbc;
@@ -50,7 +52,8 @@ final class AgentSessionQueries {
     }
 
     static final String TURN_SUMMARY_COLUMNS = "session_id,"
-            + " turn_id, status, gmt_create, completed_at, error_code";
+            + " turn_id, status, gmt_create, completed_at, error_code,"
+            + " consecutive_failures, retry_after";
 
     // findLatestTurns joins ma_public_event, so the same projection
     // must be table-qualified there.
@@ -72,6 +75,10 @@ final class AgentSessionQueries {
 
     Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
         return JdbcSessionWorktreeStore.descriptors(worktreeFiles, jdbc, tenantId, sessionIds);
+    }
+
+    String projectRelative(String tenantId, String cwdRelative) {
+        return ProjectDirectories.projectRelative(jdbc, tenantId, cwdRelative);
     }
 
     String findChildWorkspaceCwd(String tenantId,
@@ -255,6 +262,7 @@ final class AgentSessionQueries {
     Optional<SessionRecord> findSessionById(String sessionId) {
         List<SessionRecord> rows = jdbc.query(
                 AgentStoreRows.SESSION_WITH_STREAM + " WHERE ma_session.session_kind = 'PUBLIC' AND"
+                        + " ma_session.status <> 'IMPORTING' AND"
                         + " ma_session.session_id = ?",
                 storeRows.sessionMapper, sessionId);
         return rows.stream().findFirst();
@@ -409,12 +417,95 @@ final class AgentSessionQueries {
         return result;
     }
 
+    Map<String, SessionSummaryMetrics> findSessionSummaryMetrics(String tenantId,
+            String actorId, List<String> sessionIds) {
+        if (sessionIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> distinctIds = sessionIds.stream().distinct().toList();
+        Map<String, int[]> counters = new HashMap<>();
+        String ownerClause = actorId == null
+                ? " AND owner_only = 0"
+                : " AND (owner_only = 0 OR COALESCE(owner_actor_key, creator_actor_key) = ?)";
+        for (int start = 0; start < distinctIds.size(); start += SESSION_BATCH) {
+            List<String> batch = distinctIds.subList(start,
+                    Math.min(distinctIds.size(), start + SESSION_BATCH));
+            String placeholders = AgentStoreRows.placeholders(batch.size());
+            List<Object> args = new ArrayList<>(3 * (batch.size() + 1) + (actorId == null ? 0 : 1));
+            args.add(tenantId);
+            args.addAll(batch);
+            args.add(tenantId);
+            args.addAll(batch);
+            args.add(tenantId);
+            args.addAll(batch);
+            if (actorId != null) {
+                args.add(actorId);
+            }
+            jdbc.query("SELECT 'queued' AS metric, session_id, COUNT(*) AS cnt FROM ma_user_message"
+                    + " WHERE state IN ('queued', 'recovery_blocked')"
+                    + " AND tenant_id = ? AND session_id IN (" + placeholders + ")"
+                    + " GROUP BY session_id"
+                    + " UNION ALL "
+                    + "SELECT 'bg' AS metric, session_id, COUNT(*) AS cnt FROM ma_session_record"
+                    + " WHERE tenant_id = ? AND session_id IN (" + placeholders + ")"
+                    + " AND domain IN ('child_run', 'monitor_run')"
+                    + " AND record_kind = 'DOMAIN'"
+                    + " AND task_kind IN ('background_shell', 'monitor', 'child_agent', 'workflow')"
+                    + " AND task_state NOT IN"
+                    + " ('completed', 'failed', 'cancelled', 'recovery_blocked')"
+                    + " GROUP BY session_id"
+                    + " UNION ALL "
+                    + "SELECT 'children' AS metric, parent_session_id AS session_id, COUNT(*) AS cnt"
+                    + " FROM ma_session"
+                    + " WHERE tenant_id = ? AND parent_session_id IN (" + placeholders + ")"
+                    + " AND session_kind = 'PUBLIC'"
+                    + " AND status NOT IN ('DELETED', 'IMPORTING')"
+                    + " AND deleted_at IS NULL AND retired_at IS NULL"
+                    + ownerClause
+                    + " GROUP BY parent_session_id",
+                    row -> {
+                        String sessionId = row.getString("session_id");
+                        String metric = row.getString("metric");
+                        int count = row.getInt("cnt");
+                        int[] values = counters.computeIfAbsent(sessionId, ignored -> new int[3]);
+                        if ("queued".equals(metric)) {
+                            values[0] = count;
+                        } else if ("bg".equals(metric)) {
+                            values[1] = count;
+                        } else if ("children".equals(metric)) {
+                            values[2] = count;
+                        }
+                    }, args.toArray());
+        }
+        if (counters.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, SessionSummaryMetrics> result = new HashMap<>(counters.size());
+        counters.forEach((sessionId, values) -> result.put(sessionId,
+                new SessionSummaryMetrics(values[0], values[1] > 0, values[2])));
+        return result;
+    }
+
     Map<String, WebShellModelContext> findModelContexts(
             String tenantId, List<String> sessionIds) {
         return JdbcManagedExtensionRecordStore.findModelContexts(jdbc, tenantId, sessionIds);
     }
 
-    List<WebShellModelOption> modelOptions() { return modelCatalog; }
+    List<WebShellModelOption> modelOptions() { return modelCatalog.staticOptions(); }
+
+    List<WebShellModelOption> modelOptions(String tenantId, String actorId) {
+        return modelCatalog.visibleOptions(tenantId, actorId);
+    }
+
+    List<WebShellModelOption> modelOptions(
+            String tenantId, String actorId, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
+        return modelCatalog.visibleOptions(tenantId, actorId, hostModelCatalogSupported, modelReasoningSupported);
+    }
+
+    void putCompressionModelSelection(Map<String, Object> request,
+            String tenantId, String actorId, String sessionId) {
+        modelCatalog.putCompressionModelSelection(request, tenantId, actorId, sessionId);
+    }
 
     Map<String, WebShellModelSelection> findModelSelections(String tenantId,
             List<String> sessionIds) {
@@ -438,15 +529,41 @@ final class AgentSessionQueries {
 
     WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId,
             String promptId) {
-        var rows = jdbc.query("SELECT model_id, model_revision, reasoning_effort FROM ma_turn WHERE tenant_id = ?"
-                + " AND session_id = ? AND prompt_id = ?", (row, index) -> row.getString("model_id") == null
-                        ? null : new WebShellModelSelection(row.getString("model_id"),
-                                row.getLong("model_revision"), row.getString("reasoning_effort")),
+        var snapshot = findTurnModelSnapshot(tenantId, sessionId, promptId);
+        return snapshot == null ? null
+                : new WebShellModelSelection(snapshot.modelId(), snapshot.revision(), snapshot.reasoningEffort());
+    }
+
+    StoreModels.TurnModelSelection findTurnModelSnapshot(String tenantId, String sessionId,
+            String promptId) {
+        return findTurnSelection(tenantId, sessionId, promptId).model();
+    }
+
+    TurnSelection findTurnSelection(String tenantId, String sessionId, String promptId) {
+        record Frozen(StoreModels.TurnModelSelection model, String environment, String instructionsResourceId,
+                String disabledSkills) { }
+        var rows = jdbc.query("SELECT " + ManagedModelCatalogStore.SELECTION_COLUMNS
+                + ", shell_environment_json, host_instructions_resource_id, disabled_skills_json FROM ma_turn"
+                + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?",
+                (row, index) -> new Frozen(ManagedModelCatalogStore.readSelection(row),
+                        row.getString("shell_environment_json"), row.getString("host_instructions_resource_id"),
+                        row.getString("disabled_skills_json")),
                 tenantId, sessionId, promptId);
         if (rows.size() != 1) {
             throw new ManagedAgentException(409, "turn_not_found", "The model snapshot Turn was not found");
         }
-        return rows.getFirst();
+        Frozen frozen = rows.getFirst();
+        return new TurnSelection(frozen.model(), storeRows.readShellEnvironment(frozen.environment()),
+                JdbcHostInstructionsStore.ref(jdbc, tenantId, sessionId, frozen.instructionsResourceId()),
+                storeRows.readDisabledSkills(frozen.disabledSkills()));
+    }
+
+    StoreModels.TurnModelSelection findSessionModelSnapshot(String tenantId, String sessionId) {
+        var rows = jdbc.query("SELECT " + ManagedModelCatalogStore.SELECTION_COLUMNS
+                + " FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ? AND session_kind = 'PUBLIC' AND workspace_id IS NOT NULL AND model_id IS NOT NULL",
+                (row, index) -> ManagedModelCatalogStore.readSelection(row), tenantId, sessionId);
+        return rows.isEmpty() ? null : rows.getFirst();
     }
 
     Map<String, WebShellApprovalSelection> findApprovalSelections(String tenantId,

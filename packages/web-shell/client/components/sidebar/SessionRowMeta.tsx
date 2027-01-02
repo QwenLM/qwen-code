@@ -1,4 +1,9 @@
-import type { CSSProperties, ReactNode } from 'react';
+import {
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { GitBranchIcon } from 'lucide-react';
 import styles from './WebShellSidebar.module.css';
 
@@ -6,11 +11,323 @@ function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(' ');
 }
 
+function px(value: string): number {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+interface CompactPrLayoutResult {
+  mode: 'inline' | 'wrapped';
+  limit: number;
+  inlineMargin: string;
+}
+
+interface CompactPrLayoutJob {
+  id: symbol;
+  compute: () => CompactPrLayoutResult | null;
+  apply: (layout: CompactPrLayoutResult) => void;
+}
+
+const pendingCompactPrLayouts = new Map<symbol, CompactPrLayoutJob>();
+let compactPrFlushQueued = false;
+
+function flushCompactPrLayouts() {
+  compactPrFlushQueued = false;
+  const jobs = Array.from(pendingCompactPrLayouts.values());
+  pendingCompactPrLayouts.clear();
+  const results: Array<{
+    job: CompactPrLayoutJob;
+    layout: CompactPrLayoutResult;
+  }> = [];
+  for (const job of jobs) {
+    const layout = job.compute();
+    if (layout) results.push({ job, layout });
+  }
+  for (const { job, layout } of results) job.apply(layout);
+}
+
+function scheduleCompactPrLayout(job: CompactPrLayoutJob) {
+  pendingCompactPrLayouts.set(job.id, job);
+  if (compactPrFlushQueued) return;
+  compactPrFlushQueued = true;
+  queueMicrotask(flushCompactPrLayouts);
+}
+
+function unscheduleCompactPrLayout(id: symbol) {
+  pendingCompactPrLayouts.delete(id);
+}
+
+type CompactPrResizeListener = () => void;
+const compactPrResizeListeners = new Map<
+  Element,
+  Set<CompactPrResizeListener>
+>();
+let sharedCompactPrResizeObserver: ResizeObserver | null = null;
+
+function observeCompactPrResize(
+  target: Element,
+  listener: CompactPrResizeListener,
+) {
+  if (typeof ResizeObserver === 'undefined') return;
+  let listeners = compactPrResizeListeners.get(target);
+  if (!listeners) {
+    listeners = new Set();
+    compactPrResizeListeners.set(target, listeners);
+    if (!sharedCompactPrResizeObserver) {
+      sharedCompactPrResizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const current = compactPrResizeListeners.get(entry.target);
+          if (!current) continue;
+          for (const notify of Array.from(current)) notify();
+        }
+      });
+    }
+    sharedCompactPrResizeObserver.observe(target);
+  }
+  listeners.add(listener);
+}
+
+function unobserveCompactPrResize(
+  target: Element,
+  listener: CompactPrResizeListener,
+) {
+  const listeners = compactPrResizeListeners.get(target);
+  if (!listeners) return;
+  listeners.delete(listener);
+  if (listeners.size > 0) return;
+  compactPrResizeListeners.delete(target);
+  sharedCompactPrResizeObserver?.unobserve(target);
+  if (compactPrResizeListeners.size === 0) {
+    sharedCompactPrResizeObserver?.disconnect();
+    sharedCompactPrResizeObserver = null;
+  }
+}
+
+const compactPrDirectionListeners = new Map<() => void, Element>();
+let sharedCompactPrDirectionObserver: MutationObserver | null = null;
+
+/* A dir flip changes resolved physical margins: compact PR badges keep a
+   physical left margin alongside a logical start margin, so RTL can differ. */
+function subscribeCompactPrDirection(listener: () => void, row: Element) {
+  compactPrDirectionListeners.set(listener, row);
+  if (
+    !sharedCompactPrDirectionObserver &&
+    typeof MutationObserver !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    document.documentElement
+  ) {
+    sharedCompactPrDirectionObserver = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const [notify, element] of compactPrDirectionListeners) {
+          if (
+            record.target === document.documentElement ||
+            record.target.contains(element)
+          ) {
+            notify();
+          }
+        }
+      }
+    });
+    sharedCompactPrDirectionObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['dir'],
+      subtree: true,
+    });
+  }
+  return () => {
+    compactPrDirectionListeners.delete(listener);
+    if (compactPrDirectionListeners.size === 0) {
+      sharedCompactPrDirectionObserver?.disconnect();
+      sharedCompactPrDirectionObserver = null;
+    }
+  };
+}
+
+function useCompactPrRowLayout(active: boolean) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const jobIdRef = useRef<symbol | null>(null);
+  if (!jobIdRef.current) jobIdRef.current = Symbol('compact-pr-row');
+
+  useLayoutEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!active || !wrapper?.parentElement) return;
+    const row = wrapper.parentElement;
+    const jobId = jobIdRef.current!;
+    let disposed = false;
+    let lastApplied: CompactPrLayoutResult | null = null;
+
+    const measure = (): CompactPrLayoutResult | null => {
+      if (disposed) return null;
+      const title = row.querySelector<HTMLElement>(
+        ':scope > [data-web-shell-session-title]',
+      );
+      const meta = wrapper.nextElementSibling;
+      if (!title || !(meta instanceof HTMLElement)) return null;
+      const rowStyle = getComputedStyle(row);
+      const contentWidth =
+        row.getBoundingClientRect().width -
+        px(rowStyle.paddingLeft) -
+        px(rowStyle.paddingRight) -
+        px(rowStyle.borderLeftWidth) -
+        px(rowStyle.borderRightWidth);
+      if (contentWidth <= 0) return null;
+      const titleStyle = getComputedStyle(title);
+      const titleMin =
+        px(rowStyle.getPropertyValue('--compact-pr-title-min')) || 48;
+      const titleReserve =
+        titleMin + px(titleStyle.marginLeft) + px(titleStyle.marginRight);
+      let otherWidth = 0;
+      let otherCount = 0;
+      // The action slot follows the markers. Later siblings own separate lines.
+      for (const child of Array.from(row.children)) {
+        if (child === wrapper) break;
+        if (child === title) continue;
+        const style = getComputedStyle(child);
+        if (style.display === 'none' || style.position === 'absolute') continue;
+        const rect = child.getBoundingClientRect();
+        if (rect.width <= 0) continue;
+        otherWidth += rect.width + px(style.marginLeft) + px(style.marginRight);
+        otherCount++;
+      }
+      const markerGap = px(getComputedStyle(wrapper).columnGap);
+      let markerWidth = 0;
+      let markerCount = 0;
+      for (const child of Array.from(wrapper.children)) {
+        const style = getComputedStyle(child);
+        if (style.display === 'none') continue;
+        const rect = child.getBoundingClientRect();
+        if (rect.width <= 0) continue;
+        markerWidth +=
+          rect.width + px(style.marginLeft) + px(style.marginRight);
+        markerCount++;
+      }
+      if (markerCount > 1) markerWidth += markerGap * (markerCount - 1);
+      const rowGap = px(rowStyle.columnGap);
+      const inlineBorrow = otherCount === 0 ? 4 : 0;
+      const available =
+        contentWidth -
+        titleReserve -
+        otherWidth -
+        meta.getBoundingClientRect().width -
+        rowGap * (otherCount + 2) +
+        inlineBorrow;
+      return {
+        mode: markerWidth > available ? 'wrapped' : 'inline',
+        limit: Math.max(0, available),
+        inlineMargin: inlineBorrow ? '-4px' : '0px',
+      };
+    };
+
+    const apply = (layout: CompactPrLayoutResult) => {
+      if (disposed) return;
+      if (
+        lastApplied &&
+        lastApplied.mode === layout.mode &&
+        lastApplied.limit === layout.limit &&
+        lastApplied.inlineMargin === layout.inlineMargin
+      ) {
+        return;
+      }
+      lastApplied = layout;
+      if (wrapper.dataset.compactPrMode !== layout.mode) {
+        wrapper.dataset.compactPrMode = layout.mode;
+      }
+      const limit = `${layout.limit}px`;
+      if (
+        wrapper.style.getPropertyValue('--compact-pr-marker-limit') !== limit
+      ) {
+        wrapper.style.setProperty('--compact-pr-marker-limit', limit);
+      }
+      if (
+        wrapper.style.getPropertyValue('--compact-pr-inline-margin') !==
+        layout.inlineMargin
+      ) {
+        wrapper.style.setProperty(
+          '--compact-pr-inline-margin',
+          layout.inlineMargin,
+        );
+      }
+    };
+
+    const job: CompactPrLayoutJob = { id: jobId, compute: measure, apply };
+    const schedule = () => {
+      if (!disposed) scheduleCompactPrLayout(job);
+    };
+    const observed = new Set<Element>();
+
+    function onResize() {
+      schedule();
+    }
+
+    function syncTargets() {
+      if (!wrapper) return;
+      const title = row.querySelector<HTMLElement>(
+        ':scope > [data-web-shell-session-title]',
+      );
+      const meta = wrapper.nextElementSibling;
+      const targets = new Set<Element>([row]);
+      if (meta instanceof HTMLElement) targets.add(meta);
+      for (const child of Array.from(row.children)) {
+        if (child === wrapper) break;
+        if (child !== title) targets.add(child);
+      }
+      for (const child of Array.from(wrapper.children)) targets.add(child);
+      for (const element of observed) {
+        if (targets.has(element)) continue;
+        unobserveCompactPrResize(element, onResize);
+        observed.delete(element);
+      }
+      for (const target of targets) {
+        if (observed.has(target)) continue;
+        observeCompactPrResize(target, onResize);
+        observed.add(target);
+      }
+    }
+
+    const mutationObserver =
+      typeof MutationObserver === 'undefined'
+        ? undefined
+        : new MutationObserver(() => {
+            syncTargets();
+            schedule();
+          });
+    mutationObserver?.observe(row, { childList: true });
+    mutationObserver?.observe(wrapper, { childList: true });
+    const unsubscribeDirection = subscribeCompactPrDirection(schedule, row);
+    syncTargets();
+    schedule();
+
+    if (document.fonts?.ready) {
+      void document.fonts.ready
+        .then(() => {
+          if (!disposed) schedule();
+        })
+        .catch(() => {});
+    }
+    return () => {
+      disposed = true;
+      unscheduleCompactPrLayout(jobId);
+      for (const element of observed) {
+        unobserveCompactPrResize(element, onResize);
+      }
+      observed.clear();
+      mutationObserver?.disconnect();
+      unsubscribeDirection();
+      delete wrapper.dataset.compactPrMode;
+      wrapper.style.removeProperty('--compact-pr-marker-limit');
+      wrapper.style.removeProperty('--compact-pr-inline-margin');
+    };
+  }, [active]);
+
+  return wrapperRef;
+}
+
 export interface SessionRowMetaProps {
   useActionSheet: boolean;
   details?: { activity: { full: string; short?: string }; branch?: string };
   reserveActionsWidth: boolean;
   actionsWidthPx: number;
+  backgroundTag?: ReactNode;
   hasPrBadge: boolean;
   prBadge: ReactNode;
   goalMarker: ReactNode;
@@ -33,8 +350,9 @@ export interface SessionRowMetaProps {
   gitTitle?: string;
   worktreeLabel?: string;
   /**
-   * Compact stack-position pill for a stacked child row. Desktop keeps it in
-   * the title line beside the tree toggle; touch puts it on the secondary meta
+   * Compact stack-position pill for a stacked row. Desktop keeps it beside
+   * the tree toggle; compact desktop rows with a PR badge move it to the
+   * wrapped marker line when crowded. Touch puts it on the secondary meta
    * line, and only when that line already exists — a stack marker alone must
    * not turn a single-line phone row into two.
    */
@@ -64,6 +382,7 @@ export function SessionRowMeta({
   details,
   reserveActionsWidth,
   actionsWidthPx,
+  backgroundTag,
   hasPrBadge,
   prBadge,
   goalMarker,
@@ -144,6 +463,9 @@ export function SessionRowMeta({
   const metaStyle = {
     '--session-actions-width': `${actionsWidthPx}px`,
   } as CSSProperties;
+  const compactPrMarkersRef = useCompactPrRowLayout(
+    !useActionSheet && !details && hasPrBadge,
+  );
 
   // Shared by both layouts: the branch glyph stays on otherwise-quiet rows,
   // touch or desktop, and only yields to the running spinner.
@@ -160,11 +482,23 @@ export function SessionRowMeta({
     ) : null;
 
   if (!useActionSheet && !details) {
-    return (
+    const markers = (
       <>
+        {backgroundTag}
         {stackMarker}
         {prBadge}
         {goalMarker}
+      </>
+    );
+    return (
+      <>
+        {hasPrBadge ? (
+          <div ref={compactPrMarkersRef} className={styles.compactPrMarkers}>
+            {markers}
+          </div>
+        ) : (
+          markers
+        )}
         <div
           className={cx(
             styles.sessionMetaSlot,
@@ -175,6 +509,7 @@ export function SessionRowMeta({
           {scheduledTaskMarker}
           {attentionNode}
           {retryingNode}
+          {secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null}
           {continuationNode}
           {loadingSpinner ?? branchIconNode}
           {actionsContent}
@@ -193,6 +528,17 @@ export function SessionRowMeta({
     scheduledTaskMarker,
     worktreeLabel: branchLabel,
   });
+  const showSecondary =
+    Boolean(details) || (useActionSheet && hasSecondaryMeta);
+  // PR and goal buttons are actions, not candidates for the single passive cue.
+  const compactStatus =
+    attentionNode ??
+    continuationNode ??
+    (secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null) ??
+    retryingNode ??
+    loadingSpinner;
+  const showStack = Boolean(stackMarker && (!useActionSheet || showSecondary));
+  const showBranch = !hasPrBadge && !goalMarker;
   const hasStatusSecondary = Boolean(
     attention ||
       retryingBadge ||
@@ -203,12 +549,16 @@ export function SessionRowMeta({
     hasSecondaryMeta || hasStatusSecondary || Boolean(stackMarker)
       ? activity?.short
       : undefined;
-  const showSecondary = Boolean(details) || hasSecondaryMeta;
-  const inlineErrorNode =
-    secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null;
-
   return (
     <>
+      {backgroundTag}
+      {!showSecondary && (
+        <>
+          {showStack && stackMarker}
+          {prBadge}
+          {goalMarker}
+        </>
+      )}
       <div
         className={cx(
           styles.sessionMetaSlot,
@@ -216,15 +566,8 @@ export function SessionRowMeta({
         )}
         style={metaStyle}
       >
-        {!showSecondary && (
-          <>
-            {attentionNode}
-            {retryingNode}
-            {inlineErrorNode}
-            {continuationNode}
-          </>
-        )}
-        {loadingSpinner ?? (!details && branchIconNode)}
+        {!showSecondary && (compactStatus ?? (showBranch && branchIconNode))}
+        {details && loadingSpinner}
         {actionsContent}
       </div>
       {showSecondary && (
@@ -232,9 +575,10 @@ export function SessionRowMeta({
           className={styles.sessionSecondaryMeta}
           data-web-shell-session-secondary-meta=""
         >
-          {stackMarker}
+          {!details && compactStatus}
+          {(details || showStack) && stackMarker}
           {prBadge}
-          {branchLabel && (
+          {(details || showBranch) && branchLabel && (
             <span
               className={styles.sessionWorktreeBadge}
               data-web-shell-session-worktree={worktreeLabel ? '' : undefined}
@@ -259,10 +603,14 @@ export function SessionRowMeta({
           )}
           {goalMarker}
           {scheduledTaskMarker}
-          {attentionNode}
-          {retryingNode}
-          {secondaryStatusNode}
-          {continuationNode}
+          {details && (
+            <>
+              {attentionNode}
+              {retryingNode}
+              {secondaryStatusNode}
+              {continuationNode}
+            </>
+          )}
           {activity?.full && (
             <time
               title={shortTime ? activity.full : undefined}

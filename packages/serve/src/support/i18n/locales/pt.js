@@ -25,6 +25,8 @@ export default {
     'O modo automático não conseguiu classificar várias ações consecutivas. Revise esta ação manualmente.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'O modo automático não conseguiu classificar esta ação{{detail}}. Revise-a manualmente. Para continuar sem o classificador, recomendamos mudar para o modo padrão.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'O modo automático não conseguiu classificar esta ação{{detail}}. Revise-a manualmente.',
   'Media upload failed. No video generation request was sent.':
     'Falha no envio da mídia. Nenhuma solicitação de geração de vídeo foi enviada.',
   'Video submission timed out.':
@@ -1173,12 +1175,12 @@ export default {
     'Nenhuma entrada de memória automática gerenciada correspondeu: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincular um pull request do GitHub a esta sessão',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Uso: /pr [número | url | ~número | unbind <número | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Uso: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'Nenhum PR vinculado a esta sessão.',
   'Bound PRs: {{list}}': 'PRs vinculados: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Referência de PR inválida. Uso: /pr [número | url | ~número | unbind <número | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Referência de PR inválida. Uso: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Não foi possível resolver o PR #{{number}} via gh. Informe a URL completa do PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1810,6 +1812,9 @@ export default {
   'Background agent needs approval':
     'Agente em segundo plano precisa de aprovação',
   'from nested agent': 'do agent aninhado',
+  'Requested by {{agent}}': 'Solicitado por {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" precisa da sua aprovação. Envie ou limpe sua entrada para responder.',
   'Approve or deny the request above': 'Aprove ou negue a solicitação acima',
   Running: 'Em execução',
   Pausing: 'Pausando',
@@ -2214,6 +2219,9 @@ export default {
     'Nenhuma extensão ativa neste workspace. Use --all para ver todas as versões instaladas.',
   'Removes unreferenced versioned extensions.':
     'Remove extensões versionadas sem referências.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Verifica o Mod de uma extensão local e lista o que funciona no Qwen Code.',
+  'The directory of the extension.': 'O diretório da extensão.',
   'Show what would be pruned without modifying disk or store state.':
     'Mostrar o que seria removido sem modificar o disco nem o estado do armazenamento.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -2293,6 +2301,15 @@ export default {
   Runtime: 'Tempo de execução',
   Status: 'Estado',
   'Status:': 'Estado:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'não está em execução: {{reason}}',
+  'Skipped:': 'Omitidos:',
+  'hooks for {{events}}': 'hooks de {{events}}',
+  'Failures:': 'Falhas:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} nesta sessão, a última: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'outro Mod foi desativado ou removido; reinicie para executar os demais',
   Use: 'Uso',
   '中国 (China)': 'China',
   '中国 (China) - 阿里云百炼': 'China - 阿里云百炼',
@@ -2602,4 +2619,20 @@ export default {
     'Espaço ou d para alternar · Esc para voltar',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Para adicionar ou modificar hooks, edite settings.json diretamente ou pergunte ao Qwen Code.',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'Dependência de PR definida: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}':
+    'Dependência de PR limpa: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'Dependências de PR suportam apenas URLs de pull request HTTPS do GitHub.',
+  'A PR cannot depend on itself.': 'Uma PR não pode depender de si mesma.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Não é possível definir uma dependência em uma PR de revisão ou verificação.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Várias vinculações correspondem à PR #{{number}}; não é possível escolher uma dependência.',
+  'Failed to update PR dependency: {{message}}':
+    'Falha ao atualizar a dependência de PR: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'Conflito de dependência de PR. Atualize a lista com /pr antes de tentar novamente.',
+  'Failed to update PR dependency.': 'Falha ao atualizar a dependência de PR.',
 };

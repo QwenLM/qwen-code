@@ -9,11 +9,20 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
-import { getToolOutputProvenance } from '../tools/tool-output-size.js';
+import {
+  getToolOutputProvenance,
+  type ShellFailure,
+} from '../tools/tool-output-size.js';
 
 export class StalledToolError extends Error {}
 
 const reasons = {
+  shellRead:
+    'The same read-only shell commands keep returning identical output. Use the earlier results or explain what information is missing.',
+  shellUnknown:
+    'The same shell command keeps succeeding with identical output. It may have side effects—verify whether repeating it is intended or use the earlier results instead of repeating it.',
+  shell:
+    'The same shell commands keep failing with the same exit codes. Check for partial effects and address the cause or explain the blocker before retrying.',
   transcript:
     'This run cannot ask for permission to read the session transcript. Continue from the summary or explain which detail is unavailable. Do not retry the transcript lookup.',
   read: 'Repeated file reads returned only unchanged lines already seen at the same positions. Use the earlier evidence or identify the missing information.',
@@ -39,9 +48,13 @@ type Decision =
     };
 
 const WARNING_ROUNDS = 6;
+const UNKNOWN_SHELL_WARNING_ROUNDS = 9;
 const RECOVERY_ROUNDS = 2;
 const POLL_INTERVAL_MS = 10_000;
 const SEARCH_HISTORY_LIMIT = 32;
+const SHELL_FAILURE_CYCLE_LIMIT = 8;
+const SHELL_FAILURE_HISTORY_LIMIT =
+  SHELL_FAILURE_CYCLE_LIMIT + WARNING_ROUNDS + 2 * RECOVERY_ROUNDS;
 const READ_WINDOW =
   /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.\n\n---\n\n/;
 // Both renderers append their notice after their own `---` rule, so only one
@@ -73,6 +86,16 @@ type SearchEntry = {
   matched: boolean;
   evidence: string;
 };
+type ShellRead = {
+  commandKey: string;
+  key: string;
+  at: number;
+};
+
+function shellReadCommandKey(key: string): string {
+  const separator = key.indexOf(':');
+  return separator >= 0 ? key.slice(0, separator) : key;
+}
 
 function sleepStatus(
   sleep: SleepLaunch,
@@ -172,6 +195,11 @@ export class StalledToolGuard {
   private matchedBatch = 0;
   private batch = 0;
   private transcript?: string;
+  private readonly shellFailures: ShellFailure[] = [];
+  private shellFailureCycle?: number;
+  private lastShellRead?: ShellRead;
+  private previousShellRead?: ShellRead;
+  private lastShellUnknown?: { key: string; at: number };
   private waitStarted?: number;
   private sleep?: SleepLaunch;
   private lastStatusAt?: number;
@@ -187,6 +215,32 @@ export class StalledToolGuard {
     this.resetProgress();
   }
 
+  resumeAfterCompaction(): void {
+    // Discount the summary latency, but still allow a paced poll after it.
+    const now = Date.now();
+    if (this.lastShellRead) {
+      this.discountShellReadActiveTime(now - this.lastShellRead.at);
+    }
+    if (this.lastShellUnknown) {
+      this.lastShellUnknown.at = now;
+    }
+  }
+
+  discountShellReadActiveTime(elapsedMs: number): void {
+    if (!this.lastShellRead || !Number.isFinite(elapsedMs) || elapsedMs <= 0) {
+      return;
+    }
+    const shift = Math.min(
+      elapsedMs,
+      Math.max(0, Date.now() - this.lastShellRead.at),
+    );
+    if (shift <= 0) return;
+    if (this.previousShellRead) {
+      this.previousShellRead.at += shift;
+    }
+    this.lastShellRead.at += shift;
+  }
+
   private resetProgress(): void {
     this.files.clear();
     this.extents.clear();
@@ -195,6 +249,11 @@ export class StalledToolGuard {
     this.matchedBatch = 0;
     this.batch = 0;
     this.transcript = undefined;
+    this.shellFailures.length = 0;
+    this.shellFailureCycle = undefined;
+    this.lastShellRead = undefined;
+    this.previousShellRead = undefined;
+    this.lastShellUnknown = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
     this.lastStatusAt = undefined;
@@ -254,9 +313,7 @@ export class StalledToolGuard {
       this.transcript = path;
       return this.escalate('transcript', pending);
     }
-    // Narrated launches still identify the job so ordinary polls stay exempt.
     const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
-    if (hasText) this.resetProgress();
     this.batch++;
     const now = Date.now();
     const results: Array<Pattern | undefined> = [];
@@ -268,7 +325,6 @@ export class StalledToolGuard {
         !result?.id ||
         !call?.name ||
         call.name !== result.name ||
-        result.response?.['error'] !== undefined ||
         result.parts?.length
       ) {
         this.reset();
@@ -276,12 +332,47 @@ export class StalledToolGuard {
       }
       byId.delete(result.id);
       const name = canonicalToolName(call.name);
-      const args = call.args ?? {};
-      const output = result.response?.['output'];
-      if (typeof output !== 'string' || !output || output.length > 256_000) {
+      const source = getToolOutputProvenance(part);
+      const nativeSingle =
+        parts.length === 1 &&
+        source?.toolType === 'native' &&
+        source.callId === result.id
+          ? source
+          : undefined;
+      const shell = name === ToolNames.SHELL ? nativeSingle : undefined;
+      const shellRead =
+        name === ToolNames.SHELL || name === ToolNames.EXEC
+          ? nativeSingle
+          : undefined;
+      if (result.response?.['error'] !== undefined) {
+        if (shell?.shellFailure) {
+          return this.observeShellFailure(shell.shellFailure, pending);
+        }
         this.reset();
         return;
       }
+      const args = call.args ?? {};
+      const output = result.response?.['output'];
+      if (typeof output !== 'string' || output.length > 256_000) {
+        this.reset();
+        return;
+      }
+      if (shellRead?.shellReadKey && shellRead.truncated === false) {
+        return this.observeShellRead(
+          shellRead.shellReadKey,
+          now,
+          pending,
+          shellRead.shellReadDurationMs,
+        );
+      }
+      if (shell?.shellUnknownKey && shell.truncated === false) {
+        return this.observeShellUnknown(shell.shellUnknownKey, now, pending);
+      }
+      if (!output) {
+        this.reset();
+        return;
+      }
+      if (this.shellFailures.length || this.lastShellRead) this.reset();
       const started = this.waitStarted;
       this.waitStarted = undefined;
       const file =
@@ -297,7 +388,9 @@ export class StalledToolGuard {
           output.startsWith('Background shell started.')) ||
           /(?:^|__)start_background_wait$/.test(name))
       ) {
+        // Narrated launches still identify the job so ordinary polls stay exempt.
         if (
+          hasText ||
           started !== undefined ||
           (this.lastStatusAt !== undefined &&
             now - this.lastStatusAt >= POLL_INTERVAL_MS)
@@ -327,9 +420,13 @@ export class StalledToolGuard {
             : undefined;
         return;
       }
-      if (hasText) return;
-      // A shell command prints the same thing while its side effects advance,
-      // so only a tool that reports status gives evidence here.
+      // Describing a reread does not make the returned lines new.
+      const ordinaryRead = file && !sleep && !args['pages'];
+      if (hasText && !ordinaryRead) {
+        this.resetProgress();
+        return;
+      }
+      // Only a status result can establish progress for a background wait.
       const quick = started !== undefined && now - started < POLL_INTERVAL_MS;
       if (
         sleep ||
@@ -341,7 +438,6 @@ export class StalledToolGuard {
         if (!sleep) {
           next = { pattern: 'wait', name, args, output };
         } else if (parts.length === 1) {
-          const source = getToolOutputProvenance(part);
           // A requested line range is marked truncated by read_file. Only
           // the registry can confirm completion from a partial snapshot.
           if (
@@ -376,8 +472,7 @@ export class StalledToolGuard {
         );
         this.lastStatusAt = next ? now : undefined;
         this.status = next;
-      } else if (file && !args['pages']) {
-        const source = getToolOutputProvenance(part);
+      } else if (ordinaryRead) {
         results.push(
           (!source?.truncated && isUnchangedReadPlaceholder(output)) ||
             this.read(file, Number(args['offset'] ?? 0), output)
@@ -385,7 +480,7 @@ export class StalledToolGuard {
             : undefined,
         );
       } else if (name === ToolNames.GREP) {
-        const entry = getToolOutputProvenance(part)?.truncated
+        const entry = source?.truncated
           ? undefined
           : searchEvidence(args, output);
         if (entry) searched.push({ at: results.length, entry });
@@ -415,14 +510,103 @@ export class StalledToolGuard {
       return this.escalate('lookup', pending);
     this.rounds = 0;
     this.pattern = undefined;
+    this.lastShellUnknown = undefined;
     return;
+  }
+
+  private observeShellUnknown(key: string, now: number, pending: Content) {
+    const last = this.lastShellUnknown;
+    const paced = last !== undefined && now - last.at >= POLL_INTERVAL_MS;
+    const repeated = !paced && last?.key === key;
+    if (!repeated) {
+      this.reset();
+      this.lastShellUnknown = { key, at: now };
+      return undefined;
+    }
+    this.lastShellUnknown = { key, at: now };
+    return this.escalate('shellUnknown', pending);
+  }
+
+  private observeShellRead(
+    key: string,
+    now: number,
+    pending: Content,
+    durationMs = 0,
+  ) {
+    const commandKey = shellReadCommandKey(key);
+    const last = this.lastShellRead;
+    const previous = this.previousShellRead;
+    if (last !== undefined && Number.isFinite(durationMs) && durationMs > 0) {
+      const shift = Math.min(durationMs, Math.max(0, now - last.at));
+      if (shift > 0) {
+        if (previous) previous.at += shift;
+        last.at += shift;
+      }
+    }
+    const paced = last !== undefined && now - last.at >= POLL_INTERVAL_MS;
+    const sameCommand = !paced && last?.commandKey === commandKey;
+    // A single repeated command has no second slot. Switching from an
+    // alternating pair to a one-command repeat starts a fresh streak.
+    const repeated = sameCommand
+      ? last.key === key
+      : !paced && previous?.key === key && now - previous.at < POLL_INTERVAL_MS;
+    if (!repeated || (sameCommand && previous)) this.reset();
+    this.previousShellRead = paced || sameCommand ? undefined : last;
+    this.lastShellRead = { commandKey, key, at: now };
+    return repeated ? this.escalate('shellRead', pending) : undefined;
+  }
+
+  private observeShellFailure(failure: ShellFailure, pending: Content) {
+    if (!this.shellFailures.length) this.reset();
+    const failures = this.shellFailures;
+    failures.push(failure);
+    if (failures.length > SHELL_FAILURE_HISTORY_LIMIT) failures.shift();
+
+    // Count consecutive matches one period apart. A longer exact cycle and a
+    // repeated command can both be measured against the same history.
+    let repeats = 0;
+    let cycle: number | undefined;
+    for (let period = 1; period <= SHELL_FAILURE_CYCLE_LIMIT; period++) {
+      let matched = 0;
+      for (let index = failures.length - 1; index >= period; index--) {
+        const current = failures[index];
+        const earlier = failures[index - period];
+        if (
+          current.commandKey !== earlier.commandKey ||
+          current.exitCode !== earlier.exitCode
+        ) {
+          break;
+        }
+        matched++;
+      }
+      if (matched > 0 && matched >= repeats) {
+        repeats = matched;
+        cycle = period;
+      }
+    }
+    if (cycle !== this.shellFailureCycle) {
+      this.pattern = undefined;
+      this.rounds = 0;
+      this.shellFailureCycle = cycle;
+    }
+    if (!repeats) return;
+    if (this.pattern !== 'shell') return this.escalate('shell', pending);
+    this.pattern = 'shell';
+    this.rounds = repeats - 1;
+    return this.escalate('shell', pending);
   }
 
   private escalate(pattern: Pattern, pending: Content): Decision | undefined {
     // Reordering the same evidence across read/search rounds is not progress.
     const isLookup = (p?: Pattern) =>
       p === 'read' || p === 'search' || p === 'lookup';
-    if (
+    const continuesShellUnknown =
+      (pattern === 'shellUnknown' &&
+        (this.pattern === 'read' || this.pattern === 'lookup')) ||
+      (pattern === 'read' && this.pattern === 'shellUnknown');
+    if (continuesShellUnknown) {
+      pattern = 'shellUnknown';
+    } else if (
       pattern !== this.pattern &&
       isLookup(pattern) &&
       isLookup(this.pattern)
@@ -431,12 +615,19 @@ export class StalledToolGuard {
     }
     this.rounds =
       this.pattern === pattern ||
-      (pattern === 'lookup' && isLookup(this.pattern))
+      (pattern === 'lookup' && isLookup(this.pattern)) ||
+      continuesShellUnknown
         ? this.rounds + 1
         : 1;
     this.pattern = pattern;
     const reason = reasons[pattern];
-    if (this.rounds === (pattern === 'transcript' ? 1 : WARNING_ROUNDS)) {
+    const warnAt =
+      pattern === 'transcript'
+        ? 1
+        : pattern === 'shellUnknown'
+          ? UNKNOWN_SHELL_WARNING_ROUNDS
+          : WARNING_ROUNDS;
+    if (this.rounds === warnAt) {
       pending.parts = [
         ...(pending.parts ?? []),
         {
@@ -448,7 +639,7 @@ export class StalledToolGuard {
     // Another summary cannot supply missing permission.
     if (pattern === 'transcript')
       return this.rounds >= 3 ? { action: 'stop', reason } : undefined;
-    if (this.rounds === WARNING_ROUNDS + RECOVERY_ROUNDS) {
+    if (this.rounds === warnAt + RECOVERY_ROUNDS) {
       // Summarizing takes far longer than the polling gap, so forgetting the
       // last check keeps recovery latency from clearing the escalation.
       this.lastStatusAt = undefined;
@@ -460,7 +651,7 @@ export class StalledToolGuard {
         continuation: `<system-reminder>Automatic compaction interrupted a stalled tool sequence. ${reason} Answer from the summary, change approach or explain the blocker.</system-reminder>`,
       };
     }
-    if (this.rounds >= WARNING_ROUNDS + 2 * RECOVERY_ROUNDS)
+    if (this.rounds >= warnAt + 2 * RECOVERY_ROUNDS)
       return { action: 'stop', reason };
     return;
   }

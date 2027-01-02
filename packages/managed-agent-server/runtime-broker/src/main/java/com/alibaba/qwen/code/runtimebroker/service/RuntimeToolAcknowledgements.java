@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
-import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
@@ -23,6 +22,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.e
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.failed;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isV3Family;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.noStartReceipt;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.sshNoStartReceipt;
 
 /**
@@ -78,9 +78,10 @@ final class RuntimeToolAcknowledgements {
                 || ProviderRuntimeProtocol.isReference(execution.getReference()))) {
             return CompletableFuture.completedFuture(null);
         }
+        boolean measured = RuntimeToolMeasurements.selected(execution.getReference());
         Map<String, Object> noStart = terminalHold ? null : sshNoStartReceipt(binding, execution);
-        if (!terminalHold && noStart == null && (execution.getResult().containsKey("capture")
-                || isV3Family(execution.getReference()))) {
+        if (!terminalHold && !measured && noStart == null
+                && (execution.getResult().containsKey("capture") || isV3Family(execution.getReference()))) {
             return CompletableFuture.completedFuture(null);
         }
         RuntimeSessionRecord session = sessionRepository.findById(binding.getRequest().getScope(),
@@ -97,12 +98,15 @@ final class RuntimeToolAcknowledgements {
                         && !execution.getHarnessSessionId().equals(binding.getRequest().getIsolationKey())) {
             return failed(conflict("workspace_close_identity_unverified", "Persisted Tool ownership conflicts"));
         }
+        if (external && execution.refusedBeforeDispatch()) {
+            return CompletableFuture.completedFuture(null);
+        }
         if (terminalHold) {
             // Terminal ledger rows were never dispatched as Tools. Their
             // terminal outcome is proved by the original worker's hold control.
             return CompletableFuture.completedFuture(null);
         }
-        if (noStart != null) {
+        if (!measured && noStart != null) {
             CompletionStage<Map<String, Object>> acknowledgement = isPublicationV3(execution.getReference())
                     ? transport.acknowledgeV3(binding.getLease(), session.getSession(), execution.getReference(), noStart)
                     : transport.acknowledge(binding.getLease(), session.getSession(), execution.getReference(), noStart);
@@ -115,18 +119,30 @@ final class RuntimeToolAcknowledgements {
         var original = session.getSession();
         var authority = binding.getRequest().getScope().getLifecycleAuthority();
         if (external && authority != null) {
-            original = new RuntimeSession(original.getHarnessSessionId(), original.getRuntimeSessionId(),
-                    original.getTurnKind(), original.getScope().withLifecycleAuthority(authority));
+            original = original.withLifecycleAuthority(authority);
         }
-        CompletionStage<Void> acknowledgement = RuntimeToolMeasurements.selected(
-                        execution.getReference())
-                ? transport.acknowledgeV4(
-                        binding.getLease(),
-                        original,
-                        execution.getReference(),
-                        execution.getResult(),
-                        null)
-                : transport.acknowledgeV2(binding.getLease(), original, execution.getReference());
+        if (measured) {
+            if (RuntimeToolMeasurements.locallySettledWithoutDiagnostics(
+                    execution.getReference(), execution.getResult())) {
+                return CompletableFuture.completedFuture(null);
+            }
+            Map<String, Object> receipt = null;
+            if (RuntimeToolMeasurements.executionProtocol(execution.getReference()) == 3) {
+                receipt = noStart != null ? noStart : noStartReceipt(execution);
+                if (receipt == null) {
+                    return CompletableFuture.completedFuture(null);
+                }
+            }
+            CompletionStage<Void> measuredAck = transport.acknowledgeV4(
+                    binding.getLease(),
+                    original,
+                    execution.getReference(),
+                    execution.getResult(),
+                    receipt);
+            return measuredAck == null ? CompletableFuture.completedFuture(null) : measuredAck;
+        }
+        CompletionStage<Void> acknowledgement = transport.acknowledgeV2(
+                binding.getLease(), original, execution.getReference());
         return acknowledgement == null ? CompletableFuture.completedFuture(null) : acknowledgement;
     }
 }

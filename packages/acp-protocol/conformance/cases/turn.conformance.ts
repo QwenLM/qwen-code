@@ -611,3 +611,33 @@ conformance.childToDaemonNotification(
     ).toMatchObject({ v: 1, terminalSequence: TERMINAL_SEQUENCE });
   },
 );
+
+conformance.childToDaemonNotification(
+  CHILD_NOTIFICATIONS.llmRequestDispatched,
+  async ({ daemon, project, act, take }) => {
+    const sessionId = await daemon.newSession();
+    const before = Date.now();
+    // Two model requests; the notification is about the first one.
+    const { promptId } = await take(
+      sessionId,
+      act('readFile', { path: path.join(project, 'none') }),
+    );
+    const next = (withinMs?: number) =>
+      daemon.nextNotification(
+        CHILD_NOTIFICATIONS.llmRequestDispatched,
+        of(sessionId),
+        withinMs,
+      );
+    const params = await next();
+    expect(params).toEqual({
+      sessionId,
+      promptId,
+      dispatchedAtMs: expect.any(Number),
+    });
+    const time = params['dispatchedAtMs'] as number;
+    expect(Number.isSafeInteger(time)).toBe(true);
+    expect(time).toBeGreaterThanOrEqual(before);
+    expect(time).toBeLessThanOrEqual(Date.now());
+    await expect(next(0)).rejects.toThrow('no matching notification');
+  },
+);

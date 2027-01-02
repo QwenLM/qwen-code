@@ -26,6 +26,7 @@ export type InboxModelPoolFailureReason =
 export type InboxModelPoolModelState = {
   health?: ModelRouteHealthStatus;
   failure?: InboxModelPoolFailureReason;
+  incompatibleReasoningEfforts?: readonly ReasoningEffort[];
 };
 
 export type InboxModelPoolCompatibility = {
@@ -98,6 +99,12 @@ function memberFailure(
     return 'context-incompatible';
   }
   if (state?.failure) return state.failure;
+  if (
+    member.reasoningEffort &&
+    state?.incompatibleReasoningEfforts?.includes(member.reasoningEffort)
+  ) {
+    return 'context-incompatible';
+  }
   if (state?.health === 'unhealthy') return 'service-unavailable';
   return undefined;
 }

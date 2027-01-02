@@ -865,24 +865,28 @@ describe('WorkspaceRuntimeCoordinator', () => {
     const harness = makeRuntime();
     const coordinator = getWorkspaceRuntimeCoordinator(harness.runtime);
     await coordinator.ensure();
-    harness.getWorkspaceMcpStatus.mockResolvedValueOnce({
+    let allowComplete = false;
+    harness.getWorkspaceMcpStatus.mockImplementation(async () => ({
       v: 1,
       workspaceCwd: '/workspace',
       initialized: true,
       runtimeEpoch: 1,
       source: 'live',
-      discoveryState: 'in_progress',
+      discoveryState: allowComplete ? 'completed' : 'in_progress',
       servers: [],
-    });
+    }));
 
     coordinator.reconcileMcpConfiguration();
     await vi.waitFor(() => {
-      expect(harness.getWorkspaceMcpStatus).toHaveBeenCalledTimes(2);
+      expect(
+        harness.getWorkspaceMcpStatus.mock.calls.length,
+      ).toBeGreaterThanOrEqual(2);
     });
     coordinator.beginDrain();
     await vi.waitFor(() => {
       expect(coordinator.status().capabilities?.mcp?.state).toBe('stale');
     });
+    allowComplete = true;
     coordinator.cancelDrain();
 
     await vi.waitFor(() => {

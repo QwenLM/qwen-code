@@ -20,6 +20,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcExternalWorkspaceOwnership;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcTerminatedExternalRelease;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -606,11 +607,11 @@ public class JdbcWorkspaceExecutionStore
     }
 
     /** Releases a maintenance hold, and only the one this claim took. */
-    public void releaseMaintenance(ContextBinding binding, String maintenanceId,
-            long claimGeneration, String executionId) {
+    public void releaseMaintenance(ContextBinding binding, String maintenanceId, long claimGeneration, String executionId) {
         transaction.executeWithoutResult(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, binding.getTenantId());
             String key = storageKey(binding);
+            StorageOwnerMembership.rejectGitHolder(jdbc, key, " FOR UPDATE");
             if (!WorkspaceMaintenanceRecovery.recordReturned(jdbc, binding, maintenanceId, claimGeneration, executionId)) {
                 return;
             }
@@ -650,13 +651,13 @@ public class JdbcWorkspaceExecutionStore
             return false;
         }
         boolean shared = HarnessOwnership.sharesRuntimeSessions(saved.getRequest());
-        return external(null, saved, repository,
-                saved.getRequest().getScope(), shared ? null : saved.getRequest().getIsolationKey(), false,
-                (connection, owner, current) -> {
-                if (shared && !owner.fenced()) {
+        return external(null, saved, repository, saved.getRequest().getScope(),
+                shared ? null : saved.getRequest().getIsolationKey(), false, (connection, owner, current) -> {
+                // Without the fence, only an idle release drains a shared binding.
+                if (shared && !owner.fenced() && current.getState() != RuntimeBindingRecord.State.DRAINING) {
                     return false;
                 }
-                JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);
+                JdbcExternalWorkspaceOwnership.requireStopMembers(connection, owner, current);
                 return noActiveExecutions(current);
             });
     }
@@ -711,8 +712,16 @@ public class JdbcWorkspaceExecutionStore
 
     public void releaseLost(RuntimeBindingRecord saved) {
         if (RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(saved.getRequest().getProvisionerKind())) {
-            // LOST cannot bypass the persisted native receipt and DRAINING lifecycle gate.
-            throw unavailable();
+            // LOST bypasses the native receipt and DRAINING gate only when the provider confirmed the Worker is gone.
+            if (!saved.isWorkerTerminated() || saved.getOperationOwner() == null) {
+                throw unavailable();
+            }
+            WorkspaceStorageKindGuard.requireFreshTransaction();
+            transaction.executeWithoutResult(status -> jdbc.execute((ConnectionCallback<Void>) connection -> {
+                JdbcTerminatedExternalRelease.release(connection, saved);
+                return null;
+            }));
+            return;
         }
         if (!saved.getRequest().isManagedContext() || saved.getState() != RuntimeBindingRecord.State.LOST
                 || !saved.hasStoppedWriters() || saved.getOperationOwner() == null) {

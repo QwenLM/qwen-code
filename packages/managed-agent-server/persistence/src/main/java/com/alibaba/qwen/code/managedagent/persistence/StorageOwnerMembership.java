@@ -17,6 +17,23 @@ public final class StorageOwnerMembership {
     private StorageOwnerMembership() {
     }
 
+    private static final String GIT_PREFIX = "workspace-git:";
+
+    static String gitHolder(String digest) {
+        return GIT_PREFIX + digest;
+    }
+
+    static void rejectGitHolder(JdbcTemplate jdbc, String physical, String lock) {
+        rejectGitHolder(jdbc.queryForObject("SELECT holder_id FROM ma_storage_owner WHERE physical_id = ?" + lock,
+                (row, index) -> ManagedSchemaRows.identity(row, "holder_id"), ManagedSchemaKeys.identity(physical)));
+    }
+
+    public static void rejectGitHolder(String holder) {
+        if (holder != null && holder.startsWith(GIT_PREFIX)) {
+            throw JdbcWorkspaceExecutionStore.busy();
+        }
+    }
+
     static boolean membersAllowed(JdbcTemplate jdbc, String key) {
         return membersAllowed(jdbc, key,
                 TransactionSynchronizationManager.isActualTransactionActive() ? LockMode.UPDATE : LockMode.NONE);

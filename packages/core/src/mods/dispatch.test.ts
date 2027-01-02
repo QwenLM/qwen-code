@@ -201,13 +201,12 @@ describe('Mod middleware through real isolated realms', () => {
     "on('*',{},()=>({})); on('*',{args:'x'},()=>({}));",
     "on('command.run',{command:/hello/g},()=>({}));",
     "on('!*',()=>({}));",
-    "on('model.request',()=>({}));",
+    "on('models.request',()=>({}));",
     "on('command.run',{args:undefined},()=>({}));",
     "on('command.run',()=>({})).catch(()=>({})).catch(()=>({}));",
   ])('rejects unsupported registration: %s', async (code) => {
-    await expect(
-      group(`export function register(on) {${code}}`),
-    ).rejects.toThrow();
+    const runtime = await group(`export function register(on) {${code}}`);
+    expect([...runtime.failed.keys()]).toEqual(['id0']);
   });
 
   it('exposes frozen data, origin/is metadata, a fresh budget snapshot and void log API events', async () => {

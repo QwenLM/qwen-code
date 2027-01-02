@@ -63,6 +63,7 @@ import {
 } from '../customization';
 import { useI18n } from '../i18n';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
+import { isBackgroundMarkerOwnedByTurn } from '../utils/background-turn';
 import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
@@ -168,6 +169,7 @@ import {
   TurnTooltipProvider,
 } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
+import * as swarm from './swarm/SwarmOpenActions';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
 import {
@@ -741,9 +743,10 @@ function findAnswerStartIndex(
 }
 
 function isTurnFromSession(data: unknown): boolean {
-  if (!data || typeof data !== 'object' || !('backgroundTask' in data)) {
-    return false;
-  }
+  if (!data || typeof data !== 'object') return false;
+  // A Managed Turn names its source only here, so it stays in view as well.
+  if ('startedBy' in data) return true;
+  if (!('backgroundTask' in data)) return false;
   const task = (data as { backgroundTask?: { fromSession?: unknown } })
     .backgroundTask;
   return !!task?.fromSession;
@@ -1993,15 +1996,16 @@ export function applyTurnCollapse(
     const answerIdx = findFinalAnswerIndex(items, start, end);
     const answerStartIdx = findAnswerStartIndex(items, start, answerIdx);
     const exchangeAnswers: Array<[number, number]> = [];
-    const keepExchangeAnswer = (from: number, to: number) => {
-      const idx = findFinalAnswerIndex(items, from, to);
+    const keepExchangeAnswer = (from: number, to: number, includeBg = true) => {
+      const idx = findFinalAnswerIndex(items, from, to, includeBg);
       if (idx >= 0) {
         exchangeAnswers.push([findAnswerStartIndex(items, from, idx), idx]);
       }
     };
-    let promptAnswerEnd: number | undefined;
+    let promptAnswerEnd = start;
     let exchangeStart = start;
     let exchangeFromSession = false;
+    let segmentOwnedByTurn = true;
     for (let i = start + 1; i <= end; i++) {
       const item = items[i]!;
       if (
@@ -2012,12 +2016,38 @@ export function applyTurnCollapse(
         continue;
       }
       const nextFromSession = isTurnFromSession(item.message.data);
+      const owned =
+        !nextFromSession &&
+        isBackgroundMarkerOwnedByTurn(
+          item.message,
+          turnId,
+          items,
+          start,
+          i - 1,
+          (toolUseId, taskId) =>
+            someTurnToolCall(
+              items,
+              start,
+              i - 1,
+              (tool) =>
+                (toolUseId !== undefined &&
+                  toolContainsCallId(tool, toolUseId)) ||
+                (taskId !== undefined &&
+                  backgroundShellTaskId(tool) === taskId),
+            ),
+        );
       if (exchangeStart === start) promptAnswerEnd = i - 1;
-      if (nextFromSession && promptAnswerEnd !== undefined) {
-        keepExchangeAnswer(start, promptAnswerEnd);
-        promptAnswerEnd = undefined;
+      if (segmentOwnedByTurn && !exchangeFromSession) {
+        if (nextFromSession) {
+          // A relay only takes over the prompt segment, so an owned marker's
+          // own status row must not displace that segment's answer.
+          keepExchangeAnswer(start, promptAnswerEnd, false);
+        } else if (!owned) {
+          keepExchangeAnswer(exchangeStart, i - 1, false);
+        }
       }
       if (exchangeFromSession) keepExchangeAnswer(exchangeStart, i - 1);
+      segmentOwnedByTurn = owned;
       exchangeStart = i;
       exchangeFromSession = nextFromSession;
     }
@@ -3733,7 +3763,7 @@ export const MessageList = memo(
         lastId = message.id;
         turnIndex += 1;
       }
-      return { lastId, turnIndexById };
+      return { lastId, turnIndexById, ...swarm.collectSwarmTurns(messages) };
     }, [messages]);
     const historicalTurns = useHistoricalTurns(
       messages,
@@ -5049,6 +5079,9 @@ export const MessageList = memo(
     // ─────────────────────────────────────────────────────────────────────
 
     const hasTailContent = tailContent !== undefined && tailContent !== null;
+    const hasTranscriptItems = messages.length > 0 || hasTailContent;
+    const hasTranscriptItemsRef = useRef(hasTranscriptItems);
+    hasTranscriptItemsRef.current = hasTranscriptItems;
     const hasHeader = !!welcomeHeader;
     const headerOffset = hasHeader ? 1 : 0;
     const tailContentIndex = headerOffset + visibleItems.length;
@@ -5322,7 +5355,8 @@ export const MessageList = memo(
         if (
           catchingUpRef.current ||
           followPausedByUserRef.current ||
-          frozenViewportRef.current
+          frozenViewportRef.current ||
+          !hasTranscriptItemsRef.current
         ) {
           return;
         }
@@ -6524,7 +6558,8 @@ export const MessageList = memo(
         if (
           catchingUpRef.current ||
           followPausedByUserRef.current ||
-          pendingFollowRecheck.current
+          pendingFollowRecheck.current ||
+          !hasTranscriptItemsRef.current
         ) {
           return;
         }
@@ -6569,8 +6604,16 @@ export const MessageList = memo(
         pendingScrollRef.current = null;
         settledStaleMessagesRef.current = undefined;
         pendingSettledMessagesRef.current = undefined;
+        if (!hasTranscriptItemsRef.current) {
+          const el = getScrollElement();
+          if (el && el.scrollTop !== 0) {
+            el.scrollTop = 0;
+            lastScrollTop.current = 0;
+          }
+        }
       }
     }, [
+      getScrollElement,
       messages.length,
       resetSessionScopedViewState,
       setShouldFollow,
@@ -6619,7 +6662,8 @@ export const MessageList = memo(
         prevCatchingUp.current &&
         !catchingUp &&
         !followPausedByUserRef.current &&
-        pendingScrollRef.current === null
+        pendingScrollRef.current === null &&
+        hasTranscriptItemsRef.current
       ) {
         setShouldFollow(true);
         scrollToBottom('auto');
@@ -6662,7 +6706,7 @@ export const MessageList = memo(
         prevBottomOverlayInset.current !== bottomOverlayInset;
       prevBottomOverlayInset.current = bottomOverlayInset;
       if (!insetChanged) return;
-      if (catchingUp) return;
+      if (catchingUp || !hasTranscriptItemsRef.current) return;
       if (followPausedByUserRef.current) return;
       setShouldFollow(true);
       // Follow before the resize-clamped scrollTop can be mistaken for a scroll up.
@@ -6802,14 +6846,23 @@ export const MessageList = memo(
             );
           }
 
+          const links = { sourceSessionId, workspaceCwd, onTurnOutputOpen };
           if (displayItem.type === 'turn_collapse') {
+            const { turnCollapse, tools } = displayItem;
             return (
-              <TurnCollapseRow
-                tools={displayItem.tools}
-                turnCollapse={displayItem.turnCollapse}
-                onToggleCollapse={handleToggleCollapse}
-                layout={turnLayout}
-              />
+              <>
+                <TurnCollapseRow
+                  tools={tools}
+                  turnCollapse={turnCollapse}
+                  onToggleCollapse={handleToggleCollapse}
+                  layout={turnLayout}
+                />
+                {import.meta.env.MODE !== 'transcript' &&
+                  turnCollapse.collapsed &&
+                  !editableUserTurn.swarmTurns.has(turnCollapse.turnId) && (
+                    <swarm.SwarmOpenActionRow tools={tools} {...links} />
+                  )}
+              </>
             );
           }
 
@@ -6886,7 +6939,7 @@ export const MessageList = memo(
                 }
               : undefined;
 
-          return (
+          const row = (
             <MessageItem
               message={displayItem.message}
               overflowKey={historicalTurns?.promptKeys.get(
@@ -7023,6 +7076,12 @@ export const MessageList = memo(
               onLocateReplyQuote={handleLocateReplyQuote}
             />
           );
+          return swarm.wrapSwarmUserRow(
+            row,
+            displayItem.message,
+            editableUserTurn,
+            links,
+          );
         };
 
         if (hasHeader && index === HEADER_INDEX) {
@@ -7127,7 +7186,7 @@ export const MessageList = memo(
     // Appended plain rows are observed before paint. A virtual list can
     // replace a row without resizing its sizer, so still scroll it explicitly.
     useLayoutEffect(() => {
-      if (catchingUp) return;
+      if (catchingUp || !hasTranscriptItemsRef.current) return;
       const isNewUserMessage = pendingNewUserSmoothScroll.current;
       const isInitialContent =
         initialBottomFollowPending.current && messages.length > 0;

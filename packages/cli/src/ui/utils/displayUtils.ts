@@ -19,13 +19,13 @@ export interface StatusLabel {
 export function getArenaStatusLabel(status: AgentStatus): StatusLabel {
   switch (status) {
     case AgentStatus.IDLE:
-      return { icon: '✓', text: 'Idle', color: theme.status.success };
+      return { icon: '●', text: 'Idle', color: theme.status.success };
     case AgentStatus.COMPLETED:
-      return { icon: '✓', text: 'Done', color: theme.status.success };
+      return { icon: '●', text: 'Done', color: theme.status.success };
     case AgentStatus.CANCELLED:
       return { icon: '⊘', text: 'Cancelled', color: theme.status.warning };
     case AgentStatus.FAILED:
-      return { icon: '✗', text: 'Failed', color: theme.status.error };
+      return { icon: '×', text: 'Failed', color: theme.status.error };
     case AgentStatus.RUNNING:
       return {
         icon: ICON.CIRCLE_EMPTY,

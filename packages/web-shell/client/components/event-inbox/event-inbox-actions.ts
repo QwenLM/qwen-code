@@ -8,6 +8,11 @@ import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { SESSION_ARCHIVE_BATCH_SIZE } from '../../constants/sessions';
 import { hasLiveWork } from '../../session-catalog/session-live-work';
 import {
+  markSessionCatalogArchived,
+  markSessionCatalogDeleted,
+  markStandaloneSessionCatalogDeleted,
+} from '../../session-catalog/session-catalog-store';
+import {
   getSessionIdentity,
   getWorkspaceScopeKey,
   isCancellableCard,
@@ -94,6 +99,7 @@ export async function mutateInboxSessions(
   action: 'archive' | 'delete',
   unavailable: string,
   captureDeletion?: (cwd: string) => (ids: string[]) => void,
+  onDone?: (ids: string[]) => void,
 ) {
   const first = cards[0]!;
   const ids = cards.map((card) => card.sessionId);
@@ -122,6 +128,22 @@ export async function mutateInboxSessions(
       : [...result.archived, ...result.alreadyArchived]),
   ]);
   invalidate?.([...done]);
+  if (done.size > 0) {
+    if (action === 'archive') {
+      if (standalone || ownerCwd) {
+        markSessionCatalogArchived(
+          client,
+          [...done],
+          standalone ? undefined : ownerCwd,
+        );
+      }
+    } else if (standalone) {
+      markStandaloneSessionCatalogDeleted(client, [...done]);
+    } else if (ownerCwd) {
+      markSessionCatalogDeleted(client, [...done], ownerCwd);
+    }
+    onDone?.([...done]);
+  }
   const failed = new Map<string, string>();
   for (const card of cards) {
     const error = result.errors.find((e) => e.sessionId === card.sessionId);

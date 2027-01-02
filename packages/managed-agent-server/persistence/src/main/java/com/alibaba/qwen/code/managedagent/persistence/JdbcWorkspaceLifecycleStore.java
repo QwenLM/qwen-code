@@ -44,6 +44,7 @@ import java.util.Set;
 @Qualifier("managedAgentTransactionManager")
 public class JdbcWorkspaceLifecycleStore
         implements WorkspaceLifecycleStore {
+    static final int MAX_EFFECTS_RECEIPT_BYTES = 65_535;
     private static final ObjectMapper OCCURRENCE_JSON = new ObjectMapper();
 
     public static boolean legacyClose(JdbcTemplate jdbc, String tenant, String session) {
@@ -105,6 +106,19 @@ public class JdbcWorkspaceLifecycleStore
     Set<String> requireIdleJournalWithPacks(String tenant, String session,
             boolean allowCleanup, boolean v2) {
         return requireIdleJournal(jdbc, json, tenant, session, allowCleanup, v2, packs);
+    }
+
+    boolean idleForWorkspaceRemoval(String tenant, String session, String profile, LockMode lock) {
+        try {
+            requireIdleJournal(jdbc, json, tenant, session, false,
+                    WorkspaceToolProfiles.lifecycleProtocol(profile) == 2, packs, lock);
+            return true;
+        } catch (ManagedAgentException blocked) {
+            if (blocked.getStatus() != 409) {
+                throw blocked;
+            }
+            return false;
+        }
     }
 
     @Autowired
@@ -294,7 +308,8 @@ public class JdbcWorkspaceLifecycleStore
                         if ("input.accepted".equals(event.path("kind").asText())) {
                             accepted.add(turn);
                             String source = event.path("payload").path("source").asText();
-                            if (!v2 || !List.of("monitor", "child_agent", "automation", "session_message", "channel", "loop").contains(source)) {
+                            if (!v2 || !List.of("monitor", "child_agent", "automation", "session_message", "channel", "loop",
+                                    "session_delegation").contains(source)) {
                                 pending.add(turn);
                             } else if ("automation".equals(source)) {
                                 queuedAutomations.add(turn);
@@ -391,8 +406,9 @@ public class JdbcWorkspaceLifecycleStore
 
     private void saveLocked(OperationRecord operation, JsonNode receipt) {
         verifyEffects(operation, receipt);
+        String encoded = receipt.toString();
         jdbc.update("UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", lifecycle_effects_receipt_json = ? WHERE operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE') AND tenant_id = ? AND session_id = ? AND operation_id = ? AND claim_generation = ?",
-                receipt.toString(), operation.tenantId(), operation.sessionId(), operation.operationId(), operation.claimGeneration());
+                encoded, operation.tenantId(), operation.sessionId(), operation.operationId(), operation.claimGeneration());
         jdbc.update("UPDATE ma_session_head SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", phase = 'DRAINING', claim_lease_until = CASE WHEN ? = 2 THEN claim_lease_until ELSE NULL END WHERE tenant_id = ? AND harness_session_id = ? AND operation_id = ?",
                 operation.lifecycleProtocolVersion(), operation.tenantId(), operation.sessionId(), operation.operationId());
     }
@@ -481,6 +497,10 @@ public class JdbcWorkspaceLifecycleStore
     }
 
     private void verifyEffects(OperationRecord operation, JsonNode receipt) {
+        if (receipt == null || !receipt.isObject()
+                || receipt.toString().getBytes(StandardCharsets.UTF_8).length > MAX_EFFECTS_RECEIPT_BYTES) {
+            throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_receipt_invalid");
+        }
         requireIdleJournal(jdbc, json, operation.tenantId(), operation.sessionId(), false, operation.lifecycleProtocolVersion() == 2, packs);
         // The receipt's own operation id is the hook-execution namespace:
         // the Hook executions it certifies were recorded under the operation

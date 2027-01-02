@@ -6,6 +6,10 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { HookRunner } from './hookRunner.js';
+import {
+  createControllableMockProcess,
+  createMockProcess,
+} from './command-process.test-helper.js';
 import { HookAggregator } from './hookAggregator.js';
 import { HookEventName, HookType, HooksConfigSource } from './types.js';
 import type { CommandHookConfig, HookInput } from './types.js';
@@ -70,66 +74,6 @@ describe('HookRunner missing command warnings and async failure details', () => 
     timestamp: '2024-01-01T00:00:00Z',
     ...overrides,
   });
-
-  const createMockProcess = (exitCode = 0, stdout = '', stderr = '') => {
-    const stream = (text: string) => ({
-      on: vi.fn((event: string, callback: (data: Buffer) => void) => {
-        if (event === 'data' && text) {
-          setTimeout(() => callback(Buffer.from(text)), 0);
-        }
-      }),
-    });
-    return {
-      stdin: { on: vi.fn(), write: vi.fn(), end: vi.fn() },
-      stdout: stream(stdout),
-      stderr: stream(stderr),
-      on: vi.fn((event: string, callback: (code: number) => void) => {
-        if (event === 'close') {
-          setTimeout(() => callback(exitCode), 0);
-        }
-      }),
-      kill: vi.fn(),
-      unref: vi.fn(),
-    };
-  };
-
-  const createControllableMockProcess = (pid = 4321) => {
-    type Listener = (...args: unknown[]) => void;
-    const listeners = new Map<string, Listener[]>();
-    const createStream = () => {
-      const dataListeners: Listener[] = [];
-      return {
-        on: vi.fn((event: string, callback: Listener) => {
-          if (event === 'data') dataListeners.push(callback);
-        }),
-        destroy: vi.fn(),
-        emitData: (data: Buffer) => {
-          for (const listener of dataListeners) listener(data);
-        },
-      };
-    };
-    const mockProcess = {
-      pid,
-      stdin: { ...createStream(), write: vi.fn(), end: vi.fn() },
-      stdout: createStream(),
-      stderr: createStream(),
-      killed: true,
-      exitCode: null,
-      signalCode: null,
-      kill: vi.fn(),
-      unref: vi.fn(),
-      on: vi.fn((event: string, callback: Listener) => {
-        const eventListeners = listeners.get(event) ?? [];
-        eventListeners.push(callback);
-        listeners.set(event, eventListeners);
-        return mockProcess;
-      }),
-      emit: (event: string, ...args: unknown[]) => {
-        for (const listener of listeners.get(event) ?? []) listener(...args);
-      },
-    };
-    return mockProcess;
-  };
 
   const cmd = (
     command: string,
@@ -580,7 +524,9 @@ describe('HookRunner missing command warnings and async failure details', () => 
     const input = createMockInput();
 
     const p1 = hookRunner.executeHook(hook, HookEventName.PreToolUse, input);
+    await firstProc.ready;
     const p2 = hookRunner.executeHook(hook, HookEventName.PreToolUse, input);
+    await secondProc.ready;
 
     firstProc.stderr.emitData(
       Buffer.from('bash: /missing/bin/hook: No such file or directory'),
@@ -931,6 +877,7 @@ describe('HookRunner missing command warnings and async failure details', () => 
     });
 
     const stalePromise = runPreTool(hook);
+    await staleProc.ready;
 
     // Simulate config reload while staleProc is still in flight.
     hookRunner.resetMissingCommandWarnings();
@@ -943,6 +890,7 @@ describe('HookRunner missing command warnings and async failure details', () => 
 
     // Fresh post-reload invocation must still warn because staleProc's epoch was superseded.
     const freshPromise = runPreTool(hook);
+    await freshProc.ready;
     freshProc.stderr.emitData(
       Buffer.from('bash: /missing/reload-race: No such file or directory'),
     );

@@ -28,6 +28,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedActionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
@@ -79,6 +80,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
@@ -569,6 +571,7 @@ class QwenHostedHarnessConnectorTest {
                         WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1), "default", "hosted-workspace-files/1",
                 null));
         when(sessions.isHarnessSettledPrompt("tenant-a", SESSION_ID, previousPrompt)).thenReturn(settled);
+        when(sessions.findTurnSelection(any(), any(), any())).thenReturn(new TurnSelection(null, null));
         var actions = mock(JdbcManagedActionStore.class);
         when(actions.approvalMode("tenant-a", SESSION_ID)).thenReturn("default");
         var settings = properties();
@@ -629,6 +632,7 @@ class QwenHostedHarnessConnectorTest {
                         WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1), "default", "hosted-workspace-files/1",
                 custom ? "a".repeat(64) : null);
         when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(session);
+        when(sessions.findTurnSelection(any(), any(), any())).thenReturn(new TurnSelection(null, null));
         when(sessions.findTurnApprovalSelection("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID))
                 .thenReturn(new WebShellApprovalSelection("default", 0));
         var actions = mock(JdbcManagedActionStore.class);
@@ -804,15 +808,21 @@ class QwenHostedHarnessConnectorTest {
         var capabilities = mock(HostedHarnessCapabilities.class);
         when(client.capabilities()).thenReturn(capabilities);
         var connector = connector(client);
-        when(capabilities.getFeatures()).thenReturn(List.of("auto-approval/1", "permission-rules/1"));
+        when(capabilities.getFeatures()).thenReturn(List.of(
+                "auto-approval/1", "permission-rules/1", "external-shell-approval-selection/1"));
         assertThat(connector.supportsAutoApproval()).isFalse();
         assertThat(connector.supportsPermissionRules()).isFalse();
-        when(capabilities.getFeatures()).thenReturn(List.of("approval-selection/1", "auto-approval/1", "permission-rules/1"));
+        assertThat(connector.supportsExternalShellApprovalSelection()).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of(
+                "approval-selection/1", "auto-approval/1", "permission-rules/1",
+                "external-shell-approval-selection/1"));
         assertThat(connector.supportsAutoApproval()).isTrue();
         assertThat(connector.supportsPermissionRules()).isTrue();
+        assertThat(connector.supportsExternalShellApprovalSelection()).isTrue();
         when(client.capabilities()).thenThrow(new IllegalStateException("unavailable"));
         assertThat(connector.supportsAutoApproval()).isFalse();
         assertThat(connector.supportsPermissionRules()).isFalse();
+        assertThat(connector.supportsExternalShellApprovalSelection()).isFalse();
         verify(client, never()).loadSession(any());
         verify(client, never()).createSession(any());
     }
@@ -988,8 +998,11 @@ class QwenHostedHarnessConnectorTest {
         var instructions = mock(ManagedSessionInstructions.class);
         var workspaceRef = new ToolResultResourceRef("workspace-instructions", "managed-workspace-instructions",
                 1, 5, "d".repeat(64));
-        when(instructions.pin("tenant-a", SESSION_ID, "workspace-a"))
-                .thenReturn(new ManagedSessionInstructions.Pinned(workspaceRef, null));
+        var rulesRef = new ToolResultResourceRef("workspace-rules", "managed-workspace-rules", 1, 7, "e".repeat(64));
+        when(instructions.pin("tenant-a", SESSION_ID, "workspace-a", true))
+                .thenReturn(new ManagedSessionInstructions.Pinned(workspaceRef, null, rulesRef));
+        when(instructions.pin("tenant-a", SESSION_ID, "workspace-a", false))
+                .thenReturn(new ManagedSessionInstructions.Pinned(workspaceRef, null, null));
         Supplier<QwenHostedHarnessConnector> connector = () -> {
             var created = new QwenHostedHarnessConnector(settings, sessions, execution,
                     actions, mock(JdbcManagedAgentDefinitionStore.class), mock(JdbcManagedSessionStore.class));
@@ -1001,17 +1014,24 @@ class QwenHostedHarnessConnectorTest {
         connector.get().createOrLoad("tenant-a", SESSION_ID, false);
         when(capabilities.getFeatures()).thenReturn(List.of("hosted-workspace-external-files/1"));
         connector.get().createOrLoad("tenant-a", SESSION_ID, false);
+        when(capabilities.getFeatures()).thenReturn(List.of("hosted-workspace-external-files/1",
+                "managed-instructions/1", "workspace-rules/1"));
+        connector.get().createOrLoad("tenant-a", SESSION_ID, false);
 
         ArgumentCaptor<CreateHarnessSession> create = ArgumentCaptor.forClass(CreateHarnessSession.class);
-        verify(client, times(2)).createSession(create.capture());
+        verify(client, times(3)).createSession(create.capture());
         var advertised = ReflectionTestUtils.<Map<String, Object>>invokeMethod(create.getAllValues().get(0), "toJson");
         assertThat(advertised).containsEntry("workspaceInstructionsRef", Map.of(
                 "resourceId", "workspace-instructions", "kind", "managed-workspace-instructions",
                 "schemaVersion", 1, "byteLength", 5L, "digest", "d".repeat(64)))
-                .doesNotContainKey("userInstructionsRef");
+                .doesNotContainKeys("userInstructionsRef", "workspaceRulesRef");
+        var withRules = ReflectionTestUtils.<Map<String, Object>>invokeMethod(create.getAllValues().get(2), "toJson");
+        assertThat(withRules).containsKey("workspaceInstructionsRef").containsEntry("workspaceRulesRef", Map.of(
+                "resourceId", "workspace-rules", "kind", "managed-workspace-rules",
+                "schemaVersion", 1, "byteLength", 7L, "digest", "e".repeat(64)));
         var older = ReflectionTestUtils.<Map<String, Object>>invokeMethod(create.getAllValues().get(1), "toJson");
-        assertThat(older).doesNotContainKeys("workspaceInstructionsRef", "userInstructionsRef");
-        verify(instructions, times(1)).pin(any(), any(), any());
+        assertThat(older).doesNotContainKeys("workspaceInstructionsRef", "userInstructionsRef", "workspaceRulesRef");
+        verify(instructions, times(2)).pin(any(), any(), any(), anyBoolean());
     }
 
     @Test
@@ -2004,6 +2024,7 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
         HarnessSessionRef attached = mock(HarnessSessionRef.class);
         SessionRecord session = mock(SessionRecord.class);
+        when(session.askUserQuestionEnabled()).thenReturn(true);
         AgentStateStore sessions = mock(AgentStateStore.class);
         JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
         when(execution.verifiedRecoveryEnabled()).thenReturn(verifiedRecovery);
@@ -2070,6 +2091,7 @@ class QwenHostedHarnessConnectorTest {
         var execution = mock(JdbcWorkspaceExecutionStore.class);
         if (bound) {
             var session = mock(SessionRecord.class);
+            when(session.askUserQuestionEnabled()).thenReturn(true);
             when(session.tenantId()).thenReturn("tenant-a");
             when(session.sessionId()).thenReturn(SESSION_ID);
             when(session.workspace()).thenReturn(new ContextBinding("tenant-a", "workspace-a", 1,
@@ -2143,6 +2165,7 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
         HarnessSessionRef attached = mock(HarnessSessionRef.class);
         SessionRecord session = mock(SessionRecord.class);
+        when(session.askUserQuestionEnabled()).thenReturn(true);
         AgentStateStore sessions = mock(AgentStateStore.class);
         JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
         when(execution.verifiedRecoveryEnabled()).thenReturn(true);
@@ -2350,6 +2373,7 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
         HarnessSessionRef attached = mock(HarnessSessionRef.class);
         SessionRecord session = mock(SessionRecord.class);
+        when(session.askUserQuestionEnabled()).thenReturn(true);
         AgentStateStore sessions = mock(AgentStateStore.class);
         JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
         when(execution.verifiedRecoveryEnabled()).thenReturn(false);
@@ -2470,6 +2494,7 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
         HarnessSessionRef attached = mock(HarnessSessionRef.class);
         SessionRecord session = mock(SessionRecord.class);
+        when(session.askUserQuestionEnabled()).thenReturn(true);
         AgentStateStore sessions = mock(AgentStateStore.class);
         JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
         when(execution.verifiedRecoveryEnabled()).thenReturn(true);
@@ -2769,6 +2794,7 @@ class QwenHostedHarnessConnectorTest {
         HostedHarnessCapabilities capabilities = mock(HostedHarnessCapabilities.class);
         HarnessSessionRef attached = mock(HarnessSessionRef.class);
         SessionRecord session = mock(SessionRecord.class);
+        when(session.askUserQuestionEnabled()).thenReturn(true);
         AgentStateStore sessions = mock(AgentStateStore.class);
         JdbcWorkspaceExecutionStore execution = mock(JdbcWorkspaceExecutionStore.class);
         when(execution.verifiedRecoveryEnabled()).thenReturn(true);
@@ -4854,6 +4880,7 @@ class QwenHostedHarnessConnectorTest {
         when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(
                 new SessionRecord("tenant-a", SESSION_ID, "qwen-code", null,
                         "ACTIVE", null, null, 0, 0, 1, 1, null, 1));
+        when(sessions.findTurnSelection(any(), any(), any())).thenReturn(new TurnSelection(null, null));
         return sessions;
     }
 }

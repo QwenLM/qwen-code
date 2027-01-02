@@ -16,6 +16,7 @@ import {
   parseKnowledgeSave,
   parseKnowledgeSaved,
 } from './inbox-knowledge-client.js';
+import { inboxSkillValidators } from './inbox-learning-skills.js';
 import type { InboxSchedulerJsonRequest } from './inbox-scheduler-requests.js';
 import {
   learningItemPath,
@@ -38,6 +39,8 @@ import {
   type DaemonInboxManageResponse,
   type DaemonInboxMineProposalsRequest,
   type DaemonInboxMineProposalsResult,
+  type DaemonInboxObservationPage,
+  type DaemonInboxObservationsQuery,
   type DaemonInboxProposalDecideRequest,
   type DaemonInboxProposalDecideResult,
   type DaemonInboxProposalList,
@@ -118,6 +121,22 @@ export function makeInboxLearning(
       );
     },
 
+    listInboxObservations(
+      { workspaceId, cursor, limit }: DaemonInboxObservationsQuery = {},
+      signal?: AbortSignal,
+    ): Promise<DaemonInboxObservationPage> {
+      return sendInboxLearning(
+        send,
+        withQuery('learning/observations', {
+          workspaceId,
+          cursor,
+          limit,
+        }),
+        learningValidators().observationPage(workspaceId),
+        signal,
+      );
+    },
+
     backfillInboxEpisodes(
       request: DaemonInboxBackfillRequest,
       signal?: AbortSignal,
@@ -181,6 +200,43 @@ export function makeInboxLearning(
         learningValidators().experienceDeleteResult,
         signal,
         'DELETE',
+      );
+    },
+
+    async listInboxSkills(query, signal) {
+      const validators = inboxSkillValidators();
+      const parsed = validators.parseQuery({ ...query });
+      return sendInboxLearning(
+        send,
+        withQuery('learning/skills', { workspaceId: parsed.workspaceId }),
+        validators.listResponse(parsed.workspaceId),
+        signal,
+      );
+    },
+
+    async installInboxSkill(request, signal) {
+      const validators = inboxSkillValidators();
+      const body = validators.parseInstallRequest({ ...request });
+      return sendInboxLearning(
+        send,
+        'learning/skills/install',
+        validators.installResponse(body),
+        signal,
+        'POST',
+        body,
+      );
+    },
+
+    async uninstallInboxSkill(request, signal) {
+      const validators = inboxSkillValidators();
+      const body = validators.parseUninstallRequest({ ...request });
+      return sendInboxLearning(
+        send,
+        'learning/skills/uninstall',
+        validators.uninstallResponse(body),
+        signal,
+        'POST',
+        body,
       );
     },
 

@@ -711,8 +711,16 @@ describe('SystemMessage — context compression', () => {
       'zh-CN',
     );
 
-    expect(container.textContent).toContain('上下文已压缩 263,195 → ~99,799');
+    expect(container.textContent).toContain(
+      '上下文已压缩 · 263k → ~100k tokens',
+    );
     expect(container.textContent).not.toContain('Context compressed');
+    expect(
+      container.querySelector('[data-timeline-divider="compaction"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[title]')?.getAttribute('title')).toBe(
+      '上下文已压缩 · 263,195 → ~99,799 tokens',
+    );
   });
 
   it('renders the English line for an English UI', () => {
@@ -727,7 +735,10 @@ describe('SystemMessage — context compression', () => {
     );
 
     expect(container.textContent).toContain(
-      'Context compressed 263,195 → ~99,799',
+      'Context compacted · 263k → ~100k tokens',
+    );
+    expect(container.querySelector('[title]')?.getAttribute('title')).toBe(
+      'Context compacted · 263,195 → ~99,799 tokens',
     );
   });
 
@@ -743,12 +754,12 @@ describe('SystemMessage — context compression', () => {
     );
 
     expect(container.textContent).toContain(
-      'Context compressed 263,195 → ~99,799',
+      'Context compacted · 263k → ~100k tokens',
     );
     expect(container.textContent).toContain('Recent history was left intact.');
-    // A hard break, not a soft one: the row renders through Markdown, which
-    // would fold a bare newline into the line above.
-    expect(container.querySelector('br')).not.toBeNull();
+    expect(
+      container.querySelector('[data-timeline-divider="compaction"]')?.children,
+    ).toHaveLength(2);
   });
 
   it.each([
@@ -1277,6 +1288,22 @@ describe('background continuation', () => {
       ),
     ).not.toContain('View details');
     expect(details).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['automation', 'Background task·Scheduled task'],
+    ['session_message', 'Background task·Message from another session'],
+    ['a_later_source', 'Background task·a_later_source'],
+  ])('names %s as what started a Managed Turn', (startedBy, text) => {
+    const container = render(
+      <SystemMessage
+        content={startedBy}
+        variant="info"
+        source="background_notification_turn_started"
+        data={{ startedBy }}
+      />,
+    );
+    expect(container.textContent).toBe(text);
   });
 
   it.each([

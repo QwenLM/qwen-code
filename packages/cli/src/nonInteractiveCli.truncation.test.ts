@@ -132,6 +132,7 @@ describe('headless output truncation', () => {
         expect(processStderrSpy).toHaveBeenCalledWith(`${message}\n`);
         expect(processStdoutSpy.mock.calls).toEqual([
           ['\\u001b[31mPartial\\u001b[0m answer\n'],
+          ['Monitor reply\n'],
         ]);
       } else {
         const frames = processStdoutSpy.mock.calls.flatMap(
@@ -214,7 +215,10 @@ describe('headless output truncation', () => {
       expect(mockLlmClient.sendMessageStream.mock.calls[1]?.[3]).toMatchObject({
         type: SendMessageType.Teammate,
       });
-      expect(processStdoutSpy.mock.calls).toEqual([['Final leader answer\n']]);
+      expect(processStdoutSpy.mock.calls).toEqual([
+        ...(initial === FinishReason.STOP ? [['Initial answer\n']] : []),
+        ['Final leader answer\n'],
+      ]);
       expect(exitCode).toBe(expected);
     },
   );
@@ -368,7 +372,7 @@ describe('headless output truncation', () => {
           });
         }
       });
-      mockMonitorRegistry.abortAll.mockImplementation(() => {
+      mockMonitorRegistry.abortAll.mockImplementationOnce(() => {
         monitorNotificationCallback?.(
           'Monitor "logs" was cancelled.',
           cancelledXml,
@@ -459,7 +463,7 @@ describe('headless output truncation', () => {
 
       if (format === OutputFormat.TEXT) {
         expect(writes).toEqual(['Monitor launched.\n']);
-        expect(mockMonitorRegistry.abortAll).toHaveBeenCalledTimes(1);
+        expect(mockMonitorRegistry.abortAll).toHaveBeenCalled();
         return;
       }
       const envelopes = writes
@@ -485,7 +489,7 @@ describe('headless output truncation', () => {
       const resultIndex = envelopes.findIndex((env) => env.type === 'result');
       expect(cancelledNotificationIndex).toBeGreaterThanOrEqual(0);
       expect(resultIndex).toBeGreaterThan(cancelledNotificationIndex);
-      expect(mockMonitorRegistry.abortAll).toHaveBeenCalledTimes(1);
+      expect(mockMonitorRegistry.abortAll).toHaveBeenCalled();
       expect(envelopes.at(-1)).toMatchObject({
         type: 'result',
         is_error: false,

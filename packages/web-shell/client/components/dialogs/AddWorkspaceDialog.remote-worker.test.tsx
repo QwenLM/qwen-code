@@ -31,6 +31,10 @@ import {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+function hasCheckIcon(element: Element | null): boolean {
+  return Boolean(element?.querySelector('svg[class*="lucide-check"]'));
+}
+
 describe('AddWorkspaceDialog unified Local vs Remote Worker target', () => {
   let host: HTMLDivElement;
   let portal: HTMLDivElement;
@@ -157,6 +161,8 @@ describe('AddWorkspaceDialog unified Local vs Remote Worker target', () => {
       '[data-testid="workspace-target-remote-worker"]',
     )!;
     expect(localRadio.getAttribute('aria-checked')).toBe('true');
+    expect(hasCheckIcon(localRadio)).toBe(true);
+    expect(hasCheckIcon(remoteRadio)).toBe(false);
     expect(localRadio.tabIndex).toBe(0);
     expect(remoteRadio.tabIndex).toBe(-1);
     expect(
@@ -183,9 +189,16 @@ describe('AddWorkspaceDialog unified Local vs Remote Worker target', () => {
     expect(options).toHaveLength(2);
     expect(options[0]?.getAttribute('data-node-id')).toBe('node-mac-128');
     expect(options[0]?.getAttribute('aria-checked')).toBe('true');
+    expect(hasCheckIcon(options[0]!)).toBe(true);
+    expect(hasCheckIcon(options[1]!)).toBe(false);
     expect(options[0]?.tabIndex).toBe(0);
     expect(options[0]?.disabled).toBe(false);
     expect(options[0]?.textContent).toContain('/Users/wenshao/git (+1 more)');
+    expect(
+      options[0]?.querySelector(
+        '[data-testid^="workspace-remote-node-version-"]',
+      )?.textContent,
+    ).toBe('v0.32.0');
     expect(options[1]?.disabled).toBe(true);
     expect(options[1]?.tabIndex).toBe(-1);
     expect(options[1]?.textContent).toContain('Offline');
@@ -236,6 +249,8 @@ describe('AddWorkspaceDialog unified Local vs Remote Worker target', () => {
     });
 
     expect(remoteRadio.getAttribute('aria-checked')).toBe('true');
+    expect(hasCheckIcon(remoteRadio)).toBe(true);
+    expect(hasCheckIcon(localRadio)).toBe(false);
     expect(remoteRadio.tabIndex).toBe(0);
     expect(document.activeElement).toBe(remoteRadio);
 
@@ -255,6 +270,8 @@ describe('AddWorkspaceDialog unified Local vs Remote Worker target', () => {
     });
 
     expect(nodeOptions[1]!.getAttribute('aria-checked')).toBe('true');
+    expect(hasCheckIcon(nodeOptions[1]!)).toBe(true);
+    expect(hasCheckIcon(nodeOptions[0]!)).toBe(false);
     expect(nodeOptions[1]!.tabIndex).toBe(0);
     expect(nodeOptions[0]!.tabIndex).toBe(-1);
     expect(document.activeElement).toBe(nodeOptions[1]);

@@ -27,6 +27,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { selectionMessages } from './messages';
 import {
   isChartEligible,
+  isDataResultSelection,
   selectionRevision,
   selectionTag,
   type TableSelection,
@@ -34,6 +35,9 @@ import {
 
 export interface TableComposer {
   scope: string;
+  openReport?: (
+    blocks: import('../table-analysis/session-report').Block[],
+  ) => void;
   editor: RefObject<
     | (Pick<EditorHandle, 'getText' | 'isShellMode' | 'addTags' | 'focus'> &
         Partial<Pick<EditorHandle, 'insertText'>>)
@@ -81,12 +85,15 @@ function useTableSelectionScope() {
   return useTranscriptRenderMode() === 'interactive' ? scope : undefined;
 }
 
-export function useTableComposer() {
+export function useTableTarget() {
   const target = useContext(TableComposerContext);
   const scope = useTableSelectionScope();
-  return scope && target?.enabled && target.scope === scope
-    ? target
-    : undefined;
+  return scope && target?.scope === scope ? target : undefined;
+}
+
+export function useTableComposer() {
+  const target = useTableTarget();
+  return target?.enabled ? target : undefined;
 }
 
 export function useTableSelectionReset(reset: () => void) {
@@ -113,12 +120,13 @@ export function TableSelectionAction({
   inlineMessageRow?: string;
   onAdded?: (focus: () => void) => void;
 }) {
-  const target = useContext(TableComposerContext);
+  const target = useTableTarget();
   const file = useContext(MarkdownSourceContext);
-  const scope = useTableSelectionScope();
+  const scope = target?.scope;
   const { language } = useI18n();
   const [blocked, setBlocked] = useState(false);
-  const result = selection?.source === 'data-result/v1';
+  const result =
+    selection !== undefined && isDataResultSelection(selection.source);
   const [missingEditor, setMissingEditor] = useState(true);
   // The sibling composer may attach its handle later in the same commit.
   useEffect(() => {
@@ -126,8 +134,8 @@ export function TableSelectionAction({
   }, [result, target, selection]);
   if (
     (result && missingEditor) ||
-    !scope ||
-    !target?.enabled ||
+    !target ||
+    (!target.enabled && !target.openReport) ||
     !selection?.rowCount ||
     !selection.columns.length
   )
@@ -210,7 +218,7 @@ export function TableSelectionAction({
   );
   return (
     <>
-      {selection.source === 'Markdown' ? (
+      {!target.enabled ? null : selection.source === 'Markdown' ? (
         <Tooltip>
           <TooltipTrigger asChild>{button}</TooltipTrigger>
           <TooltipContent side="top">{label}</TooltipContent>
@@ -230,6 +238,7 @@ export function TableSelectionAction({
             file?.version ?? selection.version,
             inlineMessageRow ?? selection.messageRow,
             selection.totalRows,
+            selection.totalColumns,
             selection.result?.returnedRows ?? selection.returnedRows,
             selection.filteredRows,
             selection.previewTruncated,
@@ -254,13 +263,10 @@ export function TableSelectionAction({
           resolveSelection={resolveSelection}
           isCurrent={
             result
-              ? () =>
-                  target.enabled &&
-                  !!target.editor.current &&
-                  target.isCurrent()
+              ? () => !!target.editor.current && target.isCurrent()
               : target.isCurrent
           }
-          onAdd={add}
+          onAdd={target.enabled ? add : undefined}
         />
       )}
       {blocked && (

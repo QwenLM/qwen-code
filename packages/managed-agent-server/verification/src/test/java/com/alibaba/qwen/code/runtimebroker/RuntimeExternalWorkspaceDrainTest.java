@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
@@ -16,6 +17,7 @@ import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalHttpRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceProvisioner;
 import com.alibaba.qwen.code.runtimebroker.service.BrokerServiceTestAccess;
+import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.sun.net.httpserver.HttpServer;
@@ -124,22 +126,78 @@ class RuntimeExternalWorkspaceDrainTest {
 
     @Test
     void restartWithCommittedReceiptMakesNoWorkerCallsAndRetriesOnlyCleanup() {
+        retryCommittedCleanup(false);
+    }
+
+    private static void retryCommittedCleanup(boolean fenceLost) {
         try (var fixture = new Fixture()) {
             fixture.acquireAndExecute();
+            var original = fixture.binding();
+            var committed = fixture.executions.findByIdempotencyKey("key");
+            assertEquals("success", committed.getExecutionStatus());
+            assertNotNull(committed.getResult());
+            assertCommittedExecution(fixture, original, committed);
+
             fixture.failCleanup = true;
             fixture.service.requestHarnessDrain("tenant", "harness");
             assertThrows(CompletionException.class, () -> fixture.drain());
             var receipt = fixture.binding().getDrainReceipt();
             assertNotNull(receipt);
+            assertTrue(receipt.matches(original));
+            assertEquals(1, fixture.events.stream().filter("cleanup"::equals).count());
+            assertCommittedExecution(fixture, original, committed);
+
+            assertTrue(fixture.forgottenBindings.isEmpty());
+            int retryStart = fixture.events.size();
+            if (!fenceLost) {
+                fixture.clock.now = fixture.clock.now.plusSeconds(30);
+            }
             fixture.service.close();
+            assertEquals(RuntimeBindingRecord.State.DRAINING, fixture.binding().getState());
+            if (fenceLost) {
+                fenceDrainedBindingLost(fixture);
+                assertCommittedExecution(fixture, original, committed);
+            }
             fixture.service = fixture.newService();
-            fixture.events.clear();
+            assertTrue(fixture.forgottenBindings.isEmpty());
+            fixture.recordForgetEvent = true;
             fixture.failCleanup = false;
-            fixture.drain();
-            assertEquals(List.of("cleanup"), fixture.events);
+            assertDoesNotThrow(fixture::drain);
+            assertEquals(List.of("cleanup", "forget"), fixture.events.subList(retryStart, fixture.events.size()));
+            assertEquals(List.of("runtime"), fixture.acquiredSessionIds);
+            assertEquals(1, fixture.forgottenBindings.size());
+            var forgotten = fixture.forgottenBindings.getFirst();
+            assertTrue(original.sameIdentity(forgotten));
+            assertEquals(RuntimeBindingRecord.State.RELEASED, forgotten.getState());
+            assertEquals(1, fixture.events.stream().filter("execute"::equals).count());
+            assertEquals(1, fixture.events.stream().filter("stop"::equals).count());
             assertEquals(receipt, fixture.binding().getDrainReceipt());
             assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
+            assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "runtime").getState());
+            assertCommittedExecution(fixture, original, committed);
         }
+    }
+
+    private static void assertCommittedExecution(Fixture fixture, RuntimeBindingRecord original, ToolExecutionRecord committed) {
+        var binding = fixture.binding();
+        var session = fixture.sessions.findById(fixture.scope, "runtime");
+        var execution = fixture.executions.findByIdempotencyKey("key");
+        assertEquals(fixture.scope, binding.getRequest().getScope());
+        assertTrue(original.sameIdentity(binding));
+        assertEquals(fixture.scope, session.getSession().getScope());
+        assertEquals("harness", session.getSession().getHarnessSessionId());
+        assertEquals(original.getBindingId(), session.getBindingId());
+        assertEquals(original.getGeneration(), session.getRuntimeGeneration());
+        assertEquals(session.getBindingId(), execution.getBindingId());
+        assertEquals(session.getRuntimeGeneration(), execution.getRuntimeGeneration());
+        assertEquals("harness", execution.getHarnessSessionId());
+        assertEquals("runtime", execution.getRuntimeSessionId());
+        assertTrue(execution.isSettled());
+        assertTrue(committed.sameIdentity(execution));
+        assertEquals(committed.getVersion(), execution.getVersion());
+        assertEquals(committed.getSettledAt(), execution.getSettledAt());
+        assertEquals(committed.getExecutionStatus(), execution.getExecutionStatus());
+        assertEquals(committed.getResult(), execution.getResult());
     }
 
     @Test
@@ -576,6 +634,226 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @Test
+    void lifecycleOnlyRetriesUnconfirmedExternalReleaseWithCurrentClaim() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.acquireAndExecute();
+            var jdbc = fixture.jdbc;
+            var binding = fixture.binding();
+            var claim = fixture.authority;
+            var expected = new AtomicReference<RuntimeLifecycleAuthority>();
+            fixture.onDetach = session -> {
+                var row = fixture.sessions.findById(fixture.scope, "runtime");
+                assertEquals(RuntimeSessionRecord.State.RELEASING, row.getState());
+                assertEquals(expected.get(), session.getScope().getLifecycleAuthority());
+                assertNotNull(session.getMountOperationId());
+                assertEquals(jdbc.queryForObject("SELECT mount_operation_id FROM ma_runtime_session", String.class),
+                        session.getMountOperationId());
+                fixture.ownership.release(fixture.context, new RuntimeSessionRecord(session, row.getBindingId(),
+                        row.getRuntimeGeneration(), row.getState(), row.getVersion(), row.getLastActiveAt()), binding, fixture.bindings);
+            };
+            try (var connection = fixture.source.getConnection()) {
+                com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.beginHarnessLifecycle(
+                        connection, "tenant", "harness", claim.operationId());
+            }
+            jdbc.update("UPDATE ma_session SET status = 'CLOSING'");
+            jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                            + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                            + " lifecycle_protocol_version, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'harness', ?,"
+                            + " 'CLOSE', 'tenant', 'harness', 'SESSION', 'harness', 'digest', '{}', 'RUNNING', 'RUNNING', 1, 1, 1)",
+                    "a".repeat(64), claim.operationId());
+            fixture.claimLifecycle();
+            java.util.function.Function<RuntimeLifecycleAuthority, CompletionStage<Boolean>> release = authority ->
+                    fixture.service.releaseOriginal("harness", "runtime", binding.getBindingId(), binding.getGeneration(), authority);
+            expected.set(null);
+            assertEquals("runtime_admission_closed", retryFailure(release.apply(null)));
+            var wrong = new RuntimeLifecycleAuthority(claim.operationId(), 2);
+            expected.set(wrong);
+            assertEquals("runtime_admission_closed", retryFailure(release.apply(wrong)));
+            jdbc.update("UPDATE ma_session_head SET claim_lease_until = 1");
+            expected.set(claim);
+            assertEquals("runtime_admission_closed", retryFailure(release.apply(claim)));
+            assertNotNull(jdbc.queryForObject("SELECT execution_storage_id FROM ma_runtime_session", String.class));
+            assertEquals(RuntimeSessionRecord.State.RELEASING, fixture.sessions.findById(fixture.scope, "runtime").getState());
+            fixture.claimLifecycle();
+            expected.set(claim);
+            assertTrue(release.apply(claim).toCompletableFuture().join());
+            assertNull(jdbc.queryForObject("SELECT execution_storage_id FROM ma_runtime_session", String.class));
+            assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "runtime").getState());
+        }
+    }
+
+    @Test
+    void cachedValidAcquisitionClaimIsStrippedWhenReleaseAuthorityIsNull() throws Exception {
+        try (var fixture = new Fixture()) {
+            var binding = fixture.service.warm("harness").toCompletableFuture().join();
+            var current = fixture.authority;
+            try (var connection = fixture.source.getConnection()) {
+                com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.beginHarnessLifecycle(
+                        connection, "tenant", "harness", current.operationId());
+            }
+            fixture.jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                            + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                            + " lifecycle_protocol_version, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'harness', ?,"
+                            + " 'CLOSE', 'tenant', 'harness', 'SESSION', 'harness', 'digest', '{}', 'RUNNING', 'RUNNING', 1, 1, 1)",
+                    "d".repeat(64), current.operationId());
+            fixture.claimLifecycle();
+            fixture.service.acquirePinned("harness", "runtime", "bootstrap", current, null,
+                    binding.getBindingId(), binding.getGeneration()).toCompletableFuture().join();
+            fixture.onDetach = session -> {
+                assertNull(session.getScope().getLifecycleAuthority());
+                assertNotNull(session.getMountOperationId());
+                var row = fixture.sessions.findById(fixture.scope, "runtime");
+                fixture.ownership.release(fixture.context, new RuntimeSessionRecord(session, row.getBindingId(),
+                        row.getRuntimeGeneration(), row.getState(), row.getVersion(), row.getLastActiveAt()), binding, fixture.bindings);
+            };
+            var failure = retryError(fixture.service.releaseOriginal("harness", "runtime",
+                    binding.getBindingId(), binding.getGeneration(), null));
+            assertEquals("runtime_admission_closed", failure.getCode());
+            assertEquals(RuntimeSessionRecord.State.RELEASING, fixture.sessions.findById(fixture.scope, "runtime").getState());
+            fixture.onDetach = session -> {
+                assertEquals(current, session.getScope().getLifecycleAuthority());
+                assertNotNull(session.getMountOperationId());
+                var row = fixture.sessions.findById(fixture.scope, "runtime");
+                fixture.ownership.release(fixture.context, new RuntimeSessionRecord(session, row.getBindingId(),
+                        row.getRuntimeGeneration(), row.getState(), row.getVersion(), row.getLastActiveAt()), binding, fixture.bindings);
+            };
+            assertTrue(fixture.service.releaseOriginal("harness", "runtime",
+                    binding.getBindingId(), binding.getGeneration(), current).toCompletableFuture().join());
+            assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "runtime").getState());
+        }
+    }
+
+    @Test
+    void sharedDrainUsesTakeoverClaimInsteadOfCachedAcquisition() throws Exception {
+        try (var fixture = new Fixture(newDataSource(), "workspace")) {
+            var first = fixture.authority;
+            var current = new RuntimeLifecycleAuthority(first.operationId(), 2);
+            var jdbc = fixture.jdbc;
+            var binding = fixture.service.warm("harness").toCompletableFuture().join();
+            try (var connection = fixture.source.getConnection()) {
+                com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.beginHarnessLifecycle(
+                        connection, "tenant", "harness", first.operationId());
+            }
+            fixture.claimLifecycle();
+            fixture.service.acquirePinned("harness", "runtime", "bootstrap", first, null,
+                    binding.getBindingId(), binding.getGeneration()).toCompletableFuture().join();
+            jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING', claim_generation = 2");
+            fixture.onDetach = session -> {
+                assertEquals(current, session.getScope().getLifecycleAuthority());
+                assertNotNull(session.getMountOperationId());
+                assertEquals(jdbc.queryForObject("SELECT mount_operation_id FROM ma_runtime_session", String.class),
+                        session.getMountOperationId());
+            };
+            java.util.function.Function<RuntimeLifecycleAuthority, CompletionStage<Void>> drain = authority ->
+                    fixture.service.drainHarnessResources("tenant", "harness", authority, false);
+            assertEquals("runtime_admission_closed", retryFailure(drain.apply(null)));
+            assertEquals("runtime_admission_closed", retryFailure(drain.apply(first)));
+            jdbc.update("UPDATE ma_session_head SET claim_lease_until = 1");
+            assertEquals("runtime_admission_closed", retryFailure(drain.apply(current)));
+            jdbc.update("UPDATE ma_session_head SET claim_lease_until = ?", fixture.clock.millis() + 60_000);
+            assertFalse(fixture.events.contains("detach"));
+            drain.apply(current).toCompletableFuture().join();
+            assertTrue(fixture.events.contains("detach"));
+            assertEquals(RuntimeSessionRecord.State.RELEASED, fixture.sessions.findById(fixture.scope, "runtime").getState());
+            assertEquals(RuntimeBindingRecord.State.READY, fixture.binding().getState());
+        }
+    }
+
+    @Test
+    void coldReconcileLossRevalidatesLifecycleClaimAndAllowsCurrentRetry() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.acquireAndExecute();
+            var original = fixture.binding();
+            var claim = fixture.authority;
+            fixture.service.requestHarnessDrain("tenant", "harness");
+            fixture.jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                            + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                            + " lifecycle_protocol_version, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'harness', ?,"
+                            + " 'CLOSE', 'tenant', 'harness', 'SESSION', 'harness', 'digest', '{}', 'RUNNING', 'RUNNING', 1, 1, 1)",
+                    "b".repeat(64), claim.operationId());
+            fixture.claimLifecycle();
+            fixture.service.close();
+            fixture.service = fixture.newService();
+            fixture.onReconcile = () -> fixture.jdbc.update("UPDATE ma_session_head SET claim_generation = 2"
+                    + " WHERE tenant_id = 'tenant' AND harness_session_id = 'harness'");
+            fixture.reconcileObservation = RuntimeObservation.notFound(fixture.evidence(original), null);
+            var failure = retryError(fixture.service.releaseOriginal("harness", "runtime",
+                    original.getBindingId(), original.getGeneration(), claim));
+            assertEquals("workspace_close_identity_unverified", failure.getCode());
+            assertEquals("runtime_admission_closed", ((RuntimeBrokerException) failure.getCause()).getCode());
+            assertEquals(RuntimeBindingRecord.State.DRAINING, fixture.binding().getState());
+            assertEquals(RuntimeSessionRecord.State.READY,
+                    fixture.sessions.findById(fixture.scope, "runtime").getState());
+            var current = new RuntimeLifecycleAuthority(claim.operationId(), 2);
+            assertTrue(fixture.service.releaseOriginal("harness", "runtime",
+                    original.getBindingId(), original.getGeneration(), current).toCompletableFuture().join());
+            assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
+            assertEquals(RuntimeSessionRecord.State.RELEASED,
+                    fixture.sessions.findById(fixture.scope, "runtime").getState());
+        }
+    }
+
+    @Test
+    void prepareSweepsLiveHoldWithCurrentLifecycleClaim() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.service.warm("harness").toCompletableFuture().join();
+            fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
+            fixture.service.admitTerminalHold("harness", "term-1").toCompletableFuture().join();
+            var current = fixture.authority;
+            var takeover = new RuntimeLifecycleAuthority(current.operationId(), 2);
+            fixture.controlHandler = (session, operation) -> {
+                assertEquals(takeover, session.getScope().getLifecycleAuthority());
+                return CompletableFuture.completedFuture("terminal-terminate".equals(operation.get("kind"))
+                        ? Map.of("state", "exited", "evidence", Map.of("exitCode", 0))
+                        : Map.of("state", "running"));
+            };
+            fixture.service.requestHarnessDrain("tenant", "harness");
+            fixture.claimLifecycle();
+            fixture.jdbc.update("UPDATE ma_session_head SET claim_generation = 2"
+                    + " WHERE tenant_id = 'tenant' AND harness_session_id = 'harness'");
+            fixture.service.prepareHarnessResources("tenant", "harness", takeover).toCompletableFuture().join();
+            assertFalse(fixture.controlSessions.isEmpty());
+            assertEquals(takeover, fixture.controlSessions.get(0).getScope().getLifecycleAuthority());
+        }
+    }
+
+    @Test
+    void releaseSweepAndDetachUseCurrentLifecycleClaimForLiveHold() throws Exception {
+        try (var fixture = new Fixture()) {
+            var binding = fixture.service.warm("harness").toCompletableFuture().join();
+            fixture.service.admitTerminalHold("harness", "term-1").toCompletableFuture().join();
+            var current = fixture.authority;
+            fixture.controlHandler = (session, operation) -> {
+                assertEquals(current, session.getScope().getLifecycleAuthority());
+                return CompletableFuture.completedFuture("terminal-terminate".equals(operation.get("kind"))
+                        ? Map.of("state", "exited", "evidence", Map.of("exitCode", 0))
+                        : Map.of("state", "running"));
+            };
+            fixture.onDetach = session -> {
+                assertEquals(current, session.getScope().getLifecycleAuthority());
+                assertNotNull(session.getMountOperationId());
+            };
+            try (var connection = fixture.source.getConnection()) {
+                com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.beginHarnessLifecycle(
+                        connection, "tenant", "harness", current.operationId());
+            }
+            fixture.jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                            + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                            + " lifecycle_protocol_version, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'harness', ?,"
+                            + " 'CLOSE', 'tenant', 'harness', 'SESSION', 'harness', 'digest', '{}', 'RUNNING', 'RUNNING', 1, 1, 1)",
+                    "c".repeat(64), current.operationId());
+            fixture.claimLifecycle();
+            var terminal = "terminal-" + DigestUtils.sha256Hex("harness:term-1");
+            assertTrue(fixture.service.releaseOriginal("harness", terminal, binding.getBindingId(),
+                    binding.getGeneration(), current, true).toCompletableFuture().join());
+            assertFalse(fixture.controlSessions.isEmpty());
+            assertEquals(current, fixture.controlSessions.get(0).getScope().getLifecycleAuthority());
+            assertEquals(RuntimeSessionRecord.State.RELEASED,
+                    fixture.sessions.findById(fixture.scope, terminal).getState());
+        }
+    }
+
+    @Test
     void explicitRetryRefusesSessionIsolatedWorkspaceBindings() {
         try (var fixture = new Fixture()) {
             var service = fixture.service;
@@ -664,18 +942,75 @@ class RuntimeExternalWorkspaceDrainTest {
         verifySharedExternalRetirementWithDeletedSession(newDataSource(), extensionProfile);
     }
 
+    @Test
+    void idleExternalReleasePreservesSessionAndAllowsReacquisition() {
+        verifyIdleRelease(newDataSource(), WorkspaceExecutionProfile.CAPABILITY_DIGEST, "normal");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"normal", "successor"})
+    void individualShellReleaseProtectsTheCurrentHolder(String fault) {
+        verifyIdleRelease(newDataSource(), WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, fault);
+    }
+
+    @Test
+    void deniedAcquisitionReleasesOnlyItsOwnSession() {
+        verifyDeniedAcquisitionRelease(newDataSource());
+    }
+
+    static void verifyDeniedAcquisitionRelease(DataSource source) {
+        verifyExternalRelease(source, WorkspaceExecutionProfile.CAPABILITY_DIGEST, false, false, "normal");
+    }
+
+    @Test
+    void closeCancelledShellWaiterKeepsTheOriginalOwner() {
+        verifyCancelledShellClose(newDataSource());
+    }
+
+    static void verifyCancelledShellClose(DataSource source) {
+        verifyExternalRelease(source, WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, false, false, "normal");
+    }
+
     static void verifySharedExternalRetirementWithDeletedSession(DataSource source, boolean extensionProfile) {
-        String digest = extensionProfile
-                ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+        String digest = extensionProfile ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                 : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
-        String toolProfile = extensionProfile
-                ? com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.SHELL
-                : com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.EXTERNAL_FILES;
+        verifyExternalRelease(source, digest, true, false, "normal");
+    }
+
+    static void verifyIdleRelease(DataSource source, String digest, String fault) {
+        verifyExternalRelease(source, digest, false, true, fault);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"expired", "empty", "successor", "receipt"})
+    void interruptedIdleRelease(String fault) {
+        verifyIdleRelease(newDataSource(), WorkspaceExecutionProfile.CAPABILITY_DIGEST, fault);
+    }
+
+    private static void verifyExternalRelease(DataSource source, String digest, boolean shared,
+            boolean idleRelease, String fault) {
+        var stopAttempts = new java.util.concurrent.atomic.AtomicInteger();
+        var confirmed = new AtomicReference<RuntimeDrainReceipt>();
+        boolean extensionProfile = ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest);
+        boolean shell = WorkspaceExecutionProfile.isExternalShell(digest);
+        String toolProfile = extensionProfile ? WorkspaceToolProfiles.SHELL
+                : shell ? WorkspaceToolProfiles.EXTERNAL_SHELL : WorkspaceToolProfiles.EXTERNAL_FILES;
         var clock = new MutableClock();
         ManagedSchema.initialize(source);
         DataSource clocked = fakeClockDataSource(source, clock);
-        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace", digest, "workspace");
-        var bindings = new JdbcRuntimeBindingRepository(clocked, new AesGcmSecretProtector("test", new byte[32]));
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace", digest, shared ? "workspace" : "session");
+        var bindings = spy(new JdbcRuntimeBindingRepository(clocked, new AesGcmSecretProtector("test", new byte[32])));
+        var failOnce = new java.util.concurrent.atomic.AtomicBoolean(!fault.equals("normal") && !fault.equals("expired"));
+        doAnswer(invocation -> {
+            RuntimeBindingRecord replacement = invocation.getArgument(1);
+            if (fault.equals("receipt") && replacement.getDrainReceipt() != null && failOnce.compareAndSet(true, false)) {
+                throw new IllegalStateException("interrupted before JDBC receipt commit");
+            }
+            if (replacement.getState() == RuntimeBindingRecord.State.RELEASED && failOnce.compareAndSet(true, false)) {
+                throw new IllegalStateException("interrupted after handback");
+            }
+            return invocation.callRealMethod();
+        }).when(bindings).compareAndSet(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         var sessions = new JdbcRuntimeSessionRepository(clocked);
         var executions = new JdbcToolExecutionRepository(clocked);
         var jdbc = new ManagedSchemaJdbcTemplate(clocked);
@@ -687,12 +1022,16 @@ class RuntimeExternalWorkspaceDrainTest {
         org.mockito.Mockito.when(admission.externalExtensionsAllowed(org.mockito.ArgumentMatchers.any())).thenReturn(true);
         org.springframework.test.util.ReflectionTestUtils.setField(ownership, "externalAdmission", admission);
         var registrations = new ExternalStorageRegistrationStore(jdbc, manager);
+        boolean personal = idleRelease || shell;
         registrations.registerExternalStorage("tenant", "register", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
-                new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
-        byte[] actorKey = com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", "owner");
+                personal ? new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace",
+                        "session", "local-user", true, null)
+                        : new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
+        String actor = personal ? "local-user" : "owner";
+        byte[] actorKey = com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", actor);
         new ExternalWorkspaceMaterializationStore(jdbc, manager)
-                .materialize("tenant", "workspace", "Name", "owner", "materialize", null);
+                .materialize("tenant", "workspace", "Name", actor, "materialize", null);
         for (String id : List.of("s1", "s2")) {
             jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                     + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
@@ -751,6 +1090,9 @@ class RuntimeExternalWorkspaceDrainTest {
             Map<?, ?> ref = invocation.getArgument(2);
             ackAuthorities.add(rs.getScope().getLifecycleAuthority());
             acknowledged.add("v2:" + rs.getHarnessSessionId() + ":" + ref.get("callId"));
+            if (confirmed.get() != null) {
+                return CompletableFuture.failedFuture(new RuntimeBrokerException(403, "lease_fenced", "Stopped", false));
+            }
             return CompletableFuture.completedFuture(null);
         });
         org.mockito.Mockito.when(physical.acknowledgeV4(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
@@ -810,7 +1152,15 @@ class RuntimeExternalWorkspaceDrainTest {
                     return CompletableFuture.completedFuture(RuntimeObservation.ready(handle, previous.getEndpoint(),
                             previous.getRuntimeInstanceId(), previous.getLeaseId(), previous.getEpoch()));
                 }
+                @Override
+                public CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+                    assertFalse(shell, "Shell requires the original Worker stop, never Files receipt replay");
+                    return CompletableFuture.completedFuture(confirmed.get());
+                }
                 public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
+                    if (idleRelease && stopAttempts.incrementAndGet() == 1 && !fault.equals("receipt")) {
+                        return CompletableFuture.failedFuture(new IllegalStateException("stop not confirmed"));
+                    }
                     var receipt = extensionProfile
                             ? new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
                                     binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(),
@@ -818,6 +1168,9 @@ class RuntimeExternalWorkspaceDrainTest {
                             : new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
                                     binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(),
                                     clock.instant());
+                    if (fault.equals("receipt")) {
+                        confirmed.set(receipt);
+                    }
                     return CompletableFuture.completedFuture(receipt);
                 }
             };
@@ -831,6 +1184,164 @@ class RuntimeExternalWorkspaceDrainTest {
                 // 1. S1 attaches and records settled persisted tool executions (v2, plus v4 on extension profile).
                 var rs1 = service.acquire("s1", "rs-1", "bootstrap").toCompletableFuture().join();
                 var binding = bindings.findById(rs1.getBindingId());
+                if (idleRelease) {
+                    String id = binding.getBindingId();
+                    long generation = binding.getGeneration();
+                    assertFalse(service.isIdleBinding("tenant", id, generation));
+                    assertFalse(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                    String argsDigest = "sha256:" + DigestUtils.sha256Hex("write_file");
+                    var execution = bindings.admitExecution(sessions, executions, ToolExecutionRecord.prepared(
+                            "exec-write", "key-write", id, generation, "s1", "rs-1", "turn-1", "call-write", argsDigest,
+                            Map.of("sessionId", "rs-1", "promptId", "turn-1", "callId", "call-write",
+                                    "argsDigest", argsDigest, "dispatchMode", "deferred")));
+                    var claim = executions.claimDispatch(execution.getExecutionCallId(), "broker", Duration.ofMinutes(1));
+                    assertNotNull(executions.compareAndSet(claim, claim.withResult(
+                            Map.of("executionStatus", "success", "responseParts", List.of()), 1, clock.instant()),
+                            "broker", claim.getDispatchGeneration()));
+                    assertTrue(service.release("s1", "rs-1").toCompletableFuture().join());
+                    if (fault.equals("successor")) {
+                        assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-next", "bootstrap")));
+                    } else if (shell) {
+                        assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-cancelled", "bootstrap")));
+                        assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-2", "bootstrap")));
+                    }
+                    assertTrue(ownership.hasHolder(binding));
+                    assertFalse(service.isIdleBinding("other", id, generation));
+                    assertFalse(service.isIdleBinding("tenant", id, generation + 1));
+                    jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key='other' WHERE session_id='s1'");
+                    assertFalse(service.isIdleBinding("tenant", id, generation));
+                    jdbc.update("UPDATE ma_session SET owner_only=0, owner_actor_key=NULL WHERE session_id='s1'");
+                    jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending=TRUE WHERE runtime_session_id='rs-1'");
+                    assertFalse(service.isIdleBinding("tenant", id, generation));
+                    jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending=FALSE WHERE runtime_session_id='rs-1'");
+                    if (shell) {
+                        jdbc.update("""
+                                INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id,
+                                    tenant_id, session_id, target_kind, target_id, request_digest, request_json, phase,
+                                    state, gmt_create, gmt_modified) VALUES
+                                ('out', 'PUBLICATION', 'pub', 'OUTPUT_FINISH', 'out', 'tenant', 's1', 'OUTPUT_CAPTURE',
+                                    'pub', 'digest', '{}', 'VERIFYING', 'PENDING', 1, 1),
+                                ('view', 'SESSION', 's1', 'TOOL_RESULT_PROJECTION', 'view', 'tenant', 's1', 'TOOL_EXECUTION',
+                                    'exec-write', 'digest', '{}', 'PROJECTING', 'PENDING', 1, 1)
+                                """);
+                        assertFalse(service.isIdleBinding("tenant", id, generation));
+                        jdbc.update("UPDATE ma_operation SET state='SUCCEEDED' WHERE operation_id='out'");
+                        jdbc.update("UPDATE ma_operation SET state='LEASED', claim_until=123 WHERE operation_id='view'");
+                        assertFalse(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                        jdbc.update("UPDATE ma_operation SET state='PENDING', claim_until=NULL WHERE operation_id='view'");
+                    }
+                    assertEquals(0, stopAttempts.get());
+                    assertTrue(service.isIdleBinding("tenant", id, generation));
+                    if (shell) {
+                        assertFalse(service.drainPersonalFiles("tenant", "workspace", binding.getLease().getLeaseId(),
+                                binding.getLease().getRuntimeInstanceId()).toCompletableFuture().join());
+                    }
+                    assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().join());
+                    assertThrows(java.util.concurrent.CompletionException.class, () ->
+                            service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                    var interrupted = bindings.findById(id);
+                    assertEquals(RuntimeBindingRecord.State.DRAINING, interrupted.getState());
+                    assertNull(interrupted.getDrainReceipt());
+                    assertTrue(ownership.hasHolder(interrupted));
+                    if (fault.equals("receipt")) {
+                        assertTrue(confirmed.get().matches(interrupted));
+                        assertFalse(failOnce.get());
+                    }
+                    if (fault.equals("expired")) {
+                        assertNotNull(bindings.claimOperation(id, "other-broker", Duration.ofSeconds(10)));
+                        assertFalse(service.isIdleBinding("tenant", id, generation));
+                        clock.now = clock.instant().plusSeconds(12);
+                    }
+                    if (failOnce.get()) {
+                        assertThrows(java.util.concurrent.CompletionException.class, () ->
+                                service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                        assertFalse(failOnce.get());
+                        var saved = bindings.findById(id);
+                        assertEquals(RuntimeBindingRecord.State.DRAINING, saved.getState());
+                        assertTrue(saved.getDrainReceipt().matches(saved));
+                        assertFalse(ownership.hasHolder(saved));
+                        if (fault.equals("successor")) {
+                            service.acquire("s2", "rs-next", "bootstrap").toCompletableFuture().join();
+                        }
+                        var after = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+                        assertTrue(service.isIdleBinding("tenant", id, generation));
+                        assertTrue(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                        assertEquals(after, jdbc.queryForMap("SELECT * FROM ma_storage_owner"));
+                        assertEquals(2, stopAttempts.get());
+                        assertEquals(RuntimeBindingRecord.State.RELEASED, bindings.findById(id).getState());
+                        return;
+                    }
+                    assertTrue(service.isIdleBinding("tenant", id, generation));
+                    assertTrue(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                    assertNotNull(bindings.findById(id).getDrainReceipt());
+                    assertFalse(ownership.hasHolder(binding));
+                    assertEquals("ACTIVE", jdbc.queryForObject("SELECT status FROM ma_session WHERE session_id = 's1'", String.class));
+                    int expected = fault.equals("receipt") ? 1 : 2;
+                    assertEquals(expected, stopAttempts.get());
+                    assertEquals(expected, acknowledged.size());
+                    assertFalse(bindings.isHarnessDraining("tenant", "s1"));
+                    var other = service.acquire("s2", "rs-2", "bootstrap").toCompletableFuture().join();
+                    assertFalse(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                    assertTrue(service.release("s2", "rs-2").toCompletableFuture().join());
+                    if (shell) {
+                        assertFalse(service.isIdleBinding("tenant", other.getBindingId(), other.getRuntimeGeneration()));
+                        jdbc.update("""
+                                INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,
+                                    status, gmt_create, gmt_modified)
+                                VALUES ('tenant', 's2', 'cancelled', 'rs-cancelled', '[]', 'digest', 'CANCELLED', 1, 1)
+                                """);
+                        assertTrue(service.isIdleBinding("tenant", other.getBindingId(), other.getRuntimeGeneration()));
+                        assertEquals(RuntimeSessionRecord.State.ACQUIRING, sessions.findById(scope, "rs-cancelled").getState());
+                        jdbc.update("UPDATE ma_runtime_session SET mount_operation_id='mount' WHERE runtime_session_id='rs-cancelled'");
+                        assertFalse(service.releaseIdleBinding("tenant", "external/" + other.getBindingId(), other.getRuntimeGeneration())
+                                .toCompletableFuture().join());
+                        jdbc.update("UPDATE ma_runtime_session SET mount_operation_id=NULL WHERE runtime_session_id='rs-cancelled'");
+                    }
+                    assertTrue(service.releaseIdleBinding("tenant", "external/" + other.getBindingId(), other.getRuntimeGeneration())
+                            .toCompletableFuture().join());
+                    if (shell) {
+                        assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-cancelled").getState());
+                    }
+                    var next = service.acquire("s1", "rs-new", "bootstrap").toCompletableFuture().join();
+                    assertFalse(id.equals(next.getBindingId()));
+                    assertTrue(next.getRuntimeGeneration() > generation);
+                    return;
+                }
+                if (!shared) {
+                    assertTrue(service.release("s1", "rs-1").toCompletableFuture().join());
+                    assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-1").getState());
+                    var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+                    assertTrue(ownership.hasHolder(binding));
+                    assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-2", "bootstrap")));
+                    assertEquals(RuntimeSessionRecord.State.ACQUIRING, sessions.findById(scope, "rs-2").getState());
+                    assertTrue(service.release("s2", "rs-2").toCompletableFuture().join());
+                    assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-2").getState());
+                    assertEquals(owner, jdbc.queryForMap("SELECT * FROM ma_storage_owner"));
+                    if (shell) {
+                        var waiter = sessions.findById(scope, "rs-2");
+                        jdbc.update("UPDATE ma_session SET status = 'CLOSING' WHERE session_id = 's2'");
+                        service.requestHarnessDrain("tenant", "s2");
+                        assertEquals("workspace_busy", retryFailure(service.drainHarnessSession("tenant", "s2")));
+                        jdbc.update("""
+                                INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,
+                                    status, gmt_create, gmt_modified)
+                                VALUES ('tenant', 's2', 'cancelled', 'rs-2', '[]', 'digest', 'CANCELLED', 1, 1)
+                                """);
+                        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = ? WHERE runtime_session_id = 'rs-2'",
+                                owner.get("physical_id"));
+                        assertEquals("workspace_busy", retryFailure(service.drainHarnessSession("tenant", "s2")));
+                        assertNull(bindings.findById(waiter.getBindingId()).getDrainReceipt());
+                        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = NULL WHERE runtime_session_id = 'rs-2'");
+                        service.drainHarnessSession("tenant", "s2").toCompletableFuture().join();
+                        var stopped = bindings.findById(waiter.getBindingId());
+                        assertEquals(RuntimeBindingRecord.State.RELEASED, stopped.getState());
+                        assertTrue(stopped.getDrainReceipt().matches(stopped));
+                        assertEquals(owner, jdbc.queryForMap("SELECT * FROM ma_storage_owner"));
+                        var next = service.acquire("s1", "rs-next", "bootstrap").toCompletableFuture().join();
+                        assertEquals(binding.getBindingId(), next.getBindingId());
+                    }
+                    return;
+                }
                 String writePayload = "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"a.txt\",\"content\":\"hi\"}}";
                 String readPayload = "{\"toolName\":\"read_file\",\"input\":{\"file_path\":\"a.txt\"}}";
                 Map<String, Object> writeRef = Map.of("sessionId", "rs-1", "promptId", "turn-1", "callId", "call-write",
@@ -1264,6 +1775,35 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @Test
+    void withdrawalAfterAuthorizationStillDrainsWithoutReplay() {
+        try (var fixture = new Fixture()) {
+            var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+            var evidence = fixture.service.requireDeploymentEvidence(target);
+            evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+            fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
+            String payload = "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"note.txt\",\"content\":\"saved\"}}";
+            var prepared = fixture.prepare(payload);
+            fixture.onLeaseCheck = () -> {
+                var current = fixture.executions.findByExecutionCallId(prepared.getExecutionCallId());
+                if (current.getState() == ToolExecutionRecord.State.EXECUTING) {
+                    evidence.replace(2, null);
+                }
+            };
+            fixture.events.clear();
+            fixture.service.startExecution("harness", "runtime", prepared.getExecutionCallId(), payload).toCompletableFuture().join();
+            var settled = fixture.executions.findByExecutionCallId(prepared.getExecutionCallId());
+            assertNotNull(settled.getAuthorizedDispatchGeneration());
+            assertEquals("not_started", settled.getExecutionStatus());
+            assertTrue(fixture.events.isEmpty());
+            assertTrue(fixture.service.release("harness", "runtime").toCompletableFuture().join());
+            fixture.service.requestHarnessDrain("tenant", "harness");
+            fixture.drain();
+            assertEquals(List.of("detach", "ack", "stop", "cleanup"), fixture.events);
+            assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
+        }
+    }
+
+    @Test
     void anAllowedPreparedExecutionStillBlocksReleaseAndDrain() {
         try (var fixture = new Fixture()) {
             fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
@@ -1282,38 +1822,20 @@ class RuntimeExternalWorkspaceDrainTest {
 
     @Test
     void restartLostWithCommittedReceiptDrainsPastTheStaleSessionAndReleases() {
-        try (var fixture = new Fixture()) {
-            fixture.acquireAndExecute();
-            fixture.failCleanup = true;
-            fixture.service.requestHarnessDrain("tenant", "harness");
-            assertThrows(CompletionException.class, fixture::drain);
-            var receipt = fixture.binding().getDrainReceipt();
-            assertNotNull(receipt);
-            fixture.service.close();
-            // The broker restart fences the drained binding LOST (invalidateBinding)
-            // while its committed stop receipt survives; the close must admit that
-            // receipt instead of permanently refusing and fencing the storage holder.
-            var lost = fixture.bindings.findById("binding");
-            assertEquals(RuntimeBindingRecord.State.DRAINING, lost.getState());
-            fixture.clock.now = fixture.clock.now.plusSeconds(120);
-            // invalidateBinding claims the operation before fencing READY to LOST,
-            // and the fence CAS requires that live operation.
-            var claim = fixture.bindings.claimOperation("binding", "broker", Duration.ofMinutes(1));
-            assertNotNull(claim);
-            var fenced = fixture.bindings.compareAndSet(claim, claim.withState(
-                    RuntimeBindingRecord.State.LOST, claim.getLease(), fixture.clock.instant()));
-            assertNotNull(fenced);
-            fixture.service = fixture.newService();
-            fixture.events.clear();
-            fixture.failCleanup = false;
-            // R2-1: the close of a receipt-backed LOST binding must NOT be
-            // refused with the permanent workspace_close_execution_unsettled.
-            assertDoesNotThrow(fixture::drain);
-            // No new worker stop: the saved receipt is reused for the retired cleanup.
-            assertEquals(List.of("cleanup"), fixture.events);
-            assertEquals(receipt, fixture.binding().getDrainReceipt());
-            assertEquals(RuntimeBindingRecord.State.RELEASED, fixture.binding().getState());
-        }
+        retryCommittedCleanup(true);
+    }
+
+    private static void fenceDrainedBindingLost(Fixture fixture) {
+        // The broker restart fences the drained binding LOST (invalidateBinding)
+        // while its committed stop receipt survives; the close must admit that
+        // receipt instead of permanently refusing and fencing the storage holder.
+        fixture.clock.now = fixture.clock.now.plusSeconds(120);
+        var claim = fixture.bindings.claimOperation("binding", "broker", Duration.ofMinutes(1));
+        assertNotNull(claim);
+        var fenced = fixture.bindings.compareAndSet(claim, claim.withState(
+                RuntimeBindingRecord.State.LOST, claim.getLease(), fixture.clock.instant()));
+        assertNotNull(fenced);
+        assertEquals(RuntimeBindingRecord.State.LOST, fixture.binding().getState());
     }
 
     @Test
@@ -1461,12 +1983,23 @@ class RuntimeExternalWorkspaceDrainTest {
         private final List<RuntimeBindingRecord> forgottenBindings = new ArrayList<>();
         private boolean failAck;
         private boolean failCleanup;
+        private boolean recordForgetEvent;
         private boolean refuseDetach;
+        private java.util.function.Consumer<RuntimeSession> onDetach = ignored -> {};
+        private RuntimeObservation reconcileObservation;
+        private Runnable onReconcile;
+        private java.util.function.BiFunction<RuntimeSession, Map<String, Object>, CompletionStage<Object>> controlHandler;
+        private final List<RuntimeSession> controlSessions = new ArrayList<>();
         private HttpServer providerServer;
         private ExternalHttpRuntimeClient providerClient;
         private CompletableFuture<RuntimeDrainReceipt> pendingStop;
         private CompletableFuture<RuntimeLease> pendingProvision;
+        private Runnable onLeaseCheck = () -> { };
         private final RuntimeProvisioner provider = new RuntimeProvisioner() {
+            public boolean isUsable(RuntimeLease lease) {
+                onLeaseCheck.run();
+                return RuntimeProvisioner.super.isUsable(lease);
+            }
             public String kind() { return ExternalWorkspaceProvisioner.KIND; }
             public RuntimeProvisionRequest createRequest(RuntimeScope selected, String isolation) {
                 return new RuntimeProvisionRequest(selected, isolation, kind(), "workspace");
@@ -1505,6 +2038,12 @@ class RuntimeExternalWorkspaceDrainTest {
             public CompletionStage<RuntimeObservation> reconcile(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
                     RuntimeResourceHandle handle, RuntimeLease previous) {
                 events.add("reconcile");
+                if (onReconcile != null) {
+                    onReconcile.run();
+                }
+                if (reconcileObservation != null) {
+                    return CompletableFuture.completedFuture(reconcileObservation);
+                }
                 var lease = lease(seed);
                 return CompletableFuture.completedFuture(RuntimeObservation.ready(handle, lease.getEndpoint(),
                         lease.getRuntimeInstanceId(), lease.getLeaseId(), lease.getEpoch()));
@@ -1518,6 +2057,9 @@ class RuntimeExternalWorkspaceDrainTest {
             @Override
             public void forgetPlacement(RuntimeBindingRecord binding) {
                 forgottenBindings.add(binding);
+                if (recordForgetEvent) {
+                    events.add("forget");
+                }
                 bootIdentity.forgetPlacement(binding);
             }
         };
@@ -1545,6 +2087,7 @@ class RuntimeExternalWorkspaceDrainTest {
             }
             public CompletionStage<Boolean> release(RuntimeLease lease, RuntimeSession session) {
                 events.add("detach");
+                onDetach.accept(session);
                 return refuseDetach ? CompletableFuture.failedFuture(new RuntimeBrokerException(503,
                         "managed_runtime_owner_hold_pending", "Original worker still holds resources", true))
                         : CompletableFuture.completedFuture(true);
@@ -1567,7 +2110,11 @@ class RuntimeExternalWorkspaceDrainTest {
                         : CompletableFuture.completedFuture(true);
             }
             public CompletionStage<Object> control(RuntimeLease lease, RuntimeSession session, Map<String, Object> operation) {
-                throw new AssertionError("No controls expected");
+                controlSessions.add(session);
+                if (controlHandler == null) {
+                    throw new AssertionError("No controls expected");
+                }
+                return controlHandler.apply(session, operation);
             }
             public CompletionStage<Map<String, Object>> execute(RuntimeLease lease, RuntimeSession session, Map<String, Object> reference) {
                 throw new AssertionError("Use real deferred payload route");
@@ -1667,8 +2214,15 @@ class RuntimeExternalWorkspaceDrainTest {
 
         RuntimeBrokerService newService(Duration operationLease, String owner) {
             return RuntimeBrokerTestAccess.service(
-                    ignored -> CompletableFuture.completedFuture(scope),
-                    brokerProvisioner, transport, repository, sessions, executions, owner,
+                    new HarnessSessionResolver() {
+                        public CompletionStage<RuntimeScope> resolve(String id) {
+                            return CompletableFuture.completedFuture(scope);
+                        }
+                        public CompletionStage<RuntimeScope> resolve(String id, RuntimeLifecycleAuthority claim) {
+                            bindings.requireHarnessAdmission(request(), scope, id, claim);
+                            return CompletableFuture.completedFuture(scope.withLifecycleAuthority(claim));
+                        }
+                    }, brokerProvisioner, transport, repository, sessions, executions, owner,
                     operationLease, Duration.ofMinutes(1), clock,
                     () -> UUID.randomUUID().toString());
         }
@@ -1715,6 +2269,14 @@ class RuntimeExternalWorkspaceDrainTest {
             return provider.createRequest(scope, "session".equals(scope.getIsolationClass()) ? "harness" : null);
         }
         RuntimeBindingRecord binding() { return bindings.findById("binding"); }
+
+        RuntimeRecoveryEvidence evidence(RuntimeBindingRecord binding) {
+            var seed = binding.getProvisionSeed();
+            return new RuntimeRecoveryEvidence("journal-lost", RuntimeRecoveryEvidence.Fact.JOURNAL_LOST,
+                    "operator-attested:original", clock.instant(), "original-host",
+                    seed.getProvisionRequestId(), seed.getProvisionalRuntimeId(), seed.getGatewayIncarnation(),
+                    seed.getLeaseId(), seed.getEpoch(), binding.getResourceHandle());
+        }
 
         void setDrainRequested(boolean requested) {
             assertEquals(1, jdbc.update("UPDATE ma_runtime_binding SET is_drain_requested = ? WHERE binding_id = 'binding'",

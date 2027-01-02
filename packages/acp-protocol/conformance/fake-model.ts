@@ -47,8 +47,8 @@ export interface ChatRequest {
 
 interface Conversation {
   marker: string;
-  quoted: boolean;
-  steps: Step[];
+  selects: 'prompt' | 'quote' | 'plain request';
+  nextStep: () => Step | undefined;
   toolCallIds: Set<string>;
   requests: ChatRequest[];
 }
@@ -65,7 +65,12 @@ export interface FakeModel {
    * does with the objective of a Goal.
    */
   scriptQuoted(...steps: Step[]): string;
-  /** The requests with tools in the conversation with this marker, in order. */
+  /**
+   * Sets the answer to every request without tools that has the marker
+   * anywhere, as when the child only wants a text.
+   */
+  scriptPlain(answer: () => Step): string;
+  /** The requests that the marker selected, in order. */
   requests(marker: string): ChatRequest[];
   close(): Promise<void>;
 }
@@ -77,13 +82,20 @@ export interface FakeModel {
  * request order. When a request offers tools, its newest marked prompt or
  * scripted tool result after the last answer selects the conversation. Side
  * requests quote the prompt inside their own text or add an instruction after
- * the conversation. They all get `ok`.
+ * the conversation. They all get `ok`, unless a case scripts them.
  */
 export async function startFakeModel(): Promise<FakeModel> {
   const conversations: Conversation[] = [];
 
   const conversationOf = (request: ChatRequest): Conversation | undefined => {
-    if (!request.tools?.length) return undefined;
+    if (!request.tools?.length) {
+      const sent = request.messages.flatMap(({ content }) => texts(content));
+      return conversations.find(
+        ({ marker, selects }) =>
+          selects === 'plain request' &&
+          sent.some((text) => text.includes(marker)),
+      );
+    }
     for (const message of request.messages.toReversed()) {
       const { role, content, tool_call_id: toolCallId } = message;
       if (role === 'assistant') break;
@@ -96,9 +108,15 @@ export async function startFakeModel(): Promise<FakeModel> {
       if (role !== 'user') continue;
       for (const text of texts(content).reverse()) {
         const input = text.trimEnd();
-        const conversation = conversations.find(({ marker, quoted }) =>
-          quoted ? input.includes(marker) : input.endsWith(marker),
-        );
+        const conversation =
+          conversations.find(
+            ({ marker, selects }) =>
+              selects === 'prompt' && input.endsWith(marker),
+          ) ??
+          conversations.find(
+            ({ marker, selects }) =>
+              selects === 'quote' && input.includes(marker),
+          );
         if (conversation) return conversation;
       }
     }
@@ -116,7 +134,7 @@ export async function startFakeModel(): Promise<FakeModel> {
       const request = JSON.parse(body) as ChatRequest;
       const conversation = conversationOf(request);
       conversation?.requests.push(request);
-      const step = conversation?.steps.shift() ?? reply('ok');
+      const step = conversation?.nextStep() ?? reply('ok');
       const toolCallId = `call_${randomUUID()}`;
       if (step.kind === 'error') {
         res.writeHead(step.status, {
@@ -134,12 +152,15 @@ export async function startFakeModel(): Promise<FakeModel> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
 
-  const script = (steps: Step[], quoted: boolean): string => {
+  const script = (
+    selects: Conversation['selects'],
+    nextStep: Conversation['nextStep'],
+  ): string => {
     const marker = `[case ${randomUUID()}]`;
     conversations.push({
       marker,
-      quoted,
-      steps,
+      selects,
+      nextStep,
       toolCallIds: new Set(),
       requests: [],
     });
@@ -148,8 +169,9 @@ export async function startFakeModel(): Promise<FakeModel> {
 
   return {
     baseUrl: `http://127.0.0.1:${port}/v1`,
-    script: (...steps) => script(steps, false),
-    scriptQuoted: (...steps) => script(steps, true),
+    script: (...steps) => script('prompt', () => steps.shift()),
+    scriptQuoted: (...steps) => script('quote', () => steps.shift()),
+    scriptPlain: (answer) => script('plain request', answer),
     requests: (marker) =>
       conversations.find((c) => c.marker === marker)?.requests ?? [],
     close: () =>

@@ -313,7 +313,7 @@ describe('DefaultAppLayout', () => {
       </UIActionsContext.Provider>,
     );
     expect(measureElement(controls.current!).height).toBeGreaterThanOrEqual(
-      closedHeight,
+      composerMockState.lineCount,
     );
   });
 
@@ -401,10 +401,9 @@ describe('DefaultAppLayout', () => {
     });
     const output = lastFrame() ?? '';
 
-    expect(output).toContain('UpdateNotification: Update successful!');
-    expect(output.indexOf('UpdateNotification')).toBeLessThan(
-      output.indexOf('Composer'),
-    );
+    expect(output).not.toContain('UpdateNotification: Update successful!');
+    expect(output).toContain('MainContent');
+    expect(output).toContain('Composer');
   });
 
   it('does not render sticky todo list when dialogs are visible', () => {
@@ -481,9 +480,28 @@ describe('DefaultAppLayout', () => {
     const top = lines.findIndex((line) => line.includes('DialogManager 1'));
     const bottom = lines.findIndex((line) => line.includes('DialogManager 3'));
     expect(bottom - top).toBe(2);
-    expect(Math.abs(top - (lines.length - bottom - 1))).toBeLessThanOrEqual(1);
-    expect(lines.slice(20).join('\n')).toContain('❯');
-    expect(lastFrame()).not.toContain('Composer');
+    // Centered within the canvas above the anchored bottom composer.
+    const overlayHeight = lines.length - 5;
+    expect(Math.abs(top - (overlayHeight - bottom - 1))).toBeLessThanOrEqual(1);
+    expect(lines.slice(20).join('\n')).toContain('Composer');
+  });
+
+  it('does not render a backgrounded Composer beneath the startup FolderTrustDialog', () => {
+    mockedUseAgentViewState.mockReturnValue({
+      activeView: 'main',
+      agents: new Map(),
+    });
+    dialogManagerMockState.lineCount = 3;
+    const { lastFrame } = renderLayout({
+      ...baseUIState,
+      dialogsVisible: true,
+      isFolderTrustDialogOpen: true,
+      useTerminalBuffer: true,
+      terminalHeight: 24,
+    });
+    const output = lastFrame() ?? '';
+    expect(output).toContain('DialogManager 1');
+    expect(output).not.toContain('Composer');
   });
 
   it('does not cap a tall dialog when height constraints are disabled', () => {
@@ -651,9 +669,8 @@ describe('DefaultAppLayout', () => {
     });
     const output = lastFrame() ?? '';
 
-    expect(output).toContain('UpdateNotification: Update successful!');
-    expect(output.indexOf('UpdateNotification')).toBeLessThan(
-      output.indexOf('AgentComposer'),
-    );
+    expect(output).not.toContain('UpdateNotification: Update successful!');
+    expect(output).toContain('AgentChatView');
+    expect(output).toContain('AgentComposer');
   });
 });

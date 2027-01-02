@@ -2,7 +2,7 @@
 
 [English](2026-12-23-one-shot-headless-runs.md) | [简体中文](2026-12-23-one-shot-headless-runs.zh-CN.md)
 
-Status: proposal. Nothing here is implemented.
+Items 1 to 8 and 10 to 12 of the [delivery](#delivery) are implemented. Item 9 is pending. "Today" means the behavior before the item that changes it.
 
 ## Problem
 
@@ -29,14 +29,14 @@ This is a permission default, not a sandbox.
 
 ## Which mode a run starts in
 
-A run without a terminal session that names no approval mode starts in Ask Permissions instead of Auto. Auto is used only when it was chosen, with `--approval-mode auto` or with `tools.approvalMode` in a settings file.
+A one-shot run that names no approval mode starts in Ask Permissions instead of Auto. Auto is used only when it was chosen, with `--approval-mode auto` or with `tools.approvalMode` in a settings file.
 
 This applies to:
 
 - runs with text input, whether the prompt comes from `-p`, a positional argument or a pipe;
-- stream-JSON input, which the SDKs use. A call that needs approval then goes to the host. The TypeScript and Python SDKs decline it at once when the program registered no approval callback; a host that never answers costs 60 seconds per call unless it set another limit, as today. The TypeScript SDK already documents Ask Permissions as its default, but passes no mode, so its programs start in Auto today.
+- sessions of the TypeScript and Python SDKs, which ask for it when they connect. A call that needs approval then goes to the host. These SDKs decline it at once when the program registered no approval callback; a host that never answers costs 60 seconds per call unless it set another limit, as today. The TypeScript SDK already documents Ask Permissions as its default, but passes no mode, so its programs start in Auto today.
 
-Interactive sessions keep Auto as their default, and ACP does not change. `--bare`, safe mode and untrusted folders already start in Ask Permissions.
+Other programs that use stream-JSON input, such as the Java SDK and older SDK versions, keep Auto. Interactive sessions keep it as their default too, and ACP does not change. `--bare`, safe mode and untrusted folders already start in Ask Permissions.
 
 What changes for a one-shot run without a mode and without rules:
 
@@ -58,11 +58,13 @@ Scripts and SDK programs that rely on the classifier today must name what they n
 
 ## What the repository brings along
 
+The Docker and Podman whole-CLI sandboxes use the existing project approval rules. In a container without a TTY, an unattended run lists project MCP servers skipped for lack of approval on stderr. The sandbox child gets its own system settings and workspace path.
+
 - **Approval mode.** `tools.approvalMode` in the repository's `.qwen/settings.json` counts, whatever its value, and overrides the user's own setting. Only the administrator's system settings and the command line override it. This stays as it is today.
 - **MCP servers.** Servers defined in the repository, in `.mcp.json` or in `.qwen/settings.json`, start without prior approval in one-shot runs and with stream-JSON input. Today they stay off until someone approved them, and the run does not say so: the script only lacks tools it expects, and nobody can approve them while it runs. A server that the user rejected stays off, also when its entry changed since. Interactive sessions and ACP keep asking.
 - **Hooks.** Hooks in the repository's `.qwen/settings.json` run in the same two cases, under the same conditions. Today they are held back with a notice, unless the user trusted the folder explicitly. Holding them back while the repository's servers start would protect nothing. Hooks that the user rejected stay off, also when they changed since. Interactive sessions and ACP keep asking, and keep running the hooks at once in an explicitly trusted folder.
 
-A rejection is stored for the exact content today, so a server or hook that changed afterwards looks as if it had never been seen. Item 12 must tell the two apart: an unattended run keeps the changed one off, and an interactive session asks about it again, as today.
+A rejection is stored for the exact content today, so a server or hook that changed afterwards looks as if it had never been seen. Item 12 must tell the two apart: an unattended run keeps the changed one off, and an interactive session asks about it again, as today. If the stored decisions cannot be read, an unattended run keeps all of them off.
 
 Calls to the tools of such a server are decided like all others, so in Ask Permissions they need an allow rule or the server's `trust` setting.
 
@@ -70,7 +72,7 @@ Together this means that a cloned repository can start programs, choose YOLO and
 
 ## Which calls run
 
-In Ask Permissions, Auto-Edit and Plan, Shell and Monitor join the list of tools that need an allow rule in unattended runs (`permissionsAllowOnly`), as file edits already do in Ask Permissions and Plan, instead of being denied as a whole. In Auto the list is empty. Only the file tools on that list also apply to the writes inside a command, as today; Shell and Monitor must be left out there, or every command would be declined.
+Shell and Monitor are no longer denied as a whole. Each command is decided like a call of any other tool: one that would ask is declined, because nobody can answer. The list of tools that need an allow rule in unattended runs (`permissionsAllowOnly`) keeps only the file tools, in Ask Permissions and Plan, and still applies to the writes inside a command. In Auto the list becomes empty.
 
 | Mode                                       | Unprompted read          | Matches an allow rule      | Any other command                  |
 | ------------------------------------------ | ------------------------ | -------------------------- | ---------------------------------- |
@@ -94,7 +96,7 @@ These rules apply to one-shot runs only.
 - **Subagents.** Only in-process subagents whose tool calls Qwen checks individually can start without approval. A definition with its own MCP servers or hooks starts programs, so it needs approval too. Creating or switching to a Git worktree during launch also needs approval. They inherit the run's mode even when a rule allows `Agent`. The mode named in the definition and today's switch from Ask Permissions to Auto-Edit no longer apply. Today a `web_fetch` that the run may not call goes through one level down.
 - **External executors.** Keep the usual `Agent` approval decision before starting an external process or sending it a task. The process handles its own tool calls, and Qwen cannot check them individually. It gets the run's mode, whatever its definition names. Today a more permissive mode in the definition wins in a trusted folder, so a repository's agent that names `yolo` gives `codex` full access once its launch is approved. With the run's mode `codex` can only read in Ask Permissions, Plan and Auto.
 - **Skills.** Loading a skill needs no approval if it has neither hooks nor `allowedTools`. It is then only text and at most a choice of model. A name that resolves to a custom command or an MCP prompt instead of a skill still needs approval.
-- **Auto-Edit** approves file edits only. Today it also approves every other call whose prompt is purely informational: `read_file` outside the workspace, web fetches and searches, skills with `allowedTools`, scheduled tasks. Those calls now need a rule, as in Ask Permissions. Interactive sessions and stream-JSON input keep today's Auto-Edit.
+- **Auto-Edit** approves file edits only. Today it also approves every other call whose prompt is purely informational: `read_file` outside the workspace, web fetches and searches, skills with `allowedTools`, scheduled tasks. Those calls now need a rule, as in Ask Permissions. Interactive sessions and stream-JSON input keep today's Auto-Edit, with two exceptions. It asks before a subagent launch that needs approval in a one-shot run. It also asks before loading a skill whose hooks or `allowedTools` take effect, except for the skills that ship with Qwen Code.
 
 In Auto the classifier still reviews the launches that need approval. For other subagents and text-only skills it reviews subsequent calls that need approval and skips the launch.
 
@@ -137,7 +139,7 @@ A command runs without approval when it passes three checks. Otherwise the resul
 
 **2. Its options are known.** This applies to commands that have an option which names a file or makes a directory walk follow links.
 
-- `grep`, `rg`, `git` (per subcommand), `sort`, `sed`, `awk`, `du`, `wc` and `tree` each have a table of accepted options. For each option it records whether the option takes a value and whether that value is text or a file.
+- `grep`, `rg`, `git` (per subcommand), `sort`, `sed`, `awk`, `du`, `wc` and `tree` each have a table of accepted options. For each option it records whether the option takes a value, whether that value can be a word of its own, and whether it is text or a file. After `git diff -U`, for example, the next word is a file, not the value.
 - An option that is not in the table asks. Leaving one out costs a prompt, never a missed read, so the tables need not be complete. A `git` subcommand without a table asks.
 - A value may be attached (`-k2`, `-S'text'`, `--include=*.ts`). A text value is not a path. A file value (`-f`, `--exclude-from`) is checked as a path.
 - Several short options in one word ask if one of them takes a value (`-nf../x`, `-nB3`).
@@ -146,15 +148,21 @@ A command runs without approval when it passes three checks. Otherwise the resul
 **3. Its paths are readable.** Every word that is not an option or an option's value is a path, and each path must be one that `read_file` may read without approval: the workspace and the product's own temporary, memory, skill, plan and similar directories.
 
 - Exempt words: the first operand of `grep`, `rg`, `git grep`, `sed` and `awk`, unless an option supplies the pattern; and the arguments of commands that open no files, such as `echo` and `which`.
-- Links are followed first, in the order in which the operating system does it.
-- For an unquoted wildcard, the directory before it is checked. This also holds for the exempt words, because the shell itself lists that directory. Patterns that can climb (`.*/x`, `*/../x`) ask.
+- Most programs on macOS, and `awk` everywhere, accept no options after their first operand and open those words as files. From there on, words that look like options are therefore checked as paths too (`sed p a -e ../x`).
+- Links are followed. A `..` after a name asks (`src/../a.txt`): if the name is a link, `..` leads to the parent of its target.
+- For an unquoted wildcard, the directory before it is checked. This also holds for the exempt words, because the shell itself lists that directory. Patterns that can climb (`.*/x`) ask. A pattern that begins with the wildcard can expand to a name that the command takes for an option: next to a folder `-f..`, `grep foo */x` reads `../x`. Such a command asks if a directory it may run in holds a name that starts with `-`. `./*.txt`, or `--` before the operands, avoids that. To allow a leading wildcard, the pattern must stay within one directory and any symbolic links in each candidate directory must resolve to readable paths. Recursive patterns still ask. A configured ask or deny rule for file reads or directory listings keeps this command on the usual approval path, since the rule check sees the unexpanded pattern.
 - Input redirections are paths. The current directory is a path too, as commands such as `ls` read it.
-- After `cd`, a relative path must be readable from every directory the command may be in: the starting one and each `cd` target.
+- A leading `cd` into the directory the command already runs in changes nothing, so the rest is judged as if it stood alone, also against rules. Models often write `cd <project> && npm test`, and the rule `Shell(npm test)` has to cover that. Only `.` and an absolute path count, because `CDPATH` can lead other names elsewhere. After any other `cd`, a command that needs a rule asks unless rules cover the `cd` as well.
+- After `cd`, a relative path must be readable from every directory the command may be in: the starting one and each `cd` target. Changing to a parent directory asks when a preceding `cd` may have followed a link because Bash can use the logical working directory.
+- Setting a variable asks unless its name has a lower-case letter, since `HOME` or `PATH` changes what later commands read.
+- On Windows, only relative paths without `..`, a backslash or a drive are resolved. Under cmd and PowerShell, a command also asks if it contains a character that they read differently from bash, such as `%`, `,` or `'`.
 - What cannot be resolved without running the command asks: variables other than `$?` anywhere in the command, including here-strings and here-documents, brace lists, `~user`, `cd -`, and `awk` programs that mention `ARGV` or `ARGC`, which can add input files. If the shell parser is unavailable, every command asks.
 
 No `git` subcommand is exempt from the path check: `git diff ../secret.txt notes.txt` prints the outside file.
 
-A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. If the command contains a `cd`, it is judged as a whole, also as today.
+A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. A Shell or Monitor tool invocation that contains `cd` is judged as a whole. When these read checks require approval for an unwrapped command, the prompt offers rules if the generated rules match all of its original parts. A read whose rules do not match can be approved once. In a custom command, each unmatched part of `!{...}` is checked with the preceding directory changes. When a part after a directory change needs approval, the prompt shows the original script, including the directory changes.
+
+A script in a shell wrapper is checked like a command if the wrapper is plain: `bash -c '...'` or `sh -c '...'`, also with `-lc`. Any other wrapper asks when rules do not cover it. When a read-only Shell call in a plain wrapper asks, the prompt offers one-time approval. For a Monitor call with another wrapper, rule suggestions cover all script parts. When these read checks apply and the generated rules do not match, the prompt offers one-time approval.
 
 ### Who uses the checks
 
@@ -177,11 +185,14 @@ After the model's answer, a one-shot run already waits for background agents, wo
 
 Rules:
 
-- The 10 minutes are counted per task, from the moment the run has nothing left to do but wait. A reply by the model does not restart them. Time a task spent running before that does not count.
+- The 10 minutes are counted per task, from the moment the run has nothing left to do but wait. A reply by the model does not restart them. Time a task spent running before that does not count, and neither does time in which the model still answers or uses a tool, a background agent or workflow still works, or a scheduled task is still to come, because any of them may need the task. The model gets the notice of a finished command without waiting for the next scheduled task.
 - At the limit the task is cancelled and sends exactly one final notice. The notice goes to the model, which gets one more turn, and that reply becomes the result. The stop tool cancels a Monitor without a notice, because the model asked for it, so the limit must use the cancellation that reports. The run also prints one line on stderr that names the stopped task, because its exit code does not show that work was cut short.
+- A Monitor that keeps printing would keep the model answering, and its 10 minutes would never pass. At least 10 seconds therefore lie between two turns that only events started, as in interactive sessions, and the later turn gets all events of that time.
+- When the model itself stops a background Shell command or a Monitor, the JSON output reports the end, but the model gets no turn about it. Otherwise its reply to that notice would take the place of the answer as the result.
 - A task started during such a turn has its own 10 minutes, so a run can take longer in total. `--max-wall-time` and `--max-session-turns` still apply, and these extra turns count towards the second.
 - Cancelling the run stops the tasks at once, and so does a `structured_output` call under `--json-schema`. Both are as today.
-- Shell commands started by subagents are waited for as well. Their notices go where they go today; #18024 may change that. A Monitor started by a subagent belongs to that agent, which already waits for it and stops it on ending; this does not change.
+- Shell commands started by subagents are waited for as well. Their notices go where they go today; #18024 may change that. A subagent in a container is the exception: its commands end with the container. A Monitor started by a subagent belongs to that agent, which already waits for it and stops it on ending; this does not change.
+- A `SessionStart` hook can give the run a message that comes before the prompt. The run does not wait for background Shell commands and Monitors after that message. They keep running for the prompt, and the run waits for them after the model answers and reports them. If the prompt returns locally or the hook message fails, the run stops the remaining ones and reports their final status before the result.
 - There is no setting for the limit.
 - **Background agents and workflows** keep having no limit. They end when their work is done, while a Monitor or a server may never end, and a fixed limit would throw away long work that is going well. `--max-wall-time` bounds the whole run.
 - **Scheduled tasks** stay as they are: the run stays alive while a task of its own session is scheduled, so `qwen -p "/loop 5m check the build"` repeats until it is stopped or the task expires, by default after seven days. A `/loop 5m` without a prompt is dropped when it first comes due, also as today. In Ask Permissions the model cannot schedule one on its own without a rule; only a `/loop` in the prompt can. In Auto and YOLO it can, and a repeating task then keeps the run from ending. The documentation will say so and point to `--max-wall-time`.
@@ -189,14 +200,18 @@ Rules:
 Implementation notes:
 
 - The one-shot path has no listener for background Shell notices yet. It needs one, and JSON output needs a start and an end message for each command, as for agents and Monitors.
+- If a background Shell command exits or a Monitor reports an event while the model still works, the notice goes to it with the next tool results. Afterwards, its reply to the notice would take the place of the answer as the result.
+- A Goal goes on with its next turn at once, so its model cannot end a turn to wait for a notice. A background command that a Goal turn starts therefore does not promise one; the model is told to check the status file.
 - The final loop currently stops passing Monitor events to the model and cancels Monitors. Both must move to after the wait.
 - YOLO removes Monitor because runs did not wait for it. That reason is gone, so the removal goes too.
+- A Monitor gets SIGTERM, and SIGKILL 200 milliseconds later. A run that exits before that never sends the second one, so it must be sent at exit.
+- The result of the Monitor call tells the model to end its turn to wait for events, and to stop the Monitor when it needs no more of them. Otherwise it waits with `sleep`, or leaves the run waiting for a log that never ends.
 
-Cost: a run that starts a server in the background and leaves it running ends up to 10 minutes later than today. The Shell tool description will tell the model, in one-shot runs only, to stop such commands before it answers.
+Cost: a run that starts a server in the background and leaves it running ends up to 10 minutes later than today. In one-shot runs, the result of starting a background command tells the model that the run cannot leave it running, and to stop such a command before it answers. Without the first part, models left a server running because they took that for the user's wish. Under `--json-schema` it says instead that the `structured_output` call ends the run and stops the command, so a command that has to finish comes first.
 
 ### Which replies are printed
 
-With text output and no `--json-schema`, the run prints each reply as soon as its turn ends. Today it prints only the last one, after all waiting. If the model answers and then remarks on a background task that finished, the answer itself is lost, and longer waiting makes this common. A run without background work has one reply, so nothing changes for it. With background work, a script that captures the output gets several replies, one per turn.
+With text output and no `--json-schema`, the run prints each reply as soon as its turn ends. Today it prints only the last one, after all waiting. If the model answers and then remarks on a background task that finished, the answer itself is lost, and longer waiting makes this common. A run with one turn has one reply, so nothing changes for it. With background work or a Goal, a script that captures the output gets several replies, one per turn. What the model writes next to the call that ends a Goal turn is part of the reply. The reply to a message that a `SessionStart` hook puts before the prompt stays off stdout, as today.
 
 With `--json-schema`, text output reserves stdout for a single validated JSON value and a trailing newline. Intermediate replies stay off stdout, even while the run waits for a background task. On failure stdout stays empty.
 
@@ -234,14 +249,16 @@ These rules apply to one-shot runs once the model has been set up. Errors before
 
 These are known and accepted. A review finding against the checks counts when a command outside this list runs without approval and reads an outside file.
 
-- What an approved or allowed command reads, including scripts that open files themselves.
+- What an approved or allowed command reads, including scripts that open files themselves, and what it does to later steps. With a rule for `ln`, `ln -s ../x a && cat a` prints the outside file. Two separate calls would do the same.
+- The user's own environment and shell startup files, such as `CDPATH`, `GREP_OPTIONS` or `RIPGREP_CONFIG_PATH`. A command that sets them asks.
+- A subagent with its own folder: where a rule covers a part of its command, the other parts are checked against the workspace of the session.
 - A wildcard that matches a link inside the workspace which leads outside (`cat *`).
 - Git history and `:(top)` paths of the whole repository when the workspace is one of its subdirectories.
 - Programs started by the repository's own Git settings. Today's check looks for `diff.external` and `core.fsmonitor` only; a `textconv` filter in `.git/config` runs on `git show` and `git log -p`. Cloning does not bring such settings along. This exists today in interactive sessions, and unattended runs will now share it wherever the folder counts as trusted, which is everywhere by default.
 - File names and attributes, as opposed to contents, that a listing shows for `..` or for a link's target.
 - A `Read(...)` allow rule for an outside folder does not release Shell commands there. A Shell rule does.
 
-Known harmless commands that ask: `grep -nB3 foo src` (write `-n -B3`), `cd src && cat ../a.txt` from the workspace root, `cut -d / -f1` (write `-d/`), `echo $HOME`, `ls src/{a,b}`.
+Known harmless commands that ask: `grep -nB3 foo src` (write `-n -B3`), `cat src/../a.txt`, `cd src && cat ../a.txt` from the workspace root, `cut -d / -f1` (write `-d/`), `echo $HOME`, `ls src/{a,b}`.
 
 ## Evidence
 
@@ -270,8 +287,8 @@ Each item is one pull request.
 8. Start one-shot runs in Ask Permissions and show Shell in them.
 9. In one-shot runs in Auto, allow file edits, send outside reads and writes to the classifier, judge every call on its own, and ask the `PermissionRequest` hook.
 10. Show Monitor, also in YOLO, and wait for it.
-11. Start stream-JSON input in Ask Permissions.
-12. Start the repository's MCP servers and run its hooks in unattended runs.
+11. Start sessions of the TypeScript and Python SDKs in Ask Permissions.
+12. Start the repository's MCP servers and run its hooks in unattended runs outside the Docker and Podman whole-CLI sandboxes.
 
 What must come first:
 
@@ -289,30 +306,30 @@ The release notes must mention all items except 1: 3, 4, 7, 8 and 11 can break e
 
 ## Acceptance criteria
 
-- `qwen -p` without a mode reports Ask Permissions, and `web_fetch` is declined. With `--approval-mode auto`, or `tools.approvalMode` set to `auto`, it reports Auto. Stream-JSON input without a mode reports Ask Permissions as well, and an SDK program without an approval callback has its `web_fetch` declined at once. An interactive session without a mode still starts in Auto, and ACP starts as before.
+- `qwen -p` without a mode reports Ask Permissions, and `web_fetch` is declined. With `--approval-mode auto`, or `tools.approvalMode` set to `auto`, it reports Auto. A TypeScript or Python SDK program without a mode reports Ask Permissions as well, and without an approval callback its `web_fetch` is declined at once. An interactive session without a mode still starts in Auto, and ACP starts as before.
 - `tools.approvalMode` in the repository's settings decides the mode of `qwen -p`, also over the user's settings. `tools.approvalMode` in the system settings overrides it, and so does `--approval-mode`.
 - In a trusted folder, `qwen -p` starts a server from the repository's `.mcp.json` or `.qwen/settings.json` that nobody approved. Its tools are declined in Ask Permissions without a rule. A rejected server does not start, also after its entry changed. In an untrusted folder none starts, and an interactive session still asks first, also about a rejected server that changed. The repository's hooks follow the same pattern, with one difference: in a folder that the user trusted explicitly, an interactive session runs hooks that nobody decided about without asking, as today. With folder trust switched off it asks.
 - In a trusted folder, with the tool execution sandbox off, `qwen -p` without rules runs `pwd`, `git status` and `cat README.md` in every mode. It declines `node -p 42` and `cat ../secret.txt` in every mode except Auto and YOLO, and the model can go on afterwards.
 - In a one-shot run in Ask Permissions, an in-process subagent and a text-only skill start without a rule or hook. Inside the subagent `pwd` runs, while `web_fetch`, `node -p 42` and a file edit are declined, also when its definition names `yolo` or a rule allows `Agent`. A skill with `allowedTools` or hooks is declined.
 - With `codex` installed in a trusted workspace and no rules or hooks, Ask Permissions declines the `Agent` call before spawning `codex`. In Auto the process starts only if the classifier approves the launch. When a rule allows `Agent`, `codex` starts in its read-only sandbox in both modes, also when its definition names `yolo`.
-- `qwen -p --approval-mode auto-edit` edits a file in the workspace, and declines `web_fetch` and `read_file` outside the workspace. An interactive session in Auto-Edit behaves as before.
+- `qwen -p --approval-mode auto-edit` edits a file in the workspace, and declines `web_fetch` and `read_file` outside the workspace. An interactive session in Auto-Edit asks before starting a subagent whose definition has an executor, MCP servers or hooks, before creating or switching to a Git worktree for a subagent, and before loading a user's skill with hooks or `allowedTools`. Otherwise it behaves as before.
 - In Auto, `node -p 42` runs when the classifier approves it. When the classifier blocks it or is unavailable, that call is declined and the run continues.
 - In a one-shot run in Auto without rules, a file edit in the workspace runs without a classifier call. `touch x.txt`, `read_file` and `write_file` outside the workspace run when the classifier approves them and are declined when it blocks them, and its request names the path. After 25 blocked calls in a row the next call still reaches the classifier. An interactive session in Auto still asks for outside reads and writes, and still turns to the user after three blocks in a row.
 - With a `PermissionRequest` hook that approves everything, `qwen -p` in Ask Permissions runs `node -p 42` and `touch x.txt` and creates a file with `write_file`, also inside an in-process subagent. Without the hook `touch x.txt` is declined, also with the rule `Shell(touch *)`. In Auto the same hook approves a call that the classifier could not judge, but not one that it blocked, and not `git commit --amend`. In Plan it approves `web_fetch`, but not `write_file`, `touch x.txt` or `node -p 42`, also with matching Shell rules. A hook without a decision changes nothing, and neither does a native `PreToolUse` hook that answers `allow`. With a portable plugin's hook that answers `allow`, `web_fetch` runs in Ask Permissions, but not when an `ask` rule matches it.
 - Outside reads ask through absolute, relative, home, linked, wildcard, redirected and option-carried paths, for Shell and Monitor, also next to an allowed command. Examples: `du ..`, `grep -nf../x a`, `grep --exclude-from=../x -r a .`, `git diff ../x a`, `cat ~root/x`, `ls -RL`.
 - `git remote show origin`, `printenv` and `cat <<< "$TOKEN"` ask.
 - `ls 2>/dev/null` runs; `ls > out.txt`, `git 2>/dev/null push`, `git < /dev/null push` and `cat 2>/dev/null ../secret.txt` ask.
-- These still run: `cat *.txt`, `wc -l src/*.ts`, `cd src && cat a.ts`, `git log -S'text'`, `sort -k2 a`, `grep -rn --include=*.ts foo src`.
+- These still run: `cat *.txt`, `grep foo *.txt`, `wc -l src/*.ts`, `cd src && cat a.ts`, `git log -S'text'`, `sort -k2 a`, `grep -rn --include=*.ts foo src`.
 - With a mode named, a matching Shell allow rule still covers what the command reads.
 - With only `Shell(touch *)` and no hook, Auto runs `touch x.txt` in the workspace if the classifier approves it and declines it if the classifier blocks it. Ask Permissions declines the same command.
 - The random-command comparison is repeated against the real implementation on Linux and macOS and finds no miss outside the list above.
-- A Monitor that prints for 30 seconds is followed to the end, and the last reply is the result. A silent one ends at its silence timeout, and one that never stops ends after 10 minutes. The model gets exactly one final notice about it.
+- A Monitor that prints for 30 seconds is followed to the end, and the last reply is the result. A silent one ends at its silence timeout, and one that never stops ends after 10 minutes of waiting, also if it prints every second. The model gets exactly one final notice about it.
 - A background command that writes a file after the model's answer finishes, and the model gets its notice.
 - When a task is stopped at the limit, stderr names it. A background agent that needs longer than 10 minutes is not stopped.
 - With text output and no `--json-schema`, a run whose model answers, waits for a background agent and answers again prints both replies, the first one before the wait ends. With JSON output `result` is the second reply, and both are among the messages. If the second reply is cut off at the output limit, the first one is the result and the run exits with 0.
 - With `--json-schema` and text output, the model first says `Monitor launched.` and calls `structured_output` after a notification. On success stdout contains exactly the validated JSON value and a newline. If the run fails to produce a valid result, stdout is empty in spite of the first reply.
 - `qwen -p "/loop 1m check the build"` without rules runs its prompt at two scheduled times and goes on until it is cancelled. A `cron_create` call of the model without `/loop` is declined in Ask Permissions.
-- Ctrl-C and `--max-wall-time` end the wait at once and leave no process behind.
+- Ctrl-C and `--max-wall-time` end the wait at once and leave no process behind, also if a command ignores SIGTERM.
 - With JSON and stream-JSON output, a run that reaches the turn limit or `--max-wall-time`, or receives SIGINT or SIGTERM, ends with exactly one `result` of its own with `is_error: true`, as the last message, and exits with 53, 55, 130 and 143. This holds while the model answers, while a tool runs and while the run waits for a task. It also holds after a `SessionStart` message or a failed subagent wrote a `result` of its own.
 - A SIGINT or SIGTERM that arrives after a successful result was written, during the wait for memory work, leaves that one result as it is and exits with 130 or 143.
 - `qwen -p ""` exits with 42 and a message that names `qwen`. A run whose model returns no text exits with 0 and prints one line on stderr. A run with a declined call exits with 0.

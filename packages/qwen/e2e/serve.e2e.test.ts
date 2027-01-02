@@ -19,70 +19,27 @@ import {
   type Step,
 } from './helpers/fake-model.js';
 import {
+  alive,
   bareSandbox,
   EXECUTABLE,
   FAKE_MODEL,
   fakeProviderSettings,
+  killAll,
   killGroup,
   newSandbox,
+  processTree,
   qwen,
   runQwen,
+  until,
 } from './helpers/run-qwen.js';
 import type { Sandbox } from './helpers/sandbox.js';
 
 const ID = '11111111-1111-4111-8111-111111111111';
 
-async function until<T>(
-  what: string,
-  probe: () => Promise<T | undefined> | T | undefined,
-): Promise<T> {
-  const deadline = Date.now() + 45_000;
-  for (;;) {
-    const value = await probe();
-    if (value !== undefined) return value;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** `root` and every process below it, wherever their process groups are. */
-function processTree(root: number): number[] {
-  const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], {
-    encoding: 'utf8',
-  })
-    .trim()
-    .split('\n')
-    .map((line) => line.trim().split(/\s+/).map(Number));
-  const tree = [root];
-  for (const pid of tree) {
-    for (const [child, parent] of rows) if (parent === pid) tree.push(child!);
-  }
-  return tree;
-}
-
 async function expectAllGone(pids: number[]): Promise<void> {
   await until(`processes ${pids.join(', ')} to exit`, () =>
     pids.some(alive) ? undefined : true,
   );
-}
-
-function killAll(pids: number[]): void {
-  for (const pid of pids) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Already gone.
-    }
-  }
 }
 
 function request(url: string, method: string, body?: unknown) {

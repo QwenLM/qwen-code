@@ -26,6 +26,9 @@ const MAX_CALL_ID_LENGTH = 256;
 const VIRTUAL_LINE_MAX_CHARS = 2_000;
 const MAX_READ_CHUNK_CHARS = 8_000;
 const MIN_BUDGET_CHUNK_CHARS = 256;
+const MIN_VIRTUAL_LINE_CHARS = 32;
+const MAX_CACHED_CALL_IDS = 64;
+const MAX_CACHED_CHARS = 512 * 1024;
 const REFERENCE_PATTERN =
   /^tool-result:\/\/([A-Za-z0-9\-._~%]+)\/([0-9a-f]{32})$/;
 const ALLOWED_READ_KEYS = new Set(['file_path', 'offset', 'limit', 'pages']);
@@ -242,16 +245,20 @@ export async function findHostedToolResultContent(params: {
   return undefined;
 }
 
-function splitIntoVirtualLines(content: string): string[] {
+function splitIntoVirtualLines(
+  content: string,
+  maxLineChars = VIRTUAL_LINE_MAX_CHARS,
+): string[] {
+  const effectiveMax = Math.max(2, Math.floor(maxLineChars));
   const result: string[] = [];
   for (const line of content.split('\n')) {
-    if (line.length <= VIRTUAL_LINE_MAX_CHARS) {
+    if (line.length <= effectiveMax) {
       result.push(line);
       continue;
     }
     let start = 0;
     while (start < line.length) {
-      let end = Math.min(start + VIRTUAL_LINE_MAX_CHARS, line.length);
+      let end = Math.min(start + effectiveMax, line.length);
       if (end < line.length) {
         const last = line.charCodeAt(end - 1);
         if (last >= 0xd800 && last <= 0xdbff && end - 1 > start) {
@@ -272,21 +279,31 @@ export function pageHostedToolResultContent(params: {
   readonly limit?: number;
   readonly toolOutputBudget?: number;
 }): string {
-  const lines = splitIntoVirtualLines(params.content);
+  const hasBudget =
+    params.toolOutputBudget !== undefined &&
+    Number.isFinite(params.toolOutputBudget) &&
+    params.toolOutputBudget > 0;
+  let charCap = MAX_READ_CHUNK_CHARS;
+  if (hasBudget) {
+    const digits = String(Math.max(1, params.content.length)).length;
+    // Worst-case header: `Lines N-N of N from <ref>; next offset: N\n\n`
+    const headerOverhead = 36 + digits * 4 + params.reference.length;
+    const maxBodyForBudget = Math.max(
+      MIN_VIRTUAL_LINE_CHARS,
+      Math.floor(params.toolOutputBudget!) - headerOverhead,
+    );
+    const preferred = Math.max(
+      MIN_BUDGET_CHUNK_CHARS,
+      Math.floor(params.toolOutputBudget! / 2),
+    );
+    charCap = Math.min(MAX_READ_CHUNK_CHARS, maxBodyForBudget, preferred);
+  }
+  const virtualLineMaxChars = Math.min(VIRTUAL_LINE_MAX_CHARS, charCap);
+  const lines = splitIntoVirtualLines(params.content, virtualLineMaxChars);
   const start = params.offset ?? 0;
   if (start >= lines.length) {
     return `Offset ${start} is past the end of ${params.reference} (${lines.length} lines total).`;
   }
-  const budgetCap =
-    params.toolOutputBudget !== undefined &&
-    Number.isFinite(params.toolOutputBudget) &&
-    params.toolOutputBudget > 0
-      ? Math.max(
-          MIN_BUDGET_CHUNK_CHARS,
-          Math.floor(params.toolOutputBudget / 2),
-        )
-      : MAX_READ_CHUNK_CHARS;
-  const charCap = Math.min(MAX_READ_CHUNK_CHARS, budgetCap);
   const maxEnd =
     params.limit !== undefined
       ? Math.min(lines.length, start + params.limit)
@@ -415,18 +432,29 @@ export function validateHostedFileToolInput(
   return { input, toolResult: false };
 }
 
-export function needsBrokerAcquireAfterHooks<T>(
+export function brokerRequestAfterHooks<T>(
   requests: readonly T[],
   decided: ReadonlyArray<string | undefined>,
   skipsBroker: (request: T) => boolean,
-): boolean {
-  return requests.some(
+): T | undefined {
+  return requests.find(
     (request, index) => decided[index] === undefined && !skipsBroker(request),
   );
 }
 
+function partsCharLength(parts: readonly Part[]): number {
+  let total = 0;
+  for (const part of parts) {
+    total += toolResponseRecoveryText(part)?.length ?? 0;
+  }
+  return total;
+}
+
 export class HostedToolResultSession {
   private readonly committed = new Map<string, Part[]>();
+  private readonly entryChars = new Map<string, number>();
+  private cachedChars = 0;
+  private projectedCache?: Promise<readonly ChatRecord[]>;
 
   constructor(
     private readonly deps: {
@@ -445,10 +473,63 @@ export class HostedToolResultSession {
       ) => boolean;
       readonly commit: (parts: Part[], model: string) => Promise<unknown>;
     },
+    private readonly limits: {
+      readonly maxCallIds?: number;
+      readonly maxChars?: number;
+    } = {},
   ) {}
 
+  invalidateProjection(): void {
+    this.projectedCache = undefined;
+  }
+
+  private loadProjectedRecords = (): Promise<readonly ChatRecord[]> => {
+    if (!this.projectedCache) {
+      const pending = this.deps.loadProjectedRecords().catch((error) => {
+        if (this.projectedCache === pending) {
+          this.projectedCache = undefined;
+        }
+        throw error;
+      });
+      this.projectedCache = pending;
+    }
+    return this.projectedCache;
+  };
+
   record(parts: readonly Part[]): void {
-    recordCommittedToolResults(this.committed, parts);
+    this.projectedCache = undefined;
+    const maxCallIds = this.limits.maxCallIds ?? MAX_CACHED_CALL_IDS;
+    const maxChars = this.limits.maxChars ?? MAX_CACHED_CHARS;
+    for (const part of parts) {
+      const callId = part.functionResponse?.id;
+      if (!callId) continue;
+      const existing = this.committed.get(callId);
+      const addedChars = partsCharLength([part]);
+      if (existing) {
+        existing.push(part);
+        // Refresh LRU recency.
+        this.committed.delete(callId);
+        this.committed.set(callId, existing);
+        this.entryChars.set(
+          callId,
+          (this.entryChars.get(callId) ?? 0) + addedChars,
+        );
+      } else {
+        this.committed.set(callId, [part]);
+        this.entryChars.set(callId, addedChars);
+      }
+      this.cachedChars += addedChars;
+    }
+    while (
+      this.committed.size > maxCallIds ||
+      (this.cachedChars > maxChars && this.committed.size > 0)
+    ) {
+      const oldest = this.committed.keys().next().value;
+      if (oldest === undefined) break;
+      this.committed.delete(oldest);
+      this.cachedChars -= this.entryChars.get(oldest) ?? 0;
+      this.entryChars.delete(oldest);
+    }
   }
 
   resolve(
@@ -459,7 +540,7 @@ export class HostedToolResultSession {
       input,
       canReadFile,
       committedToolResults: this.committed,
-      loadProjectedRecords: this.deps.loadProjectedRecords,
+      loadProjectedRecords: this.loadProjectedRecords,
     });
   }
 
@@ -475,13 +556,17 @@ export class HostedToolResultSession {
     return executeHostedToolResultRead({
       request,
       committedToolResults: this.committed,
-      loadProjectedRecords: this.deps.loadProjectedRecords,
+      loadProjectedRecords: this.loadProjectedRecords,
       toolOutputBudget,
       signal,
       toResponse: this.deps.toResponse,
       toError: this.deps.toError,
       fitsInline: (parts) => this.deps.fitsInline('tool_result', parts, model),
-      commit: (parts) => this.deps.commit(parts, model),
+      commit: async (parts) => {
+        const result = await this.deps.commit(parts, model);
+        this.projectedCache = undefined;
+        return result;
+      },
     });
   }
 }

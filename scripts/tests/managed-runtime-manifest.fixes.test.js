@@ -804,6 +804,17 @@ describe('managed-runtime-manifest P3 review fixes', () => {
       )}\n`,
     );
     writeFileDeep(dir, 'dist/chunks/main.js', 'var m={};');
+    writeFileDeep(
+      dir,
+      'dist/package.json',
+      JSON.stringify({
+        name: '@qwen-code/qwen-code',
+        version: '0.30.11',
+        managedRuntimeAdoption: 1,
+        managedRuntimeVersion: '0.30.10',
+        managedRuntimeServerSha256: digest,
+      }),
+    );
     expect(() =>
       verifyPinnedManagedRuntimeBundle({
         sourceManifestPath: sourceManifest,
@@ -848,6 +859,37 @@ describe('managed-runtime-manifest P3 review fixes', () => {
       'dist/chunks/main.js',
       `var m={"schemaVersion":1,"protocolVersion":2,"runtimeVersion":"0.30.10","serverSha256":"${digest}"};`,
     );
+    writeFileDeep(
+      dir,
+      'dist/package.json',
+      JSON.stringify({
+        name: '@qwen-code/qwen-code',
+        version: '0.30.11',
+        managedRuntimeAdoption: 1,
+        managedRuntimeVersion: '0.30.9',
+        managedRuntimeServerSha256: digest,
+      }),
+    );
+    expect(() =>
+      verifyPinnedManagedRuntimeBundle({
+        sourceManifestPath: sourceManifest,
+        distManifestPath: distManifest,
+        distDir,
+        expectedRuntimeVersion: '0.30.10',
+        expectedServerSha256: digest,
+      }),
+    ).toThrow(/Dist package metadata .* does not match/);
+    writeFileDeep(
+      dir,
+      'dist/package.json',
+      JSON.stringify({
+        name: '@qwen-code/qwen-code',
+        version: '0.30.11',
+        managedRuntimeAdoption: 1,
+        managedRuntimeVersion: '0.30.10',
+        managedRuntimeServerSha256: digest,
+      }),
+    );
     expect(
       verifyPinnedManagedRuntimeBundle({
         sourceManifestPath: sourceManifest,
@@ -857,6 +899,16 @@ describe('managed-runtime-manifest P3 review fixes', () => {
         expectedServerSha256: digest,
       }).verified,
     ).toBe(true);
+    rmSync(join(distDir, 'package.json'));
+    expect(() =>
+      verifyPinnedManagedRuntimeBundle({
+        sourceManifestPath: sourceManifest,
+        distManifestPath: distManifest,
+        distDir,
+        expectedRuntimeVersion: '0.30.10',
+        expectedServerSha256: digest,
+      }),
+    ).toThrow(/Dist package metadata .* is missing/);
   });
 
   it('runs pin-managed-runtime-manifest reuse draft conflict check through run-release-step.sh', () => {

@@ -7,10 +7,28 @@
 import type {
   AgentSideConnection,
   AvailableCommand,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+  SessionConfigOption,
   SessionNotification,
+  ToolKind,
 } from '@agentclientprotocol/sdk';
-import { CoreEvent, coreEvents } from '@qwen-code/core';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import {
+  BRAND_PROTOCOL_NAMESPACE,
+  CoreEvent,
+  coreEvents,
+  type Config,
+} from '@qwen-code/core';
+import {
+  buildSessionModesData,
+  buildSessionModesDataFromId,
+  describeApprovalMode,
+  normalizeKernelModeIdToDaemon,
+} from './ext/session-approval-mode.js';
+import { normalizeModeConfigOptions } from './ext/session-context.js';
 import { normalizeSessionId } from './session-id.js';
+import { toolSkillActivation } from './skill-activation.js';
 
 export interface UpdateMetaThreadEvent {
   kind: string;
@@ -19,6 +37,31 @@ export interface UpdateMetaThreadEvent {
 }
 
 export type ReadSessionMessages = (sessionId: string) => readonly unknown[];
+export type ReadSessionConfig = (
+  sessionId: string,
+) => Pick<Config, 'getPermissionMode' | 'isPlanMode'> | undefined;
+
+export interface OutboundConnectionHooks {
+  getOutboundGate?(sessionId: string): Promise<void> | undefined;
+  beforeOutbound?(sessionId: string): Promise<void>;
+  shouldSuppressUpdate?(
+    sessionId: string,
+    updateKind?: SessionNotification['update']['sessionUpdate'],
+    notification?: SessionNotification,
+  ): boolean;
+  decorateUpdate?(notification: SessionNotification): SessionNotification;
+  observeUpdate?(notification: SessionNotification): void;
+  preparePermission?(params: RequestPermissionRequest): {
+    params: RequestPermissionRequest;
+    finish: () => void;
+  };
+  interceptPermission?(
+    params: RequestPermissionRequest,
+    send: (
+      request: RequestPermissionRequest,
+    ) => Promise<RequestPermissionResponse>,
+  ): Promise<RequestPermissionResponse>;
+}
 
 interface ParsedUsage {
   inputTokens?: number;
@@ -43,10 +86,72 @@ interface SessionUsageState {
   emittedInTurn: boolean;
   seenAssistantIds: Set<string>;
   seenErrorAssistantIds: Set<string>;
+  seenCompactBoundaryIds: Set<string>;
+}
+
+interface TrackedToolCall {
+  toolName?: string;
+  kind?: ToolKind;
+}
+
+interface AdvertisedConfigSnapshot {
+  modelId?: string;
+  reasoningEffort?: string;
 }
 
 const MAX_SEEN_ASSISTANT_IDS = 256;
+const MAX_TRACKED_TOOL_CALLS = 512;
 const ROOT_STREAM_KEY = '';
+
+export const BUILTIN_TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
+  Read: 'read',
+  read_file: 'read',
+  NotebookRead: 'read',
+  TaskGet: 'read',
+  TaskList: 'read',
+  CronList: 'read',
+  GoalGet: 'read',
+  Edit: 'edit',
+  Write: 'edit',
+  NotebookEdit: 'edit',
+  write_file: 'edit',
+  replace: 'edit',
+  TaskCreate: 'edit',
+  TaskUpdate: 'edit',
+  GoalCreate: 'edit',
+  GoalUpdate: 'edit',
+  Delete: 'delete',
+  DeleteFile: 'delete',
+  delete_file: 'delete',
+  Bash: 'execute',
+  bash: 'execute',
+  shell: 'execute',
+  PowerShell: 'execute',
+  run_shell_command: 'execute',
+  CronCreate: 'execute',
+  CronDelete: 'execute',
+  ScheduleWakeup: 'execute',
+  Glob: 'search',
+  Grep: 'search',
+  WebSearch: 'search',
+  glob: 'search',
+  grep_search: 'search',
+  list_directory: 'search',
+  WebFetch: 'fetch',
+  web_fetch: 'fetch',
+  EnterWorktree: 'switch_mode',
+  ExitWorktree: 'switch_mode',
+  ExitPlanMode: 'switch_mode',
+  EnterPlanMode: 'switch_mode',
+  enter_plan_mode: 'switch_mode',
+  exit_plan_mode: 'switch_mode',
+};
+
+export function inferToolKind(toolName: string): ToolKind {
+  return Object.hasOwn(BUILTIN_TOOL_KINDS, toolName)
+    ? BUILTIN_TOOL_KINDS[toolName]
+    : 'other';
+}
 
 /**
  * Tracks per-session ACP updates and emits live `_meta.usage` frames on the
@@ -56,13 +161,23 @@ const ROOT_STREAM_KEY = '';
 export class UpdateMetaTracker {
   private readonly states = new Map<string, SessionUsageState>();
   private readonly commands = new Map<string, AvailableCommand[]>();
+  private readonly toolCalls = new Map<string, Map<string, TrackedToolCall>>();
+  private readonly advertisedConfigs = new Map<
+    string,
+    AdvertisedConfigSnapshot
+  >();
   private readonly onRetryAttempt: (payload: { sessionId?: string }) => void;
   private readMessages?: ReadSessionMessages;
+  private readConfig?: ReadSessionConfig;
+  private outboundHooks?: OutboundConnectionHooks;
+  private daemonModeVocabulary: boolean;
   private disposed = false;
 
   constructor(
     private readonly sendUpdate: (params: SessionNotification) => Promise<void>,
+    options: { daemonModeVocabulary?: boolean } = {},
   ) {
+    this.daemonModeVocabulary = options.daemonModeVocabulary === true;
     this.onRetryAttempt = (payload) => {
       if (typeof payload.sessionId !== 'string' || !payload.sessionId) return;
       this.stateFor(payload.sessionId).pendingApiRetries += 1;
@@ -79,6 +194,78 @@ export class UpdateMetaTracker {
     this.readMessages = reader;
   }
 
+  setConfigReader(reader: ReadSessionConfig): void {
+    this.readConfig = reader;
+  }
+
+  setDaemonModeVocabulary(enabled: boolean): void {
+    this.daemonModeVocabulary = enabled;
+  }
+
+  setOutboundHooks(hooks: OutboundConnectionHooks | undefined): void {
+    this.outboundHooks = hooks;
+  }
+
+  rememberAdvertisedConfig(
+    sessionId: string,
+    configOptions: readonly SessionConfigOption[] | null | undefined,
+  ): void {
+    const snapshot = extractAdvertisedConfigSnapshot(configOptions);
+    if (!snapshot) return;
+    this.advertisedConfigs.set(normalizeSessionId(sessionId), snapshot);
+  }
+
+  async beforeOutbound(sessionId: string): Promise<void> {
+    await this.outboundHooks?.beforeOutbound?.(sessionId);
+  }
+
+  shouldSuppressOutboundUpdate(
+    sessionId: string,
+    updateKind?: SessionNotification['update']['sessionUpdate'],
+    notification?: SessionNotification,
+  ): boolean {
+    return (
+      this.outboundHooks?.shouldSuppressUpdate?.(
+        sessionId,
+        updateKind,
+        notification,
+      ) === true
+    );
+  }
+
+  interceptOutboundPermission(
+    params: RequestPermissionRequest,
+    send: (
+      request: RequestPermissionRequest,
+    ) => Promise<RequestPermissionResponse>,
+  ): Promise<RequestPermissionResponse> {
+    if (this.outboundHooks?.interceptPermission) {
+      return this.outboundHooks.interceptPermission(params, send);
+    }
+    return send(params);
+  }
+
+  prepareOutboundUpdate(
+    notification: SessionNotification,
+  ): SessionNotification {
+    const normalized = this.normalizeOutboundUpdate(notification);
+    const decorated =
+      this.outboundHooks?.decorateUpdate?.(normalized) ?? normalized;
+    this.outboundHooks?.observeUpdate?.(decorated);
+    return decorated;
+  }
+
+  prepareOutboundPermission(params: RequestPermissionRequest): {
+    params: RequestPermissionRequest;
+    finish: () => void;
+  } {
+    const normalized = this.normalizeOutboundRequestPermission(params);
+    if (this.outboundHooks?.preparePermission) {
+      return this.outboundHooks.preparePermission(normalized);
+    }
+    return { params: normalized, finish: () => {} };
+  }
+
   observeOutboundUpdate(notification: SessionNotification): void {
     if (notification.update.sessionUpdate === 'available_commands_update') {
       this.commands.set(
@@ -86,6 +273,196 @@ export class UpdateMetaTracker {
         notification.update.availableCommands,
       );
     }
+  }
+
+  normalizeOutboundRequestPermission(
+    params: RequestPermissionRequest,
+  ): RequestPermissionRequest {
+    const toolCall = params.toolCall;
+    const toolCallId = toolCall?.toolCallId;
+    if (!toolCall || !toolCallId) return params;
+
+    const meta = isMetaRecord(toolCall._meta) ? toolCall._meta : undefined;
+    const remembered = this.getTrackedToolCall(params.sessionId, toolCallId);
+    const rawToolName = extractToolNameFromMeta(meta) ?? remembered?.toolName;
+    const toolName =
+      this.daemonModeVocabulary && rawToolName === 'ExitPlanMode'
+        ? 'exit_plan_mode'
+        : rawToolName;
+    const kind = resolveToolKind(toolCall.kind, remembered?.kind, toolName);
+    if (toolName !== undefined || kind !== undefined) {
+      this.rememberToolCall(params.sessionId, toolCallId, { toolName, kind });
+    }
+
+    const needsMeta = toolName !== undefined && meta?.['toolName'] !== toolName;
+    const needsKind = kind !== undefined && toolCall.kind !== kind;
+    if (!needsMeta && !needsKind) return params;
+
+    return {
+      ...params,
+      toolCall: {
+        ...toolCall,
+        ...(needsKind ? { kind } : {}),
+        ...(needsMeta ? { _meta: { ...meta, toolName } } : {}),
+      },
+    };
+  }
+
+  normalizeOutboundUpdate(
+    notification: SessionNotification,
+  ): SessionNotification {
+    this.observeOutboundUpdate(notification);
+    const update = notification.update;
+
+    if (update.sessionUpdate === 'current_mode_update') {
+      if (!this.daemonModeVocabulary) return notification;
+      const config = this.readConfig?.(notification.sessionId);
+      const currentModeId = config
+        ? describeApprovalMode(config).mode
+        : normalizeKernelModeIdToDaemon(update.currentModeId);
+      if (currentModeId === update.currentModeId) return notification;
+      return {
+        ...notification,
+        update: {
+          ...update,
+          currentModeId,
+        },
+      };
+    }
+
+    if (update.sessionUpdate === 'config_option_update') {
+      const sessionKey = normalizeSessionId(notification.sessionId);
+      const previousConfig = this.advertisedConfigs.get(sessionKey);
+      let nextConfigOptions = update.configOptions;
+      let optionsChanged = false;
+      if (this.daemonModeVocabulary) {
+        const modeOption = update.configOptions.find(
+          (option) => option.type === 'select' && option.id === 'mode',
+        );
+        if (modeOption && modeOption.type === 'select') {
+          const config = this.readConfig?.(notification.sessionId);
+          const modes = config
+            ? buildSessionModesData(config)
+            : buildSessionModesDataFromId(modeOption.currentValue);
+          const normalized = normalizeModeConfigOptions(
+            update.configOptions,
+            modes,
+          );
+          if (normalized) {
+            nextConfigOptions = normalized;
+            optionsChanged = true;
+          }
+        }
+      }
+      const nextConfig = extractAdvertisedConfigSnapshot(nextConfigOptions);
+      if (nextConfig) {
+        this.advertisedConfigs.set(sessionKey, nextConfig);
+      }
+      const meta = isMetaRecord(update._meta) ? update._meta : undefined;
+      const shouldAttachEffortChange =
+        previousConfig !== undefined &&
+        nextConfig !== undefined &&
+        previousConfig.modelId === nextConfig.modelId &&
+        previousConfig.reasoningEffort !== undefined &&
+        nextConfig.reasoningEffort !== undefined &&
+        previousConfig.reasoningEffort !== nextConfig.reasoningEffort &&
+        meta?.['qwenReasoningEffortChange'] === undefined;
+
+      if (!optionsChanged && !shouldAttachEffortChange) {
+        return notification;
+      }
+      return {
+        ...notification,
+        update: {
+          ...update,
+          configOptions: nextConfigOptions,
+          ...(shouldAttachEffortChange
+            ? {
+                _meta: {
+                  ...meta,
+                  qwenReasoningEffortChange: {
+                    previous: previousConfig.reasoningEffort,
+                    next: nextConfig.reasoningEffort,
+                  },
+                },
+              }
+            : {}),
+        },
+      };
+    }
+
+    if (
+      update.sessionUpdate !== 'tool_call' &&
+      update.sessionUpdate !== 'tool_call_update'
+    ) {
+      return notification;
+    }
+
+    const meta = isMetaRecord(update._meta) ? update._meta : undefined;
+    if (
+      meta &&
+      ((Object.hasOwn(meta, 'toolLifecycle') &&
+        update.status === undefined &&
+        update.content === undefined &&
+        update.title === undefined &&
+        update.kind === undefined) ||
+        (update.status === 'in_progress' &&
+          update.kind === undefined &&
+          (meta['shellProgress'] !== undefined ||
+            meta['subagentProgress'] === true)))
+    ) {
+      return notification;
+    }
+
+    const toolCallId = update.toolCallId;
+    if (!toolCallId) return notification;
+
+    const remembered = this.getTrackedToolCall(
+      notification.sessionId,
+      toolCallId,
+    );
+    const rawToolName = extractToolNameFromMeta(meta) ?? remembered?.toolName;
+    const toolName =
+      this.daemonModeVocabulary && rawToolName === 'ExitPlanMode'
+        ? 'exit_plan_mode'
+        : rawToolName;
+    const kind = resolveToolKind(update.kind, remembered?.kind, toolName);
+    if (toolName !== undefined || kind !== undefined) {
+      this.rememberToolCall(notification.sessionId, toolCallId, {
+        toolName,
+        kind,
+      });
+    }
+
+    const skillMeta =
+      toolName !== undefined &&
+      (update.sessionUpdate === 'tool_call' || update.rawInput !== undefined) &&
+      meta?.['skillActivation'] === undefined
+        ? toolSkillActivation(toolName, update.rawInput)
+        : {};
+    const hasSkillMeta = 'skillActivation' in skillMeta;
+    const needsToolNameMeta =
+      toolName !== undefined && meta?.['toolName'] !== toolName;
+    const needsMeta = needsToolNameMeta || hasSkillMeta;
+    const needsKind = kind !== undefined && update.kind !== kind;
+    if (!needsMeta && !needsKind) return notification;
+
+    return {
+      ...notification,
+      update: {
+        ...update,
+        ...(needsKind ? { kind } : {}),
+        ...(needsMeta
+          ? {
+              _meta: {
+                ...meta,
+                ...(needsToolNameMeta ? { toolName } : {}),
+                ...skillMeta,
+              },
+            }
+          : {}),
+      },
+    };
   }
 
   getAvailableCommands(sessionId: string): AvailableCommand[] | undefined {
@@ -120,6 +497,8 @@ export class UpdateMetaTracker {
           duration_api_ms?: unknown;
           duration_ms?: unknown;
           usage?: unknown;
+          compact_metadata?: unknown;
+          compactMetadata?: unknown;
           event?: {
             type?: string;
             message?: { id?: string; usage?: unknown };
@@ -136,6 +515,11 @@ export class UpdateMetaTracker {
 
     if (message.type === 'system' && message.subtype === 'api_retry') {
       this.stateFor(sessionId).pendingApiRetries += 1;
+      return;
+    }
+
+    if (message.type === 'system' && message.subtype === 'compact_boundary') {
+      this.handleCompactBoundary(sessionId, message);
       return;
     }
 
@@ -243,6 +627,8 @@ export class UpdateMetaTracker {
     const key = normalizeSessionId(sessionId);
     this.states.delete(key);
     this.commands.delete(key);
+    this.toolCalls.delete(key);
+    this.advertisedConfigs.delete(key);
   }
 
   dispose(): void {
@@ -251,6 +637,36 @@ export class UpdateMetaTracker {
     coreEvents.off(CoreEvent.RetryAttempt, this.onRetryAttempt);
     this.states.clear();
     this.commands.clear();
+    this.toolCalls.clear();
+    this.advertisedConfigs.clear();
+  }
+
+  private getTrackedToolCall(
+    sessionId: string,
+    toolCallId: string,
+  ): TrackedToolCall | undefined {
+    return this.toolCalls.get(normalizeSessionId(sessionId))?.get(toolCallId);
+  }
+
+  private rememberToolCall(
+    sessionId: string,
+    toolCallId: string,
+    info: TrackedToolCall,
+  ): void {
+    const key = normalizeSessionId(sessionId);
+    let sessionMap = this.toolCalls.get(key);
+    if (!sessionMap) {
+      sessionMap = new Map();
+      this.toolCalls.set(key, sessionMap);
+    }
+    if (
+      !sessionMap.has(toolCallId) &&
+      sessionMap.size >= MAX_TRACKED_TOOL_CALLS
+    ) {
+      const oldest = sessionMap.keys().next().value;
+      if (oldest !== undefined) sessionMap.delete(oldest);
+    }
+    sessionMap.set(toolCallId, info);
   }
 
   private handleStreamEvent(
@@ -348,16 +764,98 @@ export class UpdateMetaTracker {
       ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
     };
 
-    void this.sendUpdate({
-      sessionId,
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: '' },
-        _meta: meta,
-      },
-    }).catch(() => {
-      // Advisory: the connection is closed.
-    });
+    const emit = () => {
+      if (
+        this.disposed ||
+        this.shouldSuppressOutboundUpdate(sessionId, 'agent_message_chunk')
+      ) {
+        return;
+      }
+      const notification = this.prepareOutboundUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '' },
+          _meta: meta,
+        },
+      });
+      void this.sendUpdate(notification).catch(() => {
+        // Advisory: the connection is closed.
+      });
+    };
+    const gate = this.outboundHooks?.getOutboundGate?.(sessionId);
+    if (gate) {
+      void gate.then(emit, emit);
+      return;
+    }
+    emit();
+  }
+
+  private handleCompactBoundary(
+    sessionId: string,
+    message: {
+      uuid?: string;
+      compact_metadata?: unknown;
+      compactMetadata?: unknown;
+    },
+  ): void {
+    const rawMeta = isMetaRecord(message.compact_metadata)
+      ? message.compact_metadata
+      : isMetaRecord(message.compactMetadata)
+        ? message.compactMetadata
+        : undefined;
+    if (!rawMeta) return;
+    const preTokens = nonNegativeInteger(
+      rawMeta['pre_tokens'] ?? rawMeta['preTokens'],
+    );
+    const postTokens = nonNegativeInteger(
+      rawMeta['post_tokens'] ?? rawMeta['postTokens'],
+    );
+    if (preTokens === undefined || postTokens === undefined) return;
+    const state = this.stateFor(sessionId);
+    if (typeof message.uuid === 'string' && message.uuid.length > 0) {
+      if (state.seenCompactBoundaryIds.has(message.uuid)) return;
+      this.rememberIds(state.seenCompactBoundaryIds, [message.uuid]);
+    }
+
+    const emit = () => {
+      if (
+        this.disposed ||
+        this.shouldSuppressOutboundUpdate(sessionId, 'agent_message_chunk')
+      ) {
+        return;
+      }
+      const notification = this.prepareOutboundUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: `Context compressed (${preTokens} -> ${postTokens}).`,
+          },
+          _meta: {
+            [META_KEYS.discreteMessage]: true,
+            source: 'chat_compression',
+            contextCompression: {
+              phase: 'done',
+              originalTokenCount: preTokens,
+              newTokenCount: postTokens,
+              originalTokenCountIsEstimated: false,
+              newTokenCountIsEstimated: false,
+            },
+          },
+        },
+      });
+      void this.sendUpdate(notification).catch(() => {
+        // Advisory: the connection is closed.
+      });
+    };
+    const gate = this.outboundHooks?.getOutboundGate?.(sessionId);
+    if (gate) {
+      void gate.then(emit, emit);
+      return;
+    }
+    emit();
   }
 
   private seedExistingAssistantIds(
@@ -462,6 +960,7 @@ export class UpdateMetaTracker {
         emittedInTurn: false,
         seenAssistantIds: new Set(),
         seenErrorAssistantIds: new Set(),
+        seenCompactBoundaryIds: new Set(),
       };
       this.states.set(key, state);
     }
@@ -473,19 +972,63 @@ export class UpdateMetaTracker {
  * Wraps `AgentSideConnection` with a Proxy (its methods live on the prototype,
  * so object spreading would drop them) and returns the paired tracker.
  */
-export function wrapConnectionWithUpdateMeta(connection: AgentSideConnection): {
+export function wrapConnectionWithUpdateMeta(
+  connection: AgentSideConnection,
+  options: { daemonModeVocabulary?: boolean } = {},
+): {
   connection: AgentSideConnection;
   tracker: UpdateMetaTracker;
 } {
-  const tracker = new UpdateMetaTracker((notification) =>
-    connection.sessionUpdate(notification),
+  const tracker = new UpdateMetaTracker(
+    (notification) => connection.sessionUpdate(notification),
+    options,
   );
   const proxied = new Proxy(connection, {
     get(target, prop, _receiver) {
       if (prop === 'sessionUpdate') {
         return async (notification: SessionNotification): Promise<void> => {
-          tracker.observeOutboundUpdate(notification);
-          await target.sessionUpdate(notification);
+          await tracker.beforeOutbound(notification.sessionId);
+          if (
+            tracker.shouldSuppressOutboundUpdate(
+              notification.sessionId,
+              notification.update.sessionUpdate,
+              notification,
+            )
+          ) {
+            return;
+          }
+          await target.sessionUpdate(
+            tracker.prepareOutboundUpdate(notification),
+          );
+        };
+      }
+      if (
+        prop === 'requestPermission' &&
+        typeof target.requestPermission === 'function'
+      ) {
+        return async (
+          params: RequestPermissionRequest,
+        ): Promise<RequestPermissionResponse> => {
+          await tracker.beforeOutbound(params.sessionId);
+          if (tracker.shouldSuppressOutboundUpdate(params.sessionId)) {
+            return { outcome: { outcome: 'cancelled' } };
+          }
+          const { params: prepared, finish } =
+            tracker.prepareOutboundPermission(params);
+          try {
+            return await tracker.interceptOutboundPermission(
+              prepared,
+              async (req) => {
+                try {
+                  return await target.requestPermission(req);
+                } finally {
+                  finish();
+                }
+              },
+            );
+          } finally {
+            finish();
+          }
         };
       }
       const value = Reflect.get(target, prop, target);
@@ -493,6 +1036,37 @@ export function wrapConnectionWithUpdateMeta(connection: AgentSideConnection): {
     },
   });
   return { connection: proxied, tracker };
+}
+
+function isMetaRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function extractToolNameFromMeta(
+  meta: Record<string, unknown> | undefined,
+): string | undefined {
+  if (!meta) return undefined;
+  const direct = meta['toolName'];
+  if (typeof direct === 'string' && direct.length > 0) return direct;
+  const namespaced = meta[BRAND_PROTOCOL_NAMESPACE];
+  if (isMetaRecord(namespaced)) {
+    const nested = namespaced['toolName'];
+    if (typeof nested === 'string' && nested.length > 0) return nested;
+  }
+  return undefined;
+}
+
+function resolveToolKind(
+  explicitKind: ToolKind | null | undefined,
+  rememberedKind: ToolKind | undefined,
+  toolName: string | undefined,
+): ToolKind | undefined {
+  if (explicitKind && explicitKind !== 'other') return explicitKind;
+  if (rememberedKind && rememberedKind !== 'other') return rememberedKind;
+  if (toolName && Object.hasOwn(BUILTIN_TOOL_KINDS, toolName)) {
+    return BUILTIN_TOOL_KINDS[toolName];
+  }
+  return explicitKind ?? rememberedKind;
 }
 
 function parseUsage(raw: unknown): ParsedUsage | undefined {
@@ -555,6 +1129,42 @@ function hasNonZeroUsage(usage: ParsedUsage): boolean {
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value)
     ? value
+    : undefined;
+}
+
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function extractAdvertisedConfigSnapshot(
+  configOptions: readonly SessionConfigOption[] | null | undefined,
+): AdvertisedConfigSnapshot | undefined {
+  if (!Array.isArray(configOptions)) return undefined;
+  let modelId: string | undefined;
+  let reasoningEffort: string | undefined;
+  for (const option of configOptions) {
+    if (option.type !== 'select') continue;
+    if (
+      option.id === 'model' &&
+      typeof option.currentValue === 'string' &&
+      option.currentValue.trim().length > 0
+    ) {
+      modelId = option.currentValue.trim();
+    } else if (
+      option.id === 'reasoning_effort' &&
+      typeof option.currentValue === 'string' &&
+      option.currentValue.trim().length > 0
+    ) {
+      reasoningEffort = option.currentValue.trim();
+    }
+  }
+  return modelId !== undefined || reasoningEffort !== undefined
+    ? {
+        ...(modelId !== undefined ? { modelId } : {}),
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      }
     : undefined;
 }
 

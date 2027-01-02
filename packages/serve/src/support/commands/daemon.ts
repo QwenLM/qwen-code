@@ -50,6 +50,7 @@ import {
 } from '../../daemon-discovery.js';
 import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isLoopbackBind } from '../../loopback-binds.js';
+import { accessAuditPathForDaemonLog } from '../../server/audit-sink.js';
 import {
   ignoreBrokenPipe,
   writeStderrLine,
@@ -139,6 +140,8 @@ interface LogsArgs {
   source?: DaemonLogSource;
 }
 
+type LogKind = 'logs' | 'audit';
+
 interface StopArgs {
   port?: number;
   all?: boolean;
@@ -168,6 +171,7 @@ interface StartArgs extends ManagedDatabaseCliOptionInput {
   'managed-data-dir'?: string | string[];
   'managed-approval-mode'?: string | string[];
   'managed-only'?: boolean;
+  team?: boolean;
 }
 
 interface TokenArgs {
@@ -459,7 +463,7 @@ export async function waitForDaemonReady(
   identityVerified: () => boolean = () => listenerIdentityVerified(record),
   probeManagedReady: (record: DaemonDiscoveryRecord) => Promise<boolean> = (
     candidate,
-  ) => probeManagedLocalFrontDoorReady(candidate, DETAIL_TIMEOUT_MS),
+  ) => probeManagedLocalFrontDoorReady(candidate, DETAIL_TIMEOUT_MS, false),
 ): Promise<DaemonDetailSummary | string> {
   const deadline = Date.now() + timeoutMs;
   const effectiveToken =
@@ -469,22 +473,22 @@ export async function waitForDaemonReady(
     if (!identityVerified()) {
       return 'daemon process exited before readiness';
     }
-    result = await fetchDetail(record, true);
+    const teamDaemon = Boolean(record.managedLocal?.team);
+    result = teamDaemon
+      ? 'Team setup could not be verified. Check the original team directory and sign in through the Web Shell.'
+      : await fetchDetail(record, true);
+    if (
+      record.managedLocal?.enabled &&
+      (teamDaemon ||
+        (!effectiveToken && result === DAEMON_DETAIL_AUTH_REQUIRED)) &&
+      (await probeManagedReady(record))
+    ) {
+      result = { status: 'ok', issues: [] };
+    }
     if (isDaemonReady(result)) {
       return identityVerified()
         ? result
         : 'daemon process exited before readiness';
-    }
-    if (
-      record.managedLocal?.enabled &&
-      !effectiveToken &&
-      result === DAEMON_DETAIL_AUTH_REQUIRED
-    ) {
-      if (await probeManagedReady(record)) {
-        return identityVerified()
-          ? { status: 'ok', issues: [] }
-          : 'daemon process exited before readiness';
-      }
     }
     if (Date.now() >= deadline) return result;
     await new Promise((resolve) => setTimeout(resolve, pollMs));
@@ -669,6 +673,20 @@ function logPathFor(record: DaemonDiscoveryRecord): string {
     : fallbackLogPath();
 }
 
+function auditLogPathFor({
+  logPath,
+  auditLogPath,
+}: DaemonDiscoveryRecord): string | undefined {
+  if (
+    !logPath ||
+    !isFullyQualifiedPath(logPath) ||
+    path.normalize(logPath) !== logPath
+  )
+    return undefined;
+  const expected = accessAuditPathForDaemonLog(logPath);
+  return expected && auditLogPath === expected ? auditLogPath : undefined;
+}
+
 async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -702,6 +720,7 @@ export function buildDaemonStartArgs(options: {
   managedDataDir?: string;
   managedApprovalMode?: DaemonDiscoveryManagedLocalApprovalMode;
   managedOnly?: boolean;
+  team?: boolean;
   managedDbUrl?: string;
   managedDbUsername?: string;
   managedDbPasswordFile?: string;
@@ -725,6 +744,7 @@ export function buildDaemonStartArgs(options: {
     appendManagedDatabaseStartArgs(childArgs, options);
     if (options.managedOnly) {
       childArgs.push('--managed-only');
+      if (options.team) childArgs.push('--team');
     } else {
       if (options.conversationsDir !== undefined) {
         childArgs.push('--conversations-dir', options.conversationsDir);
@@ -1084,6 +1104,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
           managedDataDir: managedConfig.managedDataDir,
           managedApprovalMode: managedConfig.managedApprovalMode,
           managedOnly: managedConfig.managedOnly,
+          team: argv.team,
           managedDbUrl: managedConfig.databaseUrl,
           managedDbUsername: managedConfig.databaseUsername,
           managedDbPasswordFile: managedConfig.databasePasswordFile,
@@ -1177,6 +1198,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
           return (await probeManagedLocalFrontDoorReady(
             candidate,
             DETAIL_TIMEOUT_MS,
+            false,
           ))
             ? ({ status: 'ok', issues: [] } as DaemonDetailSummary)
             : DAEMON_DETAIL_AUTH_REQUIRED;
@@ -1421,7 +1443,7 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
 async function printTail(
   file: string,
   count: number,
-  options: { rejectSymlink?: boolean } = {},
+  options: { rejectSymlink?: boolean; rejectHardlink?: boolean } = {},
 ): Promise<{ ok: boolean; offset: number }> {
   if (options.rejectSymlink) {
     const opened = await openNoFollowRegularFile(file);
@@ -1434,6 +1456,12 @@ async function printTail(
       return { ok: false, offset: 0 };
     }
     try {
+      if (options.rejectHardlink && opened.stat.nlink !== 1) {
+        writeStderrLine(
+          'qwen daemon: refusing to read a hard-linked audit file.',
+        );
+        return { ok: false, offset: 0 };
+      }
       const text = await readTailText(opened.handle, opened.stat.size, count);
       for (const line of tailLines(text, count)) {
         writeStdoutLine(line);
@@ -1468,6 +1496,7 @@ export async function followFile(
   startOffset: number,
   options: {
     rejectSymlink?: boolean;
+    rejectHardlink?: boolean;
     validateTarget?: () => string | undefined;
   } = {},
 ): Promise<void> {
@@ -1475,10 +1504,16 @@ export async function followFile(
   let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   let inode: number | undefined;
   let stopped = false;
+  let hardlinkWarned = false;
   const failFollow = (message: string): void => {
     writeStderrLine(`qwen daemon: ${message}`);
     process.exitCode = 1;
     stopped = true;
+  };
+  const warnHardlink = (): void => {
+    if (hardlinkWarned) return;
+    hardlinkWarned = true;
+    writeStderrLine('qwen daemon: refusing to read a hard-linked audit file.');
   };
   const openCurrent = async (): Promise<void> => {
     if (options.rejectSymlink) {
@@ -1497,6 +1532,12 @@ export async function followFile(
           }
           return;
         }
+        if (options.rejectHardlink && opened.stat.nlink !== 1) {
+          warnHardlink();
+          await opened.handle.close();
+          return;
+        }
+        hardlinkWarned = false;
         handle = opened.handle;
         inode = opened.stat.ino;
       } catch {
@@ -1518,6 +1559,11 @@ export async function followFile(
   const drain = async (from: number): Promise<number> => {
     if (!handle) return from;
     const stat = await handle.stat();
+    if (options.rejectHardlink && stat.nlink > 1) {
+      warnHardlink();
+      return from;
+    }
+    if (options.rejectHardlink) hardlinkWarned = false;
     if (stat.size <= from) return stat.size;
     const buffer = Buffer.alloc(stat.size - from);
     await handle.read(buffer, 0, buffer.length, from);
@@ -1589,7 +1635,7 @@ export async function followFile(
   }
 }
 
-async function handleLogs(argv: LogsArgs): Promise<void> {
+async function handleFileTail(argv: LogsArgs, kind: LogKind): Promise<void> {
   ignoreBrokenPipe();
   const { entries } = readDaemonDiscoveries();
   const error = selectionError(entries, argv);
@@ -1617,7 +1663,18 @@ async function handleLogs(argv: LogsArgs): Promise<void> {
   let file: string;
   let rejectSymlink = false;
   let validateTarget: (() => string | undefined) | undefined;
-  if (source === 'daemon') {
+  if (kind === 'audit') {
+    const auditFile = auditLogPathFor(entry.record);
+    if (!auditFile) {
+      writeStderrLine(
+        'qwen daemon: no valid audit log path registered for this daemon.',
+      );
+      process.exitCode = 1;
+      return;
+    }
+    file = auditFile;
+    rejectSymlink = true;
+  } else if (source === 'daemon') {
     file = logPathFor(entry.record);
   } else {
     const resolved = resolveManagedLocalLogFile(entry.record, source);
@@ -1633,13 +1690,18 @@ async function handleLogs(argv: LogsArgs): Promise<void> {
       return check.ok ? undefined : check.error;
     };
   }
-  const tail = await printTail(file, count, { rejectSymlink });
+  const options = {
+    rejectSymlink,
+    rejectHardlink: kind === 'audit',
+    validateTarget,
+  };
+  const tail = await printTail(file, count, options);
   if (!tail.ok) {
     process.exitCode = 1;
     return;
   }
   if (argv.follow === true) {
-    await followFile(file, tail.offset, { rejectSymlink, validateTarget });
+    await followFile(file, tail.offset, options);
   }
 }
 
@@ -2207,6 +2269,19 @@ export async function runDaemonRestart(
     );
     return 1;
   }
+  if (
+    record.managedLocal?.team &&
+    (!restarted.record.managedLocal?.team ||
+      !restarted.record.managedLocal.managedOnly ||
+      restarted.record.managedLocal.dataDirectory !==
+        record.managedLocal.dataDirectory ||
+      restarted.record.url !== record.url)
+  ) {
+    writeStderrLine(
+      'qwen daemon: replacement does not match the original team daemon. Check `qwen daemon status` and the original data directory.',
+    );
+    return 1;
+  }
   if (persistedToken !== undefined) {
     const explicitRestartToken = plan.env?.['QWEN_SERVER_TOKEN'];
     if (record.managedLocal?.enabled && !explicitRestartToken) {
@@ -2345,6 +2420,7 @@ const startCommand: CommandModule<unknown, StartArgs> = {
           describe:
             'Deployment default approval mode for --managed Hosted Sessions: "default" or "auto-edit"',
         })
+        .option('team', { type: 'boolean', hidden: true })
         .option('managed-only', {
           type: 'boolean',
           default: false,
@@ -2383,37 +2459,44 @@ const statusCommand: CommandModule<unknown, StatusArgs> = {
   },
 };
 
+const logOptions = (yargs: Argv) =>
+  yargs
+    .option('port', {
+      type: 'number',
+      describe: 'Daemon port; required when more than one is registered',
+    })
+    .option('follow', {
+      alias: 'f',
+      type: 'boolean',
+      default: false,
+      describe: 'Keep printing new lines',
+    })
+    .option('lines', {
+      alias: 'n',
+      type: 'number',
+      default: 50,
+      describe: 'Number of trailing lines to print first',
+    });
+
 const logsCommand: CommandModule<unknown, LogsArgs> = {
   command: 'logs',
   describe: 'Show or follow a local daemon log file',
   builder: (yargs: Argv) =>
-    yargs
-      .option('port', {
-        type: 'number',
-        describe: 'Daemon port; required when more than one is registered',
-      })
-      .option('follow', {
-        alias: 'f',
-        type: 'boolean',
-        default: false,
-        describe: 'Keep printing new lines',
-      })
-      .option('lines', {
-        alias: 'n',
-        type: 'number',
-        default: 50,
-        describe: 'Number of trailing lines to print first',
-      })
-      .option('source', {
-        type: 'string',
-        choices: ['daemon', 'server', 'harness'] as const,
-        default: 'daemon' as const,
-        describe:
-          'Log source: daemon (front-door log), or server/harness for managed-local daemons',
-      }),
-  handler: async (argv) => {
-    await handleLogs(argv);
-  },
+    logOptions(yargs).option('source', {
+      type: 'string',
+      choices: ['daemon', 'server', 'harness'] as const,
+      default: 'daemon' as const,
+      describe:
+        'Log source: daemon (front-door log), or server/harness for managed-local daemons',
+    }),
+  handler: (argv) => handleFileTail(argv, 'logs'),
+};
+
+const auditCommand: CommandModule<unknown, LogsArgs> = {
+  command: 'audit',
+  describe: 'Show or follow a local daemon access-audit file',
+  builder: logOptions,
+  handler: (argv) => handleFileTail(argv, 'audit'),
 };
 
 const stopCommand: CommandModule<unknown, StopArgs> = {
@@ -2509,6 +2592,7 @@ export const daemonCommand: CommandModule = {
       .command(startCommand)
       .command(statusCommand)
       .command(logsCommand)
+      .command(auditCommand)
       .command(stopCommand)
       .command(restartCommand)
       .command(tokenCommand)

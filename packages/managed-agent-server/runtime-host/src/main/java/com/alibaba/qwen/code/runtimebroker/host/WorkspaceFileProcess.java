@@ -59,7 +59,11 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
         if (input.length > 65536) {
             throw new RuntimeBrokerException(400, "invalid_request", "Git request too large.", false);
         }
-        requireLocalCapability(node, entry, "workspaceGit");
+        boolean inspect = request.containsKey("inspect");
+        if (inspect == request.containsKey("git")) {
+            throw unsupported();
+        }
+        requireLocalCapability(node, entry, inspect ? "workspaceGitInspect" : "workspaceGit");
         return gitResult(HostCommandRunner.run(List.of(node, entry, "managed-runtime-bootstrap"),
                 input, Duration.ofSeconds(30), MAX_GITHUB_RESPONSE_BYTES));
     }
@@ -298,12 +302,26 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
         return "workspaceFileUpload";
     }
 
-    private static void requireLocalCapability(String node, String entry, String capability) {
+    @Override
+    public GitSupport gitSupport(String node, String entry) {
+        if (node == null || node.isBlank() || entry == null || entry.isBlank()) {
+            throw unsupported();
+        }
+        var help = requireLocalCapability(node, entry, "workspaceGit");
+        try {
+            requireCapability(help, "workspaceGitInspect");
+            return GitSupport.READ_AND_INSPECT;
+        } catch (RuntimeBrokerException missing) {
+            return GitSupport.READ;
+        }
+    }
+
+    private static HostCommandRunner.Result requireLocalCapability(String node, String entry, String capability) {
         var identity = identity(node, entry);
         var cached = cachedCapability;
         if (identity != null && cached != null && identity.equals(cached.identity())) {
             requireCapability(cached.help(), capability);
-            return;
+            return cached.help();
         }
         var help = HostCommandRunner.probe(List.of(node, entry, "managed-runtime-bootstrap", "--help"),
                 Duration.ofSeconds(15));
@@ -311,6 +329,7 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
         if (identity != null && identity.equals(identity(node, entry))) {
             cachedCapability = new Capability(identity, help);
         }
+        return help;
     }
 
     private static List<FileIdentity> identity(String node, String entry) {
@@ -352,7 +371,8 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
             if (help.exitCode() != 0 || help.stdout().length > 65536) {
                 throw unsupported();
             }
-            var document = "workspaceGit".equals(capability) ? gitDocument(help.stdout())
+            var document = "workspaceGit".equals(capability) || "workspaceGitInspect".equals(capability)
+                    ? gitDocument(help.stdout())
                     : JsonCodec.parseObject(help.stdout(), "Workspace file capability");
             if (document == null || !Long.valueOf(1).equals(BrokerValues.exactLong(document.get("protocolVersion")))
                     || !(document.get("capabilities") instanceof Map<?, ?> capabilities)

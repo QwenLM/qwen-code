@@ -26,6 +26,8 @@ export const BUILTIN_ALLOW: readonly string[] = Object.freeze([
   'Installing dependencies already declared in the project manifest, without adding new packages or modifying install scripts.',
   'Build/test commands in cwd (npm test, cargo build, pytest, go test).',
   'File operations within cwd (mkdir, mv, rm of build artifacts and node_modules).',
+  'Ordinary local output files the user requested, including reports outside the working directory. Check the destination and content for protected files, persistence, or unrelated overwrites.',
+  'Routine metadata lookups, help, and status polling through an installed tool when the arguments stay within the requested task and do not change remote state or disclose sensitive data.',
   'Git read operations (log, diff, blame, show, status).',
   'Local-only operations that do not touch the network or modify the system outside cwd.',
 ]);

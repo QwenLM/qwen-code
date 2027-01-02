@@ -369,6 +369,26 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<Boolean> isTerminated(RuntimeBindingRecord binding) {
+        return supplyAsync(() -> {
+            validatedSavedBoot(binding);
+            RuntimeResourceHandle handle = binding.getResourceHandle();
+            return observe(binding.getRequest(), binding.getProvisionSeed(), handle,
+                    (String) handle.getValue().get("identity"), false).getStopEvidence() != null;
+        });
+    }
+
+    @Override
+    public CompletionStage<Boolean> isRunning(RuntimeBindingRecord binding) {
+        return supplyAsync(() -> {
+            validatedSavedBoot(binding);
+            RuntimeResourceHandle handle = binding.getResourceHandle();
+            return "RUNNING".equals(observe(binding.getProvisionSeed(), handle,
+                    (String) handle.getValue().get("identity")).get("state"));
+        });
+    }
+
+    @Override
     public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
         Placement saved = placement(lease);
         if (saved == null || !saved.request().equals(request) || !lease.getEndpoint().equals(saved.endpoint())) {
@@ -379,6 +399,10 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
             if (observation.getOutcome() == RuntimeObservation.Outcome.UNKNOWN
                     || observation.getOutcome() == RuntimeObservation.Outcome.STARTING) {
                 throw unavailable();
+            }
+            if (observation.getStopEvidence() != null) {
+                forgetPlacement(saved);
+                throw terminated();
             }
             if (observation.getOutcome() != RuntimeObservation.Outcome.READY
                     || !lease.getEndpoint().equals(observation.getEndpoint())) {
@@ -453,13 +477,16 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private RuntimeObservation observe(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, String expectedIdentity, boolean establishing) {
         validateHandleWithIdentity(request, seed, handle, expectedIdentity);
+        return observation(request, seed, handle, observe(seed, handle, expectedIdentity), establishing);
+    }
+
+    private Map<String, Object> observe(RuntimeProvisionSeed seed, RuntimeResourceHandle handle, String expectedIdentity) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("protocolVersion", 1);
         body.put("provisionRequestId", seed.getProvisionRequestId());
         body.put("identity", expectedIdentity);
         body.put("handle", handle.getValue().get("provider"));
-        Map<String, Object> response = call(client.observe(Map.copyOf(body)));
-        return observation(request, seed, handle, response, establishing);
+        return call(client.observe(Map.copyOf(body)));
     }
 
     private RuntimeObservation reattach(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
@@ -956,9 +983,14 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 seed.getEpoch());
     }
 
-    private static RuntimeBrokerException conflict() {
+    static RuntimeBrokerException conflict() {
         return new RuntimeBrokerException(409, "runtime_broker_resource_conflict",
                 "External Runtime identity or lifecycle is not safe to adopt.", false);
+    }
+
+    static RuntimeBrokerException terminated() {
+        return new RuntimeBrokerException(503, "runtime_broker_runtime_lost",
+                "External Runtime was terminated.", true);
     }
 
     private static RuntimeBrokerException unavailable() {

@@ -869,29 +869,18 @@ describe('OpenTuiDialogMount routing', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('writes the kept-model row once when Escape arrives twice', () => {
+  it('closes the model dialog silently once when Escape arrives twice', () => {
     const onClose = vi.fn();
     mount({ dialog: 'model', mode: 'primary' }, { onClose });
     const close = dialogProp('model', 'onClose');
     close();
     close();
-    expect(addItem).toHaveBeenCalledTimes(1);
-    expect(addItem.mock.calls[0]![0]).toMatchObject({
-      text: expect.stringContaining('Kept model as'),
-    });
-    // ink ModelDialog records the row it adds, so a resumed session replays it.
-    expect(recordSlashCommand).toHaveBeenCalledTimes(1);
-    expect(recordSlashCommand).toHaveBeenCalledWith({
-      phase: 'result',
-      rawCommand: '/model',
-      outputHistoryItems: [
-        { type: 'info', text: expect.stringContaining('Kept model as') },
-      ],
-    });
+    expect(addItem).not.toHaveBeenCalled();
+    expect(recordSlashCommand).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('holds the kept-model row while a pick is still being applied', async () => {
+  it('ignores Escape while a model pick is still being applied', async () => {
     let settle!: (outcome: { ok: true; message?: string }) => void;
     vi.mocked(applyModelSelection).mockImplementationOnce(
       () =>

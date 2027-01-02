@@ -59,12 +59,13 @@ describe('ManagedFilesTab browser contract', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
   });
-  async function render(canSave = true) {
+  async function render(canSave = true, previewOnly = false) {
     await act(async () => {
       root.render(
         <I18nProvider language="en">
           <ManagedFilesTab
             api={canSave ? api : readOnly}
+            readOnly={previewOnly}
             clientId="c"
             sessionId="s"
           />
@@ -107,6 +108,23 @@ describe('ManagedFilesTab browser contract', () => {
     preview = ['doc.html', false, 0];
     await render(false);
     expect(container.querySelector('pre')?.textContent).toBe('read-only');
+  });
+  it('never requests editor mode or exposes writes on an external preview even with write limits', async () => {
+    api.query.mockResolvedValueOnce({ ...page, maxUploadBytes: 8388608 });
+    api.read.mockResolvedValueOnce(snapshot('worker marker'));
+    await render(true, true);
+    await list();
+    preview = ['doc.html', false, 0];
+    await render(true, true);
+    expect(container.querySelector('pre')?.textContent).toBe('worker marker');
+    expect(props.workspaceCwd).toBe('read-only');
+    expect(api.read).toHaveBeenCalledWith(
+      { sessionId: 's', path: 'doc.html', expectedScopeRevision: 'scope' },
+      expect.anything(),
+    );
+    expect(Object.keys(props.actions)).toEqual(['listDirectory']);
+    expect(props).not.toHaveProperty('edit');
+    expect(api.save).not.toHaveBeenCalled();
   });
   it('reloads preview when the directory scope revision changes', async () => {
     api.read

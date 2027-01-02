@@ -46,8 +46,11 @@ import type {
   AgentHooks,
 } from '../agents/runtime/agent-events.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
-import { ConditionalRulesRegistry } from '../config/rulesDiscovery.js';
-import { APPROVAL_MODES, deriveConfig } from '../config/config.js';
+import { APPROVAL_MODES } from '../config/approval-mode.js';
+import {
+  createAgentRulesGetter,
+  deriveConfig,
+} from '../config/config-derive.js';
 import { exposeAgentMcpServers } from '../config/config-agent-mcp.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
@@ -69,7 +72,10 @@ import {
   type ResolvedModelId,
 } from '../utils/modelId.js';
 const debugLogger = createDebugLogger('SUBAGENT_MANAGER');
-import { BuiltinAgentRegistry } from './builtin-agents.js';
+import {
+  BuiltinAgentRegistry,
+  DEFAULT_BUILTIN_SUBAGENT_TYPE,
+} from './builtin-agents.js';
 import {
   COLOR_VALUES,
   isColor,
@@ -1169,6 +1175,18 @@ export class SubagentManager {
         ),
       };
 
+      if (
+        config.level === 'builtin' &&
+        config.name === DEFAULT_BUILTIN_SUBAGENT_TYPE &&
+        !config.tools?.length &&
+        options?.toolConfigOverride === undefined &&
+        promptConfig.initialMessages === undefined &&
+        !toolConfig.disallowedTools?.includes(ToolNames.TOOL_SEARCH) &&
+        !toolConfig.disallowedTools?.includes(ToolNames.TOOL_CALL)
+      ) {
+        toolConfig.deferMcpTools = true;
+      }
+
       // When the model selector specifies a different provider, or the
       // caller asked for a per-agent reasoning effort, build a dedicated
       // ContentGenerator + view so the subagent talks to the right API with
@@ -1316,20 +1334,9 @@ export class SubagentManager {
      */
     cleanup?: () => Promise<void>;
   }> {
-    // A reminder is delivered only to the reading agent. Keep its dedup state
-    // local, but follow registry replacements on /memory refresh.
-    let sourceRules: ConditionalRulesRegistry | undefined;
-    let localRules: ConditionalRulesRegistry | undefined;
     const subagentContext = deriveConfig(runtimeContext, {
       getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
-      getConditionalRulesRegistry: () => {
-        const current = runtimeContext.getConditionalRulesRegistry();
-        if (current !== sourceRules) {
-          sourceRules = current;
-          localRules = current && new ConditionalRulesRegistry(current);
-        }
-        return localRules;
-      },
+      getConditionalRulesRegistry: createAgentRulesGetter(runtimeContext),
     });
 
     // Session Workflow plan-revision state is session-global on the base
@@ -2025,6 +2032,25 @@ export class SubagentManager {
   }
 }
 
+export function parseExtensionSubagentFile(
+  content: string,
+  filePath: string,
+  refusals?: Map<string, SubagentError>,
+): SubagentConfig | undefined {
+  try {
+    return parseSubagentContent(
+      content,
+      filePath,
+      'extension',
+      new SubagentValidator(),
+    );
+  } catch (error) {
+    warnInvalidSubagentFile(filePath, error);
+    if (refusals) recordExecutionRefusal(refusals, error);
+    return undefined;
+  }
+}
+
 export async function loadSubagentFromDir(
   baseDir: string,
   // R10-2: when provided, execution refusals (an agent file that declares
@@ -2044,16 +2070,10 @@ export async function loadSubagentFromDir(
 
       try {
         const content = await fs.readFile(filePath, 'utf8');
-        const config = parseSubagentContent(
-          content,
-          filePath,
-          'extension',
-          new SubagentValidator(),
-        );
-        subagents.push(config);
+        const config = parseExtensionSubagentFile(content, filePath, refusals);
+        if (config) subagents.push(config);
       } catch (error) {
         warnInvalidSubagentFile(filePath, error);
-        if (refusals) recordExecutionRefusal(refusals, error);
         continue;
       }
     }

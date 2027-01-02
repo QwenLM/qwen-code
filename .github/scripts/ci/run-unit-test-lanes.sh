@@ -695,6 +695,11 @@ if [ -n "${QWEN_CI_AFFECTED_WORKSPACES:-}" ]; then
       packages/core)
         affected_main+=("--workspace=${dir}")
         needs_standalone=1
+        # The file graph includes Core consumers absent from manifest-based
+        # cache keys. Keep both lanes eligible even on selector failure.
+        if [ "${QWEN_CI_UNIT_TEST_ONLY:-}" != '1' ]; then
+          QWEN_CI_TEST_CACHE_FILE=''
+        fi
         ;;
       packages/cli)
         affected_side+=("--workspace=${dir}")

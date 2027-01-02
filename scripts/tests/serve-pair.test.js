@@ -28,7 +28,13 @@ vi.mock('node:child_process', async (original) => ({
   ...(await original()),
   spawn,
 }));
-vi.mock('node:timers/promises', () => ({ setTimeout: vi.fn() }));
+vi.mock('node:timers/promises', () => ({
+  // Without a real delay, a poll that never ends starves the test timeout and
+  // fills the heap with mock calls, which ends the whole run.
+  setTimeout: vi.fn(() => {
+    if (delay.mock.calls.length > 100) throw new Error('Polling never ended');
+  }),
+}));
 vi.mock('../startup-benchmark/lib.mjs', () => ({ processTree, rssMb }));
 
 const repoRoot = path.resolve(import.meta.dirname, '../..');

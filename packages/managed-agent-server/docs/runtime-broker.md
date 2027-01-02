@@ -189,10 +189,38 @@ deterministic logical handle before its first call, sends it on every retry, and
 rejects a response carrying another handle. The provider must bind that handle to
 one immutable physical resource and keep the binding across its own restarts;
 neither a lost response nor a lost worker authorizes replacement under the same
-identity. `observe` is read-only and reports `RUNNING`, `STARTING` or `UNKNOWN`;
-`GONE` and unknown states fail closed. A provider `RUNNING` never establishes
+identity. `observe` is read-only and reports `RUNNING`, `STARTING` or `UNKNOWN`; `GONE`
+fails closed unless it carries a valid termination record, and unknown states
+always fail closed. A provider `RUNNING` never establishes
 identity on its own: the Broker attests the returned origin with the existing
 bearer/lease protocol and keeps every lease, epoch and execution decision.
+
+A shared Workspace on durable external storage can get another Worker after its
+container is gone for good. The provider confirms this by adding `termination`
+to `GONE` (without a `storage` member), with exactly these three members
+(`terminationId` must be non-blank and at most 128 characters):
+
+```json
+{
+  "protocolVersion": 1,
+  "state": "GONE",
+  "termination": {
+    "provisionRequestId": "<from the provision request>",
+    "runtimeIncarnation": "<boot.runtimeIncarnation of that request>",
+    "terminationId": "<the provider's own ID, at most 128 characters>"
+  }
+}
+```
+
+Send it only after the platform has confirmed that the container and all its
+processes are gone, that the container cannot be resumed, and that nothing will
+start again under this identity. Keep giving the same answer as long as the
+Broker asks. A wrong record lets two Workers write to the same files. Calls
+without a result become `ABANDONED` and never run again, and the next acquire
+starts a new container. The Broker refuses other requests to the terminated
+generation with `503 runtime_broker_runtime_lost` and `details.terminated: true`.
+Without that mark, the same code is a loss that nobody confirmed. See the
+[design](../../../docs/design/2026-12-27-managed-external-worker-termination.md).
 
 Transient provider failures stay retryable against the same request and lease, so
 a temporary outage does not invalidate a healthy binding; endpoint or identity
@@ -284,6 +312,25 @@ Registration, owner and idempotency receipt commit atomically. The fresh V1 sche
 includes the `EXTERNAL_STORAGE` receipt namespace; existing development catalogs must
 be recreated under the existing fresh-schema policy. This registration endpoint
 itself does not mutate existing aliases or perform mount/execution I/O.
+
+### Release of an idle external Workspace
+
+`POST /internal/managed-workspaces/v1/workspace:release-external` takes back the
+Worker of a shared external Workspace that no Session uses, for example to free a
+slot of a [shared Worker](../../../docs/design/2026-12-31-managed-external-shared-worker.md).
+It needs the operator credential and `X-Qwen-Tenant-Id`. The body is
+`{"workspaceId","provisionRequestId","requestId"?}`, with the `provisionRequestId`
+that the provider received for this generation.
+
+| Answer                          | Meaning                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------- |
+| `200 {"released":true}`         | The Worker proved its drain. Also for a repeated request. The slot can be deleted     |
+| `409 workspace_busy`            | A Session has a Turn, call, background run, message or staged output. Nothing changed |
+| `404 runtime_binding_not_found` | The tenant has no shared external binding with these IDs                              |
+| `503`, retryable                | Not finished. Repeat the request; the next request of a Session finishes it too       |
+
+The next Turn of a Session starts the next generation. The changes of earlier Turns
+can no longer be undone then, so do not release after a short idle time.
 
 ## Trusted local recovery
 

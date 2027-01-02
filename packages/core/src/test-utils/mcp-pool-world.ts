@@ -10,6 +10,7 @@ import { MCPServerConfig } from '../config/config.js';
 import { PromptRegistry } from '../prompts/prompt-registry.js';
 import { ResourceRegistry } from '../resources/resource-registry.js';
 import { McpClient } from '../tools/mcp-client.js';
+import { defaultPoolEntryOptions } from '../tools/mcp-pool-entry.js';
 import { McpTransportPool } from '../tools/mcp-transport-pool.js';
 import { WorkspaceMcpBudget } from '../tools/mcp-workspace-budget.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
@@ -84,6 +85,10 @@ export function world(
     cap?: number;
     drainDelayMs?: number;
     mode?: 'warn' | 'enforce';
+    /** Replaces the delays before a lost server is connected again. */
+    reconnectDelayMs?: number;
+    /** Replaces the number of attempts to do so. */
+    reconnectAttempts?: number;
   } = {},
 ) {
   const budget = new WorkspaceMcpBudget({
@@ -99,6 +104,19 @@ export function world(
       } as unknown as WorkspaceContext,
       debugMode: false,
       drainDelayMs: options.drainDelayMs ?? 0,
+      entryOptions: (transport) => {
+        const { reconnectDelayMs, reconnectAttempts } = options;
+        const defaults = defaultPoolEntryOptions(transport);
+        return {
+          ...defaults,
+          maxReconnectAttempts:
+            reconnectAttempts ?? defaults.maxReconnectAttempts,
+          reconnectStrategy:
+            reconnectDelayMs === undefined
+              ? defaults.reconnectStrategy
+              : { kind: 'fixed', delayMs: reconnectDelayMs },
+        };
+      },
       budget,
     },
   );

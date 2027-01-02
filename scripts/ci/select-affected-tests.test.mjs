@@ -71,6 +71,11 @@ function createBaseMonorepo(extraFiles = {}) {
       'export const isolatedHelper = () => 42;\nexport interface IsolatedShape { ok: boolean; }\n',
     'packages/core/src/utils/type-only-target.ts':
       'export interface PureTypeContract { id: string; }\nexport const runtimeVal = 1;\n',
+    'packages/core/src/utils/shell-result.test.ts':
+      "import './shell-result.js';",
+    'packages/core/src/utils/isolated.test.ts': "import './isolated.js';",
+    'packages/core/src/utils/runtime.test.ts':
+      "import './type-only-target.js';",
     'packages/cli/package.json': {
       name: '@qwen-code/qwen-code',
       main: 'dist/index.js',
@@ -275,6 +280,9 @@ describe('selectAffectedTests', () => {
         root,
       );
       assert.equal(res.mode, 'scoped');
+      assert.deepEqual(res.workspaces['packages/core'].files, [
+        'packages/core/src/utils/shell-result.test.ts',
+      ]);
       assert.equal(res.workspaces['packages/cli'].mode, 'selected');
       assert.deepEqual(res.workspaces['packages/cli'].files, [
         'packages/cli/src/feature-a.test.ts',
@@ -282,6 +290,26 @@ describe('selectAffectedTests', () => {
       assert.equal(res.workspaces['packages/serve'].selectedCount, 0);
       assert.equal(res.workspaces['packages/web-shell'].selectedCount, 0);
     });
+  });
+
+  it('fails closed if a covered Core edit masks another source with no test path', () => {
+    const unmapped = 'packages/core/src/utils/unmapped.ts';
+    withFixture(
+      createBaseMonorepo({
+        [unmapped]: 'export const n = 1;',
+        'packages/core/test-setup.ts': "import './src/utils/shell-result.js';",
+      }),
+      (root) => {
+        for (const source of ['isolated.ts', 'shell-result.ts']) {
+          const res = selectAffectedTests(
+            [`packages/core/src/utils/${source}`, unmapped],
+            root,
+          );
+          assert.equal(res.mode, 'full');
+          assert.match(res.reason, /no Core test reaches .*unmapped/);
+        }
+      },
+    );
   });
 
   it('ignores pure import-type edges while keeping mixed { type A, B } edges', () => {
@@ -292,7 +320,10 @@ describe('selectAffectedTests', () => {
       );
       assert.equal(typeOnlyRes.mode, 'scoped');
       assert.equal(typeOnlyRes.workspaces['packages/cli'].selectedCount, 0);
-      assert.equal(typeOnlyRes.stats.selectedTests, 0);
+      assert.deepEqual(typeOnlyRes.workspaces['packages/core'].files, [
+        'packages/core/src/utils/runtime.test.ts',
+      ]);
+      assert.equal(typeOnlyRes.stats.selectedTests, 1);
 
       const mixedRes = selectAffectedTests(
         ['packages/core/src/utils/isolated.ts'],

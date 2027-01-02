@@ -262,12 +262,22 @@ test('simple add menu remains keyboard accessible without advanced controls', as
   await expect(page.locator('[data-web-shell-model-button]')).toHaveCount(0);
   await expect(page.locator('[data-web-shell-mode-button]')).toHaveCount(0);
   await expect(page.getByTestId('composer-add-menu-plan')).toHaveCount(0);
-  await page.keyboard.press('ArrowRight');
-  await expect(page.getByTestId('composer-add-menu-file-attach')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
+  await expect(
+    page.getByTestId('composer-add-menu-reference-file'),
+  ).toHaveCount(0);
+  const chooser = page.waitForEvent('filechooser');
+  await page.keyboard.press('Enter');
+  await (
+    await chooser
+  ).setFiles({
+    name: 'notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('hello'),
+  });
   await expect(fileMenu).toBeHidden();
-  await expect(add).toBeFocused();
+  await expect(
+    page.locator('[data-web-shell-composer-attachments]'),
+  ).toContainText('notes.txt');
 });
 
 for (const touch of [false, true]) {

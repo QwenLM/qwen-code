@@ -27,25 +27,25 @@ const definitions = [
   {
     symbol: 'LIVE_TASK_TOOL_NAMES',
     pattern: '^(export )?(const|let|var) LIVE_TASK_TOOL_NAMES[[:space:]]*[:=]',
-    owner: 'packages/acp-bridge/src/bridgeOptions.ts',
+    owner: 'packages/acp-protocol/src/child/families/live.ts',
   },
   {
     symbol: 'LiveTaskToolName',
     pattern:
       '^(export )?type LiveTaskToolName[[:space:]]*(<[^>]+>)?[[:space:]]*=',
-    owner: 'packages/acp-bridge/src/bridgeOptions.ts',
+    owner: 'packages/acp-protocol/src/child/families/live.ts',
   },
   {
     symbol: 'MAX_SUB_SESSION_PROMPT_CHARS',
     pattern:
       '^(export )?(const|let|var) MAX_SUB_SESSION_PROMPT_CHARS[[:space:]]*[:=]',
-    owner: 'packages/core/src/tools/sub-session-constants.ts',
+    owner: 'packages/acp-protocol/src/child/sub-session-limits.ts',
   },
   {
     symbol: 'MAX_SUB_SESSION_WORKSPACE_CHARS',
     pattern:
       '^(export )?(const|let|var) MAX_SUB_SESSION_WORKSPACE_CHARS[[:space:]]*[:=]',
-    owner: 'packages/core/src/tools/sub-session-constants.ts',
+    owner: 'packages/acp-protocol/src/child/sub-session-limits.ts',
   },
 ];
 
@@ -81,6 +81,16 @@ const imports = [
   ],
   [
     'MAX_SUB_SESSION_PROMPT_CHARS',
+    'packages/core/src/tools/sub-session-constants.ts',
+    '@qwen-code/acp-protocol/child/sub-session-limits.js',
+  ],
+  [
+    'MAX_SUB_SESSION_PROMPT_CHARS',
+    'packages/qwen/src/acp/daemon-sub-sessions.ts',
+    '@qwen-code/acp-protocol/child/sub-session-limits.js',
+  ],
+  [
+    'MAX_SUB_SESSION_PROMPT_CHARS',
     'packages/core/src/tools/create-sub-session.ts',
     './sub-session-constants.js',
   ],
@@ -93,6 +103,16 @@ const imports = [
     'MAX_SUB_SESSION_PROMPT_CHARS',
     'packages/acp-bridge/src/bridgeClient.ts',
     './bridgeOptions.js',
+  ],
+  [
+    'MAX_SUB_SESSION_WORKSPACE_CHARS',
+    'packages/core/src/tools/sub-session-constants.ts',
+    '@qwen-code/acp-protocol/child/sub-session-limits.js',
+  ],
+  [
+    'MAX_SUB_SESSION_WORKSPACE_CHARS',
+    'packages/qwen/src/acp/daemon-sub-sessions.ts',
+    '@qwen-code/acp-protocol/child/sub-session-limits.js',
   ],
   [
     'MAX_SUB_SESSION_WORKSPACE_CHARS',

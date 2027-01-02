@@ -216,7 +216,9 @@ describe('Session', () => {
       'handles Send now %s of a shared tool batch',
       async (stage) => {
         const call = { id: 'call-shared', name: 'read_file', args: {} };
-        useSharedRounds([toolCall(call), finished()]);
+        const send = useSharedRounds([toolCall(call), finished()]);
+        const clearToolCallCap = vi.fn();
+        Object.assign(mockLlmClient, { clearToolCallCap });
         let finishBatch!: () => void;
         const releaseBatch = new Promise<void>((resolve) => {
           finishBatch = resolve;
@@ -250,11 +252,15 @@ describe('Session', () => {
         }
         const done = prompt();
         await vi.waitFor(() => expect(batchSignal).toBeDefined());
+        expect(clearToolCallCap).not.toHaveBeenCalled();
         if (stage === 'during execution') session.sendMidTurnInputNow();
         finishBatch();
         await expect(done).resolves.toEqual({
           stopReason: stage === 'during execution' ? 'cancelled' : 'end_turn',
         });
+        expect(clearToolCallCap).toHaveBeenCalledExactlyOnceWith(
+          send.mock.calls[0]![2],
+        );
         expect(batchSignal?.aborted).toBe(stage === 'during execution');
         expect(mockChat.addHistory).toHaveBeenCalledWith({
           role: 'user',
@@ -2706,7 +2712,9 @@ describe('Session', () => {
       });
 
       it('ends a notification turn that loop protection stopped as partial', async () => {
-        automaticRounds(() => [
+        const clearToolCallCap = vi.fn();
+        Object.assign(mockLlmClient, { clearToolCallCap });
+        const sends = automaticRounds(() => [
           text('looping'),
           {
             type: core.LlmEventType.LoopDetected,
@@ -2721,6 +2729,8 @@ describe('Session', () => {
             expect.objectContaining({ source: 'background_notification' }),
           ),
         );
+
+        expect(clearToolCallCap).toHaveBeenCalledExactlyOnceWith(sends[0][2]);
 
         const last = backgroundResponses().at(-1)!;
         expect(

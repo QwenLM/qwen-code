@@ -25,6 +25,8 @@ export default {
     '자동 모드에서 여러 작업을 연속으로 분류하지 못했습니다. 이 작업을 직접 검토하세요.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     '자동 모드에서 이 작업을 분류하지 못했습니다{{detail}}. 직접 검토하세요. 분류기 없이 계속하려면 기본 모드로 전환하는 것이 좋습니다.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '자동 모드에서 이 작업을 분류하지 못했습니다{{detail}}. 직접 검토하세요.',
   'Media upload failed. No video generation request was sent.':
     '미디어 업로드에 실패했습니다. 동영상 생성 요청을 보내지 않았습니다.',
   'Video submission timed out.': '동영상 제출 시간이 초과되었습니다.',
@@ -246,6 +248,15 @@ export default {
   'Claude plugin marketplace': 'Claude 플러그인 마켓플레이스',
   Commands: '명령',
   'Components:': '구성 요소:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': '실행되지 않음: {{reason}}',
+  'Skipped:': '건너뜀:',
+  'hooks for {{events}}': '{{events}} 훅',
+  'Failures:': '실패:',
+  '{{count}} in this session, last: {{failure}}':
+    '이 세션에서 {{count}}회, 최근: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '다른 Mod가 비활성화되거나 제거되었습니다. 나머지를 실행하려면 다시 시작하세요',
   'Could not load this marketplace.': '이 마켓플레이스를 불러오지 못했습니다.',
   'Current: {{scope}}': '현재: {{scope}}',
   Disabled: '사용 안 함',
@@ -1175,6 +1186,9 @@ export default {
     '이 워크스페이스에서 활성화된 확장 기능이 없습니다. 설치된 모든 버전을 보려면 --all을 사용하세요.',
   'Removes unreferenced versioned extensions.':
     '참조되지 않은 버전 지정 확장 기능을 제거합니다.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    '로컬 확장의 Mod를 검사하고 Qwen Code에서 실행되는 항목을 나열합니다.',
+  'The directory of the extension.': '확장의 디렉터리입니다.',
   'Show what would be pruned without modifying disk or store state.':
     '디스크나 저장소 상태를 변경하지 않고 정리될 항목을 표시합니다.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1544,12 +1558,12 @@ export default {
   'No managed auto-memory entries matched: {{query}}':
     '일치하는 관리 자동 메모리 항목이 없습니다: {{query}}',
   'Bind a GitHub pull request to this session': '이 세션에 GitHub PR 연결',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '사용법: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '사용법: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': '이 세션에 연결된 PR이 없습니다.',
   'Bound PRs: {{list}}': '연결된 PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '잘못된 PR 참조입니다. 사용법: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '잘못된 PR 참조입니다. 사용법: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'gh를 통해 PR #{{number}}을(를) 확인할 수 없습니다. 대신 전체 PR URL을 전달하세요.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2275,6 +2289,9 @@ export default {
   'Background agent needs approval': '백그라운드 에이전트 승인 필요',
   'Approve or deny the request above': '위의 요청을 승인하거나 거부하세요',
   'from nested agent': '중첩 에이전트에서',
+  'Requested by {{agent}}': '{{agent}}의 요청',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}"이(가) 승인을 기다리고 있습니다. 입력을 보내거나 지우면 응답할 수 있습니다.',
   Running: '실행 중',
   Pausing: '일시 중지 중',
   Paused: '일시 중지됨',
@@ -3090,4 +3107,19 @@ export default {
     '메모리는 참고용 맥락이며 강제 규칙이 아닙니다. 반드시 적용해야 하는 규칙에는 /permissions를 사용하세요.',
   'advisory context only; use /permissions for enforced rules':
     '참고용 맥락만 해당; 강제 규칙에는 /permissions 사용',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR 종속성 설정됨: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'PR 종속성 지워짐: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 종속성은 GitHub HTTPS pull request URL만 지원합니다.',
+  'A PR cannot depend on itself.': 'PR은 자기 자신에 종속될 수 없습니다.',
+  'Cannot set a dependency on a review or verify PR.':
+    '리뷰 또는 검증 PR에는 종속성을 설정할 수 없습니다.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}}에 여러 바인딩이 일치하여 종속 대상으로 선택할 수 없습니다.',
+  'Failed to update PR dependency: {{message}}':
+    'PR 종속성 업데이트 실패: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR 종속성이 충돌합니다. /pr 명령으로 새로 고친 후 다시 시도하세요.',
+  'Failed to update PR dependency.': 'PR 종속성 업데이트 실패.',
 };

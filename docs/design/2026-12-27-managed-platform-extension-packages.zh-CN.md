@@ -2,7 +2,7 @@
 
 [English](2026-12-27-managed-platform-extension-packages.md) | [简体中文](2026-12-27-managed-platform-extension-packages.zh-CN.md)
 
-状态：提案。目前只实现了[第 3 节](#3-访问内网的-http-hook)的内网开关。本文内容都还没有在真实部署上运行过。
+状态：[平台扩展包](#2-平台扩展包)和[内网开关](#3-访问内网的-http-hook)已实现。[chart 的外部模式](#1-chart-支持外部-worker)推迟。本文内容都还没有在真实部署上运行过。
 
 ## 问题
 
@@ -35,11 +35,13 @@
 
 ## 决策
 
-把平台的 Hook 和 MCP server 做成扩展包交付，并在外部 Worker 上运行。为此需要四项改动，每项都可以单独交付。
+把平台的 Hook 和 MCP server 做成扩展包交付，并在外部 Worker 上运行。这包括四个部分，每个部分都可以单独交付。
 
 ### 1. chart 支持外部 Worker
 
-增加 `runtime.mode`，取值为 `local`（默认，即当前行为）和 `external`。在 `external` 模式下，chart 会：
+推迟到有独立 chart 部署需要时再做。把 server 嵌入自己 Java 应用的平台不使用 chart。它通过自己的 `ExternalRuntimeClient` bean 启动 Worker，因此不需要 provider URL。
+
+需要时，增加 `runtime.mode`，取值为 `local`（默认，即当前行为）和 `external`。在 `external` 模式下，chart 会：
 
 - 设置 `external-workspace` provisioner，包括 provider URL、provider ID，以及来自 Secret 的 token；
 - 启用 Workspace 文件和 Shell、扩展包、`developer-process-group` 模式的扩展执行，以及工具发布；
@@ -54,29 +56,30 @@
 
 ### 2. 平台扩展包
 
-增加部署级的平台扩展包列表。每个新 Session 都会获得这些包。
+已实现。平台扩展包由一份部署级列表指定。每个新 Session 都会获得这些包。
 
-- **来源。** 每个条目指定一个包归档及其确切修订版本，归档位于 server 的只读目录中。嵌入方也可以通过自己的 `ManagedExtensionSource` 提供同样的列表。
-- **权限。** 导入以部署的身份执行，而不是调用方的身份。目前创建 Session 时会检查调用方是否有权选择列表中的每个包，因此平台 pin 需要单独的检查：pin 必须与配置的列表一致。调用方的权限只针对调用方自己的 pin 检查。这样普通用户无需扩展管理权限即可获得平台扩展包。
-- **设置。** 扩展包的设置（例如凭据）按 Workspace 加密存储，pin 会写明设置的修订版本。部署通过 Secret 提供这些值，导入时先把它们保存到 Workspace，再固定 pin。值变更后会产生新的设置修订版本，并进入新 Session。
-- **选择。** 无论调用方选择了什么，包括空列表，都会加上平台 pin。它们计入现有的 32 个 pin 上限。调用方对同一扩展 ID 的 pin 会被拒绝。
-- **后续变更。** 修改 Session 扩展的请求如果去掉了平台 pin，会以 409 拒绝。
+- **来源。** `qwen.managed-agent.extensions.platform-packages-file` 指定一个 JSON 文件，其中列出包归档及其确切修订版本。server 只在启动时读取一次，列表无效时无法启动。嵌入方也可以用 `ManagedPlatformPackageSource` bean 提供同样的列表，它会取代文件。
+- **权限。** 导入以部署的身份执行，而不是调用方的身份。调用方的权限只针对调用方自己的 pin 检查，因此普通用户无需扩展管理权限即可获得平台扩展包。调用方不能导入平台扩展包，也不能修改它的设置，有扩展管理权限的操作员也不行。
+- **设置。** 扩展包的设置（例如凭据）按 Workspace 加密存储，pin 会写明设置的修订版本。部署通过文件（例如来自 Secret）提供这些值，导入时先把它们保存到 Workspace，再固定 pin。值变更后会产生新的设置修订版本，并进入新 Session。
+- **选择。** 无论调用方选择了什么，包括空列表，都会加上平台 pin。创建时，调用方对同一扩展 ID 的 pin 会被拒绝。两类 pin 都计入现有的 32 个上限。合计超出时不创建 Session，也不会为了腾出位置而丢弃任何 pin。
+- **后续变更。** 修改 Session 扩展的请求带的是完整的新列表。它必须原样重复该 Session 的每一个平台 pin。缺少某个平台 pin，或者指向另一个扩展包修订版本或设置修订版本时，请求会以 409 拒绝。用户仍可用现有的 MCP 设置在自己的 Session 中停用单个 MCP server，Hook 不受影响。
 - **失败。** 平台扩展包无法导入时，不创建 Session。工具 profile 不能运行扩展时，同样不创建 Session。Session 悄悄缺少平台 Hook，正是本设计必须避免的故障。
+- **子 Agent。** 带有平台扩展包的 Session 没有子 Agent，也不会向模型提供启动子 Agent 的工具。如果允许，本地和 SSH Worker 上的内置子 Agent 启动时不带父 Session 的扩展包，执行工具时就不会触发平台的 Hook。等内置子 Agent 能继承父 Session 的扩展包后，可以放开这项限制。
 - **升级。** 新修订版本只进入新 Session。已有 Session 保持开始时的修订版本，与目前所有扩展包一致。
 
 没有配置列表时，行为不变。
 
 ### 3. 访问内网的 HTTP Hook
 
-已实现。`http` Hook 的目标是私有、链路本地或共享地址时，Worker 会拒绝执行。扩展包中的 Hook 总是失败即拦截，因此这次拒绝会拦住该 Hook 所保护的操作。
+已实现。`http` Hook 的目标是私有、链路本地或共享地址时，Worker 会拒绝执行。扩展包中的 Hook 总是失败即拦截，因此这次拒绝会拦住该 Hook 所保护的操作。回环地址始终允许。地址只在发送请求之前检查一次，如果主机名的 DNS 结果在这期间发生变化，请求仍可能到达本应拒绝的地址。因此无论是否打开下面的开关，真正的边界都必须是 Worker 的网络策略。
 
-在 Worker 的环境中设置 `QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true`，会对该 Worker 上的所有 `http` Hook 解除这项限制。`169.254.169.254`、`100.100.100.200` 和已知的元数据主机名始终拒绝；其他元数据地址（例如 AWS 的 `169.254.170.2`）必须由 Worker 的网络策略拦截。HTTP MCP server 从来没有这项限制。
+在 Worker 的环境中设置 `QWEN_MANAGED_HOOK_ALLOW_PRIVATE_NETWORK=true`，会对该 Worker 上的所有 `http` Hook 解除这项限制。`169.254.169.254`、`100.100.100.200` 和已知的元数据主机名始终拒绝；其他元数据地址（例如 AWS 的 `169.254.170.2` 和 `fd00:ec2::254`）必须由 Worker 的网络策略拦截。不在拒绝范围内的地址（例如 Oracle Cloud 的 `192.0.0.192`）从来不会被拒绝，因此即使不打开开关也要由网络策略拦截。HTTP MCP server 从来没有这项限制。
 
 开关属于 Worker，而不属于扩展包，因为 Workspace operator 可以发布扩展包，但不应能为它们开放网络。曾考虑过允许主机列表，最终没有采用：同一个 Worker 上的 Shell 命令和 HTTP MCP server 本来就能访问网络策略允许的任何地址，因此这样的列表并不构成边界。
 
 ### 4. 验收
 
-外部 Worker 的设计记录了 Skill 脚本、MCP 工具和 `command` Hook 的一次成功运行。`http` Hook 和失败恢复没有记录。迁移真实流量之前，要在外部 Worker 上用平台扩展包运行以下矩阵：
+外部 Worker 的设计记录了 Skill 脚本、MCP 工具和 `command` Hook 的一次成功运行。`http` Hook 和失败恢复没有记录。迁移真实流量之前，要在外部 Worker 上用平台扩展包运行以下矩阵。运行环境必须是流量将来所在的环境。对嵌入 server 的平台来说，就是它自己的预发环境。
 
 | 场景                               | `command` Hook | `http` Hook | stdio MCP | HTTP MCP |
 | ---------------------------------- | -------------- | ----------- | --------- | -------- |
@@ -87,11 +90,23 @@
 | Worker 空闲时重启，之后下一个 Turn | 必须           | 必须        | 必须      | 必须     |
 | Worker 在运行中被杀掉              | 必须           | 必须        | 必须      | 必须     |
 
-最后一行的执行结果按设计可以保持未知。运行必须证明该 Turn 可以取消，并且 Session 之后仍可使用。
+最后两行指的是 Worker 进程原地重启：仍在同一个容器中，使用原启动文档和原 endpoint，并保留扩展包缓存。最后一行的执行结果按设计可以保持未知。运行必须证明该 Turn 可以取消，并且 Session 之后可以继续使用，然后可以关闭。其余限制见[重新绑定设计](managed-external-reattach.zh-CN.md)。
+
+平台也可能为了节省资源而暂停或删除空闲容器。平台必须把尚未结束的 Turn 视为正在使用。两种情况不同：
+
+- **暂停。** Worker 恢复后必须使用原启动文档、原 endpoint 和原扩展包缓存。这样它就是“Worker 空闲时重启”这一行，矩阵必须用真实的暂停来运行。
+- **删除。** 这就是失去容器，见下文。
+
+失去容器是另一种情况。server 不会自行恢复：
+
+- **容器已消失。** server 不会自行启动替代者。嵌入方证明容器已终止后，可以[结清原绑定](2026-11-21-external-binding-settlement.zh-CN.md)。这要求 Workspace 空闲，并且存储登记为 ephemeral。目前还没有运行记录证明带平台扩展包的 Session 之后能在新的 Worker 上使用工具。
+- **容器在工具运行时被强制终止并重启。** 该调用的结果会一直未知。取消无法结束该 Turn，同一 Worker 上的其他 Session 也无法启动工具。
+
+验收运行必须记录容器丢失的频率、用户看到的现象，以及平台如何清理。只应在 Worker 上没有工具正在执行时替换容器。
 
 ## 适用范围
 
-平台扩展包不依赖 Worker 的类型。本地和 SSH Worker 也能运行，但在 Linux 上需要 delegated cgroup。这里选择外部 Worker，是因为 chart 部署的容器没有这个条件。
+平台扩展包不依赖 Worker 的类型。本地和 SSH Worker 也能运行，但在 Linux 上需要 delegated cgroup。这里选择外部 Worker，是因为容器默认没有这个条件。
 
 有两项限制是有意为之，以后可以用可选字段放开，不影响已有配置：
 
@@ -103,9 +118,9 @@
 ## 顺序
 
 1. 内网开关。已完成。
-2. 平台扩展包。不依赖 chart，可以在现有的 Compose 示例上测试。
-3. chart 的外部模式。
-4. 在预发部署上，用平台的真实扩展包运行验收矩阵。
+2. 平台扩展包。已完成。
+3. 在嵌入方平台的预发环境中，用它的真实扩展包运行验收矩阵。
+4. chart 的外部模式，仅在有独立部署需要时才做。
 
 ## 约束与风险
 
@@ -121,9 +136,12 @@
 - 传 `extensionPins: []` 或带上调用方自己的扩展包时，结果相同。
 - 去掉平台扩展包的请求被拒绝。
 - 平台扩展包缺失或导入失败时，不创建 Session。
-- 没有配置列表且 `runtime.mode: local` 时，chart 渲染出的 manifest 与之前相同。
-- 第 4 节的矩阵有运行记录。
+- 没有配置列表时，创建 Session 的行为与之前相同。
+- 第 4 节的矩阵有运行记录，工具运行时容器被强制终止的情况也有结果记录。
+- 如果平台会暂停或删除空闲容器，同一个 Session 的下一个 Turn 必须能重新使用它的 Hook 和工具：暂停后在原 Worker 上，删除后在新的 Worker 上。
+- chart 增加外部模式时：`runtime.mode: local` 渲染出的 manifest 与之前相同。
 
 ## 待定问题
 
-- 平台是否已有能启动 Worker 并实现 provider 调用的服务？如果没有，外部模式就无法使用，需要先构建 provider。
+- 平台删除空闲容器之后，上述结清方式是否足以让带平台扩展包的 Session 在新的 Worker 上继续？它要求存储登记为 ephemeral。如果平台以其他方式登记存储，就需要单独设计。
+- 平台目前是否已经自己为 Session 选择扩展包？如果是，应由这份列表取代原来的选择，因为调用方对平台扩展包的 pin 会被拒绝。

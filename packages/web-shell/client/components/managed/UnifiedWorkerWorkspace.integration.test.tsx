@@ -25,6 +25,7 @@ import {
   type PersonalWorkerCatalogValue,
 } from './compute-nodes/PersonalWorkerCatalogProvider';
 import {
+  notifyPersonalWorkerCatalogRefresh,
   resolvePersonalWorkerWorkspaceMeta,
   subscribePersonalWorkerCatalogRefresh,
 } from './compute-nodes/personal-worker-workspace-meta';
@@ -649,6 +650,19 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
           createdRemoteRecord.canonicalRoot,
         );
       });
+      if (scenario === 'directory picker') {
+        request.mockResolvedValueOnce(jsonResponse({ nodes: [] }));
+        await act(async () => notifyPersonalWorkerCatalogRefresh());
+        for (const selector of [
+          '[data-testid="worker-directory-probe"]',
+          'button[type="submit"]',
+        ]) {
+          expect(
+            portal.querySelector<HTMLButtonElement>(selector)?.disabled,
+          ).toBe(true);
+        }
+        await act(async () => notifyPersonalWorkerCatalogRefresh());
+      }
       await click('[data-testid="worker-directory-probe"]');
       expect(
         portal.querySelector('[data-testid="directory-probe-result"]'),
@@ -812,18 +826,24 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
     });
     await flushMicrotasks();
 
-    const bindingBox = host.querySelector('[data-managed-workspace-binding]')!;
-    expect(bindingBox.getAttribute('data-workspace-execution')).toBe(
+    expect(host.querySelector('[data-managed-workspace-binding]')).toBeNull();
+    const standaloneWorkspace = host.querySelector(
+      '[data-testid="chat-header-workspace"]',
+    )!;
+    expect(standaloneWorkspace.getAttribute('data-workspace-execution')).toBe(
       'remote-worker',
     );
     expect(
-      bindingBox.querySelector('[data-testid="managed-standalone-worker-host"]')
-        ?.textContent,
-    ).toContain('MacBook Pro');
-    expect(
-      bindingBox.querySelector('[data-testid="managed-standalone-worker-path"]')
-        ?.textContent,
-    ).toContain('/Users/wenshao/git/fastjson2/core');
+      host.querySelector('[data-testid="chat-header-workspace-remote-icon"]'),
+    ).not.toBeNull();
+    const standaloneBadge = host.querySelector(
+      '[data-testid="managed-session-workspace-badge"]',
+    )!;
+    expect(standaloneBadge.getAttribute('data-workspace-execution')).toBe(
+      'remote-worker',
+    );
+    expect(standaloneBadge.textContent).toBe('MacBook Pro');
+    expect(standaloneBadge.getAttribute('aria-label')).toContain('MacBook Pro');
   });
 
   it('renders execution badges with data-slot="execution-badge" in WorkspaceSelector and SessionSortSheet, and syncs RemoteComputeNodesCard mutations (C2, S6)', async () => {
@@ -996,4 +1016,59 @@ describe('Unified Local vs Remote Worker Workspace UX', () => {
       unsub();
     }
   });
+
+  it.each([true, false])(
+    'forwards navigation canCreateWorkspace=%s into the sidebar snapshot',
+    async (flag) => {
+      const ws = makePersonalWorkspace();
+      const base = makeProvider([ws]);
+      const provider: ManagedAgentProvider = {
+        ...base,
+        workspaceBinding: {
+          ...base.workspaceBinding,
+          list: vi.fn(async () => ({
+            data: [ws],
+            supported: true,
+            canCreateWorkspace: flag,
+          })),
+        },
+      };
+      const request: WorkerGatewayRequester = async (path) =>
+        jsonResponse(
+          path.includes('/nodes') ? { nodes: [] } : { workspaces: [ws] },
+        );
+      const onSnapshot = vi.fn();
+      const nav = document.createElement('aside');
+      document.body.append(nav);
+      try {
+        await act(async () => {
+          root.render(
+            <WebShellPortalRootContext.Provider value={portal}>
+              <I18nProvider language="en">
+                <PersonalWorkerCatalogProvider enabled request={request}>
+                  <ManagedGatewayContext.Provider value={false}>
+                    <ManagedSessionsPage
+                      managedAgentProvider={provider}
+                      navigationTarget={nav}
+                      navigationActive
+                      interactive
+                      onSidebarSnapshotChange={onSnapshot}
+                    />
+                  </ManagedGatewayContext.Provider>
+                </PersonalWorkerCatalogProvider>
+              </I18nProvider>
+            </WebShellPortalRootContext.Provider>,
+          );
+          await flushMicrotasks();
+          await flushMicrotasks();
+        });
+        const last = onSnapshot.mock.lastCall?.[0] as
+          | ManagedSidebarSnapshot
+          | undefined;
+        expect(last?.canCreateWorkspace).toBe(flag);
+      } finally {
+        nav.remove();
+      }
+    },
+  );
 });

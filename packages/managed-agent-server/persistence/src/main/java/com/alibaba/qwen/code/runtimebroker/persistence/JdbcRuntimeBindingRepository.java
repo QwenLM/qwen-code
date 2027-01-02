@@ -29,6 +29,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.security.ProtectedSecret;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
+import org.apache.commons.lang3.Validate;
 
 import javax.sql.DataSource;
 
@@ -48,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -68,38 +70,37 @@ public final class JdbcRuntimeBindingRepository
     private final Supplier<String> idSupplier;
     private final RuntimeBindingSessionRelease sessionRelease;
     private final JdbcJournalPacks journalPacks;
+    private final String localActorId;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public void configureTracer(ManagedTracer value) {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
-    public JdbcRuntimeBindingRepository(DataSource dataSource,
-            SecretProtector secretProtector) {
+    public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector) {
         this(dataSource, secretProtector, null, () -> UUID.randomUUID().toString());
     }
 
-    public JdbcRuntimeBindingRepository(DataSource dataSource,
-            SecretProtector secretProtector, JdbcJournalPacks journalPacks) {
+    public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector, JdbcJournalPacks journalPacks) {
         this(dataSource, secretProtector, journalPacks, () -> UUID.randomUUID().toString());
     }
 
-    public JdbcRuntimeBindingRepository(DataSource dataSource,
-            SecretProtector secretProtector, Supplier<String> idSupplier) {
+    public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector, Supplier<String> idSupplier) {
         this(dataSource, secretProtector, null, idSupplier);
     }
 
-    public JdbcRuntimeBindingRepository(DataSource dataSource,
-            SecretProtector secretProtector, JdbcJournalPacks journalPacks,
+    public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector, JdbcJournalPacks journalPacks,
             Supplier<String> idSupplier) {
+        this(dataSource, secretProtector, journalPacks, idSupplier, com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.LOCAL_OPERATOR_ACTOR_ID);
+    }
+
+    public JdbcRuntimeBindingRepository(DataSource dataSource, SecretProtector secretProtector,
+            JdbcJournalPacks journalPacks, Supplier<String> idSupplier, String localActorId) {
         this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
-        if (secretProtector == null) {
-            throw new IllegalArgumentException("secretProtector is required");
-        }
+        Validate.isTrue(secretProtector != null, "secretProtector is required");
+        Validate.isTrue(idSupplier != null, "idSupplier is required");
         this.secretProtector = secretProtector;
-        if (idSupplier == null) {
-            throw new IllegalArgumentException("idSupplier is required");
-        }
+        this.localActorId = localActorId;
         this.idSupplier = idSupplier;
         this.sessionRelease = new RuntimeBindingSessionRelease(this.dataSource, this);
         this.journalPacks = journalPacks;
@@ -300,7 +301,7 @@ public final class JdbcRuntimeBindingRepository
             ToolExecutionRepository executions, ToolExecutionRecord candidate) {
         requireSameDataSource(sessions, executions, "Admission requires the same DataSource");
         ToolExecutionRows.requireCandidate(candidate);
-        ToolExecutionRecord existing = executions.findByIdempotencyKey(candidate.getIdempotencyKey());
+        ToolExecutionRecord existing = RuntimeAdmissionFences.admittedReceipt(dataSource, candidate);
         RuntimeBindingRecord original = findById(candidate.getBindingId());
         if (original == null) {
             throw new IllegalArgumentException("Binding is unavailable");
@@ -335,10 +336,7 @@ public final class JdbcRuntimeBindingRepository
                                         LockMode.SHARE,
                                         0),
                                 candidate);
-                        ToolExecutionRecord receipt =
-                                ToolExecutionRows.selectByIdempotencyKey(
-                                        connection,
-                                        candidate.getIdempotencyKey());
+                        ToolExecutionRecord receipt = RuntimeAdmissionFences.admittedReceipt(connection, candidate);
                         if (receipt != null) {
                             return receipt;
                         }
@@ -347,8 +345,7 @@ public final class JdbcRuntimeBindingRepository
                     });
         } catch (IllegalStateException failure) {
             if (JdbcRepositorySupport.isConstraintViolation(failure)) {
-                ToolExecutionRecord winner = executions.findByIdempotencyKey(
-                        candidate.getIdempotencyKey());
+                ToolExecutionRecord winner = RuntimeAdmissionFences.admittedReceipt(dataSource, candidate);
                 if (winner != null) {
                     return winner;
                 }
@@ -421,10 +418,7 @@ public final class JdbcRuntimeBindingRepository
             requireHarnessAdmission(scope, harnessSessionId, authority);
             return;
         }
-        JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence(true));
-            return null;
-        });
+        requireFence(scope, harnessSessionId, authority, fence(true));
     }
 
     @Override
@@ -446,8 +440,13 @@ public final class JdbcRuntimeBindingRepository
 
     @Override
     public void requireHarnessCleanup(RuntimeScope scope, String harnessSessionId, RuntimeLifecycleAuthority authority) {
+        requireFence(scope, harnessSessionId, authority, fence(false, HarnessFence.CLEANUP));
+    }
+
+    @Override
+    public void requireHarnessCleanup(String tenantId, String harnessSessionId, RuntimeLifecycleAuthority authority) {
         JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence(false, HarnessFence.CLEANUP));
+            RuntimeAdmissionFences.requireHarnessPhase(connection, tenantId, harnessSessionId, authority, fence(false, HarnessFence.CLEANUP));
             return null;
         });
     }
@@ -459,18 +458,12 @@ public final class JdbcRuntimeBindingRepository
             requireHarnessCleanup(scope, harnessSessionId, authority);
             return;
         }
-        JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence(true, HarnessFence.CLEANUP));
-            return null;
-        });
+        requireFence(scope, harnessSessionId, authority, fence(true, HarnessFence.CLEANUP));
     }
 
     @Override
     public void requireHookAdmission(RuntimeScope scope, String harnessSessionId, RuntimeLifecycleAuthority authority) {
-        JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence(false, HarnessFence.LEGACY_HOOK));
-            return null;
-        });
+        requireFence(scope, harnessSessionId, authority, fence(false, HarnessFence.LEGACY_HOOK));
     }
 
     @Override
@@ -480,8 +473,12 @@ public final class JdbcRuntimeBindingRepository
             requireHookAdmission(scope, harnessSessionId, authority);
             return;
         }
+        requireFence(scope, harnessSessionId, authority, fence(true, HarnessFence.LEGACY_HOOK));
+    }
+
+    private void requireFence(RuntimeScope scope, String harnessSessionId, RuntimeLifecycleAuthority authority, Set<HarnessFence> fence) {
         JdbcRepositorySupport.transaction(dataSource, connection -> {
-            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence(true, HarnessFence.LEGACY_HOOK));
+            RuntimeAdmissionFences.requireHarnessAdmission(connection, scope, harnessSessionId, authority, fence);
             return null;
         });
     }
@@ -709,7 +706,7 @@ public final class JdbcRuntimeBindingRepository
             }
         }
         for (ToolExecutionRecord execution : JdbcToolExecutionRepository.findHarnessExecutions(connection, tenantId, harnessSessionId)) {
-            if (!execution.isSettled()) {
+            if (!ToolExecutionStopProof.holds(connection, execution)) {
                 throw new RuntimeBrokerException(
                         409,
                         "workspace_lifecycle_resources_unsettled",
@@ -846,18 +843,20 @@ public final class JdbcRuntimeBindingRepository
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
-                    // Dispatch orders root -> binding -> Runtime Session -> execution
-                    // (design 2026-11-06-managed-binding-control-tenant-guards): lock
-                    // the root, or placement without one, before the binding row.
+                    boolean nonSession = !"session".equals(hint.getRequest().getScope().getIsolationClass());
+                    if (nonSession) {
+                        RuntimeAdmissionFences.lockStoragePair(connection, hint);
+                    }
                     lockBindingControl(connection, expected.getBindingId(), true);
+                    if (!nonSession) {
+                        RuntimeAdmissionFences.lockStoragePair(connection, hint);
+                    }
                     RuntimeBindingRecord binding = selectById(connection, expected.getBindingId(), LockMode.SHARE, 10);
                     RuntimeAdmission.requireReady(binding, expected.getRuntimeGeneration());
-                    RuntimeAdmission.requireSession(
-                            jdbcSessions.findByIdForUpdate(
-                                    connection,
-                                    binding.getRequest().getScope(),
-                                    expected.getRuntimeSessionId()),
-                            expected);
+                    if (!hint.sameIdentity(binding)) {
+                        throw admissionClosed();
+                    }
+                    RuntimeAdmission.requireSession(jdbcSessions.findByIdForUpdate(connection, binding.getRequest().getScope(), expected.getRuntimeSessionId()), expected);
                     return JdbcToolExecutionRepository.authorizeDispatch(
                             connection, expected, owner, dispatchGeneration, binding.getVersion());
                 });
@@ -1068,6 +1067,12 @@ public final class JdbcRuntimeBindingRepository
     }
 
     @Override
+    public Runnable beginControlDispatch(RuntimeBindingRecord binding) {
+        return JdbcRepositorySupport.transaction(dataSource,
+                connection -> RuntimeAdmissionFences.reserveControl(connection, dataSource, this, binding));
+    }
+
+    @Override
     public RuntimeBindingRecord findById(String bindingId) {
         String id = BrokerValues.requireBindingId(bindingId, "bindingId");
         return JdbcRepositorySupport.read(dataSource, connection -> {
@@ -1088,17 +1093,27 @@ public final class JdbcRuntimeBindingRepository
     @Override
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement) {
-        return compareAndSet(expected, replacement, false);
+        return compareAndSet(expected, replacement, false, false);
     }
 
     @Override
-    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
-            RuntimeBindingRecord ready) {
-        return compareAndSet(expected, ready, true);
+    public boolean isIdleBinding(RuntimeBindingRecord expected) {
+        return IdleBindingCheck.preview(dataSource, expected, localActorId);
+    }
+
+    @Override
+    public RuntimeBindingRecord beginIdleDrain(RuntimeBindingRecord expected, RuntimeBindingRecord draining) {
+        return HarnessOwnership.sharesRuntimeSessions(expected.getRequest())
+                ? SharedIdleDrain.begin(dataSource, this, expected, draining) : compareAndSet(expected, draining, true, true);
+    }
+
+    @Override
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected, RuntimeBindingRecord ready) {
+        return compareAndSet(expected, ready, true, false);
     }
 
     private RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
-            RuntimeBindingRecord replacement, boolean requireStorageAdmission) {
+            RuntimeBindingRecord replacement, boolean requireStorageAdmission, boolean idleDrain) {
         requireReplacement(expected, replacement);
         return JdbcRepositorySupport.transaction(
                 dataSource,
@@ -1114,15 +1129,13 @@ public final class JdbcRuntimeBindingRepository
                         return null;
                     }
                     requireSlotIdentity(slot, expected.getRequest());
-                    RuntimeBindingRecord current =
-                            selectById(connection, expected.getBindingId(), true);
+                    RuntimeBindingRecord current = selectById(connection, expected.getBindingId(), true);
                     requireControlBinding(control, current);
                     Instant now = controlTime(connection, control);
-                    if (current == null
-                            || !current.sameIdentity(expected)
+                    if (current == null || !current.sameIdentity(expected)
                             || current.getVersion() != expected.getVersion()
-                            || !current.sameOperation(expected)
-                            || !current.hasLiveOperationAt(now)) {
+                            || !current.sameOperation(expected) || !current.hasLiveOperationAt(now)
+                            || idleDrain && !IdleBindingCheck.beginDrain(connection, current, localActorId)) {
                         return null;
                     }
                     if (!current.isActive() && replacement.isActive()) {

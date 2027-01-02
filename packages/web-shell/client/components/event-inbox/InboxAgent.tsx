@@ -32,8 +32,11 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../themeContext';
+import { isEditableTarget } from '../../utils/dom';
+import { hasOpenOverlay, useOverlayLayer } from '../overlays/overlay-stack';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { InboxNumber } from './InboxNumber';
 import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
@@ -233,27 +236,23 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       const gen = ++refreshGenRef.current;
       const requestClient = client;
       const requestScope = scope;
-      try {
-        const data = await client.getInboxAgent?.();
-        if (!data) return;
-        if (
-          gen !== refreshGenRef.current ||
-          latestRef.current.client !== requestClient ||
-          latestRef.current.scope !== requestScope
-        ) {
-          return;
-        }
-        setState((prev) =>
-          prev && prev.client === requestClient && prev.scope === requestScope
-            ? {
-                ...prev,
-                data: { ...data, messages: prev.data.messages },
-              }
-            : prev,
-        );
-      } catch {
-        // Keep last known state when refresh fails.
+      const data = await client.getInboxAgent?.();
+      if (!data) return;
+      if (
+        gen !== refreshGenRef.current ||
+        latestRef.current.client !== requestClient ||
+        latestRef.current.scope !== requestScope
+      ) {
+        return;
       }
+      setState((prev) =>
+        prev && prev.client === requestClient && prev.scope === requestScope
+          ? {
+              ...prev,
+              data: { ...data, messages: prev.data.messages },
+            }
+          : prev,
+      );
     },
     setAutopilot(autopilot: DaemonInboxAutopilotStatus) {
       invalidateRefresh();
@@ -286,6 +285,7 @@ export function InboxAgent({
   client,
   initial,
   workspaces,
+  currentCwd,
   narrow,
   onClose,
   onEvents = onClose,
@@ -304,16 +304,20 @@ export function InboxAgent({
   onSelectedCaseChange,
   onViewContextChange,
   onStatusChange,
+  onSettingsDirtyChange,
+  onOpenModelSettings,
+  settingsResetToken,
   manualTrigger = 0,
   manualHandoff,
   analysisSequence,
   advanceAnalysisSequence,
   analysisRequestGate,
+  allowNumberLink = false,
 }: {
   onEvents?: () => void;
   onExitInbox?: () => void;
   onOpenAsk?: () => void;
-  start?: Bucket;
+  start?: Bucket | 'settings';
   decisions?: InboxDecisionSnapshot;
   attention?: React.ReactNode;
   wakeContext?: CaseWakeContext;
@@ -326,6 +330,9 @@ export function InboxAgent({
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
+  onSettingsDirtyChange?: (dirty: boolean) => void;
+  onOpenModelSettings?: () => void;
+  settingsResetToken?: number;
   manualTrigger?: number;
   manualHandoff?: InboxAskManualHandoff & { seq: number };
   analysisSequence?: number;
@@ -334,15 +341,28 @@ export function InboxAgent({
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
+  currentCwd?: string;
   narrow: boolean;
   onClose: () => void;
+  allowNumberLink?: boolean;
 }) {
   const { t } = useI18n();
   const [schedulerOpen, setSchedulerOpen] = useState(
-    Boolean(decisions?.available),
+    start === 'settings' || Boolean(decisions?.available),
   );
   const [caseDetailOpen, setCaseDetailOpen] = useState(false);
   const closeCaseDetailRef = useRef<(() => void) | null>(null);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const canLeaveSettings = () =>
+    !settingsDirty ||
+    window.confirm(t('eventInbox.schedulerSettings.confirmDiscard'));
+  useEffect(() => {
+    onSettingsDirtyChange?.(settingsDirty);
+  }, [onSettingsDirtyChange, settingsDirty]);
+  useEffect(
+    () => () => onSettingsDirtyChange?.(false),
+    [onSettingsDirtyChange],
+  );
   useEffect(() => {
     if (manualTrigger > 0) setSchedulerOpen(false);
   }, [manualTrigger]);
@@ -807,9 +827,56 @@ export function InboxAgent({
       setSource(undefined);
       return;
     }
+    if (!canLeaveSettings()) return;
     setSource(undefined);
     onClose();
   }
+  const backRef = useRef(back);
+  backRef.current = back;
+  const canHandleAgentEscape = (event: KeyboardEvent) => {
+    const target = event.composedPath()[0] ?? event.target;
+    return (
+      !(target instanceof Element && target.closest('[data-sidebar-shell]')) &&
+      !isEditableTarget(target)
+    );
+  };
+  useOverlayLayer({
+    band: 'page',
+    canHandleEscape: canHandleAgentEscape,
+    onEscape: () => back(),
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.key !== 'Escape'
+      )
+        return;
+      if (
+        hasOpenOverlay('popup') ||
+        hasOpenOverlay('modal') ||
+        hasOpenOverlay('drawer')
+      )
+        return;
+      const target = event.composedPath()[0] ?? event.target;
+      if (target instanceof Element && target.closest('[data-sidebar-shell]'))
+        return;
+      if (isEditableTarget(target)) return;
+      event.preventDefault();
+      backRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+  const schedulerBack =
+    start === 'settings'
+      ? back
+      : onExitInbox &&
+        (() => {
+          if (canLeaveSettings()) onExitInbox();
+        });
   const hasActionPlan = proposedActions.length > 0;
   return (
     <section
@@ -838,7 +905,7 @@ export function InboxAgent({
             >
               <ArrowLeftIcon size={16} />
             </Button>
-          ) : onExitInbox && !caseDetailOpen ? (
+          ) : schedulerBack && !caseDetailOpen ? (
             <Button
               variant="ghost"
               size="icon-sm"
@@ -846,7 +913,7 @@ export function InboxAgent({
               title={t('common.back')}
               data-testid="event-inbox-back"
               ref={backButton}
-              onClick={onExitInbox}
+              onClick={schedulerBack}
             >
               <ArrowLeftIcon size={16} />
             </Button>
@@ -873,6 +940,12 @@ export function InboxAgent({
         <InboxScheduler
           client={client}
           models={initial.models}
+          workspaces={workspaces}
+          currentCwd={currentCwd}
+          onSettingsDirty={setSettingsDirty}
+          onRefreshModels={initial.refresh}
+          onOpenModelSettings={onOpenModelSettings}
+          settingsResetToken={settingsResetToken}
           decisions={decisions}
           start={start}
           attention={attention}
@@ -1064,17 +1137,29 @@ export function InboxAgent({
                                     {outcome.detail}
                                   </p>
                                 )}
-                                {sourceEvent && canInspect(sourceEvent) && (
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="xs"
-                                    className="mt-1.5"
-                                    onClick={() => setSource(sourceEvent)}
-                                  >
-                                    {t('eventInbox.agent.inspectSource')}
-                                  </Button>
-                                )}
+                                {sourceEvent &&
+                                  (canInspect(sourceEvent) ||
+                                    sourceEvent.eventNumber !== undefined) && (
+                                    <div className="mt-1.5 space-y-1">
+                                      <InboxNumber
+                                        event={sourceEvent}
+                                        allowLink={
+                                          allowNumberLink &&
+                                          canInspect(sourceEvent)
+                                        }
+                                      />
+                                      {canInspect(sourceEvent) && (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="xs"
+                                          onClick={() => setSource(sourceEvent)}
+                                        >
+                                          {t('eventInbox.agent.inspectSource')}
+                                        </Button>
+                                      )}
+                                    </div>
+                                  )}
                               </div>
                             </div>
                           </div>
@@ -1183,20 +1268,28 @@ export function InboxAgent({
                                 {action.reason}
                               </p>
                               {sourceEvent && (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  className="mt-2 h-auto w-full justify-start whitespace-normal py-1.5 text-start text-xs"
-                                  disabled={!canInspect(sourceEvent)}
-                                  onClick={() => setSource(sourceEvent)}
-                                >
-                                  <span className="min-w-0">
-                                    {sourceEvent.summary} ·{' '}
-                                    {new Date(
-                                      sourceEvent.occurredAt,
-                                    ).toLocaleString()}
-                                  </span>
-                                </Button>
+                                <div className="mt-2 space-y-1">
+                                  <InboxNumber
+                                    event={sourceEvent}
+                                    allowLink={
+                                      allowNumberLink && canInspect(sourceEvent)
+                                    }
+                                  />
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="h-auto w-full justify-start whitespace-normal py-1.5 text-start text-xs"
+                                    disabled={!canInspect(sourceEvent)}
+                                    onClick={() => setSource(sourceEvent)}
+                                  >
+                                    <span className="min-w-0">
+                                      {sourceEvent.summary} ·{' '}
+                                      {new Date(
+                                        sourceEvent.occurredAt,
+                                      ).toLocaleString()}
+                                    </span>
+                                  </Button>
+                                </div>
                               )}
                             </div>
                           );
@@ -1272,17 +1365,28 @@ export function InboxAgent({
                             <p className="mt-1 text-xs text-muted-foreground">
                               {action.reason}
                             </p>
-                            {sourceEvent && canInspect(sourceEvent) && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                className="mt-1.5"
-                                onClick={() => setSource(sourceEvent)}
-                              >
-                                {t('eventInbox.agent.inspectSource')}
-                              </Button>
-                            )}
+                            {sourceEvent &&
+                              (canInspect(sourceEvent) ||
+                                sourceEvent.eventNumber !== undefined) && (
+                                <div className="mt-1.5 space-y-1">
+                                  <InboxNumber
+                                    event={sourceEvent}
+                                    allowLink={
+                                      allowNumberLink && canInspect(sourceEvent)
+                                    }
+                                  />
+                                  {canInspect(sourceEvent) && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="xs"
+                                      onClick={() => setSource(sourceEvent)}
+                                    >
+                                      {t('eventInbox.agent.inspectSource')}
+                                    </Button>
+                                  )}
+                                </div>
+                              )}
                           </div>
                         );
                       })}
@@ -1446,20 +1550,27 @@ export function InboxAgent({
                               const event = events.get(id);
                               if (!event) return null;
                               return (
-                                <Button
-                                  key={id}
-                                  variant="outline"
-                                  className="mt-2 h-auto w-full justify-start whitespace-normal py-2 text-start"
-                                  disabled={!canInspect(event)}
-                                  onClick={() => setSource(event)}
-                                >
-                                  <span className="min-w-0">
-                                    {event.summary} ·{' '}
-                                    {new Date(
-                                      event.occurredAt,
-                                    ).toLocaleString()}
-                                  </span>
-                                </Button>
+                                <div key={id} className="mt-2 space-y-1">
+                                  <InboxNumber
+                                    event={event}
+                                    allowLink={
+                                      allowNumberLink && canInspect(event)
+                                    }
+                                  />
+                                  <Button
+                                    variant="outline"
+                                    className="h-auto w-full justify-start whitespace-normal py-2 text-start"
+                                    disabled={!canInspect(event)}
+                                    onClick={() => setSource(event)}
+                                  >
+                                    <span className="min-w-0">
+                                      {event.summary} ·{' '}
+                                      {new Date(
+                                        event.occurredAt,
+                                      ).toLocaleString()}
+                                    </span>
+                                  </Button>
+                                </div>
                               );
                             })}
                             {!expanded &&
@@ -1600,6 +1711,7 @@ export function InboxAgent({
           client={client}
           source={source}
           onBack={back}
+          allowNumberLink={allowNumberLink}
         />
       )}
     </section>
@@ -1610,10 +1722,12 @@ export function SourcePreview({
   client,
   source,
   onBack,
+  allowNumberLink = false,
 }: {
   client: DaemonClient;
   source: DaemonInboxEvent;
   onBack: () => void;
+  allowNumberLink?: boolean;
 }) {
   const { language, t } = useI18n();
   const theme = useTheme();
@@ -1653,7 +1767,7 @@ export function SourcePreview({
       className="flex min-h-0 min-w-0 flex-1 flex-col border-s"
       data-vaul-no-drag
     >
-      <header className="flex items-center gap-2 border-b p-3">
+      <header className="flex items-start gap-2 border-b p-3">
         <Button
           size="icon-sm"
           variant="ghost"
@@ -1664,7 +1778,12 @@ export function SourcePreview({
         >
           <ArrowLeftIcon size={16} />
         </Button>
-        <strong className="truncate">{source.summary}</strong>
+        <div className="min-w-0 flex-1">
+          <strong className="block truncate">{source.summary}</strong>
+          <div className="mt-1">
+            <InboxNumber event={source} allowLink={allowNumberLink} />
+          </div>
+        </div>
       </header>
       {blocks?.length ? (
         <WebShellTranscript

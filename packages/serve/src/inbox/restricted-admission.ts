@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import type { TurnModelOverride } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import { z } from 'zod';
 import type {
   WorkspaceRegistry,
@@ -83,6 +84,10 @@ interface Options {
     },
     prompt: string,
     assertCurrent: () => void,
+    options?: {
+      modelOverride?: TurnModelOverride;
+      allowSideEffectFreeRetry?: boolean;
+    },
   ) => Promise<RestrictedTurnRunRow>;
   lookupReadOnly?: (
     workspaceId: string,
@@ -390,6 +395,17 @@ export function createInboxRestrictedAdmission({
           },
           op.prompt,
           guard,
+          op.modelOverride !== undefined ||
+            op.allowSideEffectFreeRetry !== undefined
+            ? {
+                ...(op.modelOverride !== undefined
+                  ? { modelOverride: op.modelOverride }
+                  : {}),
+                ...(op.allowSideEffectFreeRetry !== undefined
+                  ? { allowSideEffectFreeRetry: op.allowSideEffectFreeRetry }
+                  : {}),
+              }
+            : undefined,
         );
         assertAuthorized();
         const verified = toReadOnlyProof(workspaceId, key, completed);

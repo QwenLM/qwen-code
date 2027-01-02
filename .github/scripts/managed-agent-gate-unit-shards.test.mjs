@@ -104,20 +104,104 @@ test('verify checks shard completeness, rejects missing, unexpected, or failed r
       writeFileSync(join(src, `${name}.java`), body);
     }
 
+    const base = 'com.alibaba.qwen.code.managedagent';
+    const connector = `${base}.harness.QwenHostedHarnessConnectorTest`;
+    const cases = {
+      [`${base}.Issue13180SignedModeTest`]: [
+        'signedTrafficCreatesAndReadsBackWithinTheSignedTenant',
+      ],
+      [`${base}.ManagedStatusApiTest`]: [
+        'unauthorizedAndCrossTenantWorkspacesFailClosedWith404',
+        'sessionsAndIncidentsQueryRespectOwnerOnlyRbacAndZeroLeakage',
+        'channelDeliveryRetryEnforcesRbacOwnerOnlyAndIdempotency',
+      ],
+      [`${base}.ManagedSessionStoreIntegrationTest`]: [
+        'readsInlineResourcesInBatchOrderAndPreservesWriterScope',
+        'fencesWritersAndReplaysExactTransactions',
+      ],
+      [connector]: [1, 2, 3, 4].map(
+        (i) =>
+          `pooledSessionRejectsMismatchedRegistration(String, String, String)[${i}]`,
+      ),
+    };
+    mkdirSync(join(src, 'harness'));
+    for (const fqcn of Object.keys(cases)) {
+      const name = fqcn.split('.').at(-1);
+      writeFileSync(
+        join(src, fqcn === connector ? 'harness' : '', `${name}.java`),
+        `@SpringBootTest class ${name} {}`,
+      );
+    }
     const discovered = discoverUnitTestClasses(join(dir, 'verification'));
-    assert.equal(discovered.length, 4);
+    assert.equal(discovered.length, 8);
     const shard1 = partitionUnitShards(discovered, 2, 1);
     const shard2 = partitionUnitShards(discovered, 2, 2);
-    assert.equal(shard1.length + shard2.length, 4);
+    assert.equal(shard1.length + shard2.length, 8);
 
-    // Populate complete reports for shard 1 (including broker native-producer tests).
+    const signed = `${base}.Issue13180SignedModeTest`;
+    const signedSource = join(src, 'Issue13180SignedModeTest.java');
+    writeFileSync(signedSource, '@Disabled class Issue13180SignedModeTest {}');
+    const disabled = verifyUnitShardReports(join(dir, 'verification'), 1, 2);
+    assert.ok(disabled.unconfirmed.includes(`${signed}#${cases[signed][0]}`));
+    writeFileSync(
+      signedSource,
+      '@SpringBootTest class Issue13180SignedModeTest {}',
+    );
     const writeReport = (fqcn, inner = '<testcase name="ok"/>') =>
       writeFileSync(
         join(reports, `TEST-${fqcn}.xml`),
         `<testsuite name="${fqcn}">${inner}</testsuite>`,
       );
-    for (const fqcn of [...shard1, ...BROKER_NATIVE_PRODUCER_CLASSES]) {
-      writeReport(fqcn);
+    const moduleDir = join(dir, 'verification');
+    for (const index of [2, 1]) {
+      const classes =
+        index === 1 ? [...shard1, ...BROKER_NATIVE_PRODUCER_CLASSES] : shard2;
+      const verify = () => verifyUnitShardReports(moduleDir, index, 2);
+      const other = '<testcase name="other"><skipped/></testcase>';
+      for (const fqcn of classes) {
+        const body = (cases[fqcn] ?? [])
+          .map(
+            (name) =>
+              `<testcase name="${name}" classname="${fqcn}" time="0.1"/>`,
+          )
+          .join('');
+        writeReport(fqcn, other + body);
+      }
+      assert.equal(verify().ok, true);
+      for (const fqcn of classes) {
+        for (const name of cases[fqcn] ?? []) {
+          const attrs = `name="${name}" classname="${fqcn}"`;
+          const pass = `<testcase ${attrs}/>`;
+          const siblings = cases[fqcn]
+            .filter((n) => n !== name)
+            .map((n) => `<testcase name="${n}" classname="${fqcn}"/>`)
+            .join('');
+          for (const bad of [
+            '',
+            pass + pass,
+            pass.replace(fqcn, 'WrongTest'),
+            `<!--${pass}--><system-out><![CDATA[${pass}]]></system-out>`,
+            ...['skipped', 'failure', 'error'].map(
+              (tag) => `<testcase ${attrs}><${tag}/></testcase>`,
+            ),
+          ]) {
+            writeReport(fqcn, other + siblings + bad);
+            const result = verify();
+            assert.equal(result.ok, false);
+            assert.deepEqual(result.unconfirmed, [`${fqcn}#${name}`]);
+          }
+          writeReport(
+            fqcn,
+            other +
+              siblings +
+              `<testcase ${attrs}><system-out><![CDATA[<skipped/>]]></system-out></testcase>`,
+          );
+          assert.equal(verify().ok, true);
+        }
+      }
+      if (index === 2) {
+        for (const fqcn of classes) rmSync(join(reports, `TEST-${fqcn}.xml`));
+      }
     }
 
     const ok = verifyUnitShardReports(join(dir, 'verification'), 1, 2);

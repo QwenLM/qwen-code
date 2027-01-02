@@ -18,9 +18,8 @@ export const FORK_SUBAGENT_TYPE = 'fork';
  * general-purpose subagent, never a fork. Regular top-level subagents use
  * `agents.defaultBackground` (default true) unless the definition's `background`
  * or an explicit `run_in_background` overrides it; false returns results inline.
- * Forks are available in both interactive and headless sessions; headless forks
- * use the background registry so the caller waits for completion and
- * non-interactive permission policy is applied.
+ * Forks always run in the background, in interactive and headless sessions, so
+ * the user can see, answer and stop them and the result comes back.
  */
 export const FORK_BOILERPLATE_TAG = 'fork-boilerplate';
 export const FORK_DIRECTIVE_PREFIX = 'Directive: ';
@@ -58,6 +57,10 @@ const forkExecutionStorage = new AsyncLocalStorage<{ readonly marker: true }>();
 
 export function runInForkContext<T>(fn: () => Promise<T>): Promise<T> {
   return forkExecutionStorage.run({ marker: true }, fn);
+}
+
+export function runOutsideForkContext<T>(fn: () => T): T {
+  return forkExecutionStorage.exit(fn);
 }
 
 export function isInForkExecution(): boolean {

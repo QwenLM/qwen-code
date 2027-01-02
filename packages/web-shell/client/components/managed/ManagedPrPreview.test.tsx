@@ -251,6 +251,9 @@ it.each([
 });
 it.each([
   ['mismatched preview', { ...checks, previewId: 'other' }],
+  ['mismatched head', { ...checks, headSha: 'b'.repeat(40) }],
+  ['mismatched number', { ...checks, number: 43 }],
+  ['unsupported version', { ...checks, version: 2 }],
   ['unknown kind', { ...checks, kind: 'unknown' }],
   [
     'non-string verdict',

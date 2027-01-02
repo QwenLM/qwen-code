@@ -10,6 +10,8 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -20,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 @Service("managedUserMessagePolicy")
 public class ManagedUserMessagePolicy implements UserMessagePolicy {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagedUserMessagePolicy.class);
     private final AgentStateStore store;
     private final RequestDigests digests;
     private final HarnessConnector harness;
@@ -192,6 +195,21 @@ public class ManagedUserMessagePolicy implements UserMessagePolicy {
     }
 
     public boolean supportsUserMessageQueue() { return harness.supportsUserMessageQueue(); }
+
+    @Override
+    public boolean supportsUserMessageSendNow() {
+        return harness.supportsUserMessageSendNow();
+    }
+
+    @Override
+    public boolean requestUserMessageSendNow(String tenantId, String sessionId) {
+        try {
+            return harness.sendUserMessagesNow(tenantId, sessionId);
+        } catch (RuntimeException failure) {
+            LOG.warn("user_message_send_now_wake_skipped tenant={} session={}", tenantId, sessionId, failure);
+            return false;
+        }
+    }
 
     public SessionRecord authorizeUserMessageActor(String tenantId, String actorId, String sessionId) {
         if (actorId == null || actorId.isBlank()) {

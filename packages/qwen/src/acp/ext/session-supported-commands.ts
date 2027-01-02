@@ -5,9 +5,12 @@
  */
 
 import { RequestError, type AvailableCommand } from '@agentclientprotocol/sdk';
+import {
+  STATUS_SCHEMA_VERSION,
+  type SessionSupportedCommandsResult,
+} from '@qwen-code/acp-protocol/child/families/context-status.js';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
-
-const STATUS_SCHEMA_VERSION = 1;
 
 const FALLBACK_BUILTIN_COMMANDS: readonly AvailableCommand[] = [
   {
@@ -39,10 +42,11 @@ export interface SessionSupportedCommandsHost {
 }
 
 export async function handleSessionSupportedCommands(
-  params: Record<string, unknown>,
+  params: { sessionId: string },
   host: SessionSupportedCommandsHost,
-): Promise<Record<string, unknown>> {
-  const rawSessionId = params['sessionId'];
+): Promise<SessionSupportedCommandsResult> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
@@ -71,7 +75,10 @@ export async function handleSessionSupportedCommands(
       agentStepId: false,
       workflowStepId: false,
       runSavedArgs: false,
+      runSavedBudget: false,
       runScript: false,
+      saveCopy: false,
+      captureRun: false,
       nameOnly: false,
       retryHistorical: false,
     },

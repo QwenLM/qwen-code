@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitCapabilities;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CreateSessionRequest;
@@ -62,6 +63,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTranscript;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTranscriptRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellWorkspace;
+import com.alibaba.qwen.code.managedagent.model.SessionImportApiModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
@@ -182,6 +184,23 @@ class ManagedAgentApiContractTest {
                     entry(com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.Query.class, List.of("WebShellSideQuery")),
                     entry(com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.Context.class, List.of("WebShellSideQueryContext")),
                     entry(com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.Page.class, List.of("WebShellSideQueryPage")),
+                    entry(SessionImportApiModels.PublicCreateRequest.class, List.of("SessionImportCreateRequest")),
+                    entry(SessionImportApiModels.PublicUploadUrlsRequest.class, List.of("SessionImportUploadUrlsRequest")),
+                    entry(SessionImportApiModels.PublicStartPart.class, List.of("SessionImportStartPart")),
+                    entry(SessionImportApiModels.PublicStartRequest.class, List.of("SessionImportStartRequest")),
+                    entry(SessionImportApiModels.PublicUploadUrl.class, List.of("SessionImportUploadUrl")),
+                    entry(SessionImportApiModels.PublicUploadPlan.class, List.of("SessionImportUploadPlan")),
+                    entry(SessionImportApiModels.PublicProgress.class, List.of("SessionImportProgress")),
+                    entry(SessionImportApiModels.PublicImport.class, List.of("SessionImport")),
+                    entry(SessionImportApiModels.WebShellCreateRequest.class, List.of("WebShellSessionImportCreateRequest")),
+                    entry(SessionImportApiModels.WebShellUploadUrlsRequest.class, List.of("WebShellSessionImportUploadUrlsRequest")),
+                    entry(SessionImportApiModels.WebShellStartPart.class, List.of("WebShellSessionImportStartPart")),
+                    entry(SessionImportApiModels.WebShellStartRequest.class, List.of("WebShellSessionImportStartRequest")),
+                    entry(SessionImportApiModels.WebShellImportRequest.class, List.of("WebShellSessionImportRequest")),
+                    entry(SessionImportApiModels.WebShellUploadUrl.class, List.of("WebShellSessionImportUploadUrl")),
+                    entry(SessionImportApiModels.WebShellUploadPlan.class, List.of("WebShellSessionImportUploadPlan")),
+                    entry(SessionImportApiModels.WebShellProgress.class, List.of("WebShellSessionImportProgress")),
+                    entry(SessionImportApiModels.WebShellImport.class, List.of("WebShellSessionImport")),
                     entry(com.alibaba.qwen.code.managedagent.contracts.memory.MemoryModels.Store.class,
                             List.of("MemoryStore")),
                     entry(com.alibaba.qwen.code.managedagent.contracts.memory.MemoryModels.StoreList.class,
@@ -213,6 +232,8 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.ArtifactResponse.class, List.of("ArtifactResponse")),
                     entry(ApiModels.ToolResultResponse.class, List.of("ToolResultResponse")),
                     entry(ApiModels.WebShellToolDetails.class, List.of("WebShellToolDetails")),
+                    entry(ApiModels.WebShellToolDetailsBatchEntry.class, List.of("WebShellToolDetailsBatchEntry")),
+                    entry(ApiModels.WebShellToolDetailsBatchResponse.class, List.of("WebShellToolDetailsBatchResponse")),
                     entry(ApiModels.WebShellShellResult.class, List.of("WebShellShellResult")),
                     entry(ApiModels.WebShellArtifactQueryRequest.class, List.of("WebShellArtifactQueryRequest")),
                     entry(ApiModels.WebShellWorkspaceArtifactQueryRequest.class, List.of("WebShellWorkspaceArtifactQueryRequest")),
@@ -232,8 +253,15 @@ class ManagedAgentApiContractTest {
                     entry(com.alibaba.qwen.code.managedagent.model.DeliverableApiModels.WebShellDeliverableDeleteRequest.class,
                             List.of("WebShellDeliverableDeleteRequest")),
                     entry(ApiModels.WebShellToolResultRequest.class, List.of("WebShellToolResultRequest")),
+                    entry(ApiModels.WebShellToolDetailsBatchRequest.class, List.of("WebShellToolDetailsBatchRequest")),
                     entry(SshWorkspaceController.DirectoryRequest.class, List.of("WebShellWorkspaceDirectoryRequest")),
                     entry(WorkspaceDiscoveryController.DirectoryRequest.class, List.of("WebShellWorkspaceDirectoryQueryRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceOrderController.QueryRequest.class,
+                            List.of("WebShellWorkspaceOrderQueryRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceOrderController.SetRequest.class,
+                            List.of("WebShellWorkspaceOrderSetRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceOrderController.WorkspaceOrderResponse.class,
+                            List.of("WebShellWorkspaceOrder")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.QueryRequest.class,
                             List.of("WebShellWorkspaceFileQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.ReadRequest.class,
@@ -263,6 +291,12 @@ class ManagedAgentApiContractTest {
                             List.of("CreateSessionRequest")),
                     entry(SessionEventRequest.class,
                             List.of("SessionEventRequest")),
+                    entry(ApiModels.PublicShellEnvironment.class, List.of("PublicShellEnvironment")),
+                    entry(ApiModels.UpdateShellEnvironmentRequest.class, List.of("UpdateShellEnvironmentRequest")),
+                    entry(ApiModels.PublicHostInstructions.class, List.of("PublicHostInstructions")),
+                    entry(ApiModels.UpdateHostInstructionsRequest.class, List.of("UpdateHostInstructionsRequest")),
+                    entry(ApiModels.PublicDisabledSkills.class, List.of("PublicDisabledSkills")),
+                    entry(ApiModels.UpdateDisabledSkillsRequest.class, List.of("UpdateDisabledSkillsRequest")),
                     entry(UpdateSessionRequest.class,
                             List.of("UpdateSessionRequest")),
                     entry(ApiModels.CompressSessionRequest.class, List.of("CompressSessionRequest")),
@@ -388,6 +422,7 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.WebShellModelContext.class,
                             List.of("WebShellModelContext")),
                     entry(ApiModels.WebShellModelOption.class, List.of("WebShellModelOption")),
+                    entry(ApiModels.WebShellModelReasoning.class, List.of("WebShellModelReasoning")),
                     entry(ApiModels.WebShellModelSelection.class, List.of("WebShellModelSelection")),
                     entry(ApiModels.WebShellSessionApprovalRequest.class, List.of("WebShellSessionApprovalRequest")),
                     entry(ApiModels.WebShellSessionApproval.class, List.of("WebShellSessionApproval")),
@@ -494,6 +529,8 @@ class ManagedAgentApiContractTest {
                 request);
         assertThat(json(response).path("approvalMode").asText()).isEqualTo("yolo");
         assertThat(json(response).path("availableApprovalModes").size()).isEqualTo(3);
+        assertThat(json(response).path("sessionImportSupported").isBoolean()).isTrue();
+        assertThat(json(response).path("sessionImportSupported").asBoolean()).isFalse();
         exchange(drift, "queryWebShellSessionOptions", 400,
                 post(WEB_SHELL + "/session-options/query").header(TENANT, tenant).principal(actor(tenant)), "{}");
         exchange(drift, "queryWebShellSessionOptions", 403,
@@ -573,6 +610,63 @@ class ManagedAgentApiContractTest {
         run.put("state", "bogus");
         assertThat(CONTRACT.validate("/components/schemas/PublicAutomationRun", run))
                 .isNotEmpty();
+    }
+
+    @Test
+    void previewSummaryCacheSchemaFieldsBoundsAndCapabilityArePinned() {
+        String preview = "/components/schemas/WebShellPrPreview";
+        assertThat(CONTRACT.node(preview + "/properties/fromCache/type").asText())
+                .isEqualTo("boolean");
+        JsonNode cachedAt = CONTRACT.node(preview + "/properties/cachedAt");
+        assertThat(cachedAt.path("type").asText()).isEqualTo("integer");
+        assertThat(cachedAt.path("format").asText()).isEqualTo("int64");
+        assertThat(cachedAt.path("minimum").isNumber()).isTrue();
+        assertThat(cachedAt.path("minimum").asLong()).isEqualTo(1L);
+        assertOptionalProperties(CONTRACT.node(preview), "fromCache", "cachedAt");
+
+        String summaryRequest = "/components/schemas/WebShellPrPreviewRequest";
+        assertThat(CONTRACT.node(summaryRequest + "/properties/summaryCacheMode/enum"))
+                .isEqualTo(objectMapper.valueToTree(List.of("prefer", "refresh")));
+        assertStringBounds(summaryRequest, "workspaceId", 128);
+        assertStringBounds(summaryRequest, "cwdRelative", 1024);
+        assertStringBounds(summaryRequest, "clientId", 256);
+        assertOptionalProperties(CONTRACT.node(summaryRequest), "summaryCacheMode");
+
+        String checksRequest = "/components/schemas/WebShellPrPreviewChecksRequest";
+        assertStringBounds(checksRequest, "workspaceId", 128);
+        assertStringBounds(checksRequest, "cwdRelative", 1024);
+        assertStringBounds(checksRequest, "clientId", 256);
+        assertStringBounds(checksRequest, "previewId", null);
+        assertThat(CONTRACT.node(checksRequest + "/properties").has("summaryCacheMode"))
+                .isFalse();
+
+        String capabilities = "/components/schemas/WebShellWorkspacePage"
+                + "/properties/capabilities";
+        JsonNode cacheCapability = CONTRACT.node(
+                capabilities + "/properties/githubPrPreviewCache");
+        assertThat(cacheCapability.path("type").asText()).isEqualTo("integer");
+        assertThat(cacheCapability.path("enum"))
+                .isEqualTo(objectMapper.valueToTree(List.of(1)));
+        assertOptionalProperties(CONTRACT.node(capabilities), "githubPrPreviewCache");
+    }
+
+    private void assertStringBounds(String schema, String property, Integer maxLength) {
+        JsonNode node = CONTRACT.node(schema + "/properties/" + property);
+        assertThat(node.path("minLength").asLong()).isEqualTo(1L);
+        if (maxLength == null) {
+            assertThat(node.path("maxLength").isMissingNode()).isTrue();
+        } else {
+            assertThat(node.path("maxLength").asLong()).isEqualTo(maxLength.longValue());
+        }
+    }
+
+    private void assertOptionalProperties(JsonNode schema, String... properties) {
+        for (String property : properties) {
+            assertThat(schema.path("properties").has(property)).isTrue();
+            for (JsonNode requiredName : schema.path("required")) {
+                assertThat(requiredName.asText()).isNotEqualTo(property);
+            }
+        }
     }
 
     @Test
@@ -825,8 +919,15 @@ class ManagedAgentApiContractTest {
             for (String schema : schemas) {
                 Map<String, Boolean> planned =
                         CONTRACT.plannedByProperty(schema);
-                assertThat(planned).as("properties of %s", schema)
-                        .isNotEmpty();
+                // Only a property-less record (an empty request that rejects
+                // unknown fields) may map to an empty schema; there the schema's
+                // existence is all this loop can establish. Records with fields
+                // are still pinned strictly: every field must be planned and no
+                // planned property may be missing.
+                if (fields.isEmpty()) {
+                    assertThat(CONTRACT.hasSchema(schema)).as("schema %s", schema)
+                            .isTrue();
+                }
                 String prefix = "record " + type.getSimpleName() + " -> "
                         + schema + ": ";
                 planned.forEach((name, isPlanned) -> {
@@ -1023,6 +1124,55 @@ class ManagedAgentApiContractTest {
         exchange(drift, "retryInitialWorkspaceRuntime", 409,
                 post("/v1/agents/sessions/{id}/runtime/retry", sessionId).header(TENANT, tenant).principal(actor(tenant)),
                 null);
+        exchange(drift, "getSessionEnvironment", 200,
+                get("/v1/agents/sessions/{id}/environment", sessionId).header(TENANT, tenant), null);
+        exchange(drift, "replaceSessionEnvironment", 409,
+                put("/v1/agents/sessions/{id}/environment", sessionId).header(TENANT, tenant).principal(actor(tenant))
+                        .header(IDEMPOTENCY_KEY, "contract-environment"),
+                "{\"expected_revision\":0,\"environment\":{\"PROJECT_ID\":\"alpha\"}}");
+        exchange(drift, "getSessionInstructions", 200,
+                get("/v1/agents/sessions/{id}/instructions", sessionId).header(TENANT, tenant), null);
+        exchange(drift, "replaceSessionInstructions", 409,
+                put("/v1/agents/sessions/{id}/instructions", sessionId).header(TENANT, tenant).principal(actor(tenant))
+                        .header(IDEMPOTENCY_KEY, "contract-instructions"),
+                "{\"expected_revision\":0,\"additional_instructions\":\"Page: Alpha.\"}");
+        // An omitted text must not clear the stored one, and null is never a text.
+        for (String refused : List.of("", ",\"additional_instructions\":null")) {
+            exchange(drift, "replaceSessionInstructions", 400,
+                    put("/v1/agents/sessions/{id}/instructions", sessionId).header(TENANT, tenant)
+                            .principal(actor(tenant)).header(IDEMPOTENCY_KEY, "contract-instructions-refused"),
+                    "{\"expected_revision\":0" + refused + "}");
+        }
+        for (String refused : List.of(
+                "\"agent.session.input.message\",\"input\":[{\"type\":\"input_text\",\"text\":\"hi\"}],"
+                        + "\"additional_instructions\":null",
+                "\"agent.session.cancel\",\"turn_id\":\"turn\",\"additional_instructions\":\"\"")) {
+            exchange(drift, "postSessionEvent", 400,
+                    post("/v1/agents/sessions/{id}/events", sessionId).header(TENANT, tenant).principal(actor(tenant))
+                            .header(IDEMPOTENCY_KEY, "contract-event-instructions"),
+                    "{\"type\":" + refused + "}");
+        }
+        exchange(drift, "getSessionDisabledSkills", 200,
+                get("/v1/agents/sessions/{id}/disabled-skills", sessionId).header(TENANT, tenant), null);
+        exchange(drift, "replaceSessionDisabledSkills", 409,
+                put("/v1/agents/sessions/{id}/disabled-skills", sessionId).header(TENANT, tenant)
+                        .principal(actor(tenant)).header(IDEMPOTENCY_KEY, "contract-disabled-skills"),
+                "{\"expected_revision\":0,\"disabled_skills\":[\"export\"]}");
+        for (String refused : List.of("", ",\"disabled_skills\":null")) {
+            exchange(drift, "replaceSessionDisabledSkills", 400,
+                    put("/v1/agents/sessions/{id}/disabled-skills", sessionId).header(TENANT, tenant)
+                            .principal(actor(tenant)).header(IDEMPOTENCY_KEY, "contract-disabled-skills-refused"),
+                    "{\"expected_revision\":0" + refused + "}");
+        }
+        for (String refused : List.of(
+                "\"agent.session.input.message\",\"input\":[{\"type\":\"input_text\",\"text\":\"hi\"}],"
+                        + "\"disabled_skills\":null",
+                "\"agent.session.cancel\",\"turn_id\":\"turn\",\"disabled_skills\":[]")) {
+            exchange(drift, "postSessionEvent", 400,
+                    post("/v1/agents/sessions/{id}/events", sessionId).header(TENANT, tenant).principal(actor(tenant))
+                            .header(IDEMPOTENCY_KEY, "contract-event-disabled-skills"),
+                    "{\"type\":" + refused + "}");
+        }
         exchange(drift, "getSessionRecovery", 200,
                 get("/v1/agents/sessions/{id}/recovery", sessionId).header(TENANT, tenant), null);
         exchange(drift, "queryWebShellSessionRecovery", 200,
@@ -1081,6 +1231,9 @@ class ManagedAgentApiContractTest {
         exchange(drift, "getWebShellToolDetails", 401,
                 post("/api/agent/web-shell/v1/tool-details/get").header(TENANT, tenant),
                 "{\"sessionId\":\"%s\",\"itemId\":\"item_missing\"}".formatted(sessionId));
+        exchange(drift, "batchGetWebShellToolDetails", 401,
+                post("/api/agent/web-shell/v1/tool-details/batch-get").header(TENANT, tenant),
+                "{\"sessionId\":\"%s\",\"itemIds\":[\"item_missing\"]}".formatted(sessionId));
         exchange(drift, "getWebShellToolResult", 401,
                 post("/api/agent/web-shell/v1/tool-results/get").header(TENANT, tenant),
                 "{\"sessionId\":\"%s\",\"itemId\":\"item_missing\"}".formatted(sessionId));
@@ -1224,9 +1377,21 @@ class ManagedAgentApiContractTest {
                     post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
                             .header(IDEMPOTENCY_KEY, "contract-no-harness"),
                     """
-                    {"agent_id":"qwen-code",
+                    {"agent_id":"qwen-code","environment":{},"additional_instructions":"","disabled_skills":[],
                      "input":[{"type":"input_text","text":"hi"}]}
                     """);
+            exchange(drift, "createSession", 400,
+                    post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
+                            .header(IDEMPOTENCY_KEY, "contract-environment"),
+                    "{\"agent_id\":\"qwen-code\",\"environment\":{\"PROJECT_ID\":\"alpha\"}}");
+            exchange(drift, "createSession", 409,
+                    post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
+                            .header(IDEMPOTENCY_KEY, "contract-instructions"),
+                    "{\"agent_id\":\"qwen-code\",\"additional_instructions\":\"Page: Alpha.\"}");
+            exchange(drift, "createSession", 409,
+                    post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
+                            .header(IDEMPOTENCY_KEY, "contract-disabled-skills"),
+                    "{\"agent_id\":\"qwen-code\",\"disabled_skills\":[\"export\"]}");
             exchange(drift, "webShellCreateSession", 503,
                     post(WEB_SHELL + "/sessions/create").principal(actor(tenant)).header(TENANT, tenant),
                     """
@@ -1833,6 +1998,18 @@ class ManagedAgentApiContractTest {
                     workspaceId, actor.actorId().getBytes(StandardCharsets.UTF_8));
         }
         jdbc.update("UPDATE ma_workspace SET is_default=TRUE WHERE tenant_id=? AND workspace_id=?", workspaceTenant, "ws-default");
+        // Exists but is granted to another actor, so the order endpoints must
+        // omit it as unreadable rather than as an unknown ID.
+        jdbc.update("INSERT INTO ma_workspace (tenant_id,"
+                        + " workspace_id, workspace_generation, storage_id,"
+                        + " display_name, config_ref, policy_ref, state)"
+                        + " VALUES (?, ?, 1, 'storage', ?, 'config', 'policy',"
+                        + " 'ACTIVE')", workspaceTenant, "ws-unreadable",
+                "ws-unreadable");
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id,"
+                        + " workspace_id, actor_id, role)"
+                        + " VALUES (?, ?, ?, 'OPERATOR')", workspaceTenant,
+                "ws-unreadable", "other-actor".getBytes(StandardCharsets.UTF_8));
         exchange(drift, "listWorkspaces", 200,
                 get("/v1/agents/workspaces").header(TENANT, workspaceTenant)
                         .principal(actor).param("limit", "1"), null);
@@ -1856,15 +2033,53 @@ class ManagedAgentApiContractTest {
                 post("/v1/agents/workspaces/ws-default/instructions")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"expectedRevision\":null,\"text\":\"Use the project conventions.\"}");
+        exchange(drift, "getWorkspaceRules", 200,
+                get("/v1/agents/workspaces/ws-a/rules").header(TENANT, workspaceTenant).principal(actor), null);
+        jdbc.update("UPDATE ma_workspace SET rules_revision = 1, rules_files = ? WHERE tenant_id = ?"
+                        + " AND workspace_id = ?",
+                "{\"files\":[{\"name\":\".qwen/rules/a.md\",\"text\":\"a\"}],"
+                        + "\"skipped\":[{\"name\":\".qwen/rules/b.md\",\"reason\":\"file_too_large\"}],"
+                        + "\"truncated\":true}", workspaceTenant, "ws-a");
+        exchange(drift, "getWorkspaceRules", 200,
+                get("/v1/agents/workspaces/ws-a/rules").header(TENANT, workspaceTenant).principal(actor), null);
+        exchange(drift, "importWorkspaceRules", 409,
+                post("/v1/agents/workspaces/ws-a/rules").header(TENANT, workspaceTenant).principal(actor),
+                "{\"expectedRevision\":1,\"importFromWorkspace\":true}");
         exchange(drift, "getUserInstructions", 200,
                 get("/v1/agents/me/instructions").header(TENANT, workspaceTenant).principal(actor), null);
         exchange(drift, "setUserInstructions", 200,
                 post("/v1/agents/me/instructions").header(TENANT, workspaceTenant).principal(actor),
                 "{\"expectedRevision\":null,\"text\":\"Answer briefly.\"}");
-        exchange(drift, "webShellQueryWorkspaces", 200,
+        String webShellWorkspacesBody = exchange(drift, "webShellQueryWorkspaces", 200,
                 post(WEB_SHELL + "/workspaces/query")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"limit\":1}");
+        assertThat(json(webShellWorkspacesBody).at("/capabilities/workspaceOrder").asBoolean()).isTrue();
+        String emptyOrderBody = exchange(drift, "webShellQueryWorkspaceOrder", 200,
+                post(WEB_SHELL + "/workspaces/order/query")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{}");
+        assertThat(json(emptyOrderBody).path("workspaceIds")).isEmpty();
+        String savedOrderBody = exchange(drift, "webShellSetWorkspaceOrder", 200,
+                post(WEB_SHELL + "/workspaces/order/set")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceIds\":[\"ws-default\",\"ws-unreadable\",\"ws-default\"]}");
+        assertThat(json(savedOrderBody).path("workspaceIds"))
+                .isEqualTo(objectMapper.valueToTree(List.of("ws-default")));
+        String reloadedOrderBody = exchange(drift, "webShellQueryWorkspaceOrder", 200,
+                post(WEB_SHELL + "/workspaces/order/query")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{}");
+        assertThat(json(reloadedOrderBody).path("workspaceIds"))
+                .isEqualTo(objectMapper.valueToTree(List.of("ws-default")));
+        exchange(drift, "webShellSetWorkspaceOrder", 400,
+                post(WEB_SHELL + "/workspaces/order/set")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceIds\":[\"ws-default\"],\"unknown\":true}");
+        exchange(drift, "webShellQueryWorkspaceOrder", 401,
+                post(WEB_SHELL + "/workspaces/order/query")
+                        .header(TENANT, workspaceTenant),
+                "{}");
         exchange(drift, "webShellGetWorkspace", 200,
                 post(WEB_SHELL + "/workspaces/get")
                         .header(TENANT, workspaceTenant).principal(actor),
@@ -1874,6 +2089,21 @@ class ManagedAgentApiContractTest {
                 post(WEB_SHELL + "/workspaces/create")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"displayName\":\"New workspace\",\"idempotencyKey\":\"workspace-create\"}");
+        exchange(drift, "webShellRenameWorkspace", 404,
+                post(WEB_SHELL + "/workspaces/rename")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceId\":\"workspace-missing\",\"displayName\":\"Renamed\"}");
+        exchange(drift, "webShellRemoveWorkspace", 404,
+                post(WEB_SHELL + "/workspaces/remove")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceId\":\"workspace-missing\"}");
+        exchange(drift, "webShellQueryRemovedWorkspaces", 200,
+                post(WEB_SHELL + "/workspaces/removed/query")
+                        .header(TENANT, workspaceTenant).principal(actor), "{}");
+        exchange(drift, "webShellRestoreWorkspace", 404,
+                post(WEB_SHELL + "/workspaces/restore")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"workspaceId\":\"workspace-missing\"}");
         exchange(drift, "queryWebShellWorkspaceDirectories", 409,
                 post(WEB_SHELL + "/workspaces/directories/query")
                         .header(TENANT, workspaceTenant).principal(actor),
@@ -2171,6 +2401,20 @@ class ManagedAgentApiContractTest {
         exchange(drift, "refreshWebShellSessionPrs", 404,
                 post(WEB_SHELL + "/sessions/prs/refresh").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\"}");
+        exchange(drift, "webShellWorkspaceGitInspect", 404,
+                post(WEB_SHELL + "/workspaces/git/inspect").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"changes\"}");
+        assertThat(objectMapper.readTree(exchange(drift, "webShellWorkspaceGitMutate", 409,
+                post(WEB_SHELL + "/workspaces/git/mutate").header(TENANT, tenant).principal(actor(tenant)),
+                """
+                {"operation":"createBranch","sessionId":"%s","requestId":"create","name":"topic",
+                 "target":"%s","expectedHead":"%s","refsVersion":"%s"}
+                """.formatted(missingPrSession, "a".repeat(64), "b".repeat(40), "c".repeat(64))))
+                .path("error").path("code").asText()).isEqualTo("workspace_git_unsupported");
+        assertThat(objectMapper.readTree(exchange(drift, "webShellWorkspaceGitClone", 409,
+                post(WEB_SHELL + "/workspaces/git/clone").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"operation\":\"cloneStatus\",\"jobId\":\"0123456789abcdef0123456789abcdef\"}"))
+                .path("error").path("code").asText()).isEqualTo("workspace_git_unsupported");
         exchange(drift, "webShellWorkspaceGitRead", 404,
                 post(WEB_SHELL + "/workspaces/git/read").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"operation\":\"status\"}");
@@ -2229,6 +2473,37 @@ class ManagedAgentApiContractTest {
             exchange(drift, sideAction + "WebShellSessionSideQuery", 404,
                     post(WEB_SHELL + "/session-side-queries/" + sideAction).header(TENANT, tenant).principal(actor(tenant)), sideBody);
         }
+        String importId = "imp_0000000000000000";
+        String importBase = "/v1/agents/session-imports";
+        exchange(drift, "createSessionImport", 409,
+                post(importBase).header(TENANT, tenant).principal(actor(tenant)).header(IDEMPOTENCY_KEY, "import-probe"),
+                "{\"agent_id\":\"qwen-code\",\"source_format\":\"qwen-chat-record-jsonl/1\",\"expected_bytes\":16}");
+        exchange(drift, "refreshSessionImportUploadUrls", 409,
+                post(importBase + "/" + importId + "/upload-urls").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"part_numbers\":[1]}");
+        exchange(drift, "startSessionImport", 409,
+                post(importBase + "/" + importId + "/start").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "getSessionImport", 409,
+                get(importBase + "/" + importId).header(TENANT, tenant).principal(actor(tenant)), null);
+        exchange(drift, "cancelSessionImport", 409,
+                post(importBase + "/" + importId + "/cancel").header(TENANT, tenant).principal(actor(tenant)), null);
+        exchange(drift, "createWebShellSessionImport", 409,
+                post(WEB_SHELL + "/session-imports/create").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"idempotencyKey\":\"import-probe\",\"agentId\":\"qwen-code\","
+                        + "\"sourceFormat\":\"qwen-chat-record-jsonl/1\",\"expectedBytes\":16}");
+        exchange(drift, "refreshWebShellSessionImportUploadUrls", 409,
+                post(WEB_SHELL + "/session-imports/upload-urls").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"importId\":\"" + importId + "\",\"partNumbers\":[1]}");
+        exchange(drift, "startWebShellSessionImport", 409,
+                post(WEB_SHELL + "/session-imports/start").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"importId\":\"" + importId + "\"}");
+        exchange(drift, "getWebShellSessionImport", 409,
+                post(WEB_SHELL + "/session-imports/get").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"importId\":\"" + importId + "\"}");
+        exchange(drift, "cancelWebShellSessionImport", 409,
+                post(WEB_SHELL + "/session-imports/cancel").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"importId\":\"" + importId + "\"}");
         // The ticket route is mounted with the Broker; the web-terminal opt-in
         // is off here, so admission refuses with workspace_unavailable.
         exchange(drift, "webShellTerminalTicket", 409,
@@ -3850,10 +4125,154 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void gitSessionChangesAndPatchRequireOnlySessionAndOperationSpecificFields() {
+        String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitInspect"));
+        var request = objectMapper.createObjectNode().put("sessionId", "s").put("operation", "changes");
+        assertThat(CONTRACT.validate(pointer, request)).isEmpty();
+        for (String field : List.of("baseCommit", "scopeVersion", "workspaceId", "cwdRelative", "snapshot")) {
+            assertThat(CONTRACT.validate(pointer, request.deepCopy().put(field, "a".repeat(64)))).as(field).isNotEmpty();
+        }
+        assertThat(CONTRACT.validate(pointer, request.put("operation", "patch"))).isNotEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("snapshot", "A".repeat(64)))).isNotEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("snapshot", "a".repeat(64)))).isEmpty();
+        assertThat(CONTRACT.validate(pointer, request.put("sessionId", ""))).isNotEmpty();
+    }
+
+    @Test
+    void gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions() {
+        String inspect = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitInspect"));
+        var preview = objectMapper.createObjectNode().put("operation", "preview").put("sessionId", "s");
+        assertThat(CONTRACT.validate(inspect, preview)).isEmpty();
+        assertThat(CONTRACT.validate(inspect, preview.put("workspaceId", "w").put("cwdRelative", "."))).isNotEmpty();
+        String mutate = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitMutate"));
+        var branch = objectMapper.createObjectNode().put("operation", "createBranch").put("sessionId", "s")
+                .put("requestId", "r").put("name", "topic").put("target", "a".repeat(64)).put("expectedHead", "b".repeat(40));
+        assertThat(CONTRACT.validate(mutate, branch)).isNotEmpty();
+        assertThat(CONTRACT.validate(mutate, branch.put("refsVersion", "c".repeat(64)))).isEmpty();
+        String clone = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitClone"));
+        var job = objectMapper.createObjectNode().put("operation", "cloneStatus").put("jobId", "a".repeat(32));
+        assertThat(CONTRACT.validate(clone, job)).isEmpty();
+        assertThat(CONTRACT.validate(clone, job.put("operation", "cloneRetry"))).isNotEmpty();
+        assertThat(CONTRACT.validate(clone, job.put("requestId", "r"))).isEmpty();
+        assertThat(CONTRACT.validate(clone, job.put("actor", "other"))).isNotEmpty();
+        String prefix = "a".repeat(127);
+        String cwd = (prefix + "/").repeat(7) + prefix + "😀";
+        var pathRequest = objectMapper.createObjectNode().put("operation", "preview")
+                .put("workspaceId", "ws").put("cwdRelative", cwd);
+        assertThat(CONTRACT.validate(inspect, pathRequest)).isEmpty();
+        pathRequest.put("cwdRelative", cwd + "b");
+        assertThat(CONTRACT.validate(inspect, pathRequest)).isNotEmpty();
+
+        for (String badBranch : List.of("a..b", "topic.", "a/.b", "a//b", "foo.lock", "v1.0+build", "HEAD")) {
+            assertThat(CONTRACT.validate(mutate, branch.put("name", badBranch))).as(badBranch).isNotEmpty();
+        }
+        assertThat(CONTRACT.validate(mutate, branch.put("name", "topic/sub-1"))).isEmpty();
+        var start = objectMapper.createObjectNode().put("operation", "cloneStart").put("requestId", "r")
+                .put("name", "ok").put("url", "https://github.com/o/r");
+        for (String badUrl : List.of("https://github.com/o/..", "https://github.com/o/.git", "https://github.com/a--b/r")) {
+            assertThat(CONTRACT.validate(clone, start.put("url", badUrl))).as(badUrl).isNotEmpty();
+        }
+        for (String badName : List.of(".wip", "repo.", " foo", "a\u00a0")) {
+            assertThat(CONTRACT.validate(clone, start.put("url", "https://github.com/o/r").put("name", badName))).as(badName).isNotEmpty();
+        }
+    }
+
+    @Test
+    void gitCommandImplementationStatusesMatchDeclaredReadiness() {
+        for (var expected : Map.of("webShellWorkspaceGitInspect", "implemented",
+                "webShellWorkspaceGitMutate", "partial", "webShellWorkspaceGitClone", "partial").entrySet()) {
+            assertThat(CONTRACT.operation(expected.getKey()).node().path("x-qwen-implementation-status").asText())
+                    .as(expected.getKey()).isEqualTo(expected.getValue());
+        }
+    }
+
+    @Test
+    void gitCommandResultSchemasMatchHttpEnvelopes() throws Exception {
+        String suffix = "/content/application~1json/schema";
+        String inspect = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitInspect"), 200) + suffix;
+        String mutate = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitMutate"), 200) + suffix;
+        String clone = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitClone"), 200) + suffix;
+        String hash = "a".repeat(64), head = "b".repeat(40), job = "c".repeat(32);
+        String refs = """
+                {"operation":"refs","data":{"v":1,"target":"%s","head":"%s","refsVersion":"%s",
+                 "branches":[{"name":"main","oid":"%s","current":true,"occupied":false},
+                             {"name":"topic","oid":"%s","current":false,"occupied":true,"upstream":"origin/topic","ahead":0,"behind":3}],
+                 "remotes":[{"name":"company.com"},{"name":"origin","url":"https://github.com/a/b"}]}}
+                """.formatted(hash, head, hash, head, hash);
+        String preview = """
+                {"operation":"preview","data":{"v":1,"target":"%s","head":"%s","previewId":"%s",
+                 "files":[{"path":"src/a.txt","version":"%s","staged":true,"unstaged":false}],
+                 "stagedPatch":"diff --git a/x b/x\\n","identity":{"name":"Jane (Dev)","email":"Jane.Doe+dev@Example.COM"}}}
+                """.formatted(hash, head, hash, hash);
+        String succeeded = """
+                {"operation":"cloneStatus","data":{"v":1,"jobId":"%s","state":"succeeded","percent":100,"workspaceId":"w-1"}}
+                """.formatted(job);
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs))).isEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(preview))).isEmpty();
+        assertThat(CONTRACT.validate(mutate, objectMapper.readTree(
+                "{\"operation\":\"stage\",\"data\":{\"v\":1,\"head\":\"" + head + "\"}}"))).isEmpty();
+        assertThat(CONTRACT.validate(clone, objectMapper.readTree(succeeded))).isEmpty();
+        assertThat(CONTRACT.validate(clone, objectMapper.readTree(succeeded.replace("succeeded", "failed")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("\"ahead\":0", "\"ahead\":9007199254740992")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("company.com", "a..b")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(preview.replace("Jane.Doe+dev@Example.COM", "a b@c")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("\"name\":\"main\"", "\"name\":\"‮main\"")))).isNotEmpty();
+        assertThat(CONTRACT.validate(inspect, objectMapper.readTree(refs.replace("origin/topic", "origin/‮topic")))).isNotEmpty();
+        var refsNode = objectMapper.readTree(refs);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) refsNode.at("/data/branches/0")).put("name", " ");
+        assertThat(CONTRACT.validate(inspect, refsNode)).isNotEmpty();
+        for (String ws : List.of("\u00a0", "\u3000", "\uFEFF")) {
+            ((com.fasterxml.jackson.databind.node.ObjectNode) refsNode.at("/data/branches/0")).put("name", ws);
+            assertThat(CONTRACT.validate(inspect, refsNode)).isNotEmpty();
+        }
+    }
+
+    @Test
+    void webShellGitOperationsEnumMatchesProviderAllowlist() {
+        assertThat(CONTRACT.node("/components/schemas/WebShellGitOperations/items/enum"))
+                .extracting(JsonNode::asText).containsExactlyInAnyOrderElementsOf(WorkspaceGitCapabilities.ALLOWED_OPERATIONS);
+    }
+
+    @Test
+    void openApiDocumentFitsGitHubInlineContentLimit() throws Exception {
+        try (InputStream input = OpenApiContract.class.getResourceAsStream("/" + OpenApiContract.RESOURCE)) {
+            assertThat(input).isNotNull();
+            assertThat(input.readNBytes(1_048_577)).hasSizeLessThan(1_048_576);
+        }
+    }
+
+    @Test
+    void gitDiscoveryRequiresTheFullSessionWorktreeForInspection() throws Exception {
+        String pointer = CONTRACT.responsePointer(CONTRACT.operation("webShellWorkspaceGitRead"), 200)
+                + "/content/application~1json/schema";
+        var response = objectMapper.createObjectNode().put("operation", "capabilities");
+        var data = response.putObject("data").put("v", 1).put("workspaceId", "ws").put("cwdRelative", ".")
+                .put("gitRead", true).put("gitInspect", false);
+        assertThat(CONTRACT.validate(pointer, response)).isEmpty();
+        data.put("gitInspect", true);
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+        data.put("sessionId", "s").put("worktreeId", "wt").put("worktreeRevision", 2);
+        assertThat(CONTRACT.validate(pointer, response)).isEmpty();
+        data.put("worktreeRevision", 0);
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+        data.put("worktreeRevision", 2);
+        for (String key : List.of("sessionId", "worktreeId", "worktreeRevision", "gitRead", "gitInspect")) {
+            var incomplete = response.deepCopy();
+            ((ObjectNode) incomplete.get("data")).remove(key);
+            assertThat(CONTRACT.validate(pointer, incomplete)).as(key).isNotEmpty();
+        }
+        data.put("gitInspect", false).remove("worktreeRevision");
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+        response.putObject("data").put("v", 1).put("workspaceId", "ws").put("cwdRelative", ".")
+                .put("gitRead", true).put("gitInspect", false).put("worktreeId", "wt");
+        assertThat(CONTRACT.validate(pointer, response)).isNotEmpty();
+    }
+
+    @Test
     void gitReadsRequireExactlyOneLocatorAndOnlyOperationFields() throws Exception {
         String pointer = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitRead"));
         for (var locator : List.of(Map.of("sessionId", "s"), Map.of("workspaceId", "ws", "cwdRelative", "."))) {
-            for (String op : List.of("status", "diff", "diffFile", "log")) {
+            for (String op : List.of("status", "diff", "diffFile", "log", "capabilities")) {
                 ObjectNode request = objectMapper.valueToTree(locator);
                 request.put("operation", op);
                 if ("diffFile".equals(op)) {
@@ -4727,11 +5146,13 @@ class ManagedAgentApiContractTest {
     }
 
     private Set<String> jsonProperties(Class<?> type) {
-        return objectMapper.getSerializationConfig()
+        Set<String> names = new TreeSet<>();
+        for (Object property : objectMapper.getSerializationConfig()
                 .introspect(objectMapper.constructType(type))
-                .findProperties().stream()
-                .map(BeanPropertyDefinition::getName)
-                .collect(Collectors.toCollection(TreeSet::new));
+                .findProperties()) {
+            names.add(((BeanPropertyDefinition) property).getName());
+        }
+        return names;
     }
 
     private JsonNode json(String content) throws IOException {

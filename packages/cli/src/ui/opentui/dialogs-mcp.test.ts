@@ -51,9 +51,9 @@ function server(overrides: Partial<McpServerInfo> = {}): McpServerInfo {
 
 describe('status icon/color parity', () => {
   it('maps connection states to the original glyphs', () => {
-    expect(mcpStatusIcon('connected')).toBe('✓');
+    expect(mcpStatusIcon('connected')).toBe('●');
     expect(mcpStatusIcon('connecting')).toBe('…');
-    expect(mcpStatusIcon('disconnected')).toBe('✗');
+    expect(mcpStatusIcon('disconnected')).toBe('×');
     expect(mcpStatusIcon('unknown')).toBe('?');
   });
 

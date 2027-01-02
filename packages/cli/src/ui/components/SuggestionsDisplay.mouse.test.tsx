@@ -54,6 +54,29 @@ describe('SuggestionsDisplay mouse wiring', () => {
     expect(props.onSelectIndex).toBe(onSelectIndex);
   });
 
+  it('forwards onWheel to RowMouseController when provided', () => {
+    const onWheel = vi.fn();
+    render(
+      <SuggestionsDisplay
+        suggestions={suggestions}
+        activeIndex={0}
+        isLoading={false}
+        width={60}
+        scrollOffset={0}
+        userInput=""
+        mode="slash"
+        mouseEnabled
+        onHoverIndex={vi.fn()}
+        onSelectIndex={vi.fn()}
+        onWheel={onWheel}
+      />,
+    );
+    expect(RowMouseController).toHaveBeenCalled();
+    expect(vi.mocked(RowMouseController).mock.calls[0][0].onWheel).toBe(
+      onWheel,
+    );
+  });
+
   it('does not mount RowMouseController when mouse is disabled', () => {
     render(
       <SuggestionsDisplay

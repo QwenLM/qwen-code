@@ -161,6 +161,80 @@
             }
           }
         },
+        "eventInbox": {
+          "description": "Persistent Event Inbox automation settings. Honored from user, system, and system-defaults settings only — a workspace settings file must not map repositories to workspaces or enable PR task processing.",
+          "type": "object",
+          "properties": {
+            "githubPrTasks": {
+              "description": "Operator-only GitHub pull request task processing configuration. Disabled by default; maps repositories to daemon workspaces and bounds review and verify-pr task concurrency. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable PR task processing or map repositories to workspaces.",
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "description": "Enable GitHub pull request tasks. Defaults to false and is honored from operator settings only.",
+                  "type": "boolean",
+                  "default": false
+                },
+                "maxConcurrentTasks": {
+                  "description": "Maximum number of GitHub pull request tasks that may run concurrently (integer 1-16, default 1).",
+                  "type": "integer",
+                  "default": 1,
+                  "minimum": 1,
+                  "maximum": 16
+                },
+                "queuePolicy": {
+                  "description": "Queue policy for repeated pull request head events. Only latest-head-wins is currently supported. Options: latest-head-wins",
+                  "enum": [
+                    "latest-head-wins"
+                  ],
+                  "default": "latest-head-wins"
+                },
+                "actions": {
+                  "description": "Action-specific settings for review and verify-pr tasks. Both actions are disabled by default.",
+                  "type": "object",
+                  "properties": {
+                    "review": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "modelServiceId": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "verify-pr": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean",
+                          "default": false
+                        },
+                        "modelServiceId": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    }
+                  }
+                },
+                "repositories": {
+                  "type": "object",
+                  "propertyNames": {
+                    "pattern": "^(?!www\\.)(?!.*\\.git$)[a-z0-9._-]+\\/[a-z0-9._-]+\\/[a-z0-9._-]+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "Maps each GitHub repository name (host/owner/repository, for example github.com/qwenlm/qwen-code) to its served workspaceId."
+                }
+              }
+            }
+          }
+        },
         "oauth": {
           "description": "Built-in third-party OAuth (GitHub, standard OIDC, DingTalk, and WeChat) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
           "type": "object",
@@ -393,6 +467,9 @@
                       "flash",
                       "high"
                     ]
+                  },
+                  "allowFallback": {
+                    "type": "boolean"
                   },
                   "members": {
                     "minItems": 1,
@@ -1780,8 +1857,9 @@
           "default": false
         },
         "maxToolCallsPerTurn": {
-          "description": "Hard per-turn tool-call cap (one model turn plus its tool-result continuations; blocking Stop-hook continuations and runtime-scheduled Goal turns each start a fresh count). The turn stops on the first tool call past the cap. Daemon/ACP sessions check the cap once per tool batch, before execution: a batch that would cross it is skipped whole. Unset (the default), 0 or a negative value means no cap.",
-          "type": "integer"
+          "description": "Hard per-turn tool-call cap (one model turn plus its tool-result continuations; blocking Stop-hook continuations and runtime-scheduled Goal turns each start a fresh count). The turn stops on the first tool call past the cap. Daemon/ACP sessions check the cap once per tool batch, before execution: a batch that would cross it is skipped whole. Defaults to 1000; 0 or a negative value means no cap.",
+          "type": "integer",
+          "default": 1000
         },
         "skipStartupContext": {
           "description": "Avoid sending the workspace startup context at the beginning of each session.",
@@ -2869,7 +2947,7 @@
             "type": "integer",
             "minimum": 1
           },
-          "description": "Per-model maximum number of top-level sub-agents that can run concurrently on a given model, keyed by model ID (e.g. { \"qwen3-max\": 2 }). Bounds both background and foreground launches: a foreground launch on a capped model queues inline (showing \"Waiting for a model slot\") until a slot frees. Applies to top-level launches only — nested sub-agents, teammate fan-out, foreground interactive forks, external-executor subagents, and agents dispatched by a workflow script are not capped by this setting. For background launches the tighter of this cap and the global maxParallelAgents binds; foreground launches are bounded by this cap alone. Models not listed here fall back to the global maxParallelAgents for background launches and are uncapped for foreground launches — list a model here to bound its foreground fan-out."
+          "description": "Per-model maximum number of top-level sub-agents that can run concurrently on a given model, keyed by model ID (e.g. { \"qwen3-max\": 2 }). Bounds both background and foreground launches: a foreground launch on a capped model queues inline (showing \"Waiting for a model slot\") until a slot frees. Applies to top-level launches only — nested sub-agents, teammate fan-out, external-executor subagents, and agents dispatched by a workflow script are not capped by this setting. For background launches the tighter of this cap and the global maxParallelAgents binds; foreground launches are bounded by this cap alone. Models not listed here fall back to the global maxParallelAgents for background launches and are uncapped for foreground launches — list a model here to bound its foreground fan-out."
         },
         "displayMode": {
           "description": "Display mode for multi-agent sessions. Currently only \"in-process\" is supported. Options: in-process",
@@ -2973,6 +3051,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -3108,6 +3190,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -3241,6 +3327,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -3376,6 +3466,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -3509,6 +3603,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -3644,6 +3742,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -3777,6 +3879,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -3912,6 +4018,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -4045,6 +4155,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -4180,6 +4294,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -4313,6 +4431,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -4448,6 +4570,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -4581,6 +4707,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -4716,6 +4846,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -4849,6 +4983,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -4984,6 +5122,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -5117,6 +5259,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -5252,6 +5398,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -5385,6 +5535,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -5520,6 +5674,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -5653,6 +5811,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -5788,6 +5950,10 @@
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
                     },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
+                    },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
                       "type": "array",
@@ -5921,6 +6087,10 @@
                     "command": {
                       "description": "The command to execute when the hook is triggered. Required for \"command\" type. With \"args\", the executable to run.",
                       "type": "string"
+                    },
+                    "requiresCheckout": {
+                      "description": "Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.",
+                      "type": "boolean"
                     },
                     "args": {
                       "description": "Arguments for a \"command\" hook. When set, \"command\" is run directly as an executable with these arguments and no shell, and \"shell\" is ignored.",
@@ -6108,6 +6278,53 @@
           "description": "Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow. Applies to new Web Shell sessions immediately; running sessions and the CLI need a restart.",
           "type": "boolean",
           "default": false
+        },
+        "swarm": {
+          "description": "Enable daemon-managed Swarm multi-session orchestration (/swarm) and the Swarm panel in Web Shell. Disabled by default; takes effect immediately without restarting.",
+          "type": "boolean",
+          "default": false
+        },
+        "swarmKvCacheWarming": {
+          "description": "Opt-in periodic KV-cache prefix warming for parked Swarm coordinators while workers are active and coordinator context exceeds the configured token threshold. Disabled by default; takes effect on new Swarm activations.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Enable periodic KV-cache warming probes for parked Swarm coordinators while workers remain active.",
+              "type": "boolean",
+              "default": false
+            },
+            "intervalMs": {
+              "type": "number",
+              "minimum": 1000,
+              "maximum": 3600000,
+              "default": 240000,
+              "description": "Interval in milliseconds between KV-cache warming probes for a parked coordinator (default 240000 ms)."
+            },
+            "minContextTokens": {
+              "type": "number",
+              "minimum": 0,
+              "default": 32000,
+              "description": "Minimum parked coordinator context tokens required before KV-cache warming runs (default 32000 tokens)."
+            }
+          }
+        },
+        "swarmDreamConsolidation": {
+          "description": "Opt-in post-Swarm asynchronous Dream consolidation that distills verified Swarm findings into Git team memory (.qwen/team-memory/) inside an isolated Git worktree and merges back with --ff-only. Requires experimental.swarm and memory.enableTeamMemory. Disabled by default.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Automatically run asynchronous post-Swarm Dream consolidation into team memory when a Swarm stops.",
+              "type": "boolean",
+              "default": false
+            },
+            "maxEntries": {
+              "description": "Maximum number of distilled memory entries written per Swarm consolidation run. An integer from 1 through 50; an invalid bound disables consolidation.",
+              "type": "integer",
+              "default": 20,
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
         },
         "mcpEvents": {
           "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI and in ACP sessions (daemon, Web Shell, IDE). Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",

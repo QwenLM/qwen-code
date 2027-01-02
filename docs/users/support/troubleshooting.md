@@ -170,6 +170,9 @@ The Qwen Code uses specific exit codes to indicate the reason for termination. T
 | 44        | `FatalSandboxError`        | An error occurred with the sandboxing environment (e.g. Docker, Podman, or Seatbelt).               |
 | 52        | `FatalConfigError`         | A configuration file (`settings.json`) is invalid or contains errors.                               |
 | 53        | `FatalTurnLimitedError`    | The maximum number of conversational turns for the session was reached. (non-interactive mode only) |
+| 55        | `FatalBudgetExceededError` | `--max-wall-time` or `--max-tool-calls` was exceeded. (non-interactive mode only)                   |
+| 130       | `FatalCancellationError`   | The run was interrupted with Ctrl-C (SIGINT). (non-interactive mode only)                           |
+| 143       | `FatalCancellationError`   | The run was ended with SIGTERM. (non-interactive mode only)                                         |
 
 ## Debugging Tips
 

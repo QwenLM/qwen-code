@@ -19,9 +19,9 @@
  *                    A background event-stream subscription holds the concurrency
  *                    slot until the turn finishes (or `stop()` aborts it), so the
  *                    per-caller cap stays meaningful for fire-and-forget runs.
- *                    Live Voice launchers additionally deliver a completion
- *                    notification to the parent session, triggering an automatic
- *                    follow-up turn. Other callers retain fire-and-forget behavior.
+ *                    Launches that report back (`notifyOnCompletion`, another
+ *                    workspace or daemon, a follow-up, Live Voice) also deliver
+ *                    the result to the parent session in an automatic turn.
  *  - `'first-turn'`— subscribe to the sub-session's event stream, accumulate its
  *                    `agent_message_chunk` text until `turn_complete`/`turn_error`
  *                    (correlated on `promptId`), and return it. `sendPrompt`'s
@@ -48,17 +48,22 @@ import {
 } from './prompt-terminal-ledger.js';
 import {
   buildSentCompletionPair,
+  confirmedFirstTurnStatus,
   linkedCompletionNotification,
   readLinkedCompletionResult,
   sentCompletionResultBudget,
   sentCompletionStatus,
+  sentMessageRecord,
   subSessionName,
+  MAX_RESULT_CHARS,
   truncateUtf16,
 } from './sub-session-completion-notification.js';
 import {
-  escapeXml,
-  escapeXmlWithinBudget,
-} from '@qwen-code/qwen-code-core/utils/xml.js';
+  createManagedSubSessionDelegate,
+  isManagedWorkspaceSelector,
+  pickManagedTaskFields,
+  type ManagedLocalSubSessionBridge,
+} from './managed-local-sub-session.js';
 import {
   APPROVAL_MODES,
   ApprovalMode,
@@ -99,7 +104,13 @@ import {
   readsInheritedSubSessionPolicy,
   resolveConfirmedModelChannel,
 } from './session-model-policy.js';
-import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
+import type {
+  OutgoingSubSessionTaskState,
+  QuerySubSessionsParams,
+  SubSessionQueryResult,
+  SubSessionQueryTask,
+  SubSessionTaskOutcome,
+} from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   isSessionStartupConfigError,
@@ -144,6 +155,7 @@ import {
   streamLinkedLaunch,
   type DaemonLinkError,
 } from './daemon-link-client.js';
+import { observeFirstTurnRecord } from './first-turn-record-observation.js';
 import {
   readDaemonLinks as readDaemonLinkFile,
   type DaemonLink,
@@ -268,9 +280,6 @@ const SENT_COMPLETION_DELIVERY_MAX_RETRY_MS = 30_000;
  * winning would skip the transcript cleanup below entirely. */
 const ROLLBACK_CLOSE_WATCHDOG_SLACK_MS = 5_000;
 
-/** Cap on returned first-turn text so a runaway sub-session can't flood the
- * caller's context. Excess is dropped with a truncation marker. */
-const MAX_RESULT_CHARS = 32_000;
 const MAX_QUERY_RESULTS = 128;
 const MAX_QUERY_RESULT_CHARS = 8_000;
 
@@ -309,9 +318,9 @@ export interface SubSessionLauncher {
    */
   listOutgoing(callerSessionId: string): OutgoingSubSessionTask[];
   queryOutgoing(
-    info: { callerSessionId: string } & SubSessionQuery,
+    info: Omit<QuerySubSessionsParams, 'requestId'>,
     signal: AbortSignal,
-  ): Promise<Record<string, unknown>>;
+  ): Promise<SubSessionQueryResult>;
   /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. Aborts
    * synchronously; the returned promise settles once in-flight drains and
    * result persistence have finished. Graceful shutdown awaits it. */
@@ -320,6 +329,7 @@ export interface SubSessionLauncher {
 
 /** A person's send: the open session is the caller. */
 export interface PersonSubSessionRequest {
+  idempotencyKey?: string;
   callerSessionId: string;
   prompt: string;
   daemon?: string;
@@ -330,7 +340,7 @@ export interface PersonSubSessionRequest {
 type LaunchResult = CreateSubSessionResult & DaemonSubSessionSendResult;
 
 /** Reports a launch to the caller's launcher. */
-interface OutgoingReport {
+export interface OutgoingReport {
   readonly signal: AbortSignal;
   /** Independent of listing capacity. Only the caller owns the source. */
   registerSource?: ReturnType<typeof createSessionSourceRegistrar>;
@@ -353,6 +363,9 @@ interface OutgoingReport {
       | 'daemonLink'
       | 'workspaceId'
       | 'workspaceGeneration'
+      | 'managedWorkspaceId'
+      | 'managedWorkspaceDisplayName'
+      | 'managedTurnId'
     > & { promptDerivedLabel?: boolean },
     sentRecord?: BridgeSessionExternalRecordRequest,
   ): void;
@@ -368,45 +381,6 @@ interface OutgoingReport {
   pendingNotification?(notification: BridgeBackgroundNotification): void;
   notificationDelivered?(notification: BridgeBackgroundNotification): void;
 }
-
-type SentMessageTarget = Pick<
-  OutgoingSubSessionTask,
-  'id' | 'sessionId' | 'workspaceCwd' | 'label' | 'daemonLink'
->;
-
-/** What a person sent with `/send`, as a record in the caller's conversation. */
-function sentMessageRecord(
-  target: SentMessageTarget,
-  message: string,
-): BridgeSessionExternalRecordRequest {
-  const daemon = target.daemonLink;
-  const link = daemon ? ` daemon="${escapeXml(daemon)}"` : '';
-  const open =
-    `<sent-message session="${escapeXml(target.sessionId)}" workspace="${escapeXml(target.workspaceCwd)}" task-id="${escapeXml(target.id)}"${link}>` +
-    'The user sent this message to another session with /send. It is not a request to you: that session will answer it, and its reply will come to you to pass on to the user.\n';
-  const close = '</sent-message>';
-  const body = escapeXmlWithinBudget(
-    message,
-    MAX_SENT_MESSAGE_TEXT_CHARS - open.length - close.length,
-  );
-  return {
-    kind: 'agent_mention',
-    recordKey: `send:${target.id}`,
-    modelText: `${open}${body.text}${close}`,
-    payload: {
-      displayText: truncateUtf16(message, MAX_SENT_MESSAGE_TEXT_CHARS),
-      mentionedAgentIds: [],
-      sentTo: {
-        sessionId: target.sessionId,
-        workspaceCwd: target.workspaceCwd,
-        title: daemon ? `${daemon} · ${target.label}` : target.label,
-      },
-    },
-  };
-}
-
-/** Room for a `/send` message in a record (the child's cap is 65,536). */
-const MAX_SENT_MESSAGE_TEXT_CHARS = 60_000;
 
 /**
  * Per caller: running `sent` records, running `first-turn` records, and
@@ -611,6 +585,8 @@ export interface CreateSubSessionLauncherOptions {
   restoreColdWorktreeSession?: RestoreColdWorktreeSession;
   /** Whether the daemon runtime needed to restore cold parents is ready. */
   isRecoveryReady?: () => boolean;
+  /** Same-instance Managed Agent sub-session bridge (single-user `--managed`). */
+  managedLocal?: ManagedLocalSubSessionBridge;
 }
 
 /**
@@ -754,17 +730,26 @@ function delegatedApprovalMode(
   return ApprovalMode.DEFAULT;
 }
 
-async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
-  const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId);
+async function readApprovalMode(
+  bridge: AcpSessionBridge,
+  sessionId: string,
+  opts?: { allowIdleEviction?: boolean },
+) {
+  const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId, opts);
   const status = await bridge.getSessionContextStatus(sessionId);
-  assertCurrent();
-  const { modes } = status.state;
-  const modeId =
-    typeof modes === 'object' && modes && 'currentModeId' in modes
-      ? modes.currentModeId
+  const modes = status.state.modes as
+    | { currentModeId?: unknown; _meta?: Record<string, unknown> }
+    | undefined;
+  const mode = APPROVAL_MODES.find((id) => id === modes?.currentModeId);
+  const selected = modes?._meta?.['planExecutionMode'];
+  const planExecutionMode =
+    mode === ApprovalMode.PLAN
+      ? APPROVAL_MODES.find((id) => id !== ApprovalMode.PLAN && id === selected)
       : undefined;
+  // An unrecognized currentModeId skips observed validation; callers reject undefined mode.
+  assertCurrent(mode && { mode, planExecutionMode });
   return {
-    mode: APPROVAL_MODES.find((mode) => mode === modeId),
+    mode,
     assertCurrent,
     canAcceptBackgroundNotifications:
       status.canAcceptBackgroundNotifications === true,
@@ -1728,6 +1713,7 @@ export function createSubSessionLauncher(
     getDiskSpaceSnapshot,
     restoreColdWorktreeSession,
     isRecoveryReady,
+    managedLocal,
   } = opts;
   const parentWorktree: ColdParentWorktreeOptions = {
     runtimeBaseDir,
@@ -1781,6 +1767,25 @@ export function createSubSessionLauncher(
     if (n <= 0) inflight.delete(key);
     else inflight.set(key, n);
     inflightTotal = Math.max(0, inflightTotal - 1);
+  };
+
+  const takeConcurrencySlot = (key: string): (() => void) => {
+    if ((inflight.get(key) ?? 0) >= maxConcurrentPerCaller)
+      throw new Error(
+        `Too many concurrent sub-sessions for this session (cap ${maxConcurrentPerCaller}); wait for one to finish.`,
+      );
+    if (inflightTotal >= maxConcurrentTotal)
+      throw new Error(
+        `Too many concurrent sub-sessions in this workspace (cap ${maxConcurrentTotal}); wait for one to finish.`,
+      );
+    inflight.set(key, (inflight.get(key) ?? 0) + 1);
+    inflightTotal += 1;
+    let freed = false;
+    return () => {
+      if (freed) return;
+      freed = true;
+      release(key);
+    };
   };
 
   const rememberSpawned = (sessionId: string, parent: string | null): void => {
@@ -2167,7 +2172,12 @@ export function createSubSessionLauncher(
       );
     }
     const reportsBack =
-      !plan && (notifySentCompletion || remote || reusing || byPerson);
+      !plan &&
+      (notifySentCompletion ||
+        info.notifyOnCompletion ||
+        remote ||
+        reusing ||
+        byPerson);
     const report =
       info.completion === 'sent' && reportsBack
         ? (remote?.report ?? localReport)
@@ -2184,10 +2194,14 @@ export function createSubSessionLauncher(
         : undefined;
     const localToolFollowUp = reusing && !byPerson && !remote;
     const reportsLocalCompletion =
-      (reusing || byPerson) && !remote && info.completion === 'sent';
+      (reusing || byPerson || info.notifyOnCompletion) &&
+      !remote &&
+      info.completion === 'sent';
     const localCallerApproval =
       localToolFollowUp || reportsLocalCompletion
-        ? await readApprovalMode(bridge, info.callerSessionId)
+        ? await readApprovalMode(bridge, info.callerSessionId, {
+            allowIdleEviction: true,
+          })
         : undefined;
     if (
       reportsLocalCompletion &&
@@ -3317,11 +3331,8 @@ export function createSubSessionLauncher(
           ]);
           trackBackgroundWork(
             (async () => {
-              let status: Exclude<OutgoingSubSessionStatus, 'running'> =
-                'failed';
-              let result: string | undefined;
-              try {
-                const completion = await Promise.race([
+              await observeFirstTurnRecord({
+                observe: () =>
                   awaitFirstTurn(
                     bridge,
                     sessionId,
@@ -3335,24 +3346,22 @@ export function createSubSessionLauncher(
                       pendingPermissionIds,
                     },
                   ),
-                  turnError,
-                ]);
-                status = sentCompletionStatus(completion.stopReason);
-                result = completion.result;
-              } catch {
-                if (followSignal.aborted) status = 'cancelled';
-              } finally {
-                // A failed dispatch settles the record while its stream is open.
-                followAc.abort();
-                listed.settled(
-                  status,
-                  result,
-                  undefined,
-                  captureDeliveryMetadata,
-                );
-                releaseListed();
-                if (slotFollowsTurn) releaseOnce();
-              }
+                firstTurn,
+                turnError,
+                followSignal,
+                settle: (status, result, lostContact) => {
+                  // A failed dispatch settles the record while its stream is open.
+                  followAc.abort();
+                  listed.settled(
+                    status,
+                    result,
+                    lostContact,
+                    captureDeliveryMetadata,
+                  );
+                  releaseListed();
+                  if (slotFollowsTurn) releaseOnce();
+                },
+              });
             })(),
           );
         }
@@ -3658,7 +3667,16 @@ export function createSubSessionLauncher(
     callerSessionId,
     workspace,
     daemon,
+    sessionId,
   ) => {
+    if (isManagedWorkspaceSelector(workspace)) {
+      return managedDelegate.resolve(
+        callerSessionId,
+        workspace,
+        daemon,
+        sessionId,
+      );
+    }
     if (daemon !== undefined) {
       const { bridge, caller } = checkCaller(callerSessionId);
       await assertMayDelegate(bridge, caller, 1);
@@ -3747,7 +3765,10 @@ export function createSubSessionLauncher(
     trusted: boolean | undefined,
   ): boolean =>
     !task.byPerson &&
-    (trusted || (!task.daemonLink && task.workspaceCwd === boundWorkspace));
+    (trusted ||
+      (!task.daemonLink &&
+        !task.managedWorkspaceId &&
+        task.workspaceCwd === boundWorkspace));
   const trimOutgoing = (
     list: OutgoingSubSessionTask[],
     keep?: OutgoingSubSessionTask,
@@ -3808,6 +3829,7 @@ export function createSubSessionLauncher(
       ...(record.workspaceGeneration !== undefined
         ? { workspaceGeneration: record.workspaceGeneration }
         : {}),
+      ...pickManagedTaskFields(record),
     },
     notification,
     createdAt: Date.now(),
@@ -3853,7 +3875,7 @@ export function createSubSessionLauncher(
     task: OutgoingSubSessionTask,
     parentSessionId: string,
     memoryResult: string | undefined,
-  ): Promise<Record<string, unknown>> => {
+  ): Promise<SubSessionTaskOutcome> => {
     const pendingFinalization = finalizations.get(task);
     let delivery = deliverySummaries.get(task);
     if (pendingFinalization) {
@@ -3934,10 +3956,14 @@ export function createSubSessionLauncher(
         isVisibleOutgoing(task, trusted),
       );
       const ids = taskIds ?? [...new Set(visible.map((task) => task.id))];
-      const tasks: Array<Record<string, unknown>> = [];
+      const tasks: SubSessionQueryTask[] = [];
       const pending = new Map<
         number,
-        { task: OutgoingSubSessionTask; memoryResult: string | undefined }
+        {
+          task: OutgoingSubSessionTask;
+          state: { taskId: string } & OutgoingSubSessionTaskState;
+          memoryResult: string | undefined;
+        }
       >();
       let running = 0;
       let settleable = 0;
@@ -3955,9 +3981,10 @@ export function createSubSessionLauncher(
         const { id, byPerson: _byPerson, ...metadata } = task;
         settleable += 1;
         if (task.status === 'running') running += 1;
-        tasks.push({ taskId: id, ...metadata });
+        const state = { taskId: id, ...metadata };
+        tasks.push(state);
         if (taskIds && task.status !== 'running') {
-          pending.set(index, { task, memoryResult: results.get(task) });
+          pending.set(index, { task, state, memoryResult: results.get(task) });
         }
       });
       // An unavailable id is terminal but never settles, so `any` counts only
@@ -3969,10 +3996,7 @@ export function createSubSessionLauncher(
     };
     const resolveSnapshot = async (
       base: ReturnType<typeof snapshotBase>,
-    ): Promise<{
-      tasks: Array<Record<string, unknown>>;
-      timedOut: boolean;
-    }> => {
+    ): Promise<SubSessionQueryResult> => {
       const { tasks, timedOut, pending } = base;
       if (pending.size === 0) return { tasks, timedOut };
       const resolved = [...tasks];
@@ -3983,7 +4007,7 @@ export function createSubSessionLauncher(
             key,
             entry.memoryResult,
           );
-          resolved[index] = { ...tasks[index], ...fields };
+          resolved[index] = { ...entry.state, ...fields };
         }),
       );
       return { tasks: resolved, timedOut };
@@ -4006,10 +4030,7 @@ export function createSubSessionLauncher(
         heldVisible.filter((other) => other.id === task.id).length === 1,
     );
     for (const task of held) pinned.set(task, (pinned.get(task) ?? 0) + 1);
-    return new Promise<{
-      tasks: Array<Record<string, unknown>>;
-      timedOut: boolean;
-    }>((resolve, reject) => {
+    return new Promise<SubSessionQueryResult>((resolve, reject) => {
       const listeners = waiters.get(key) ?? new Set<() => void>();
       const cleanup = () => {
         clearTimeout(timer);
@@ -4256,6 +4277,28 @@ export function createSubSessionLauncher(
     ).map((task) => ({ ...task }));
   };
 
+  const managedDelegate = createManagedSubSessionDelegate({
+    managedLocal,
+    callerWorkspaceId: workspaceId,
+    sentModeDrainTimeoutMs,
+    hasOutgoing: (callerId, taskId) =>
+      listOutgoing(callerId).some((t) => t.id === taskId),
+    firstTurnTimeoutMs,
+    stopSignal: stopAc.signal,
+    checkCaller,
+    assertMayDelegate: (b, c) => assertMayDelegate(b, c, 1),
+    readApprovalMode: (b, id) =>
+      readApprovalMode(b, id, { allowIdleEviction: true }),
+    takeConcurrencySlot,
+    deliverCompletion: (b, id, n, assertCallerCurrent) =>
+      deliverSentCompletion(b, boundWorkspace, id, n, stopAc.signal, {
+        assertCallerCurrent,
+        parentWorktree,
+      }),
+    trackBackgroundWork,
+    logWarning: writeStderrLine,
+  });
+
   const launchAs = async (
     info: CreateSubSessionInfo,
     byPerson: boolean,
@@ -4269,6 +4312,9 @@ export function createSubSessionLauncher(
       ...local
     } = info;
     const report = outgoingReport(info.callerSessionId);
+    if (workspace !== undefined && isManagedWorkspaceSelector(workspace)) {
+      return trackLaunch(managedDelegate.run(info, byPerson, report));
+    }
     if (daemon !== undefined) {
       if (workspace === undefined) {
         throw new Error(
@@ -4301,7 +4347,9 @@ export function createSubSessionLauncher(
     const isLocal = target.launcher === launcher;
     const callerApproval =
       !isLocal || requiresYolo || requiresAutoMode
-        ? await readApprovalMode(bridge, info.callerSessionId)
+        ? await readApprovalMode(bridge, info.callerSessionId, {
+            allowIdleEviction: true,
+          })
         : undefined;
     if (requiresYolo && callerApproval?.mode !== ApprovalMode.YOLO) {
       throw new Error('A named workspace requires one-time approval.');
@@ -4481,33 +4529,20 @@ export function createSubSessionLauncher(
     );
     // Counted as if they ran here, so a link adds no launch capacity.
     const key = callerSessionId;
-    if ((inflight.get(key) ?? 0) >= maxConcurrentPerCaller) {
-      throw new Error(
-        `Too many concurrent sub-sessions for this session (cap ${maxConcurrentPerCaller}); wait for one to finish.`,
-      );
-    }
-    if (inflightTotal >= maxConcurrentTotal) {
-      throw new Error(
-        `Too many concurrent sub-sessions in this workspace (cap ${maxConcurrentTotal}); wait for one to finish.`,
-      );
-    }
-    const releaseListed = sent ? report.reserve() : report.reserveFirstTurn();
-    // Past its own cap a first-turn launch runs unlisted, as it does here.
-    const record = releaseListed ? report : undefined;
-    inflight.set(key, (inflight.get(key) ?? 0) + 1);
-    inflightTotal += 1;
-    let launchReleased = false;
-    const releaseLaunch = () => {
-      if (launchReleased) return;
-      launchReleased = true;
-      release(key);
-    };
-    let released = false;
-    const releaseSlot = () => {
-      if (released) return;
-      released = true;
+    const releaseLaunch = takeConcurrencySlot(key);
+    let releaseListed: (() => void) | undefined;
+    try {
+      releaseListed = sent ? report.reserve() : report.reserveFirstTurn();
+    } catch (error) {
       releaseLaunch();
-      releaseListed?.();
+      throw error;
+    }
+    const record = releaseListed ? report : undefined;
+    const releaseSlot = () => {
+      releaseLaunch();
+      const free = releaseListed;
+      releaseListed = undefined;
+      free?.();
     };
     try {
       assertCallerCurrent();
@@ -4556,6 +4591,7 @@ export function createSubSessionLauncher(
       let linkedResult: string | undefined;
       let deliveredStatus: FinalStatus | undefined;
       let settledStatus: FinalStatus | undefined;
+      let settledLostContact = false;
       let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
       const unlistedRead = !sent && !record ? new AbortController() : undefined;
       const answer = (result: LaunchResult | Error) => {
@@ -4699,8 +4735,11 @@ export function createSubSessionLauncher(
             case 'first_turn':
               if (sessionId === undefined || sent || firstTurnSeen) return;
               firstTurnSeen = true;
-              // Protocol v1 sends only the status after a first-turn timeout.
-              if (event.stopReason !== 'timeout') {
+              // A later v1 settled event confirms status only. It cannot
+              // turn a partial first-turn reply into a complete result.
+              settledStatus =
+                confirmedFirstTurnStatus(event.stopReason) ?? settledStatus;
+              if (sentCompletionStatus(event.stopReason) === 'completed') {
                 linkedResult = truncateUtf16(event.result, MAX_RESULT_CHARS);
               }
               answer({
@@ -4718,6 +4757,7 @@ export function createSubSessionLauncher(
               return;
             case 'settled':
               settledStatus = event.status;
+              settledLostContact = event.lostContact === true;
               return;
             default:
               return;
@@ -4732,7 +4772,11 @@ export function createSubSessionLauncher(
             const ended = `Daemon "${link.name}" ended the launch without a result.`;
             answer(new Error(ended));
             if (sent) deliver(undefined, ended);
-            record?.settled(settledStatus ?? 'failed', linkedResult);
+            record?.settled(
+              settledStatus ?? 'failed',
+              linkedResult,
+              settledLostContact,
+            );
           },
           (error: unknown) => {
             const message =
@@ -4745,8 +4789,9 @@ export function createSubSessionLauncher(
                   : '';
             answer(new Error(`${message}${note}`));
             if (sessionId === undefined) return;
-            if (deliveredStatus !== undefined) {
-              record?.settled(deliveredStatus, linkedResult);
+            const priorStatus = deliveredStatus ?? settledStatus;
+            if (priorStatus !== undefined) {
+              record?.settled(priorStatus, linkedResult);
               return;
             }
             if (sent) deliver(undefined, `${message}${note}`);
@@ -4765,7 +4810,9 @@ export function createSubSessionLauncher(
   ): Promise<DaemonSubSessionSendResult> => {
     const { callerSessionId, prompt, workspace, sessionId, daemon } = request;
     const workspaceGeneration =
-      workspace === undefined || daemon !== undefined
+      workspace === undefined ||
+      daemon !== undefined ||
+      isManagedWorkspaceSelector(workspace)
         ? undefined
         : (await getNamedTarget(callerSessionId, workspace, true)).target
             .workspaceGeneration;
@@ -4774,6 +4821,9 @@ export function createSubSessionLauncher(
         prompt,
         completion: 'sent',
         callerSessionId,
+        ...(request.idempotencyKey
+          ? { idempotencyKey: request.idempotencyKey }
+          : {}),
         ...(daemon !== undefined ? { daemon } : {}),
         ...(workspace !== undefined ? { workspace, workspaceGeneration } : {}),
         ...(sessionId !== undefined ? { sessionId } : {}),

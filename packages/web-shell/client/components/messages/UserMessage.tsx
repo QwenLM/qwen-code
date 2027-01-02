@@ -916,10 +916,11 @@ export const UserMessage = memo(function UserMessage({
     ) {
       return;
     }
-    // The initial observation also runs after layout. Only a capped bubble
-    // needs a scrollHeight read to distinguish overflow from a 400px fit.
+    // At fractional zoom a 400px cap can measure 399.984375px. Match
+    // scrollHeight's integer precision before ruling out overflow.
     const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.height < COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX) {
+      const height = Math.round(entry.contentRect.height);
+      if (height < COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX) {
         updateOverflow(false);
       } else {
         measureOverflow();

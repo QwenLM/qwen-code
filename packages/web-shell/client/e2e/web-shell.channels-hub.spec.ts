@@ -9,6 +9,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
+import { completeReplay } from './visuals/harness';
 
 const CHANNELS_SCENARIO_FEATURES = [
   'session_events',
@@ -18,6 +19,7 @@ const CHANNELS_SCENARIO_FEATURES = [
 ];
 
 interface ChannelsMockOptions {
+  workspaceName?: string;
   startupGate?: Promise<void>;
   onStartupRequest?: (
     name: string,
@@ -42,6 +44,24 @@ async function installChannelsMock(
       },
     ],
   });
+  if (options.workspaceName) {
+    scenario.capabilities.workspaces = [
+      {
+        id: 'primary',
+        cwd: '/tmp/qwen-web-shell-e2e',
+        displayName: options.workspaceName,
+        primary: true,
+        trusted: true,
+      },
+      {
+        id: 'secondary',
+        cwd: '/tmp/qwen-channel-secondary',
+        displayName: 'Beta',
+        primary: false,
+        trusted: true,
+      },
+    ];
+  }
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   const snapshot: {
     revision: string;
@@ -189,7 +209,7 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     expect(
       eventRequests.every(
         ({ type, limit }) =>
-          type === 'inbound,outbound,poll' && limit === '200',
+          type === 'inbound,outbound,poll,task' && limit === '500',
       ),
     ).toBe(true);
     expect(
@@ -228,6 +248,89 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     ).toHaveCount(2);
     await expect(deepLinkPage.locator('h1')).toHaveCount(1);
     await deepLinkPage.close();
+  });
+
+  test('opens a delivered task and returns to the literal __all__ channel in the other workspace', async ({
+    page,
+    baseURL,
+  }) => {
+    const owner = '/work/owner';
+    const journal = '/work/journal';
+    const channel = '__all__';
+    const scenario = createWebShellDaemonScenario({
+      workspaceCwd: owner,
+      capabilities: {
+        features: CHANNELS_SCENARIO_FEATURES,
+        workspaces: [
+          { id: 'owner', cwd: owner, trusted: true, primary: true },
+          { id: 'journal', cwd: journal, trusted: true, primary: false },
+        ],
+      },
+      channels: {
+        revision: '1',
+        instances: {
+          [channel]: {
+            name: channel,
+            config: { type: 'github' },
+            secrets: {},
+            startsWithServe: false,
+            runtime: { state: 'connected' },
+          },
+        },
+      },
+    });
+    const daemon = await installMockDaemon(page, scenario, { baseURL });
+    const events = ['accepted', 'running', 'delivered'].map((outcome, i) => ({
+      at: new Date(i * 1000).toISOString(),
+      type: 'task',
+      outcome,
+      channel,
+      sessionId: scenario.sessionId,
+      sessionWorkspaceCwd: owner,
+    }));
+    for (let i = 0; i < 210; i++) {
+      events.push({
+        ...events[i % 3]!,
+        channel: 'other',
+        at: new Date((i + 3) * 1000).toISOString(),
+      });
+    }
+    const path = `/workspaces/${encodeURIComponent(journal)}/channels/events`;
+    await page.route(`**${path}*`, (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const types = query.get('type')?.split(',');
+      const rows = events.filter(
+        (event) =>
+          (!types || types.includes(event.type)) &&
+          (!query.has('channel') || query.get('channel') === event.channel),
+      );
+      const limit = Number(query.get('limit'));
+      return route.fulfill({
+        json: { events: rows.slice(-limit), truncated: rows.length > limit },
+      });
+    });
+    await page.goto('/channels?language=en-US');
+    await page.getByRole('combobox', { name: 'Workspace' }).click();
+    await page.getByRole('option', { name: 'journal', exact: true }).click();
+    await page.getByRole('button', { name: 'Recent session: __all__' }).click();
+    await expect(page).toHaveURL(new RegExp(`/session/${scenario.sessionId}`));
+    await completeReplay(page, daemon, scenario.sessionId);
+    await page
+      .getByRole('button', { name: `Channel logs: ${channel} · ${journal}` })
+      .click();
+    const rows = page.getByTestId('channel-events-list').getByRole('listitem');
+    const picker = page.getByRole('combobox', { name: 'Channel', exact: true });
+    await expect(picker).toHaveText(channel);
+    await expect(
+      rows.getByRole('button', { name: 'Open session' }),
+    ).toHaveCount(3);
+    await picker.click();
+    await page.getByRole('option', { name: 'All channels' }).click();
+    await expect(rows).toHaveCount(200);
+    await picker.click();
+    await page.getByRole('option', { name: channel, exact: true }).click();
+    await expect(rows).toHaveCount(3);
+    await expect(rows.filter({ hasText: 'other' })).toHaveCount(0);
   });
 
   test('keeps keyboard focus on More while startup update is pending', async ({
@@ -305,6 +408,59 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     }));
     expect(firstPlatform.testId).toMatch(/^channel-platform-/);
   });
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1440, height: 900 },
+  ]) {
+    test(`keeps the configuration toolbar usable at ${viewport.width}px`, async ({
+      page,
+      baseURL,
+    }) => {
+      const workspaceName = `Release-${'ExtraLongWorkspace'.repeat(10)}`;
+      await page.setViewportSize(viewport);
+      await installChannelsMock(page, baseURL!, { workspaceName });
+      await page.goto('/channels?language=en-US');
+      const hub = page.getByTestId('channels-hub-page');
+      const picker = hub.getByRole('combobox');
+      const refresh = hub.getByRole('button', { name: 'Refresh', exact: true });
+      for (const name of [workspaceName, 'Beta']) {
+        await expect(picker).toContainText(name);
+        await expect(refresh).toBeEnabled();
+        const label = await refresh.evaluate((button) => {
+          const text = Array.from(button.childNodes).find(
+            (node) => node.textContent?.trim() === 'Refresh',
+          );
+          const range = document.createRange();
+          range.selectNodeContents(text!);
+          const { x, y, width, height } = range.getBoundingClientRect();
+          return { x, y, width, height };
+        });
+        for (const box of [
+          await picker.boundingBox(),
+          await refresh.boundingBox(),
+          label,
+        ]) {
+          expect(box!.width).toBeGreaterThan(0);
+          expect(box!.height).toBeGreaterThan(0);
+          expect(box!.x).toBeGreaterThanOrEqual(0);
+          expect(box!.y).toBeGreaterThanOrEqual(0);
+          expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
+          expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
+        }
+        const reload = page.waitForResponse('**/channels');
+        await refresh.click();
+        expect((await reload).ok()).toBe(true);
+        await picker.click();
+        await page
+          .getByRole('option', {
+            name: name === 'Beta' ? workspaceName : 'Beta',
+          })
+          .click();
+      }
+      await expect(picker).toContainText(workspaceName);
+    });
+  }
 
   test('renders Channels hub tabs cleanly on mobile without horizontal overflow', async ({
     browser,

@@ -2,7 +2,7 @@
 
 [English](2026-12-26-ci-comment-only-fast-path.md) | [简体中文](2026-12-26-ci-comment-only-fast-path.zh-CN.md)
 
-- **状态**：独立检测器已在本地实现并验证通过；接入 `.github/workflows/ci.yml` 的工作流接线安排在后续 PR 中完成
+- **状态** 已接入 #18998 的 PR 分类流程。
 - **日期**：2026-12-26
 - **关联**：PR `#22583`（`docs(sdk,web-shell): align agent identity contract comments with shipped behavior`）
 
@@ -20,11 +20,11 @@
 2. 对一切存在歧义、格式损坏、列表截断、超出规模限制或受排除路径保护的输入保证**失败关闭（fail-closed）**，返回 `{ commentOnly: false, reason }`。
 3. 保留所有语义/指令注释以及影响自动分号插入（ASI）的换行边界，确保只有真正的非指令注释改动才会判定为等价。
 4. 允许惰性 Markdown 文档（排除 `TEST_READ_MARKDOWN`、`CI_META_READ_MARKDOWN` 与 `GITHUB_CI_ONLY_FILES` 之后）与纯注释修改的 JS/TS 文件共同出现。
-5. 本次首期交付与 `.github/workflows/ci.yml` 及现有 CI 脚本完全解耦，避免与并行推进的 CI 修复产生任何合并冲突。
+5. 保留符合条件的 PR 的静态检查和格式检查，并由两项必需检查核对预期的跳过结果。
 
 ### 非目标
 
-- 本次变更不修改 `.github/workflows/ci.yml`，也不新增 CI profile 接线——待本检测器完成评审后，在独立后续 PR 中完成集成。
+- 调整评审策略，或改变推送、合并队列和手动运行的行为。
 - 不支持非 JS/TS 源码语言（Java、Python、Swift、Rust、CSS、JSON、YAML）。
 - 不识别语义等价的代码重构（如局部变量重命名、导入排序等）。
 
@@ -94,7 +94,7 @@ node .github/scripts/ci/comment-only-diff.mjs --base <ref> --head <ref> [--cwd <
 
 1. **`Function.prototype.toString()` 或精确行号断言**：增删或重排注释会改变行号及 `fn.toString()` 的返回文本。所有已知会被 CI 或产品测试按原始文本读取的文件均已通过 `CI_META_READ_EXACT`、`CI_META_READ_PREFIXES`、`fixtures/`、`scripts/` 与 `.github/` 排除；产品代码中极少数依赖精确堆栈行号的测试属于已知窄边界（且合入 `main` 后的 push CI 仍会运行全量套件）。
 2. **保守的漏报（假阴性）**：紧跟在 `}`、`++`、`--`、`yield`、`await`、`of` 之后的 `/`、泛型 JSX 标签（`<List<Item> />`）以及 `.tsx` 泛型箭头函数（`<T,>(...)`）会失败关闭为 `commentOnly: false`。这是有意权衡：假阴性只会退回常规 CI，而假阳性会跳过必需门禁。
-3. **接线前的常量镜像**：为遵守本次独立交付的零重叠约束，`CI_META_READ_EXACT` 与 `CI_META_READ_PREFIXES` 暂从 `.github/scripts/ci/pr-test-scope.mjs` 镜像。后续接入工作流的 PR 应将其抽离为共享模块供两处共同导入。
+3. **共享排除规则**。两处选择器都从 `classify-profile.mjs` 读取产品路径排除规则。修改检测器或其测试时运行完整 CI。
 
 ## 验证方案与实测证据
 
@@ -153,10 +153,10 @@ node .github/scripts/ci/comment-only-diff.mjs \
 }
 ```
 
-## 后续集成计划
+## PR 工作流接入
 
-在独立后续 PR 中（待本独立检测器合入后）：
+受信任的基线分类器仅处理分类成功、原本需要完整 CI 的 PR。文件数须与事件一致，最新试合并目标须与事件基线一致。缺少差异片段或改动行中没有可能的注释标记时沿用常规 CI。对其余候选文件，检测器通过 GitHub 读取共同祖先与固定提交上的普通文件，核对提交文件的对象 ID 与比较结果一致，并确认基线顶端的输入与共同祖先相同。识别 TypeScript 和 JSX 指令时忽略大小写。文件模式变更、响应有歧义、文本被截断或读取失败时沿用常规 CI。PR 内容只作为数据读取，查询预算为 20 秒。
 
-1. 将 `CI_META_READ_EXACT` 与 `CI_META_READ_PREFIXES` 抽离到单一共享模块，供 `pr-test-scope.mjs` 与 `comment-only-diff.mjs` 共同导入。
-2. 将 `.github/scripts/ci/comment-only-diff.test.mjs` 加入 `.github/workflows/ci.yml` 的 `HELPER_TESTS_DEP_FREE` 与 `HELPER_TESTS`，并将相关脚本加入 `.github/scripts/ci/classify-profile.mjs` 的 `CORE_CI_SCRIPTS`。
-3. 将 `comment-only-diff.mjs` 接入 `classify_pr`（基于受信任的 base/head SHA 读取文件快照），使符合条件的纯注释 PR 跳过耗时的 `test_build`、单元测试分片、`integration_no_ak` 与 `web_shell_e2e_smoke`，同时保持 `lint_and_static`（Prettier + ESLint + Oxlint）正常运行。
+确认纯注释变更后，构建、单测分片、无 AK 集成测试分片和浏览器冒烟可一起跳过。完整静态检查继续运行，包括 Prettier、ESLint 和 Oxlint。两项必需的汇总检查仅在静态检查和受信任分类成功后接受跳过结果。两份辅助测试列表都会运行检测器测试。
+
+另一条范围规则覆盖脚本测试和 GitHub 元数据，包括 PR 和 issue 模板。这类测试可能需要编译产物，因此保留原有的构建和单测范围，跳过无 AK 集成测试负载。CI 门禁、本地 Action 和混合产品变更保留集成测试覆盖。重命名须检查新旧两个路径。

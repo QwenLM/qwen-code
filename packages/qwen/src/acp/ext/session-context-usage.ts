@@ -5,6 +5,12 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import {
+  STATUS_SCHEMA_VERSION,
+  type ServeContextCategoryBreakdown,
+  type ServeSessionContextUsage,
+  type ServeSessionContextUsageStatus,
+} from '@qwen-code/acp-protocol/child/families/context-status.js';
 import type {
   ContextUsageCategory,
   ContextUsageReport,
@@ -13,48 +19,11 @@ import type {
   SkillUsageItem,
   SystemToolUsageItem,
 } from '@qwen-code/core';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
-const STATUS_SCHEMA_VERSION = 1;
-
-export interface SessionContextUsageBreakdown {
-  systemPrompt: number;
-  builtinTools: number;
-  mcpTools: number;
-  instructionFiles: number;
-  memoryFiles: number;
-  skills: number;
-  messages: number;
-  freeSpace: number;
-  autocompactBuffer: number;
-}
-
-export interface SessionContextUsagePayload {
-  modelName: string;
-  totalTokens: number;
-  contextWindowSize: number;
-  breakdown: SessionContextUsageBreakdown;
-  builtinTools: Array<{ name: string; tokens: number }>;
-  mcpTools: Array<{ name: string; tokens: number }>;
-  instructionFiles: Array<{
-    path: string;
-    tokens: number;
-    absolutePath?: string;
-  }>;
-  memoryFiles: Array<{
-    path: string;
-    tokens: number;
-    absolutePath?: string;
-  }>;
-  skills: Array<{
-    name: string;
-    tokens: number;
-    loaded?: boolean;
-    bodyTokens?: number;
-  }>;
-  isEstimated: boolean;
-  showDetails: boolean;
-}
+export type SessionContextUsageBreakdown = ServeContextCategoryBreakdown;
+export type SessionContextUsagePayload = ServeSessionContextUsage;
 
 export interface SessionContextUsageHost {
   isLive(sessionId: string): boolean;
@@ -67,10 +36,11 @@ export interface SessionContextUsageHost {
 }
 
 export async function handleSessionContextUsage(
-  params: Record<string, unknown>,
+  params: { sessionId: string; detail?: boolean },
   host: SessionContextUsageHost,
-): Promise<Record<string, unknown>> {
-  const rawSessionId = params['sessionId'];
+): Promise<ServeSessionContextUsageStatus> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
@@ -81,7 +51,7 @@ export async function handleSessionContextUsage(
       `Session not found: ${sessionId}`,
     );
   }
-  const showDetails = params['detail'] === true;
+  const showDetails = raw['detail'] === true;
 
   let usage: SessionContextUsagePayload;
   try {
@@ -153,8 +123,10 @@ export function projectFromReport(
     .filter((item) => item.tokens > 0)
     .map((item) => ({ name: item.name, tokens: item.tokens }));
 
-  const instructionFiles: SessionContextUsagePayload['instructionFiles'] = [];
-  const memoryFiles: SessionContextUsagePayload['memoryFiles'] = [];
+  const instructionFiles: NonNullable<
+    ServeSessionContextUsage['instructionFiles']
+  > = [];
+  const memoryFiles: ServeSessionContextUsage['memoryFiles'] = [];
   let instructionTokens = 0;
   let autoMemoryTokens = 0;
   for (const item of (memoryCat?.items ?? []) as MemoryFileUsageItem[]) {
@@ -351,7 +323,7 @@ export function formatContextUsageText(
     lines.push(
       fmtRow(
         'Instruction files',
-        breakdown.instructionFiles,
+        breakdown.instructionFiles ?? 0,
         contextWindowSize,
       ),
     );

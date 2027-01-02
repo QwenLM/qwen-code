@@ -373,6 +373,9 @@ describe('qwen serve — capabilities envelope', () => {
     // was spawned rather than a fresh probe at assertion time.
     // `git_workspace_clone` is host-conditional too (the daemon host's
     // `git` binary) and is spliced the same way.
+    // `workspace_git_worktree_artifact_release` is Linux-only (owner-process
+    // verification relies on `/proc`) and is expected only on Linux, so a
+    // non-Linux daemon that unexpectedly advertises it fails this assertion.
     // Pool tags (`mcp_workspace_pool`, `mcp_pool_restart`) ARE present
     // because the workspace MCP pool is on by default, as are
     // `workspace_settings`, `workspace_permissions`, `workspace_voice`,
@@ -526,6 +529,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_skill_manage',
       'skill_archive_install',
       'skill_zip_file_source',
+      'workspace_skill_files',
       'web_shell_brand',
       'workspace_settings',
       'workspace_model_preferences',
@@ -543,6 +547,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_github_pr_resolve',
       'workspace_github_pr_decision',
       'workspace_github_pr_actions',
+      'workspace_github_pr_retarget',
       'workspace_github_pr_discussion',
       'workspace_github_pr_discussion_actions',
       'workspace_github_pr_file_diff',
@@ -550,6 +555,9 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_github_pr_review_guide',
       'workspace_git_log_exclude_refs',
       'workspace_git_worktrees',
+      ...(process.platform === 'linux'
+        ? ['workspace_git_worktree_artifact_release']
+        : []),
       'workspace_git_check_ignore',
       'workspace_input_history',
       'workspace_input_history_metadata',
@@ -568,6 +576,7 @@ describe('qwen serve — capabilities envelope', () => {
       'auth_device_flow',
       'permission_mediation',
       'non_blocking_prompt',
+      'caller_prompt_id',
       'session_language',
       'user_language_sync',
       'session_message_deletion',
@@ -613,6 +622,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_session_bundle_export_files_v1',
       'workspace_session_import_v1',
       'workspace_session_import_files_v1',
+      'workspace_session_transfer_v1',
       'workspace_archived_session_export',
       'workspace_session_live_state',
       'workspace_session_live_state_batch',
@@ -622,6 +632,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_pr_refresh',
       'session_pr_actions',
       'session_pr_merge',
+      'session_pr_retarget',
       'session_pr_unbind',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',

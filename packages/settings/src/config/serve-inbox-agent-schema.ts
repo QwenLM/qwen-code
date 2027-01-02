@@ -6,45 +6,24 @@
 
 import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { z } from 'zod';
+import {
+  INBOX_AGENT_EVENT_KINDS,
+  INBOX_AGENT_PLAYBOOK_IDS,
+  INBOX_AGENT_PR_SIGNALS,
+} from '@qwen-code/qwen-code-core/utils/inbox-policy-vocabulary.js';
 import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type { SettingDefinition } from './settingsSchema.js';
 
+export {
+  INBOX_AGENT_EVENT_KINDS,
+  INBOX_AGENT_PLAYBOOK_IDS,
+  INBOX_AGENT_PR_SIGNALS,
+};
 export const INBOX_AGENT_MODES = [
   'off',
   'observe',
   'assist',
   'automatic',
-] as const;
-export const INBOX_AGENT_EVENT_KINDS = [
-  'permission_requested',
-  'question_asked',
-  'turn_errored',
-  'sub_session_failed',
-  'turn_completed',
-  'sub_session_completed',
-  'pr_attention',
-  'pr_ready_to_merge',
-  'pr_merged_cleanup',
-  'daemon_issue',
-] as const;
-export const INBOX_AGENT_PR_SIGNALS = [
-  'conflict',
-  'failingCi',
-  'changesRequested',
-  'unresolvedThreads',
-  'behind',
-  'mergeReady',
-  'merged',
-] as const;
-export const INBOX_AGENT_PLAYBOOK_IDS = [
-  'maintain_pr',
-  'diagnose_pr_readonly',
-  'resolve_pr_conflict',
-  'investigate_pr_ci',
-  'address_pr_review',
-  'post_merge_worktree_cleanup',
-  'retry_transient_error',
-  'summarize_sub_session',
 ] as const;
 export const INBOX_AGENT_ACTION_IDS = [
   'defer',
@@ -90,6 +69,7 @@ export const inboxAgentModelPoolSchema = z
     name: id,
     purpose: id,
     costTier: z.enum(INBOX_AGENT_MODEL_POOL_COST_TIERS),
+    allowFallback: z.boolean().optional(),
     members: z.array(inboxAgentModelPoolMemberSchema).min(1),
   })
   .refine((pool) => pool.members.some((member) => member.enabled))

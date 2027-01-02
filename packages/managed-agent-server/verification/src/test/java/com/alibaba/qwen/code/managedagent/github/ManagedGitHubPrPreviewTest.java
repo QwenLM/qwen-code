@@ -12,9 +12,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -243,6 +246,31 @@ class ManagedGitHubPrPreviewTest {
     }
 
     @Test
+    void expiredOldHandleSummaryDoesNotRevokeNewerChangedHandle() {
+        open();
+        reply.clear();
+        reply.putAll(proof);
+        reply.putAll(Map.of("kind", "preview", "rows", List.of(row), "hasMore", false));
+        clock.set(TimeUnit.SECONDS.toNanos(61));
+        request.keySet().retainAll(List.of("clientId", "workspaceId", "version", "cwdRelative"));
+        String[] newerId = new String[1];
+        assertThatThrownBy(() -> overlap(false, false, () -> {
+            reply.put("repositoryId", "replacement");
+            newerId[0] = (String) service.read("tenant", "actor",
+                    Map.of("clientId", "tab", "workspaceId", "ws", "version", 1, "cwdRelative", "."), false)
+                    .get("previewId");
+        })).hasCauseInstanceOf(ManagedAgentException.class);
+        assertThat(newerId[0]).isNotNull();
+        reply.clear();
+        reply.putAll(proof);
+        reply.put("repositoryId", "replacement");
+        reply.putAll(Map.of("kind", "previewChecks", "headSha", SHA, "number", 3,
+                "ci", Map.of("state", "confirmed", "value", "pending")));
+        request.putAll(Map.of("previewId", newerId[0], "headSha", SHA, "number", 3));
+        assertThat(read(true)).containsEntry("kind", "previewChecks");
+    }
+
+    @Test
     void revocationFencesInFlightSummaryButAllowsNewReads() {
         assertThatThrownBy(() -> overlap(false, false, () -> service.revoke("tenant", "actor", "ws")))
                 .hasCauseInstanceOf(ManagedAgentException.class);
@@ -273,6 +301,93 @@ class ManagedGitHubPrPreviewTest {
     }
 
     @Test
+    void concurrentDetailScopeChangeAfterTransientFailureStillRevokesSiblingHandles() throws Exception {
+        var scope = new PreviewScope("revision", "git", "generation");
+        var summaryGithub = new HashMap<>(proof);
+        summaryGithub.putAll(Map.of("kind", "preview", "rows", List.of(row), "hasMore", false));
+        var previewCalls = new AtomicInteger();
+        var detailCalls = new AtomicInteger();
+        var d1Started = new CountDownLatch(1);
+        var d1Release = new CountDownLatch(1);
+        var d2Entered = new CountDownLatch(1);
+        var d2Release = new CountDownLatch(1);
+        var d1ReleaseOk = new AtomicBoolean();
+        var d2ReleaseOk = new AtomicBoolean();
+        doAnswer(call -> {
+            Map<String, Object> worker = call.getArgument(4);
+            previewCalls.incrementAndGet();
+            if ("preview".equals(worker.get("operation"))) {
+                return new PreviewResult(scope, summaryGithub);
+            }
+            if (detailCalls.incrementAndGet() == 1) {
+                d1Started.countDown();
+                d1ReleaseOk.set(d1Release.await(5, TimeUnit.SECONDS));
+                throw new ManagedAgentException(503, "workspace_files_busy", "Busy");
+            }
+            d2Entered.countDown();
+            d2ReleaseOk.set(d2Release.await(5, TimeUnit.SECONDS));
+            throw new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace scope changed");
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        var oldSummary = service.read("tenant", "actor",
+                Map.of("clientId", "tab-old", "workspaceId", "ws", "version", 1, "cwdRelative", "."), false);
+        var newSummary = service.read("tenant", "actor",
+                Map.of("clientId", "tab-new", "workspaceId", "ws", "version", 1, "cwdRelative", "."), false);
+        String oldId = (String) oldSummary.get("previewId");
+        String newId = (String) newSummary.get("previewId");
+        assertThat(service.activeHandles()).isEqualTo(2);
+        var newDetail = Map.<String, Object>of("clientId", "tab-new", "workspaceId", "ws", "version", 1,
+                "cwdRelative", ".", "previewId", newId, "headSha", SHA, "number", 3);
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            try {
+                Future<Map<String, Object>> d1 = pool.submit(
+                        () -> service.read("tenant", "actor", newDetail, true));
+                assertThat(d1Started.await(5, TimeUnit.SECONDS)).isTrue();
+                Future<Map<String, Object>> d2 = pool.submit(
+                        () -> service.read("tenant", "actor", newDetail, true));
+                assertThat(d2Entered.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(service.activeHandles()).isEqualTo(2);
+
+                d1Release.countDown();
+                assertFuturePreviewUnavailable(d1);
+                assertThat(service.activeHandles()).isOne();
+
+                d2Release.countDown();
+                assertFuturePreviewUnavailable(d2);
+            } finally {
+                d1Release.countDown();
+                d2Release.countDown();
+            }
+        }
+        assertThat(d1ReleaseOk).isTrue();
+        assertThat(d2ReleaseOk).isTrue();
+        assertThat(service.activeHandles()).isZero();
+
+        int callsBefore = previewCalls.get();
+        var oldDetail = Map.<String, Object>of("clientId", "tab-old", "workspaceId", "ws", "version", 1,
+                "cwdRelative", ".", "previewId", oldId, "headSha", SHA, "number", 3);
+        assertThatThrownBy(() -> service.read("tenant", "actor", oldDetail, true))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+                });
+        assertThat(previewCalls.get()).isEqualTo(callsBefore);
+    }
+
+    private static void assertFuturePreviewUnavailable(Future<?> future) throws Exception {
+        try {
+            future.get(5, TimeUnit.SECONDS);
+            throw new AssertionError("Expected preview read to fail");
+        } catch (ExecutionException failure) {
+            assertThat(failure.getCause()).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                assertThat(error.getStatus()).isEqualTo(409);
+                assertThat(error.getCode()).isEqualTo("github_preview_unavailable");
+            });
+        }
+    }
+
+    @Test
     void reclaimsHandlesThatExpireWhileSummaryIsInFlight() throws Exception {
         for (int i = 0; i < 127; i++) {
             read(false);
@@ -294,5 +409,118 @@ class ManagedGitHubPrPreviewTest {
         assertThat(calls).isEqualTo(128);
         clock.set(TimeUnit.SECONDS.toNanos(60));
         open();
+    }
+
+    @Test
+    void lateUnownedDetailScopeChangeFailureDoesNotEvictNewerScopeHandlesCacheOff() throws Exception {
+        assertLateDetailFailurePreservesNewerScopeHandles(false);
+    }
+
+    @Test
+    void lateUnownedDetailScopeChangeFailureDoesNotEvictNewerScopeHandlesCacheOn() throws Exception {
+        assertLateDetailFailurePreservesNewerScopeHandles(true);
+    }
+
+    private void assertLateDetailFailurePreservesNewerScopeHandles(boolean cacheActive) throws Exception {
+        ManagedGitHubPrPreview svc = cacheActive
+                ? new ManagedGitHubPrPreview(true, true, true, executor,
+                        mock(WorkspaceGitHubCredentialStore.class), clock::get)
+                : new ManagedGitHubPrPreview(true, executor, mock(WorkspaceGitHubCredentialStore.class), clock::get);
+        var scopeRef = new java.util.concurrent.atomic.AtomicReference<>(new PreviewScope("rev-1", "git", "1:hash1"));
+        Map<String, Object> summaryPayload = new HashMap<>(proof);
+        summaryPayload.putAll(Map.of("kind", "preview", "rows", List.of(row), "hasMore", false));
+        var detailEntered = new CountDownLatch(1);
+        var releaseDetail = new CountDownLatch(1);
+        var releaseDetailOk = new AtomicBoolean();
+        var checksCalls = new AtomicInteger();
+        doAnswer(call -> {
+            Map<?, ?> worker = call.getArgument(4);
+            if ("previewChecks".equals(worker.get("operation"))) {
+                int n = checksCalls.incrementAndGet();
+                if (n == 1) {
+                    detailEntered.countDown();
+                    releaseDetailOk.set(releaseDetail.await(5, TimeUnit.SECONDS));
+                    throw new ManagedAgentException(409, "workspace_file_scope_changed", "scope changed");
+                }
+                if (n == 2) {
+                    throw new ManagedAgentException(503, "workspace_files_busy", "Busy");
+                }
+                Map<String, Object> ok = new HashMap<>(proof);
+                ok.putAll(Map.of("kind", "previewChecks", "headSha", SHA, "number", 3,
+                        "ci", Map.of("state", "confirmed", "value", "pending")));
+                return new PreviewResult(scopeRef.get(), ok);
+            }
+            return new PreviewResult(scopeRef.get(), new HashMap<>(summaryPayload));
+        }).when(executor).preview(any(), any(), any(), any(), any(), any());
+
+        // 1. Open H_A on rev-1 (sequence = 1).
+        Map<String, Object> reqA = new HashMap<>(request);
+        reqA.put("clientId", "tabA");
+        Map<String, Object> hA = svc.read("tenant", "actorA", reqA, false);
+        reqA.putAll(Map.of("previewId", hA.get("previewId"), "headSha", SHA, "number", 3));
+
+        // 2. Scope advances to rev-2 BEFORE D_a starts; actorM opens H_mid on rev-2 (sequence = 2 > H_A.seq).
+        scopeRef.set(new PreviewScope("rev-2", "git", "1:hash1"));
+        Map<String, Object> reqM = new HashMap<>(request);
+        reqM.put("clientId", "tabM");
+        if (cacheActive) {
+            reqM.put("summaryCacheMode", "prefer");
+        }
+        Map<String, Object> hM = svc.read("tenant", "actorM", reqM, false);
+        reqM.putAll(Map.of("previewId", hM.get("previewId"), "headSha", SHA, "number", 3));
+        assertThat(svc.activeHandles()).isEqualTo(2);
+
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            // 3. D_a starts on H_A (requestGeneration > H_mid.seq) and blocks inside executor.preview.
+            Future<Map<String, Object>> daFuture = pool.submit(() -> svc.read("tenant", "actorA", reqA, true));
+            assertThat(detailEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // 4. Concurrent D_t on H_A fails transiently, removing H_A only.
+            try {
+                svc.read("tenant", "actorA", reqA, true);
+                throw new AssertionError("transient detail call unexpectedly succeeded");
+            } catch (ManagedAgentException e) {
+                assertThat(e.getStatus()).isEqualTo(409);
+            }
+            assertThat(svc.activeHandles()).isEqualTo(1);
+
+            // 5. While D_a still in flight, open post-request handle H_B (cache-on prefer hit may stamp entry gen).
+            Map<String, Object> reqB = new HashMap<>(request);
+            reqB.put("clientId", "tabB");
+            if (cacheActive) {
+                reqB.put("summaryCacheMode", "prefer");
+            }
+            Map<String, Object> hB = svc.read("tenant", "actorB", reqB, false);
+            reqB.putAll(Map.of("previewId", hB.get("previewId"), "headSha", SHA, "number", 3));
+            int handlesAfterNew = svc.activeHandles();
+            int cacheAfterNew = svc.cacheSize();
+
+            releaseDetail.countDown();
+            Throwable daFailure = null;
+            try {
+                daFuture.get(5, TimeUnit.SECONDS);
+            } catch (ExecutionException e) {
+                daFailure = e.getCause();
+            }
+            assertThat(releaseDetailOk.get()).isTrue();
+            assertThat(daFailure).isInstanceOf(ManagedAgentException.class);
+            assertThat(svc.activeHandles()).isEqualTo(handlesAfterNew).isGreaterThanOrEqualTo(2);
+            assertThat(svc.cacheSize()).isEqualTo(cacheAfterNew);
+            if (!cacheActive) {
+                assertThat(svc.cacheSize()).isZero();
+            } else {
+                assertThat(svc.cacheSize()).isGreaterThanOrEqualTo(1);
+            }
+
+            // Both H_mid and H_B remain usable for detail checks.
+            Map<String, Object> detailM = new HashMap<>(reqM);
+            detailM.remove("summaryCacheMode");
+            Map<String, Object> detailB = new HashMap<>(reqB);
+            detailB.remove("summaryCacheMode");
+            assertThat(svc.read("tenant", "actorM", detailM, true)).containsEntry("kind", "previewChecks");
+            assertThat(svc.read("tenant", "actorB", detailB, true)).containsEntry("kind", "previewChecks");
+        } finally {
+            releaseDetail.countDown();
+        }
     }
 }

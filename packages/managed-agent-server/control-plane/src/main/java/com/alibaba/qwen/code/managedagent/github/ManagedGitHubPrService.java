@@ -377,12 +377,17 @@ public class ManagedGitHubPrService {
         boolean searchInvalid = searchInput != null && (search == null || search.length() > 256 || search.isBlank()
                 || search.stripLeading().startsWith("-") || search.chars().anyMatch(c -> c <= 31 || c == 127));
         if (!listCache || executor == null || !(input.get("workspaceId") instanceof String workspace)
+                || workspace.length() > 128 || workspace.isBlank()
                 || (!automatic && !"prefer".equals(mode)) || (automatic && manual)
                 || !(input.getOrDefault("refresh", false) instanceof Boolean)
                 || automatic && !input.containsKey("ifEntryId")
                 || input.containsKey("ifEntryId") && (!(automatic || manual)
-                || !(input.get("ifEntryId") instanceof String id) || id.isBlank() || id.length() > 128)
-                || limit < 1 || limit > 100 || cwd == null || cwd.isBlank() || state == null
+                || !(input.get("ifEntryId") instanceof String id) || id.isBlank()
+                // ifEntryId caps code points at 128; the 256 UTF-16 unit check is an O(1)
+                // short-circuit before the O(n) scan, while workspace/search/cwd bound
+                // UTF-16 lengths to match the Worker validators.
+                || id.length() > 256 || id.codePointCount(0, id.length()) > 128)
+                || limit < 1 || limit > 100 || cwd == null || cwd.length() > 1024 || cwd.isBlank() || state == null
                 || !state.matches("open|closed|merged|all") || authorInvalid || searchInvalid
                 || !Set.of("workspaceId", "cwdRelative", "state", "author", "search", "limit", "cacheMode",
                         "refresh", "ifEntryId").containsAll(input.keySet())) {

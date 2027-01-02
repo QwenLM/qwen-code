@@ -8,7 +8,11 @@ import {
   RequestError,
   type RequestPermissionRequest,
 } from '@agentclientprotocol/sdk';
-import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import {
+  APPROVAL_MODES,
+  type ApprovalMode,
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { isSessionReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { BridgeClientSessionEntry } from './bridgeClient.js';
 import {
   MAX_SUB_SESSION_PROMPT_CHARS,
@@ -21,12 +25,70 @@ import type {
 import { isReservedStandaloneSessionSourceType } from './session/session-source.js';
 
 export const PLAN_SUB_SESSION_OPTION_ID = 'execute_in_sub_session';
+const MAX_PLAN_MODEL_ID_CHARS = 256;
 
 export interface PlanSubSession {
   requestId: string;
   text: string;
+  model?: string;
+  reasoningEffort?: CreateSubSessionInfo['reasoningEffort'];
   isVoteCurrent: (vote: PermissionVote) => boolean;
   approvedPlan: NonNullable<CreateSubSessionInfo['approvedPlan']>;
+}
+
+function parsePlanExecutionModeOverride(
+  value: unknown,
+): ApprovalMode | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  const mode = APPROVAL_MODES.find((id) => id === trimmed);
+  return mode && mode !== 'plan' ? mode : undefined;
+}
+
+function parseSubSessionModelOverride(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_PLAN_MODEL_ID_CHARS ||
+    /\p{Cc}/u.test(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function parseSubSessionReasoningEffortOverride(
+  value: unknown,
+): CreateSubSessionInfo['reasoningEffort'] | undefined {
+  return isSessionReasoningEffort(value) ? value : undefined;
+}
+
+function hasValidSubSessionOverrides(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+  if (!metadata) return true;
+  if (
+    metadata['planExecutionMode'] !== undefined &&
+    !parsePlanExecutionModeOverride(metadata['planExecutionMode'])
+  ) {
+    return false;
+  }
+  if (
+    metadata['subSessionModel'] !== undefined &&
+    !parseSubSessionModelOverride(metadata['subSessionModel'])
+  ) {
+    return false;
+  }
+  if (
+    metadata['subSessionReasoningEffort'] !== undefined &&
+    !parseSubSessionReasoningEffortOverride(
+      metadata['subSessionReasoningEffort'],
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function preparePlanSubSession(
@@ -79,7 +141,9 @@ export function preparePlanSubSession(
     text,
     isVoteCurrent: (vote) =>
       vote.optionId !== PLAN_SUB_SESSION_OPTION_ID ||
-      (vote.metadata?.['expectedPlanExecutionMode'] === mode && current()),
+      (vote.metadata?.['expectedPlanExecutionMode'] === mode &&
+        hasValidSubSessionOverrides(vote.metadata) &&
+        current()),
     approvedPlan: {
       mode,
       cwd,
@@ -107,10 +171,15 @@ export function consumePlanSubSession(
   }
   approvals.delete(entry);
   plan.approvedPlan.assertCurrent();
-  // Only the confirmed plan can be sent, never launch options from the agent.
+  // Only the confirmed plan and voter-approved overrides can be sent, never
+  // launch options from the agent.
   return {
     callerSessionId: entry.sessionId,
     approvedPlan: plan.approvedPlan,
+    ...(plan.model ? { model: plan.model } : {}),
+    ...(plan.reasoningEffort !== undefined
+      ? { reasoningEffort: plan.reasoningEffort }
+      : {}),
     name: plan.text
       .trimStart()
       .replace(/^#{1,6}\s+/, '')
@@ -168,8 +237,26 @@ export class PlanSubSessionApprovals {
     ) {
       return;
     }
-    this.#approved.set(entry, plan);
-    return { planApprovalId: plan.requestId };
+    const voterMode = parsePlanExecutionModeOverride(
+      resolution.metadata?.['planExecutionMode'],
+    );
+    const voterModel = parseSubSessionModelOverride(
+      resolution.metadata?.['subSessionModel'],
+    );
+    const voterEffort = parseSubSessionReasoningEffortOverride(
+      resolution.metadata?.['subSessionReasoningEffort'],
+    );
+    const approved: PlanSubSession = {
+      ...plan,
+      ...(voterModel ? { model: voterModel } : {}),
+      ...(voterEffort !== undefined ? { reasoningEffort: voterEffort } : {}),
+      approvedPlan: {
+        ...plan.approvedPlan,
+        mode: voterMode ?? plan.approvedPlan.mode,
+      },
+    };
+    this.#approved.set(entry, approved);
+    return { planApprovalId: approved.requestId };
   }
 
   consume(

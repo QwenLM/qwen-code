@@ -2,7 +2,10 @@
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createTableChartHarness } from '../../test/tableChartHarness';
+import { chartSample } from '../table-analysis/chart-data';
+import { exportScope } from '../table-analysis/chart-image';
 import { TableAnalysisPanel } from '../table-analysis/TableAnalysisPanel';
+import { resultSelection } from '../table-selection/result';
 import { type DataResult, parseDataResult } from './data-result';
 import { DataResultCard, SqlDraftSession } from './DataResultCard';
 import { McpAppSessionContext } from '../../mcpAppHostContext';
@@ -18,9 +21,12 @@ beforeEach(() => {
 });
 afterEach(() => h.cleanup());
 
-function show(overrides: Partial<DataResult> = {}) {
+function show(
+  overrides: Partial<DataResult> = {},
+  version: 'v1' | 'v2' = 'v1',
+) {
   const original =
-    'data-result/v1 ' +
+    `data-result/${version} ` +
     JSON.stringify({
       columns: [
         { name: 'category', type: 'mixed' },
@@ -305,6 +311,64 @@ it.each([null, '', false, 0])(
       previewTruncated: true,
       rows: [{ row: 1, values: [value, 0] }],
     });
+  },
+);
+
+it.each([{}, { execution: { status: 'success' as const, durationMs: 1250 } }])(
+  'keeps data-result/v2 source for card draft references and report scope',
+  async (execution) => {
+    await show(
+      {
+        rows: [
+          [null, 0],
+          ['', 1],
+          [false, 2],
+        ],
+        truncated: false,
+        totalRows: 3,
+        ...execution,
+      },
+      'v2',
+    );
+    await act(async () =>
+      h.host.querySelector<HTMLButtonElement>('[data-table-add]')!.click(),
+    );
+    const [[tag]] = h.draft.mock.calls.at(-1)!;
+    const data = JSON.parse(tag.serialized.slice(tag.serialized.indexOf('{')));
+    expect(data).toMatchObject({
+      source: 'data-result/v2',
+      rowBasis: 'preview body, 1-based',
+      result: { returnedRows: 3 },
+      rows: [
+        { row: 1, values: [null, 0] },
+        { row: 2, values: ['', 1] },
+      ],
+      omitted: { rows: 1 },
+    });
+    const result = parseDataResult(
+      'data-result/v2 ' +
+        JSON.stringify({
+          columns: [
+            { name: 'category', type: 'mixed' },
+            { name: 'items', type: 'int' },
+          ],
+          rows: [
+            [null, 0],
+            ['', 1],
+            [false, 2],
+          ],
+          truncated: false,
+          totalRows: 3,
+          ...execution,
+        }),
+    )!;
+    const selection = resultSelection(result, 'data-result/v2');
+    expect(selection.source).toBe('data-result/v2');
+    const sample = chartSample(selection);
+    expect(sample.scope.input).toBe('result');
+    expect(
+      exportScope('en', selection.source, sample.scope).split('\n')[0],
+    ).toBe('data-result/v2');
   },
 );
 

@@ -16,14 +16,21 @@ import {
 import {
   DaemonHttpError,
   type DaemonClient,
+  type DaemonSessionPrInfo,
   type DaemonSessionSummary,
   type DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
-import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ShieldQuestionIcon,
+  MessageCircleQuestionIcon,
+  TargetIcon,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { findScrollContainer } from './use-sidebar-order-freeze';
-import { RunningRingIcon } from './SessionStatusIcon';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './WebShellSidebar.module.css';
 import {
   getSessionCatalogStore,
@@ -39,7 +46,10 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
-import type { SessionStackInfo } from './session-stack';
+import {
+  selectStackMemberDeliveryPr,
+  type SessionStackInfo,
+} from './session-stack';
 import { useSessionTree, type SessionTreeControllers } from './useSessionTree';
 import { resolveSessionPrWorkspaceScope } from './session-pr-refresh';
 import {
@@ -122,6 +132,8 @@ export function sessionTreeChildStatusLabel(
       return t('sidebar.waitingForApproval');
     case 'input':
       return t('sidebar.userInputNeeded');
+    case 'continuation':
+      return t('sidebar.continuationNeeded');
     case 'error':
       return t('sidebar.subSessionStatusError');
     case 'running':
@@ -140,10 +152,8 @@ export interface SessionTreeToggleButtonProps {
 }
 
 /**
- * Inline parent-row toggle pill showing the derived-session count, an optional
- * collapsed child-status indicator, and the expand/collapse chevron. Keeping
- * the control after the title preserves left-edge alignment across all
- * top-level sessions.
+ * The chevron and count share one keyboard stop even when the chevron
+ * occupies the leading gutter in compact rows.
  */
 export function SessionTreeToggleButton({
   tree,
@@ -157,9 +167,12 @@ export function SessionTreeToggleButton({
     collapsedStatus && tree.childCount > 1 ? tree.childStatusCount : undefined;
   const statusText = sessionTreeChildStatusLabel(collapsedStatus, t);
   const countLabel = t('sidebar.subSessions', { count: tree.childCount });
+  const completed = tree.completedChildGoals;
   const accessibleLabel = statusText
     ? `${countLabel} · ${statusText}${statusCount ? `: ${statusCount}` : ''}`
-    : countLabel;
+    : completed !== undefined
+      ? `${countLabel} · ${t('sidebar.goals')} · ${t('goal.status.complete')}: ${completed}`
+      : countLabel;
   return (
     <button
       type="button"
@@ -183,25 +196,32 @@ export function SessionTreeToggleButton({
         }
       }}
     >
-      {collapsedStatus ? (
+      {collapsedStatus === 'continuation' && (
+        <span aria-hidden="true">{t('sidebar.continuationNeededShort')}</span>
+      )}
+      {collapsedStatus === 'approval' ? (
+        <ShieldQuestionIcon size={12} aria-hidden="true" />
+      ) : collapsedStatus === 'input' ? (
+        <MessageCircleQuestionIcon size={12} aria-hidden="true" />
+      ) : collapsedStatus && collapsedStatus !== 'continuation' ? (
         <span className={dotClassName} aria-hidden="true">
           {collapsedStatus === 'running' ? <RunningRingIcon /> : null}
         </span>
+      ) : completed !== undefined ? (
+        <TargetIcon size={12} aria-hidden="true" />
       ) : null}
-      <span aria-hidden="true">
-        {statusCount ? `${statusCount}/` : ''}
+      <span aria-hidden="true" dir="ltr">
+        {statusCount ? `${statusCount}·` : ''}
+        {completed !== undefined ? `${completed}/` : ''}
         {tree.childCount}
       </span>
-      {tree.expanded ? (
-        <ChevronDownIcon size={11} strokeWidth={2} aria-hidden="true" />
-      ) : (
-        <ChevronRightIcon
-          size={11}
-          strokeWidth={2}
-          className="rtl:-scale-x-100"
-          aria-hidden="true"
-        />
-      )}
+      <span className={styles.sessionTreeChevron} aria-hidden="true">
+        {tree.expanded ? (
+          <ChevronDownIcon size={11} />
+        ) : (
+          <ChevronRightIcon size={11} className="rtl:-scale-x-100" />
+        )}
+      </span>
     </button>
   );
 }
@@ -649,6 +669,7 @@ export interface SessionStackDetailsEntry {
   sessionId: string;
   label: string;
   current: boolean;
+  pr?: DaemonSessionPrInfo;
   onOpen?: () => void;
 }
 
@@ -660,21 +681,16 @@ export interface SessionStackDetails {
 }
 
 /**
- * A stack member's short label: its latest delivered PR number, else its name.
- * A `review` binding is a PR the session merely reviewed, so naming it here
- * would attribute somebody else's PR to this member — the same exclusion both
- * stack derivations apply.
+ * A stack member's short label: its selected delivery PR number, else its name.
+ * Review and verification bindings belong to somebody else's PR, so naming them
+ * here would misattribute that work to this member.
  */
 export function sessionStackEntryLabel(
   session: DaemonSessionSummary,
   untitledLabel: string,
+  pr = selectStackMemberDeliveryPr(session.prs),
 ): string {
-  const prs = session.prs;
-  for (let i = (prs?.length ?? 0) - 1; i >= 0; i -= 1) {
-    const pr = prs![i]!;
-    if (pr.source === 'review') continue;
-    return `#${pr.number}`;
-  }
+  if (pr) return `#${pr.number}`;
   return (
     session.displayName?.trim() ||
     untitledLabel ||
@@ -691,7 +707,6 @@ export function buildSessionStackDetails(options: {
   stack: SessionStackInfo | undefined;
   session: DaemonSessionSummary;
   workspaceCwd: string | undefined;
-  knownSessions: readonly DaemonSessionSummary[];
   untitledLabel: string;
   readOnly: boolean;
   canOpenWorkspace: (workspaceCwd: string) => boolean;
@@ -703,34 +718,26 @@ export function buildSessionStackDetails(options: {
 }): SessionStackDetails | undefined {
   const { stack, session } = options;
   if (!stack || stack.stackSize < 2) return undefined;
-  const byId = new Map(
-    options.knownSessions.map((candidate) => [candidate.sessionId, candidate]),
-  );
-  const entries = stack.stackChain.map((sessionId) => {
-    const member = byId.get(sessionId);
+  const entries = stack.stackMembers.map((member) => {
+    const { sessionId } = member;
     const current = sessionId === session.sessionId;
-    const label = member
-      ? sessionStackEntryLabel(member, options.untitledLabel)
-      : sessionId.slice(0, 8);
-    const targetCwd = member?.workspaceCwd || options.workspaceCwd;
+    const pr = selectStackMemberDeliveryPr(member.prs);
+    const label = sessionStackEntryLabel(member, options.untitledLabel, pr);
+    const targetCwd = member.workspaceCwd || options.workspaceCwd;
     const openable =
       !options.readOnly &&
       !current &&
-      Boolean(member) &&
-      Boolean(targetCwd) &&
-      options.canOpenWorkspace(targetCwd!);
+      targetCwd &&
+      options.canOpenWorkspace(targetCwd);
     return {
       sessionId,
       label,
       current,
+      ...(pr ? { pr } : {}),
       ...(openable
         ? {
             onOpen: () =>
-              options.onOpenSession(
-                sessionId,
-                targetCwd,
-                member?.artifactCount,
-              ),
+              options.onOpenSession(sessionId, targetCwd, member.artifactCount),
           }
         : {}),
     };
@@ -739,7 +746,6 @@ export function buildSessionStackDetails(options: {
 }
 
 export function useSessionStackDetails(options: {
-  knownSessions: readonly DaemonSessionSummary[];
   untitledLabel: string;
   resolveWorkspaceScope: (session: DaemonSessionSummary) => {
     kind: ParentWorkspaceScopeKind;
@@ -752,7 +758,6 @@ export function useSessionStackDetails(options: {
   ) => void;
 }) {
   const {
-    knownSessions,
     untitledLabel,
     resolveWorkspaceScope,
     lockedWorkspaceCwd,
@@ -769,7 +774,6 @@ export function useSessionStackDetails(options: {
         stack,
         session,
         workspaceCwd: cwd,
-        knownSessions,
         untitledLabel,
         readOnly,
         canOpenWorkspace: (targetCwd) =>
@@ -782,13 +786,7 @@ export function useSessionStackDetails(options: {
           }),
         onOpenSession,
       }),
-    [
-      knownSessions,
-      lockedWorkspaceCwd,
-      onOpenSession,
-      resolveWorkspaceScope,
-      untitledLabel,
-    ],
+    [lockedWorkspaceCwd, onOpenSession, resolveWorkspaceScope, untitledLabel],
   );
 }
 
@@ -802,6 +800,7 @@ export function useSidebarSessionTree(options: {
   editingSessionId?: string;
   isTouchActions?: boolean;
   sessions: readonly DaemonSessionSummary[];
+  stackPageSessions?: readonly DaemonSessionSummary[];
   connection: { sessionId?: string; workspaceCwd?: string };
   primaryWorkspaceCwd: string | undefined;
   isSessionUnread: (session: DaemonSessionSummary) => boolean;
@@ -823,6 +822,7 @@ export function useSidebarSessionTree(options: {
     editingSessionId: options.editingSessionId,
     isTouchActions: options.isTouchActions,
     isSessionUnread,
+    stackPageSessions: options.stackPageSessions,
   });
   const activeSessionIdFor = useCallback(
     (cwd: string | undefined) =>

@@ -37,6 +37,7 @@ function setup(gate: Partial<Config> = {}) {
   const pool = {
     acquire,
     getBudget: () => undefined,
+    reconnectLater: vi.fn(),
     releaseSession: vi.fn(),
   } as unknown as McpTransportPool;
   const registry = {

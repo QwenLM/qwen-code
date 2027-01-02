@@ -5,6 +5,7 @@
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { mkdir, readdir } from 'node:fs/promises';
 import {
   createServer,
   type IncomingMessage,
@@ -12,9 +13,13 @@ import {
   type ServerResponse,
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import type { Request, RequestHandler, Response } from 'express';
 import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
+import { WorkerOutboxBudget } from './managed-background-delivery.js';
+import type { ManagedExternalPublication } from './managed-external-publication.js';
+import type { ManagedExternalContextBoot } from './managed-external-storage.js';
 import { createManagedRuntimeHttpApp } from './managed-runtime-http.js';
 import {
   handleManagedRuntimeJsonError,
@@ -27,14 +32,16 @@ import {
   type ManagedContextBoot,
 } from './managed-context-envelope.js';
 import { registerManagedContextRoutes } from './managed-context-worker.js';
-import type { ManagedToolExecutor } from './managed-runtime-tool-executor.js';
 import {
   EXTERNAL_SHELL_CAPABILITY_DIGEST,
   isWorkspaceToolCapability,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
-import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
+import {
+  EXTERNAL_PUBLICATION_ROUTES,
+  MANAGED_USER_SHELL_WORKER_ROUTE,
+} from './managed-runtime-route-definitions.js';
 import type { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
 import { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
 import { resolveManagedRuntimeWorkerRoutePlan } from './managed-runtime-worker-routes.js';
@@ -55,12 +62,24 @@ const POOL_BOOT_KEYS = Object.freeze([
   'type',
   'version',
 ]);
+const EXTERNAL_POOL_BOOT_KEYS = Object.freeze(
+  [...POOL_BOOT_KEYS, 'tenantId'].sort(),
+);
 const ATTEST_REQUEST_KEYS = Object.freeze([
   'physicalWorkerId',
   'physicalWorkerIncarnation',
   'protocolVersion',
 ]);
 const REGISTER_REQUEST_KEYS = Object.freeze(['boot', 'protocolVersion']);
+const EXTERNAL_REGISTER_REQUEST_KEYS = Object.freeze([
+  'context',
+  'protocolVersion',
+]);
+/** Names a directory beside the pool boot file; never a path. */
+const EXTERNAL_CONTEXT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const STOP_DRAINED_PATH = EXTERNAL_PUBLICATION_ROUTES.find(
+  (route) => route.key === 'stop-drained',
+)?.path;
 const UNREGISTER_REQUEST_KEYS = Object.freeze([
   'epoch',
   'leaseId',
@@ -84,6 +103,8 @@ export interface ManagedRuntimePoolBoot {
   readonly token: string;
   readonly physicalWorkerId: string;
   readonly physicalWorkerIncarnation: string;
+  /** Only a pool of external bindings has one; it serves no other tenant. */
+  readonly tenantId?: string;
 }
 
 export interface ManagedRuntimePoolReady {
@@ -99,17 +120,77 @@ export interface ManagedRuntimePoolWorkerHandle {
   readonly close: () => Promise<void>;
 }
 
-interface PoolSlot {
+/** What one slot runs, apart from the identity that it serves. */
+interface SlotRuntime {
+  readonly handler: RequestListener;
+  readonly terminals?: ManagedRuntimeTerminals;
+  readonly publication?: ManagedExternalPublication;
+  /** The slot is known, but this process could not bring it back. */
+  readonly unavailable?: boolean;
+  readonly close: () => Promise<void>;
+}
+
+interface PoolSlot extends SlotRuntime {
   readonly boot: ManagedContextBoot;
   readonly canonicalBoot: string;
   readonly identityKey: string;
   readonly tokenHash: string;
   readonly tokenBytes: Buffer;
-  readonly handler: RequestListener;
-  readonly executor: ManagedToolExecutor;
-  readonly terminals?: ManagedRuntimeTerminals;
   closed?: boolean;
 }
+
+interface PoolAnswer {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+}
+
+function refusal(status: number, code: string, error: string): PoolAnswer {
+  return { status, body: { code, error } };
+}
+
+const INVALID_REQUEST = refusal(
+  400,
+  'managed_runtime_attestation_invalid',
+  INVALID_POOL_REQUEST,
+);
+const POOL_CLOSING = refusal(
+  503,
+  'managed_runtime_pool_closing',
+  'Managed Runtime pool worker is closing.',
+);
+const POOL_FULL = refusal(
+  503,
+  'managed_runtime_pool_full',
+  'Managed Runtime pool worker has reached its maximum slot capacity.',
+);
+const IDENTITY_CLOSING = refusal(
+  503,
+  'managed_runtime_pool_identity_closing',
+  'Managed Runtime pool slot identity is closing and cannot be replayed.',
+);
+const BINDING_DRAINED = refusal(
+  409,
+  'managed_runtime_pool_drained',
+  'This binding was drained and cannot be served again.',
+);
+
+const UNAVAILABLE_SLOT: SlotRuntime = {
+  unavailable: true,
+  // The Broker takes a 401 or 409 of an attestation for another identity and
+  // blocks the binding. A 503 is retried, and for every other route this 409
+  // proves that the call did not start.
+  handler: (req, res) =>
+    req.url?.endsWith('/attest')
+      ? writeJson(res, 503, {
+          code: 'managed_runtime_unavailable',
+          error: 'Managed Runtime slot is unavailable.',
+        })
+      : writeJson(res, 409, {
+          code: 'managed_context_unavailable',
+          error: 'Managed Runtime slot is unavailable.',
+        }),
+  close: async () => {},
+};
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -207,7 +288,15 @@ function writeJson(
 export function parseManagedRuntimePoolBoot(
   value: unknown,
 ): ManagedRuntimePoolBoot {
-  if (!isPlainObject(value) || !hasExactKeys(value, POOL_BOOT_KEYS)) {
+  if (
+    !isPlainObject(value) ||
+    !hasExactKeys(
+      value,
+      Object.hasOwn(value, 'tenantId')
+        ? EXTERNAL_POOL_BOOT_KEYS
+        : POOL_BOOT_KEYS,
+    )
+  ) {
     throw new Error(INVALID_POOL_BOOT);
   }
   if (
@@ -215,7 +304,8 @@ export function parseManagedRuntimePoolBoot(
     value['version'] !== 1 ||
     !isValidToken(value['token']) ||
     !isNonEmptyString(value['physicalWorkerId']) ||
-    !isNonEmptyString(value['physicalWorkerIncarnation'])
+    !isNonEmptyString(value['physicalWorkerIncarnation']) ||
+    (Object.hasOwn(value, 'tenantId') && !isNonEmptyString(value['tenantId']))
   ) {
     throw new Error(INVALID_POOL_BOOT);
   }
@@ -225,6 +315,9 @@ export function parseManagedRuntimePoolBoot(
     token: value['token'],
     physicalWorkerId: value['physicalWorkerId'],
     physicalWorkerIncarnation: value['physicalWorkerIncarnation'],
+    ...(isNonEmptyString(value['tenantId'])
+      ? { tenantId: value['tenantId'] }
+      : {}),
   });
 }
 
@@ -251,14 +344,34 @@ function registrationReceipt(
   };
 }
 
+/** Whether one directory is the other one or contains it. */
+function directoriesOverlap(left: string, right: string): boolean {
+  return (
+    `${left}/`.startsWith(`${right}/`) || `${right}/`.startsWith(`${left}/`)
+  );
+}
+
+export interface ManagedRuntimeExternalPool {
+  readonly port: number;
+  /** Holds one private directory for each binding, named by the provider. */
+  readonly contextsDirectory: string;
+  readonly readBoot: (bootPath: string) => Promise<ManagedExternalContextBoot>;
+  readonly passthroughEnv?: readonly string[];
+}
+
 export async function startManagedRuntimePoolWorker(
   rawBoot: ManagedRuntimePoolBoot,
   options?: {
     readonly env?: Readonly<NodeJS.ProcessEnv>;
     readonly observationEnabled?: boolean;
+    readonly external?: ManagedRuntimeExternalPool;
   },
 ): Promise<ManagedRuntimePoolWorkerHandle> {
   const poolBoot = parseManagedRuntimePoolBoot(rawBoot);
+  const external = options?.external;
+  if ((external === undefined) !== (poolBoot.tenantId === undefined)) {
+    throw new Error(INVALID_POOL_BOOT);
+  }
   const workerEnv = options?.env ?? {};
   const observationEnabled = options?.observationEnabled === true;
   const poolTokenBytes = Buffer.from(poolBoot.token, 'utf8');
@@ -270,50 +383,48 @@ export async function startManagedRuntimePoolWorker(
   const closingSlots = new Map<string, PoolSlot>();
   const closingPromises = new Map<string, Promise<void>>();
   const registering = new Map<string, Promise<void>>();
+  const registeringMounts = new Set<string>();
   let isClosing = false;
-
-  const discardUncommitted = async (
-    executor: ManagedToolExecutor,
-    terminals: ManagedRuntimeTerminals | undefined,
-  ): Promise<void> => {
-    terminals?.dispose();
-    try {
-      await executor.close();
-    } catch {
-      // Uncommitted executors never became routable; ignore close failures.
-    }
-  };
-
-  const rejectPoolClosing = (res: Response): void => {
-    res.status(503).json({
-      code: 'managed_runtime_pool_closing',
-      error: 'Managed Runtime pool worker is closing.',
-    });
-  };
 
   const closeSlot = async (slot: PoolSlot): Promise<void> => {
     if (slot.closed) {
       return;
     }
-    slot.terminals?.dispose();
-    await slot.executor.close();
+    await slot.close();
     slot.closed = true;
   };
 
-  const rejectPoolFull = (res: Response): void => {
-    res.status(503).json({
-      code: 'managed_runtime_pool_full',
-      error:
-        'Managed Runtime pool worker has reached its maximum slot capacity.',
-    });
-  };
+  /** A drained or unavailable slot runs nothing, so it takes no place. */
+  const liveSlots = (): PoolSlot[] =>
+    [...slotsByIdentity.values()].filter(
+      (slot) => !slot.unavailable && !slot.publication?.isDrained,
+    );
 
-  const rejectIdentityClosing = (res: Response): void => {
-    res.status(503).json({
-      code: 'managed_runtime_pool_identity_closing',
-      error:
-        'Managed Runtime pool slot identity is closing and cannot be replayed.',
-    });
+  const commitSlot = (
+    boot: ManagedContextBoot,
+    runtime: SlotRuntime,
+  ): PoolAnswer => {
+    const slot: PoolSlot = {
+      ...runtime,
+      boot,
+      canonicalBoot: JSON.stringify(canonicalize(boot)),
+      identityKey: slotIdentityKey(
+        boot.runtimeInstanceId,
+        boot.runtimeIncarnation,
+        boot.leaseId,
+        boot.epoch,
+      ),
+      tokenHash: hashSecret(boot.token),
+      tokenBytes: Buffer.from(boot.token, 'utf8'),
+    };
+    const replaced = slotsByIdentity.get(slot.identityKey);
+    if (replaced) slotsByTokenHash.delete(replaced.tokenHash);
+    slotsByIdentity.set(slot.identityKey, slot);
+    slotsByTokenHash.set(slot.tokenHash, slot);
+    return {
+      status: 200,
+      body: registrationReceipt(poolBoot, boot, liveSlots().length),
+    };
   };
 
   const requirePoolAuth: RequestHandler = (req, res, next) => {
@@ -373,11 +484,322 @@ export async function startManagedRuntimePoolWorker(
         protocolVersion: 1,
         physicalWorkerId: poolBoot.physicalWorkerId,
         physicalWorkerIncarnation: poolBoot.physicalWorkerIncarnation,
-        contextCount: slotsByIdentity.size,
+        contextCount: liveSlots().length,
       });
     },
     handleManagedRuntimeJsonError,
   );
+
+  const buildLocalSlot = async (
+    slotBoot: ManagedContextBoot,
+  ): Promise<SlotRuntime> => {
+    const subApp = createManagedRuntimeHttpApp();
+    subApp.disable('x-powered-by');
+    const remotePublishers = isWorkspaceToolCapability(
+      slotBoot.capabilityDigest,
+    )
+      ? new ManagedShellPublisherRegistry({
+          enabled: observationEnabled,
+          workspaceId: slotBoot.workspaceId,
+        })
+      : undefined;
+    const executor = registerManagedContextRoutes(
+      subApp,
+      slotBoot,
+      undefined,
+      remotePublishers,
+    );
+    let terminals: ManagedRuntimeTerminals | undefined;
+    const close = async (): Promise<void> => {
+      terminals?.dispose();
+      await executor.close();
+    };
+    try {
+      const routePlan = resolveManagedRuntimeWorkerRoutePlan({
+        bootVersion: 2,
+        capabilityDigest: slotBoot.capabilityDigest,
+        managedExtensions: false,
+        csi: false,
+        capturePublisher: false,
+        remotePublishers: remotePublishers !== undefined,
+        publication: false,
+      });
+      const interactiveTerminal =
+        slotBoot.capabilityDigest ===
+          MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST ||
+        slotBoot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST ||
+        slotBoot.capabilityDigest ===
+          MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+      if (
+        interactiveTerminal ||
+        routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)
+      ) {
+        const [
+          { ManagedRuntimeTerminals },
+          { registerManagedTerminalRoutes },
+          { registerManagedUserShellRoutes },
+        ] = await Promise.all([
+          import('./managed-runtime-terminal.js'),
+          import('./managed-terminal-routes.js'),
+          import('./managed-user-shell-routes.js'),
+        ]);
+        terminals = new ManagedRuntimeTerminals(
+          slotBoot,
+          { mountRoot: slotBoot.mountRoot, executor },
+          workerEnv,
+        );
+        registerManagedTerminalRoutes(subApp, slotBoot, terminals);
+        if (routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)) {
+          registerManagedUserShellRoutes(subApp, slotBoot, terminals);
+        }
+      }
+      return {
+        handler: ownedManagedRuntimeRouteGate(subApp, routePlan.routes),
+        terminals,
+        close,
+      };
+    } catch (error) {
+      await close().catch(() => {});
+      throw error;
+    }
+  };
+
+  const addSlot = async (
+    slotBoot: ManagedContextBoot,
+    build: () => Promise<SlotRuntime>,
+  ): Promise<PoolAnswer> => {
+    const tokenHash = hashSecret(slotBoot.token);
+    if (tokenHash === poolTokenHash) {
+      return refusal(
+        409,
+        'managed_runtime_pool_conflict',
+        'Workspace slot token cannot match pool control token.',
+      );
+    }
+    const identityKey = slotIdentityKey(
+      slotBoot.runtimeInstanceId,
+      slotBoot.runtimeIncarnation,
+      slotBoot.leaseId,
+      slotBoot.epoch,
+    );
+    const canonicalBoot = JSON.stringify(canonicalize(slotBoot));
+    // A second build of one identity would take the process ledger of the
+    // first for that of an exited worker, and stop its commands.
+    while (registering.has(identityKey)) {
+      await registering.get(identityKey);
+    }
+    const findConflict = (): PoolAnswer | undefined => {
+      if (isClosing) return POOL_CLOSING;
+      if (slotsByIdentity.get(identityKey)?.publication?.isDrained) {
+        return BINDING_DRAINED;
+      }
+      const known = [
+        slotsByIdentity.get(identityKey),
+        slotsByTokenHash.get(tokenHash),
+      ].filter(
+        (slot) =>
+          slot && !(slot.unavailable && slot.identityKey === identityKey),
+      );
+      if (known.length > 0) {
+        return known.every((slot) => slot?.canonicalBoot === canonicalBoot)
+          ? {
+              status: 200,
+              body: registrationReceipt(poolBoot, slotBoot, liveSlots().length),
+            }
+          : refusal(
+              409,
+              'managed_runtime_pool_conflict',
+              'Managed Runtime pool slot identity conflicts.',
+            );
+      }
+      if (closingSlots.has(identityKey)) return IDENTITY_CLOSING;
+      if (liveSlots().length >= MAX_MANAGED_RUNTIME_POOL_SLOTS) {
+        return POOL_FULL;
+      }
+      return undefined;
+    };
+    const conflict = findConflict();
+    if (conflict) return conflict;
+    if (
+      external &&
+      [
+        ...registeringMounts,
+        ...[...liveSlots(), ...closingSlots.values()].map(
+          (slot) => slot.boot.mountRoot,
+        ),
+      ].some((mountRoot) => directoriesOverlap(mountRoot, slotBoot.mountRoot))
+    ) {
+      return refusal(
+        409,
+        'managed_runtime_pool_mount_conflict',
+        'Another slot already serves this directory.',
+      );
+    }
+
+    let finishRegistration!: () => void;
+    registering.set(
+      identityKey,
+      new Promise<void>((resolve) => {
+        finishRegistration = resolve;
+      }),
+    );
+    registeringMounts.add(slotBoot.mountRoot);
+    try {
+      let runtime: SlotRuntime;
+      try {
+        runtime = await build();
+      } catch {
+        return INVALID_REQUEST;
+      }
+      // Another identity can have taken the token or the last place meanwhile.
+      const raced = findConflict();
+      if (raced) {
+        // It never became routable; ignore close failures.
+        await runtime.close().catch(() => {});
+        return raced;
+      }
+      return commitSlot(slotBoot, runtime);
+    } finally {
+      registering.delete(identityKey);
+      registeringMounts.delete(slotBoot.mountRoot);
+      finishRegistration();
+    }
+  };
+
+  const registerLocal = async (
+    body: Record<string, unknown>,
+  ): Promise<PoolAnswer> => {
+    let slotBoot: ManagedContextBoot;
+    try {
+      slotBoot = parseManagedContextBoot(body['boot']);
+    } catch {
+      return INVALID_REQUEST;
+    }
+    if (slotBoot.managedExtensions !== undefined) {
+      return refusal(
+        400,
+        'managed_runtime_pool_profile_unsupported',
+        'Managed extension workers are not supported in a shared local pool.',
+      );
+    }
+    return addSlot(slotBoot, () => buildLocalSlot(slotBoot));
+  };
+
+  const outboxBudget = new WorkerOutboxBudget();
+  const registerExternal = async (
+    pool: ManagedRuntimeExternalPool,
+    boot: ManagedExternalContextBoot,
+  ): Promise<PoolAnswer> => {
+    if (boot.tenantId !== poolBoot.tenantId) {
+      return refusal(
+        409,
+        'managed_runtime_identity_conflict',
+        'Managed Runtime pool serves another tenant.',
+      );
+    }
+    if (
+      boot.managedExtensions?.mode !== 'developer-process-group' ||
+      boot.isolationClass !== 'workspace' ||
+      boot.privateRoot !== undefined
+    ) {
+      return refusal(
+        400,
+        'managed_runtime_pool_profile_unsupported',
+        'This Managed Runtime profile requires a dedicated worker.',
+      );
+    }
+    return addSlot(boot, async () => {
+      const { buildManagedExternalPoolSlot } = await import(
+        './managed-external-pool-slot.js'
+      );
+      return buildManagedExternalPoolSlot(boot, {
+        env: workerEnv,
+        backgroundWork: observationEnabled,
+        outboxBudget,
+        passthroughEnv: pool.passthroughEnv,
+      });
+    });
+  };
+
+  const registerContext = async (
+    pool: ManagedRuntimeExternalPool,
+    name: unknown,
+  ): Promise<PoolAnswer> => {
+    if (typeof name !== 'string' || !EXTERNAL_CONTEXT_NAME.test(name)) {
+      return INVALID_REQUEST;
+    }
+    const directory = path.join(pool.contextsDirectory, name);
+    try {
+      const boot = await pool.readBoot(path.join(directory, 'boot.json'));
+      const { readManagedExternalDrained } = await import(
+        './managed-external-pool-slot.js'
+      );
+      return (await readManagedExternalDrained(directory))
+        ? BINDING_DRAINED
+        : await registerExternal(pool, boot);
+    } catch {
+      return INVALID_REQUEST;
+    }
+  };
+
+  /** Brings back every binding that an earlier process of this pool served. */
+  const restoreContexts = async (
+    pool: ManagedRuntimeExternalPool,
+  ): Promise<void> => {
+    await mkdir(pool.contextsDirectory, { recursive: true, mode: 0o700 });
+    const { drainedManagedExternalPoolSlot, readManagedExternalDrained } =
+      await import('./managed-external-pool-slot.js');
+    const notRestored = (
+      name: string,
+      boot: ManagedExternalContextBoot | undefined,
+      answer: PoolAnswer,
+    ): void => {
+      process.stderr.write(
+        `qwen managed-runtime-worker: binding ${name} was not restored: ${answer.body['code']}\n`,
+      );
+      // Another directory with the same identity or token keeps its slot.
+      if (
+        boot &&
+        !slotsByTokenHash.has(hashSecret(boot.token)) &&
+        !slotsByIdentity.has(
+          slotIdentityKey(
+            boot.runtimeInstanceId,
+            boot.runtimeIncarnation,
+            boot.leaseId,
+            boot.epoch,
+          ),
+        )
+      ) {
+        commitSlot(boot, UNAVAILABLE_SLOT);
+      }
+    };
+    // All drained bindings come first, so that no other directory with the
+    // identity of one starts it again.
+    const undrained: Array<[string, ManagedExternalContextBoot]> = [];
+    for (const name of (await readdir(pool.contextsDirectory)).sort()) {
+      if (!EXTERNAL_CONTEXT_NAME.test(name)) continue;
+      const directory = path.join(pool.contextsDirectory, name);
+      let boot: ManagedExternalContextBoot | undefined;
+      try {
+        boot = await pool.readBoot(path.join(directory, 'boot.json'));
+        const drained = await readManagedExternalDrained(directory);
+        if (drained) {
+          commitSlot(
+            boot,
+            drainedManagedExternalPoolSlot(directory, boot, drained),
+          );
+        } else {
+          undrained.push([name, boot]);
+        }
+      } catch {
+        notRestored(name, boot, INVALID_REQUEST);
+      }
+    }
+    for (const [name, boot] of undrained) {
+      const answer = await registerExternal(pool, boot);
+      if (answer.status !== 200) notRestored(name, boot, answer);
+    }
+  };
 
   controlApp.post(
     MANAGED_RUNTIME_POOL_REGISTER_PATH,
@@ -385,229 +807,19 @@ export async function startManagedRuntimePoolWorker(
     requirePoolAuth,
     bodyParser,
     async (req: Request, res: Response) => {
-      if (isClosing) {
-        rejectPoolClosing(res);
-        return;
-      }
-      if (
-        !isPlainObject(req.body) ||
-        !hasExactKeys(req.body, REGISTER_REQUEST_KEYS) ||
-        req.body['protocolVersion'] !== 1
-      ) {
-        res.status(400).json({
-          code: 'managed_runtime_attestation_invalid',
-          error: INVALID_POOL_REQUEST,
-        });
-        return;
-      }
-      let slotBoot: ManagedContextBoot;
-      try {
-        slotBoot = parseManagedContextBoot(req.body['boot']);
-      } catch {
-        res.status(400).json({
-          code: 'managed_runtime_attestation_invalid',
-          error: INVALID_POOL_REQUEST,
-        });
-        return;
-      }
-      if (slotBoot.managedExtensions !== undefined) {
-        res.status(400).json({
-          code: 'managed_runtime_pool_profile_unsupported',
-          error:
-            'Managed extension workers are not supported in a shared local pool.',
-        });
-        return;
-      }
-      const tokenHash = hashSecret(slotBoot.token);
-      if (tokenHash === poolTokenHash) {
-        res.status(409).json({
-          code: 'managed_runtime_pool_conflict',
-          error: 'Workspace slot token cannot match pool control token.',
-        });
-        return;
-      }
-      const identityKey = slotIdentityKey(
-        slotBoot.runtimeInstanceId,
-        slotBoot.runtimeIncarnation,
-        slotBoot.leaseId,
-        slotBoot.epoch,
-      );
-      const canonicalBoot = JSON.stringify(canonicalize(slotBoot));
-      const existingByIdentity = slotsByIdentity.get(identityKey);
-      const existingByToken = slotsByTokenHash.get(tokenHash);
-      if (existingByIdentity || existingByToken) {
-        if (
-          existingByIdentity &&
-          existingByIdentity === existingByToken &&
-          existingByIdentity.canonicalBoot === canonicalBoot
-        ) {
-          res
-            .status(200)
-            .json(
-              registrationReceipt(poolBoot, slotBoot, slotsByIdentity.size),
-            );
-          return;
-        }
-        res.status(409).json({
-          code: 'managed_runtime_pool_conflict',
-          error: 'Managed Runtime pool slot identity conflicts.',
-        });
-        return;
-      }
-      if (closingSlots.has(identityKey)) {
-        rejectIdentityClosing(res);
-        return;
-      }
-      if (slotsByIdentity.size >= MAX_MANAGED_RUNTIME_POOL_SLOTS) {
-        rejectPoolFull(res);
-        return;
-      }
-
-      let finishRegistration!: () => void;
-      const registrationDone = new Promise<void>((resolve) => {
-        finishRegistration = resolve;
-      });
-      // Chain on any prior in-flight registration for this identity so unregister
-      // cannot observe stopped: true while an earlier register is still suspended.
-      const trackedRegistration = (
-        registering.get(identityKey) ?? Promise.resolve()
-      ).then(() => registrationDone);
-      registering.set(identityKey, trackedRegistration);
-      try {
-        let executor: ManagedToolExecutor | undefined;
-        let terminals: ManagedRuntimeTerminals | undefined;
-        let handler: RequestListener;
-        try {
-          const subApp = createManagedRuntimeHttpApp();
-          subApp.disable('x-powered-by');
-          const remotePublishers = isWorkspaceToolCapability(
-            slotBoot.capabilityDigest,
-          )
-            ? new ManagedShellPublisherRegistry({
-                enabled: observationEnabled,
-                workspaceId: slotBoot.workspaceId,
-              })
-            : undefined;
-          executor = registerManagedContextRoutes(
-            subApp,
-            slotBoot,
-            undefined,
-            remotePublishers,
-          );
-          const routePlan = resolveManagedRuntimeWorkerRoutePlan({
-            bootVersion: 2,
-            capabilityDigest: slotBoot.capabilityDigest,
-            managedExtensions: false,
-            csi: false,
-            capturePublisher: false,
-            remotePublishers: remotePublishers !== undefined,
-            publication: false,
-          });
-          const interactiveTerminal =
-            slotBoot.capabilityDigest ===
-              MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST ||
-            slotBoot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST ||
-            slotBoot.capabilityDigest ===
-              MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
-          if (
-            interactiveTerminal ||
-            routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)
-          ) {
-            const [
-              { ManagedRuntimeTerminals },
-              { registerManagedTerminalRoutes },
-              { registerManagedUserShellRoutes },
-            ] = await Promise.all([
-              import('./managed-runtime-terminal.js'),
-              import('./managed-terminal-routes.js'),
-              import('./managed-user-shell-routes.js'),
-            ]);
-            terminals = new ManagedRuntimeTerminals(
-              slotBoot,
-              slotBoot.mountRoot,
-              workerEnv,
-            );
-            registerManagedTerminalRoutes(subApp, slotBoot, terminals);
-            if (routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)) {
-              registerManagedUserShellRoutes(subApp, slotBoot, terminals);
-            }
-          }
-          handler = ownedManagedRuntimeRouteGate(subApp, routePlan.routes);
-        } catch {
-          if (executor) {
-            await discardUncommitted(executor, terminals);
-          } else {
-            terminals?.dispose();
-          }
-          res.status(400).json({
-            code: 'managed_runtime_attestation_invalid',
-            error: INVALID_POOL_REQUEST,
-          });
-          return;
-        }
-        if (isClosing) {
-          await discardUncommitted(executor, terminals);
-          rejectPoolClosing(res);
-          return;
-        }
-        if (closingSlots.has(identityKey)) {
-          await discardUncommitted(executor, terminals);
-          rejectIdentityClosing(res);
-          return;
-        }
-        const racedByIdentity = slotsByIdentity.get(identityKey);
-        if (racedByIdentity) {
-          await discardUncommitted(executor, terminals);
-          if (racedByIdentity.canonicalBoot === canonicalBoot) {
-            res
-              .status(200)
-              .json(
-                registrationReceipt(poolBoot, slotBoot, slotsByIdentity.size),
-              );
-          } else {
-            res.status(409).json({
-              code: 'managed_runtime_identity_conflict',
-              error:
-                'A different managed context is already registered under this lease identity.',
-            });
-          }
-          return;
-        }
-        if (slotsByTokenHash.has(tokenHash)) {
-          await discardUncommitted(executor, terminals);
-          res.status(409).json({
-            code: 'managed_runtime_identity_conflict',
-            error:
-              'A different managed context is already registered with this bearer token.',
-          });
-          return;
-        }
-        if (slotsByIdentity.size >= MAX_MANAGED_RUNTIME_POOL_SLOTS) {
-          await discardUncommitted(executor, terminals);
-          rejectPoolFull(res);
-          return;
-        }
-        const slot: PoolSlot = {
-          boot: slotBoot,
-          canonicalBoot,
-          identityKey,
-          tokenHash,
-          tokenBytes: Buffer.from(slotBoot.token, 'utf8'),
-          handler,
-          executor,
-          terminals,
-        };
-        slotsByIdentity.set(identityKey, slot);
-        slotsByTokenHash.set(tokenHash, slot);
-        res
-          .status(200)
-          .json(registrationReceipt(poolBoot, slotBoot, slotsByIdentity.size));
-      } finally {
-        if (registering.get(identityKey) === trackedRegistration) {
-          registering.delete(identityKey);
-        }
-        finishRegistration();
-      }
+      const answer = isClosing
+        ? POOL_CLOSING
+        : !isPlainObject(req.body) ||
+            !hasExactKeys(
+              req.body,
+              external ? EXTERNAL_REGISTER_REQUEST_KEYS : REGISTER_REQUEST_KEYS,
+            ) ||
+            req.body['protocolVersion'] !== 1
+          ? INVALID_REQUEST
+          : external
+            ? await registerContext(external, req.body['context'])
+            : await registerLocal(req.body);
+      res.status(answer.status).json(answer.body);
     },
     handleManagedRuntimeJsonError,
   );
@@ -705,7 +917,7 @@ export async function startManagedRuntimePoolWorker(
         runtimeIncarnation,
         leaseId,
         epoch,
-        remainingContexts: slotsByIdentity.size,
+        remainingContexts: liveSlots().length,
       });
     },
     handleManagedRuntimeJsonError,
@@ -734,7 +946,11 @@ export async function startManagedRuntimePoolWorker(
     }
     const hash = hashSecret(token);
     const slot = slotsByTokenHash.get(hash);
-    if (!slot || !constantTimeEqual(slot.tokenBytes, token)) {
+    if (
+      !slot ||
+      !constantTimeEqual(slot.tokenBytes, token) ||
+      (slot.publication?.isDrained && rawUrl !== STOP_DRAINED_PATH)
+    ) {
       writeJson(res, 401, {
         code: 'managed_runtime_unauthorized',
         error: 'Managed Runtime authorization failed.',
@@ -756,6 +972,7 @@ export async function startManagedRuntimePoolWorker(
       !token ||
       !slot ||
       !constantTimeEqual(slot.tokenBytes, token) ||
+      slot.publication?.isDrained ||
       !slot.terminals
     ) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
@@ -767,6 +984,9 @@ export async function startManagedRuntimePoolWorker(
 
   const releaseScannerWorkerMode = acquireSessionScannerWorkerLifecycle();
   try {
+    // Before it listens: a call for a slot that is not back yet has to fail to
+    // connect, which proves to the Broker that it never started.
+    if (external) await restoreContexts(external);
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error) => {
         server.off('listening', onListening);
@@ -778,9 +998,10 @@ export async function startManagedRuntimePoolWorker(
       };
       server.once('error', onError);
       server.once('listening', onListening);
-      server.listen(0, '127.0.0.1');
+      server.listen(external?.port ?? 0, external ? '0.0.0.0' : '127.0.0.1');
     });
   } catch (error) {
+    await Promise.allSettled([...slotsByIdentity.values()].map(closeSlot));
     await releaseScannerWorkerMode().catch(() => {});
     throw error;
   }

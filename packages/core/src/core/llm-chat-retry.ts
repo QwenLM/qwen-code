@@ -333,9 +333,10 @@ export function emitHttpRetryProgress(
   info: RetryAttemptInfo,
   maxAttempts: number | undefined,
   onHttpRetryProgress?: (retryInfo: RetryInfo) => void,
+  reportAllHttpRetries = false,
 ): void {
   if (!onHttpRetryProgress) return;
-  if (info.delayMs < 2000 && info.attempt < 2) return;
+  if (!reportAllHttpRetries && info.delayMs < 2000 && info.attempt < 2) return;
   onHttpRetryProgress({
     message: formatRetryErrorSummary(info.error, info.errorStatus),
     attempt: info.attempt,

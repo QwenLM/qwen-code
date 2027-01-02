@@ -486,7 +486,12 @@ function serializedAgents(agents: AgentTask[]): ServeSessionAgentTaskStatus[] {
   );
 }
 
-describe('buildSessionTasksStatus agent lineage', () => {
+describe('buildSessionTasksStatus agent metadata', () => {
+  it('reports active background agents explicitly', () => {
+    const [task] = serializedAgents([agentTask({ isBackgrounded: true })]);
+    expect(task).toMatchObject({ isBackgrounded: true, isIdle: false });
+  });
+
   it('carries parentAgentId, parentName and depth for a nested agent', () => {
     const [parent, child] = serializedAgents([
       agentTask({ id: 'parent-1', agentId: 'parent-1' }),
@@ -661,6 +666,45 @@ describe('buildSessionTasksStatus workflow graph', () => {
     ).toBeUndefined();
     expect(listStartingBackgroundRunIds).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [{}, true],
+    [{ parentSessionId: 'other' }, false],
+    [{ parentSessionId: undefined }, false],
+    [{ status: 'failed' }, false],
+    [{ workflowName: 'saved' }, false],
+    [{ script: '  ' }, false],
+  ] as const)(
+    'scopes live and persisted capture availability %j',
+    (patch, available) => {
+      const sessionId = '550e8400-e29b-41d4-a716-446655440000';
+      const run = workflowSnapshot({
+        status: 'completed',
+        parentSessionId: sessionId.toUpperCase(),
+        ...patch,
+      });
+      const live = {
+        ...run,
+        runId: 'wf_live',
+        pendingApprovals: [],
+      } as unknown as WorkflowTask;
+      const { tasks } = buildSessionTasksStatus(
+        sessionId,
+        configWith([], [live]),
+        2000,
+        [run],
+        { includeWorkflows: true },
+      );
+      expect(tasks.map((task) => task.id).sort()).toEqual([
+        'wf_live',
+        'wf_saved',
+      ]);
+      for (const task of tasks) {
+        if (available) expect(task).toHaveProperty('captureAvailable', true);
+        else expect(task).not.toHaveProperty('captureAvailable');
+      }
+    },
+  );
 
   it('preserves the owner of project history viewed from another chat', () => {
     const source = { ...workflowSnapshot(), parentSessionId: 'original-chat' };
@@ -1266,12 +1310,13 @@ describe('buildSessionTasksStatus shell identity', () => {
             description: 'Capture review-pr completion (stage 20)',
             toolUseId: 'call_stage20',
             cwd: '/repo',
-            status: 'completed',
+            status: 'failed',
             startTime: 1_000,
             endTime: 2_000,
             outputFile: '/tmp/shell-bg_stage20.output',
             outputPath: '/tmp/shell-bg_stage20.output',
-            exitCode: 0,
+            exitCode: 143,
+            signal: 15,
           },
         ],
       }),
@@ -1284,6 +1329,10 @@ describe('buildSessionTasksStatus shell identity', () => {
       expect.objectContaining({
         kind: 'shell',
         id: 'bg_stage20',
+        isBackgrounded: true,
+        status: 'failed',
+        exitCode: 143,
+        signal: 15,
         label: 'Capture review-pr completion (stage 20)',
         description: 'Capture review-pr completion (stage 20)',
         command: 'sleep 590 && gh run view',

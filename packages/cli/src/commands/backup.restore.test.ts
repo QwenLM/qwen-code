@@ -5,12 +5,24 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, statSync, type BigIntStats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { restoreBackup } from './backup-restore.js';
+import yargs from 'yargs';
+import {
+  exportManagedBackupStream,
+  importManagedBackupStream,
+} from '@qwen-code/serve/backup/managed.js';
+import { openManagedLocalState } from '@qwen-code/serve/managed-local-state.js';
+import { backupCommand } from './backup.js';
+import {
+  restoreBackup,
+  restoreMarker,
+  restoreStagingPrefix,
+} from './backup-restore.js';
 
 vi.mock('node:child_process', async (original) => {
   const actual = await original<typeof import('node:child_process')>();
@@ -84,6 +96,204 @@ it.each(['chunks', 'manifest'])(
   },
 );
 
+async function seedManaged(source: string): Promise<void> {
+  const state = await openManagedLocalState(source, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  try {
+    await fs.writeFile(path.join(source, 'database/managed.mv.db'), 'db');
+    await state.markStartupReady();
+  } finally {
+    await state.release();
+  }
+}
+
+it('reports single-pass counts for a successful non-atomic Managed restore', async () => {
+  vi.stubEnv('QWEN_RUNTIME_DIR', path.join(root, 'runtime'));
+  const source = path.join(root, 'source');
+  await seedManaged(source);
+  const keyFile = path.join(root, 'key.bin');
+  await fs.writeFile(keyFile, randomBytes(32), { mode: 0o600 });
+  const repoDir = path.join(root, 'repo');
+  await fs.mkdir(repoDir, { mode: 0o700 });
+  const repoId = 'abcdef0123456789abcdef0123456789';
+  let output = '';
+  vi.spyOn(process.stdout, 'write').mockImplementation(
+    (chunk, _encoding, callback) => {
+      output += String(chunk);
+      callback?.();
+      return true;
+    },
+  );
+  async function runCli(...args: string[]) {
+    output = '';
+    await yargs([
+      'backup',
+      ...args,
+      '--repository-id',
+      repoId,
+      '--key-file',
+      keyFile,
+    ])
+      .command(backupCommand)
+      .exitProcess(false)
+      .fail((message, error) => {
+        throw error ?? new Error(message);
+      })
+      .parseAsync();
+    return JSON.parse(output);
+  }
+
+  await runCli('init', '--to', repoDir);
+  const snapshot = await runCli(
+    'create',
+    '--to',
+    repoDir,
+    '--managed-data-dir',
+    source,
+  );
+  fallback();
+  const restored = await runCli(
+    'restore',
+    snapshot.snapshotId,
+    '--from',
+    repoDir,
+    '--managed-data-dir',
+    target,
+  );
+  expect(restored).toEqual({
+    publication: 'exclusive-non-atomic',
+    snapshotId: snapshot.snapshotId,
+    fileCount: 4,
+    sources: ['managed'],
+  });
+  expect(
+    (await fs.readdir(root)).filter((name) =>
+      name.startsWith(restoreStagingPrefix),
+    ),
+  ).toEqual([]);
+  expect(
+    await fs.readFile(path.join(target, 'database/managed.mv.db')),
+  ).toEqual(await fs.readFile(path.join(source, 'database/managed.mv.db')));
+});
+
+it.runIf(process.platform === 'linux')(
+  'publishes a Managed restore atomically without staging leftovers',
+  async () => {
+    const source = path.join(root, 'source');
+    await seedManaged(source);
+    const publication = await restoreBackup(target, {
+      managed: () => exportManagedBackupStream(source),
+    });
+    expect(publication).toBe('atomic-no-replace');
+    expect(
+      (await fs.readdir(root)).filter((name) =>
+        name.startsWith(restoreStagingPrefix),
+      ),
+    ).toEqual([]);
+    expect(
+      await fs.readFile(path.join(target, 'database/managed.mv.db')),
+    ).toEqual(await fs.readFile(path.join(source, 'database/managed.mv.db')));
+  },
+);
+
+it('rejects edge-whitespace Managed targets in shared restore entry points before writing', async () => {
+  const source = path.join(root, 'source');
+  await seedManaged(source);
+  const before = (await fs.readdir(root)).sort();
+  await expect(
+    restoreBackup(path.join(root, 'inst '), {
+      managed: () => exportManagedBackupStream(source),
+    }),
+  ).rejects.toThrow('must not have leading or trailing whitespace');
+  expect((await fs.readdir(root)).sort()).toEqual(before);
+  const impTarget = path.join(root, 'imp ');
+  await fs.mkdir(impTarget);
+  const beforeImp = (await fs.readdir(root)).sort();
+  await expect(
+    importManagedBackupStream(impTarget, exportManagedBackupStream(source)),
+  ).rejects.toThrow('must not have leading or trailing whitespace');
+  expect((await fs.readdir(root)).sort()).toEqual(beforeImp);
+  expect(await fs.readdir(impTarget)).toEqual([]);
+});
+
+it('rejects Managed targets with .git segments or semicolons before publishing', async () => {
+  const source = path.join(root, 'source');
+  await seedManaged(source);
+  const gitParent = path.join(root, 'gitseg');
+  await fs.mkdir(gitParent);
+  const cases: Array<[string, string]> = [
+    [path.join(gitParent, '.git'), '.git metadata directory'],
+    [path.join(root, 'bad;name'), 'cannot contain ";"'],
+  ];
+  for (const [dest, message] of cases) {
+    await expect(
+      restoreBackup(dest, {
+        managed: () => exportManagedBackupStream(source),
+      }),
+    ).rejects.toThrow(message);
+    expect((await fs.readdir(root)).sort()).toEqual(['gitseg', 'source']);
+    expect(await fs.readdir(gitParent)).toEqual([]);
+  }
+});
+
+it.runIf(process.platform !== 'win32')(
+  'rejects Managed targets with path-list separators before publishing',
+  async () => {
+    const source = path.join(root, 'source');
+    await seedManaged(source);
+    const dest = path.join(root, 'restore-10:30');
+    await expect(
+      restoreBackup(dest, {
+        managed: () => exportManagedBackupStream(source),
+      }),
+    ).rejects.toThrow('cannot contain ":"');
+    expect(await fs.readdir(root)).toEqual(['source']);
+    fallback();
+    await expect(
+      restoreBackup(dest, {
+        managed: () => exportManagedBackupStream(source),
+      }),
+    ).rejects.toThrow('cannot contain ":"');
+    expect(await fs.readdir(root)).toEqual(['source']);
+  },
+);
+
+it('rolls back a late Managed import failure during non-atomic publication', async () => {
+  const source = path.join(root, 'source');
+  const state = await openManagedLocalState(source, {
+    cliVersion: '1.0.0',
+    runtimeFingerprint: 'fixture',
+  });
+  try {
+    await fs.writeFile(path.join(source, 'database/managed.mv.db'), 'db');
+    await state.markStartupReady();
+  } finally {
+    await state.release();
+  }
+  fallback();
+  let imports = 0;
+  async function* managed() {
+    imports++;
+    yield* exportManagedBackupStream(source);
+    if (imports === 2) {
+      await fs.stat(path.join(target, '.launcher.lock'));
+      throw new Error('late failure');
+    }
+  }
+  await expect(restoreBackup(target, { managed })).rejects.toThrow(
+    'late failure',
+  );
+  expect(await fs.readdir(target)).toEqual([]);
+  const staging = (await fs.readdir(root)).find((name) =>
+    name.startsWith(restoreStagingPrefix),
+  );
+  expect(
+    await fs.readFile(path.join(root, staging!, restoreMarker), 'utf8'),
+  ).toContain(JSON.stringify(target));
+});
+
 it('publishes only one complete tree under contention', async () => {
   const results = await Promise.allSettled([
     restoreBackup(target, files),
@@ -139,7 +349,7 @@ it('does not clean up a replacement staging tree', async () => {
     expect.stringContaining('cleanup failed'),
   );
   const staging = (await fs.readdir(root)).find((name) =>
-    name.startsWith('.qwen-restore-'),
+    name.startsWith(restoreStagingPrefix),
   )!;
   expect(
     await fs.readFile(path.join(root, staging, 'data/sentinel'), 'utf8'),
@@ -160,10 +370,10 @@ it('leaves recovery instructions and preserves a competing file on fallback fail
   expect(warning).toHaveBeenCalledWith(expect.stringContaining('Non-atomic'));
   expect(await fs.readFile(sentinel, 'utf8')).toBe('other');
   const staging = (await fs.readdir(root)).find((name) =>
-    name.startsWith('.qwen-restore-'),
+    name.startsWith(restoreStagingPrefix),
   )!;
   const marker = await fs.readFile(
-    path.join(root, staging, 'INCOMPLETE'),
+    path.join(root, staging, restoreMarker),
     'utf8',
   );
   expect(marker).toContain(JSON.stringify(target));

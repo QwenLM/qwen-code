@@ -1,9 +1,9 @@
 # PR-stage limits: jobs, declared timeout-minutes, jobs without fixed timeout, expanded jobs (matrix legs), jobs with dynamic matrix, file.
 # Update the corresponding entry when intentionally increasing a budget.
 1 5 0 1 0 approval-gate.yml
-13 405 3 24 0 ci.yml
+14 350 3 40 0 ci.yml
 1 20 0 1 0 harness-ci.yml
-4 90 1 4 0 live-host-release.yml
+6 150 1 6 0 live-host-release.yml
 3 15 1 3 0 managed-agent-gate.yml
 1 45 0 1 0 managed-agent-loop.yml
 1 5 0 1 0 managed-schema-reset-signal.yml
@@ -12,6 +12,7 @@
 1 0 1 1 0 qwen-autofix-pr.yml
 16 485 10 16 0 qwen-triage.yml
 2 55 0 2 0 release-managed-agent-reference.yml
+2 80 0 2 0 release-qwen-next-npm.yml
 2 0 2 4 0 sdk-python.yml
 1 60 0 1 0 serve-ab.yml
 5 275 0 8 0 tui-parity.yml

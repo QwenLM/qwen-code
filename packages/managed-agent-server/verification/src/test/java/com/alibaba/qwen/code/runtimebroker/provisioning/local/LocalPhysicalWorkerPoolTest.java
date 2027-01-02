@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -16,13 +17,18 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.routing.RoutingRuntimeProvisioner;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -33,8 +39,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
@@ -122,8 +131,10 @@ class LocalPhysicalWorkerPoolTest {
         });
     }
 
-    @Test
-    void durablePoolSharesOnePhysicalPidAndStopDrainedFencesOnlyClosedWorkspace() throws Exception {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = {0, 1})
+    void durablePoolSharesOnePhysicalPidAndStopDrainedFencesOnlyClosedWorkspace(Integer limit) throws Exception {
         Path root = temporary.toRealPath();
         Path stateDir = root.resolve("state");
         Path wsA = Files.createDirectories(root.resolve("ws-a"));
@@ -139,7 +150,7 @@ class LocalPhysicalWorkerPoolTest {
 
         try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
                 List.of("node", script.toString()), stateDir, TRANSPORT, null, store)
-                .withPhysicalWorkerPool(true)) {
+                .withPhysicalWorkerPool(true, limit)) {
             RuntimeResourceHandle handleA = join(provisioner.ensureResource(reqA, seedA, null));
             RuntimeResourceHandle handleB = join(provisioner.ensureResource(reqB, seedB, null));
             RuntimeLease leaseA = join(provisioner.provision(reqA, seedA));
@@ -168,10 +179,240 @@ class LocalPhysicalWorkerPoolTest {
             assertEquals(LocalRuntimeStore.State.READY, activeB.state());
             assertTrue(regA.process().isAlive(), "Shared physical worker must remain alive for Workspace B");
 
+            provisioner.trimIdleWorker(drainingA);
             // Workspace B still attests and reconciles READY on the exact same physical worker.
             join(provisioner.confirm(reqB, leaseB));
             RuntimeObservation obsB = join(provisioner.reconcile(reqB, seedB, handleB, leaseB));
             assertEquals(RuntimeObservation.Outcome.READY, obsB.getOutcome());
+            var worker = regB.process();
+            var routed = new RoutingRuntimeProvisioner(Map.of(provisioner.kind(), provisioner), ignored -> provisioner.kind());
+            var workspace = new WorkspaceRuntimeProvisioner(routed, null, null);
+            assertEquals(worker.pid(), workspace.registeredLocalPid(seedB.getProvisionRequestId(), handleB.toJson()));
+            assertNull(workspace.registeredLocalPid(seedB.getProvisionRequestId(), handleA.toJson()));
+            assertNull(workspace.registeredLocalPid(seedA.getProvisionRequestId(), handleA.toJson()));
+            RuntimeBindingRecord drainingB = new RuntimeBindingRecord("binding-b", reqB, seedB, 1,
+                    RuntimeBindingRecord.State.DRAINING, leaseB, handleB, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            assertTrue(join(provisioner.stopDrained(drainingB)).matches(drainingB));
+            if (limit == null || limit > 0) {
+                assertTrue(worker.isAlive());
+                workspace.trimIdleWorker(drainingB);
+            }
+            worker.onExit().get(5, TimeUnit.SECONDS);
+            assertFalse(worker.isAlive());
+        }
+    }
+
+    @Test
+    void drainsRecordedPlacementWithoutInMemoryReservation() throws Exception {
+        Path root = temporary.toRealPath();
+        Path state = root.resolve("state");
+        var store = new LocalRuntimeStore(state, DurableLocalProcessRuntimeProvisionerTest.HOST);
+        var a = managedRequest("a", Files.createDirectory(root.resolve("a")), "storage:a");
+        var b = managedRequest("b", Files.createDirectory(root.resolve("b")), "storage:b");
+        var seedA = RuntimeProvisionSeed.create("binding-a", 1);
+        var seedB = RuntimeProvisionSeed.create("binding-b", 1);
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        try (var provider = new LocalProcessRuntimeProvisioner(List.of("node", script.toString()), state,
+                TRANSPORT, null, store).withPhysicalWorkerPool(true, 0)) {
+            var handleA = join(provider.ensureResource(a, seedA, null));
+            var lease = join(provider.provision(a, seedA));
+            var active = store.locked(a, seedA, handleA, false, (r, reg) -> reg);
+            spawnedWorkers.add(active.process());
+            var handleB = join(provider.ensureResource(b, seedB, null));
+            store.locked(b, seedB, handleB, false, (resource, reg) -> {
+                resource.save(new LocalRuntimeStore.Registration(handleB, LocalRuntimeStore.State.REGISTERED,
+                        active.pid(), active.started(), active.endpoint(), true));
+                return null;
+            });
+            assertEquals(LocalRuntimeStore.State.REGISTERED,
+                    store.locked(b, seedB, handleB, false, (resource, reg) -> reg.state()));
+            var draining = new RuntimeBindingRecord("binding-b", b, seedB, 1, RuntimeBindingRecord.State.DRAINING,
+                    null, handleB, 1, true, null, null, 0, 0, null, Instant.now(), Instant.now());
+            assertTrue(join(provider.stopDrained(draining)).matches(draining));
+            assertEquals(LocalRuntimeStore.State.RETIRED,
+                    store.locked(b, seedB, handleB, false, (resource, reg) -> reg.state()));
+            join(provider.confirm(a, lease));
+            var last = new RuntimeBindingRecord("binding-a", a, seedA, 1, RuntimeBindingRecord.State.DRAINING,
+                    lease, handleA, 1, true, null, null, 0, 0, null, Instant.now(), Instant.now());
+            assertTrue(join(provider.stopDrained(last)).matches(last));
+            assertEquals(LocalRuntimeStore.State.RETIRED,
+                    store.locked(a, seedA, handleA, false, (resource, reg) -> reg.state()));
+            spawnedWorkers.getFirst().onExit().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void trimIdleWorkerRejectsStaleEndpointIdentity() throws Exception {
+        Path root = temporary.toRealPath();
+        Path stateDir = root.resolve("state-trim");
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        LocalRuntimeStore store = new LocalRuntimeStore(stateDir, DurableLocalProcessRuntimeProvisionerTest.HOST);
+        RuntimeProvisionRequest reqA = managedRequest("ws-trim-a", Files.createDirectory(root.resolve("ws-trim-a")), "storage:trim-a");
+        RuntimeProvisionRequest reqB = managedRequest("ws-trim-b", Files.createDirectory(root.resolve("ws-trim-b")), "storage:trim-b");
+        RuntimeProvisionRequest reqC = managedRequest("ws-trim-c", Files.createDirectory(root.resolve("ws-trim-c")), "storage:trim-c");
+        RuntimeProvisionSeed seedA = RuntimeProvisionSeed.create("binding-trim-a", 1);
+        RuntimeProvisionSeed seedB = RuntimeProvisionSeed.create("binding-trim-b", 1);
+        RuntimeProvisionSeed seedC = RuntimeProvisionSeed.create("binding-trim-c", 1);
+        try (var provisioner = new LocalProcessRuntimeProvisioner(List.of("node", script.toString()), stateDir,
+                TRANSPORT, null, store).withPhysicalWorkerPool(true, 1)) {
+            var handleA = join(provisioner.ensureResource(reqA, seedA, null));
+            var leaseA = join(provisioner.provision(reqA, seedA));
+            var recordA = store.locked(reqA, seedA, handleA, false, (resource, reg) -> reg);
+            spawnedWorkers.add(recordA.process());
+            var drainingA = new RuntimeBindingRecord("binding-trim-a", reqA, seedA, 1,
+                    RuntimeBindingRecord.State.DRAINING, leaseA, handleA, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            assertTrue(join(provisioner.stopDrained(drainingA)).matches(drainingA));
+            assertTrue(recordA.process().isAlive());
+
+            var handleB = join(provisioner.ensureResource(reqB, seedB, null));
+            String staleStarted = recordA.started().startsWith("ticks:")
+                    ? "ticks:" + (Long.parseLong(recordA.started().substring("ticks:".length())) + 1)
+                    : "instant:" + Instant.parse(recordA.started().substring("instant:".length())).plusMillis(1);
+            store.locked(reqB, seedB, handleB, false, (resource, reg) -> {
+                resource.save(new LocalRuntimeStore.Registration(handleB, LocalRuntimeStore.State.RETIRED,
+                        recordA.pid() + 1, staleStarted, recordA.endpoint(), true));
+                return null;
+            });
+            var staleLease = new RuntimeLease(seedB.getProvisionalRuntimeId(), recordA.endpoint(),
+                    seedB.getToken(), seedB.getLeaseId(), seedB.getEpoch());
+            var staleB = new RuntimeBindingRecord("binding-trim-b", reqB, seedB, 1,
+                    RuntimeBindingRecord.State.DRAINING, staleLease, handleB, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            provisioner.trimIdleWorker(staleB);
+            assertTrue(recordA.process().isAlive());
+
+            store.locked(reqB, seedB, handleB, false, (resource, reg) -> {
+                resource.save(new LocalRuntimeStore.Registration(handleB, LocalRuntimeStore.State.RETIRED,
+                        recordA.pid(), staleStarted, recordA.endpoint(), true));
+                return null;
+            });
+            provisioner.trimIdleWorker(staleB);
+            assertTrue(recordA.process().isAlive());
+
+            var handleC = join(provisioner.ensureResource(reqC, seedC, null));
+            var leaseC = join(provisioner.provision(reqC, seedC));
+            var recordC = store.locked(reqC, seedC, handleC, false, (resource, reg) -> reg);
+            assertEquals(recordA.pid(), recordC.pid());
+            assertEquals(recordA.endpoint(), leaseC.getEndpoint());
+            var drainingC = new RuntimeBindingRecord("binding-trim-c", reqC, seedC, 1,
+                    RuntimeBindingRecord.State.DRAINING, leaseC, handleC, 1, true, null, null, 0, 0, null,
+                    Instant.now(), Instant.now());
+            assertTrue(join(provisioner.stopDrained(drainingC)).matches(drainingC));
+            provisioner.trimIdleWorker(drainingC);
+            recordA.process().onExit().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void failedPlacementRecordKeepsReservationUntilRetryOrDrain() throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        AtomicInteger spawns = new AtomicInteger();
+        var readers = Executors.newSingleThreadExecutor();
+        var pool = new LocalPhysicalWorkerPool(() -> {
+            spawns.incrementAndGet();
+            return new ProcessBuilder("node", script.toString());
+        }, root, true, readers, List.of(), 0);
+        try {
+            RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("binding-placement-failure", 1);
+            Map<String, Object> boot = Map.of(
+                    "token", seed.getToken(),
+                    "runtimeInstanceId", seed.getProvisionalRuntimeId(),
+                    "runtimeIncarnation", seed.getGatewayIncarnation(),
+                    "leaseId", seed.getLeaseId(),
+                    "epoch", seed.getEpoch(),
+                    "workspaceId", seed.getProvisionRequestId(),
+                    "mountRoot", root.toString());
+            AtomicInteger saved = new AtomicInteger();
+            assertThrows(RuntimeBrokerException.class, () -> pool.registerContext(boot, seed, worker -> {
+                saved.incrementAndGet();
+                throw new IOException("directory sync failed");
+            }));
+            var worker = pool.registerContext(boot, seed, ignored -> saved.incrementAndGet());
+            spawnedWorkers.add(worker.process().toHandle());
+            assertEquals(1, spawns.get());
+            assertEquals(2, saved.get());
+            pool.unregisterContext(worker.url(), seed, null);
+            pool.forgetUnstartedPlacement(seed);
+            worker.process().onExit().get(5, TimeUnit.SECONDS);
+        } finally {
+            readers.shutdownNow();
+            for (Process process : pool.snapshotProcessesAndClose()) {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    @Test
+    void unstartedFailedPlacementCleanupEvictsUnderZeroLimit() throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        Set<Long> before = childPids();
+        var readers = Executors.newSingleThreadExecutor();
+        var pool = new LocalPhysicalWorkerPool(() -> new ProcessBuilder("node", script.toString()),
+                root, true, readers, List.of(), 0);
+        try {
+            RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("binding-unstarted-failure", 1);
+            Map<String, Object> boot = Map.of(
+                    "token", seed.getToken(),
+                    "runtimeInstanceId", seed.getProvisionalRuntimeId(),
+                    "runtimeIncarnation", seed.getGatewayIncarnation(),
+                    "leaseId", seed.getLeaseId(),
+                    "epoch", seed.getEpoch(),
+                    "workspaceId", seed.getProvisionRequestId(),
+                    "mountRoot", root.toString());
+            var failure = assertThrows(RuntimeBrokerException.class, () -> pool.registerContext(boot, seed,
+                    worker -> { throw new IOException("directory sync failed"); }));
+            assertTrue(pool.isPlacementWriteFailure(failure));
+            await().atMost(Duration.ofSeconds(5)).until(() -> childPids().size() == before.size() + 1);
+            pool.forgetUnstartedPlacement(seed);
+            await().atMost(Duration.ofSeconds(10)).until(() -> childPids().equals(before));
+        } finally {
+            readers.shutdownNow();
+            for (Process process : pool.snapshotProcessesAndClose()) {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    @Test
+    void closeReclaimsUnrecordedPlacementWithoutLiveSiblings() throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        assumeTrue(Files.isRegularFile(script));
+        Set<Long> before = childPids();
+        var readers = Executors.newSingleThreadExecutor();
+        var pool = new LocalPhysicalWorkerPool(() -> new ProcessBuilder("node", script.toString()),
+                root, true, readers, List.of(), 0);
+        try {
+            RuntimeProvisionSeed seed = RuntimeProvisionSeed.create("binding-close-unrecorded", 1);
+            Map<String, Object> boot = Map.of(
+                    "token", seed.getToken(),
+                    "runtimeInstanceId", seed.getProvisionalRuntimeId(),
+                    "runtimeIncarnation", seed.getGatewayIncarnation(),
+                    "leaseId", seed.getLeaseId(),
+                    "epoch", seed.getEpoch(),
+                    "workspaceId", seed.getProvisionRequestId(),
+                    "mountRoot", root.toString());
+            assertThrows(RuntimeBrokerException.class, () -> pool.registerContext(boot, seed,
+                    worker -> { throw new IOException("directory sync failed"); }));
+            var closing = pool.snapshotProcessesAndClose();
+            assertEquals(1, closing.size());
+            closing.forEach(process -> {
+                spawnedWorkers.add(process.toHandle());
+                process.destroy();
+            });
+            await().atMost(Duration.ofSeconds(10)).until(() -> childPids().equals(before));
+        } finally {
+            readers.shutdownNow();
+            for (Process process : pool.snapshotProcessesAndClose()) {
+                process.destroyForcibly();
+            }
         }
     }
 
@@ -302,6 +543,60 @@ class LocalPhysicalWorkerPoolTest {
             now.removeAll(before);
             return now.isEmpty();
         });
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = {0, 1})
+    void boundsEmptyProcessesAcrossTenants(Integer limit) throws Exception {
+        Path root = temporary.toRealPath();
+        Path script = Path.of("src/test/resources/fake-pool-worker.mjs").toAbsolutePath();
+        List<String> command = List.of("node", script.toString());
+        Set<Long> before = childPids();
+        try (var provider = new LocalProcessRuntimeProvisioner(command, root.resolve("state"), TRANSPORT)
+                .withPhysicalWorkerPool(true, limit)) {
+            assertEquals(before, childPids());
+            List<RuntimeProvisionRequest> requests = new ArrayList<>();
+            List<RuntimeLease> leases = new ArrayList<>();
+            for (int i = 0; i <= LocalPhysicalWorkerPool.MAX_SLOTS_PER_WORKER; i++) {
+                String id = "ws-" + i;
+                var scope = new RuntimeScope("tenant-" + (i % 2), id, "1", Files.createDirectory(root.resolve(id)).toString(),
+                        WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+                var request = new RuntimeProvisionRequest(scope, "harness-" + id, RuntimeProviderKinds.LOCAL_PROCESS, "storage:" + id);
+                requests.add(request);
+                leases.add(join(provider.provision(request, RuntimeProvisionSeed.create("binding-" + id, 1))));
+            }
+            Set<Long> original = childPids();
+            original.removeAll(before);
+            assertEquals(2, original.size());
+            assertEquals(leases.getFirst().getEndpoint(), leases.get(1).getEndpoint());
+            assertNotEquals(leases.getFirst().getEndpoint(), leases.getLast().getEndpoint());
+            join(provider.release(requests.getFirst(), leases.getFirst()));
+            join(provider.confirm(requests.get(1), leases.get(1)));
+            List<CompletableFuture<Void>> releases = new ArrayList<>();
+            for (int i = 1; i < leases.size(); i++) {
+                int index = i;
+                releases.add(CompletableFuture.runAsync(() -> provider.release(requests.get(index), leases.get(index))
+                        .toCompletableFuture().join()));
+            }
+            join(CompletableFuture.allOf(releases.toArray(CompletableFuture[]::new)));
+            int expected = limit == null ? 2 : limit;
+            await().atMost(Duration.ofSeconds(10)).until(() -> childPids().size() == before.size() + expected);
+            Set<Long> retained = childPids();
+            retained.removeAll(before);
+            assertTrue(original.containsAll(retained));
+            var next = join(provider.provision(requests.getFirst(), RuntimeProvisionSeed.create("binding-next", 1)));
+            join(provider.confirm(requests.getFirst(), next));
+            Set<Long> after = childPids();
+            after.removeAll(before);
+            if (expected == 0) {
+                assertEquals(1, after.size());
+                assertTrue(after.stream().noneMatch(original::contains));
+            } else {
+                assertEquals(retained, after);
+            }
+        }
+        await().atMost(Duration.ofSeconds(10)).until(() -> childPids().equals(before));
     }
 
     @Test
@@ -711,8 +1006,20 @@ class LocalPhysicalWorkerPoolTest {
         for (int index = 0; index <= cap; index++) {
             Path dir = Files.createDirectories(root.resolve("ws-slow-" + index));
             requests.add(managedRequest("ws-slow-" + index, dir, "storage:slow-" + index));
-            seeds.add(RuntimeProvisionSeed.create("binding-slow-" + index, 1));
+            if (index == 0) {
+                seeds.add(new RuntimeProvisionSeed("binding-slow-Aa:1", "binding-slow-Aa",
+                        "binding-slow-Aa:1", "lease-slow-Aa", 1, "token-slow-Aa"));
+            } else if (index == cap) {
+                // Force an exact hashCode() collision with seeds.get(0) so any hash-striped
+                // seed lock would serialize sibling release behind the overflow worker spawn.
+                seeds.add(new RuntimeProvisionSeed("binding-slow-BB:1", "binding-slow-BB",
+                        "binding-slow-BB:1", "lease-slow-BB", 1, "token-slow-BB"));
+            } else {
+                seeds.add(RuntimeProvisionSeed.create("binding-slow-" + index, 1));
+            }
         }
+        assertEquals(seeds.get(0).hashCode(), seeds.get(cap).hashCode());
+        assertNotEquals(seeds.get(0), seeds.get(cap));
 
         List<String> command = List.of("node", script.toString(), "--delay-ready-marker=" + delayMarker);
         Set<Long> before = childPids();
@@ -746,6 +1053,64 @@ class LocalPhysicalWorkerPoolTest {
             now.removeAll(before);
             return now.isEmpty();
         });
+    }
+
+    @Test
+    void withSeedSerializesSameSeedAllowsCollidingSiblingAndCleansUpEntries() throws Exception {
+        LocalPhysicalWorkerPool pool = new LocalPhysicalWorkerPool(
+                () -> new ProcessBuilder("true"), temporary, false, null, List.of(), null);
+        RuntimeProvisionSeed seedA = new RuntimeProvisionSeed("binding-seed-Aa:1", "binding-seed-Aa",
+                "binding-seed-Aa:1", "lease-seed-Aa", 1, "token-seed-Aa");
+        RuntimeProvisionSeed seedB = new RuntimeProvisionSeed("binding-seed-BB:1", "binding-seed-BB",
+                "binding-seed-BB:1", "lease-seed-BB", 1, "token-seed-BB");
+        assertEquals(seedA.hashCode(), seedB.hashCode());
+        assertNotEquals(seedA, seedB);
+
+        CountDownLatch holderEntered = new CountDownLatch(1);
+        CountDownLatch releaseHolder = new CountDownLatch(1);
+        CountDownLatch sameSeedStarted = new CountDownLatch(1);
+        CountDownLatch sameSeedEntered = new CountDownLatch(1);
+
+        CompletableFuture<String> holder = CompletableFuture.supplyAsync(() -> pool.withSeed(seedA, () -> {
+            String reentrant = pool.withSeed(seedA, () -> "reentrant");
+            holderEntered.countDown();
+            try {
+                assertTrue(releaseHolder.await(10, TimeUnit.SECONDS));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+            return reentrant;
+        }));
+        CompletableFuture<String> sameSeedWaiter;
+        try {
+            assertTrue(holderEntered.await(5, TimeUnit.SECONDS));
+
+            sameSeedWaiter = CompletableFuture.supplyAsync(() -> {
+                sameSeedStarted.countDown();
+                return pool.withSeed(seedA, () -> {
+                    sameSeedEntered.countDown();
+                    return "waited";
+                });
+            });
+            assertTrue(sameSeedStarted.await(5, TimeUnit.SECONDS));
+            assertFalse(sameSeedEntered.await(150, TimeUnit.MILLISECONDS),
+                    "Concurrent operation on the same seed must wait for the holder");
+
+            assertEquals("parallel", pool.withSeed(seedB, () -> "parallel"));
+        } finally {
+            releaseHolder.countDown();
+        }
+        assertEquals("reentrant", holder.get(5, TimeUnit.SECONDS));
+        assertEquals("waited", sameSeedWaiter.get(5, TimeUnit.SECONDS));
+        assertEquals(0, pool.seedLockCount());
+
+        assertThrows(IllegalStateException.class, () -> pool.withSeed(seedA, () -> {
+            throw new IllegalStateException("boom");
+        }));
+        assertEquals(0, pool.seedLockCount());
+        assertEquals("recovered", pool.withSeed(seedA, () -> "recovered"));
+        assertEquals(0, pool.seedLockCount());
     }
 
     @Test

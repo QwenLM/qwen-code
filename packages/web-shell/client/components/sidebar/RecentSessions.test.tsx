@@ -64,6 +64,7 @@ async function render(
     includeStandalone: boolean;
   },
   extra?: {
+    view?: 'activity';
     batchCatalogEnabled?: boolean;
     groupByParent?: boolean;
     liveStateEnabled?: boolean;
@@ -84,6 +85,7 @@ async function render(
     root.render(
       <RecentSessions
         client={client}
+        view={extra?.view}
         onNewSession={() => {}}
         newSessionDisabled={false}
         workspaces={
@@ -289,8 +291,12 @@ describe('recent sessions', () => {
     });
     await render();
     const row = buttons()[0];
+    listWorkspaceSessionsPage.mockClear();
+    listStandaloneSessionsPage.mockClear();
     listStandaloneSessionsPage.mockReturnValue(new Promise(() => {}));
     await render('another-chat');
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    expect(listStandaloneSessionsPage).toHaveBeenCalledTimes(1);
     expect(buttons()[0]).toBe(row);
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
@@ -324,39 +330,35 @@ describe('recent sessions', () => {
     expect(buttons()[0].textContent).toBe('next-chat');
   });
 
-  it('shows zero in the expanded heading only after an empty load succeeds', async () => {
+  it('hides the whole supplement after an empty load but keeps failures retryable', async () => {
     const pending = Promise.withResolvers<never>();
     listStandaloneSessionsPage.mockReturnValueOnce(pending.promise);
     await render();
-    const toggle = container.querySelector('button')!;
-    expect(container.textContent).toContain('common.loading');
-    expect(toggle.textContent).not.toContain('0');
-
+    expect(container.childElementCount).toBe(0);
     await act(async () => pending.reject(new Error('unavailable')));
     expect(container.textContent).toContain('sidebar.loadFailed');
-    expect(toggle.textContent).not.toContain('0');
     await click(
       [...container.querySelectorAll('button')].find(
         (button) => button.textContent === 'sidebar.loadFailed',
       )!,
     );
-    expect(toggle.textContent).toContain('0');
-    expect(toggle.getAttribute('aria-description')).toBe('sidebar.noSessions');
-    expect(container.textContent).not.toContain('sidebar.noSessions');
-    await click(toggle);
-    expect(toggle.textContent).not.toContain('0');
+    expect(container.childElementCount).toBe(0);
     listStandaloneSessionsPage.mockResolvedValue({
       sessions: [session('chat', '2026-10-20', { sourceType: 'standalone' })],
     });
-    await click(toggle);
+    await render('chat');
     expect(buttons()[0].textContent).toBe('chat');
-    expect(toggle.textContent).not.toContain('0');
-    expect(toggle.hasAttribute('aria-description')).toBe(false);
+    expect(
+      container.querySelector('[data-focus-key="toggle"]')?.textContent,
+    ).toBe('sidebar.recentActivity');
   });
 
   it('persists an expanded-to-collapsed-to-expanded round trip across remounts', async () => {
     const key = 'qwen.web-shell.sidebar.workspace-expanded:recent-sessions';
     window.localStorage.setItem(key, 'true');
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session('chat', '2026-10-20')],
+    });
     await render();
     expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
     expect(listStandaloneSessionsPage).toHaveBeenCalledTimes(1);
@@ -368,12 +370,14 @@ describe('recent sessions', () => {
     listWorkspaceSessionsPage.mockClear();
     listStandaloneSessionsPage.mockClear();
     await render();
+    expect(buttons()).toHaveLength(0);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    expect(listStandaloneSessionsPage).toHaveBeenCalledOnce();
     expect(
       container.querySelector('button')?.getAttribute('aria-expanded'),
     ).toBe('false');
-    expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
-    expect(listStandaloneSessionsPage).not.toHaveBeenCalled();
-
+    listWorkspaceSessionsPage.mockClear();
+    listStandaloneSessionsPage.mockClear();
     await click(container.querySelector<HTMLButtonElement>('button')!);
     expect(window.localStorage.getItem(key)).toBe('true');
     expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
@@ -392,6 +396,9 @@ describe('recent sessions', () => {
 
   it('stops polling while collapsed and reads again when expanded', async () => {
     vi.useFakeTimers();
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session('chat', '2026-10-20')],
+    });
     await render();
     await click(container.querySelector<HTMLButtonElement>('button')!);
     listWorkspaceSessionsPage.mockClear();
@@ -452,7 +459,9 @@ describe('recent sessions', () => {
       sessions: [session('newest', '2026-10-26', { sourceType: 'standalone' })],
     });
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(buttons()[0].title).toBe('newest · sidebar.noWorkspace');
+    expect(buttons().map((button) => button.title)).toEqual([
+      'newest · sidebar.noWorkspace',
+    ]);
   });
 
   it('resets the expansion when the Recent section collapses', async () => {
@@ -1933,12 +1942,19 @@ describe('recent sessions', () => {
       const pending = Promise.withResolvers<unknown>();
       listWorkspaceSessionsPage.mockReturnValueOnce(pending.promise);
       listStandaloneSessionsPage.mockReturnValueOnce(pending.promise);
-      await render(undefined, false, undefined, undefined, {
-        workspaces: [
-          { id: 'p', cwd: '/project', primary: true, trusted: true },
-        ],
-        includeStandalone: true,
-      });
+      await render(
+        undefined,
+        false,
+        undefined,
+        undefined,
+        {
+          workspaces: [
+            { id: 'p', cwd: '/project', primary: true, trusted: true },
+          ],
+          includeStandalone: true,
+        },
+        { view: 'activity' },
+      );
       setDocumentHidden(true);
       await act(async () => {
         if (dispatch) document.dispatchEvent(new Event('visibilitychange'));
@@ -1965,6 +1981,7 @@ describe('recent sessions', () => {
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(refresh.promise);
     await render(undefined, false, undefined, undefined, undefined, {
+      view: 'activity',
       batchCatalogEnabled: true,
     });
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
@@ -2397,11 +2414,13 @@ describe('recent sessions', () => {
       ),
     );
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+    expect(buttons().map((button) => button.title)).toEqual(['p1 · project']);
 
-    // Outage pauses polling even past the 60s cadence.
+    // Outage pauses polling even past the 60s cadence and keeps last-known rows.
     await setAvailability('unavailable');
     await act(async () => vi.advanceTimersByTimeAsync(120_000));
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+    expect(buttons().map((button) => button.title)).toEqual(['p1 · project']);
 
     // Recovery refreshes immediately without waiting 60s.
     await setAvailability('available');

@@ -133,15 +133,17 @@ import {
   isValidSessionModelPayload,
   isTurnResultRecordPayload,
   normalizeSessionApprovalModePayload,
-  type AttributionSnapshotPayload,
-  type ChatRecord,
-  type ParentSessionRecordPayload,
   type SessionModelRecordPayload,
   type SessionApprovalModeRecordPayload,
   type SessionWorkflowModeRecordPayload,
-  type SessionSourceRecordPayload,
-  type TitleSource,
-  type UiTelemetryRecordPayload,
+} from './chat-record-validators.js';
+import type {
+  AttributionSnapshotPayload,
+  ChatRecord,
+  ParentSessionRecordPayload,
+  SessionSourceRecordPayload,
+  TitleSource,
+  UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
 import {
   getBackgroundNotificationReplayTaskId,

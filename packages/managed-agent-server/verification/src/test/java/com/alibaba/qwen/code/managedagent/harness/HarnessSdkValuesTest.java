@@ -64,6 +64,24 @@ class HarnessSdkValuesTest {
         verify(delegate).supportsReasoningEffort();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void boundaryForwardsHostModelCatalogCapability(boolean supported) {
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.supportsHostModelCatalog()).thenReturn(supported);
+        assertThat(new SdkHarnessBoundary(delegate).supportsHostModelCatalog()).isEqualTo(supported);
+        verify(delegate).supportsHostModelCatalog();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void boundaryForwardsModelReasoningCapability(boolean supported) {
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.supportsModelReasoning()).thenReturn(supported);
+        assertThat(new SdkHarnessBoundary(delegate).supportsModelReasoning()).isEqualTo(supported);
+        verify(delegate).supportsModelReasoning();
+    }
+
     @Test
     void boundaryForwardsSideQueriesAndConvertsTheTargetsFailures() throws Exception {
         var delegate = mock(HarnessConnector.class);
@@ -94,6 +112,19 @@ class HarnessSdkValuesTest {
         when(delegate.supportsPersonalMemory()).thenReturn(supported);
         assertThat(new SdkHarnessBoundary(delegate).supportsPersonalMemory()).isEqualTo(supported);
         verify(delegate).supportsPersonalMemory();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void boundaryForwardsUserMessageSendNowCapabilityAndWake(boolean supported) {
+        var delegate = mock(HarnessConnector.class);
+        when(delegate.supportsUserMessageSendNow()).thenReturn(supported);
+        when(delegate.sendUserMessagesNow("tenant", "session")).thenReturn(supported);
+        var boundary = new SdkHarnessBoundary(delegate);
+        assertThat(boundary.supportsUserMessageSendNow()).isEqualTo(supported);
+        assertThat(boundary.sendUserMessagesNow("tenant", "session")).isEqualTo(supported);
+        verify(delegate).supportsUserMessageSendNow();
+        verify(delegate).sendUserMessagesNow("tenant", "session");
     }
 
     @ParameterizedTest

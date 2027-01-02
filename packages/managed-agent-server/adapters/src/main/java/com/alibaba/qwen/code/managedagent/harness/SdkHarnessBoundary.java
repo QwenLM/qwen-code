@@ -74,6 +74,16 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsCrossWorkspaceDelegation() {
+        return call(delegate::supportsCrossWorkspaceDelegation);
+    }
+
+    @Override
+    public boolean supportsSameWorkspaceWorktreeDelegation() {
+        return call(delegate::supportsSameWorkspaceWorktreeDelegation);
+    }
+
+    @Override
     public boolean supportsAutoApproval() {
         return call(delegate::supportsAutoApproval);
     }
@@ -89,13 +99,43 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsExternalShellApprovalSelection() {
+        return call(delegate::supportsExternalShellApprovalSelection);
+    }
+
+    @Override
     public boolean supportsModelSelection() {
         return call(delegate::supportsModelSelection);
     }
 
     @Override
+    public boolean supportsShellEnvironment() {
+        return call(delegate::supportsShellEnvironment);
+    }
+
+    @Override
+    public boolean supportsHostInstructions() {
+        return call(delegate::supportsHostInstructions);
+    }
+
+    @Override
+    public boolean supportsDisabledSkills() {
+        return call(delegate::supportsDisabledSkills);
+    }
+
+    @Override
     public boolean supportsReasoningEffort() {
         return call(delegate::supportsReasoningEffort);
+    }
+
+    @Override
+    public boolean supportsHostModelCatalog() {
+        return call(delegate::supportsHostModelCatalog);
+    }
+
+    @Override
+    public boolean supportsModelReasoning() {
+        return call(delegate::supportsModelReasoning);
     }
 
     @Override
@@ -111,6 +151,16 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public boolean supportsUserMessageQueue() {
         return call(delegate::supportsUserMessageQueue);
+    }
+
+    @Override
+    public boolean supportsUserMessageSendNow() {
+        return call(delegate::supportsUserMessageSendNow);
+    }
+
+    @Override
+    public boolean sendUserMessagesNow(String tenantId, String sessionId) {
+        return call(() -> delegate.sendUserMessagesNow(tenantId, sessionId));
     }
 
     @Override

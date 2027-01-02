@@ -43,8 +43,11 @@ public class ManagedGitHubPrConfiguration {
     @Bean
     public ManagedGitHubPrPreview managedGitHubPrPreview(WorkspaceGitHubCredentialStore credentials,
             ObjectProvider<WorkspaceGitHubExecutor> executor,
-            @Value("${QWEN_MANAGED_GITHUB_PR_CI_PREVIEW:false}") boolean enabled) {
-        return new ManagedGitHubPrPreview(enabled, executor.getIfAvailable(), credentials, System::nanoTime);
+            @Value("${QWEN_MANAGED_GITHUB_PR_CI_PREVIEW:false}") boolean enabled,
+            @Value("${QWEN_MANAGED_GITHUB_PR_PREVIEW_CACHE:false}") boolean previewCacheEnabled,
+            @Value("${QWEN_MANAGED_GITHUB_PR_PREVIEW_CACHE_APPROVED:false}") boolean previewCacheApproved) {
+        return new ManagedGitHubPrPreview(enabled, previewCacheEnabled, previewCacheApproved,
+                executor.getIfAvailable(), credentials, System::nanoTime);
     }
 
     @Bean

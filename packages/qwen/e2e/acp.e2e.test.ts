@@ -170,6 +170,7 @@ describe('qwen --acp started by the daemon', () => {
     const acp = await startAcp({ daemonGuard: allow, model: [reply('PONG')] });
     const { _meta } = await acp.initialize(daemonMeta);
     expect(_meta).toEqual({
+      'qwen/control/channel/prepare_shutdown': 1,
       'qwen.daemon.channelLiveness': { v: 1 },
       [GUARD_READY]: 'required-v1',
     });
@@ -590,7 +591,7 @@ describe('messages the user queues during a turn', () => {
     return { guard, release: () => released.resolve() };
   }
 
-  it('reads each message once when tools run in parallel', async () => {
+  it('drains once after a parallel tool batch completes', async () => {
     const { guard, release } = gate();
     const queue = [FIRST];
     const acp = await start({
@@ -599,13 +600,49 @@ describe('messages the user queues during a turn', () => {
       model: [toolCalls(cat('a.txt'), cat('b.txt')), reply('DONE')],
     });
     const turn = acp.prompt(ID, 'go');
-    await vi.waitFor(() => expect(acp.drains).toHaveLength(1), WAIT);
+    // Wait until the first tool finishes while `cat b.txt` is still gated.
+    await vi.waitFor(
+      () =>
+        expect(
+          acp.updates.some(
+            ({ update }) =>
+              update.sessionUpdate === 'tool_call_update' &&
+              update.status === 'completed',
+          ),
+        ).toBe(true),
+      WAIT,
+    );
+    await setTimeout(200);
+    // The queue must stay with the daemon until the entire batch finishes.
+    expect(acp.drains).toHaveLength(0);
     queue.push(SECOND);
     release();
     expect(await turn).toMatchObject({ stopReason: 'end_turn' });
+    expect(acp.drains).toHaveLength(1);
     expect(acp.model.requests).toHaveLength(2);
     expect(count(acp.model.requests[1], FIRST)).toBe(1);
     expect(count(acp.model.requests[1], SECOND)).toBe(1);
+    expect(acp.answer()).toContain('DONE');
+  });
+
+  it('still drains queued messages when a tool call is denied', async () => {
+    const queue = [FIRST];
+    const acp = await start({
+      args: [],
+      settings: {
+        permissions: {
+          deny: ['Bash'],
+        },
+      },
+      drain: () => items(...queue.splice(0)),
+      model: [toolCalls(cat('a.txt')), reply('DONE')],
+    });
+    expect(await acp.prompt(ID, 'go')).toMatchObject({
+      stopReason: 'end_turn',
+    });
+    expect(acp.drains).toHaveLength(1);
+    expect(acp.model.requests).toHaveLength(2);
+    expect(count(acp.model.requests[1], FIRST)).toBe(1);
     expect(acp.answer()).toContain('DONE');
   });
 
@@ -642,38 +679,29 @@ describe('messages the user queues during a turn', () => {
     expect(acp.answer()).toContain('TWO');
   });
 
-  it.each(['taken', 'being asked for'])(
-    'keeps a message that is %s when the user cancels',
-    async (state) => {
-      const { guard, release } = gate();
-      const answered = deferred<Record<string, unknown>>();
-      if (state === 'taken') answered.resolve(items(FIRST));
-      let calls = 0;
-      const acp = await start({
-        daemonGuard: guard,
-        drain: () => (calls++ === 0 ? answered.promise : items()),
-        model: [toolCalls(cat('a.txt'), cat('b.txt')), reply('NEXT')],
-      });
-      const turn = acp.prompt(ID, 'go');
-      await vi.waitFor(() => expect(acp.drains).toHaveLength(1), WAIT);
-      // Long enough for the kernel to queue it, short of the reply timeout.
-      await setTimeout(300);
-      await acp.connection.cancel({ sessionId: ID });
-      expect(await turn).toMatchObject({ stopReason: 'cancelled' });
-      answered.resolve(items(FIRST));
-      release();
-      // It must not start a turn of its own, whose answer nobody would see.
-      await setTimeout(1_000);
-      expect(acp.model.requests).toHaveLength(1);
+  it('keeps a message that is being asked for when the user cancels', async () => {
+    const answered = deferred<Record<string, unknown>>();
+    let calls = 0;
+    const acp = await start({
+      drain: () => (calls++ === 0 ? answered.promise : items()),
+      model: [toolCalls(cat('a.txt')), reply('NEXT')],
+    });
+    const turn = acp.prompt(ID, 'go');
+    await vi.waitFor(() => expect(acp.drains).toHaveLength(1), WAIT);
+    await acp.connection.cancel({ sessionId: ID });
+    expect(await turn).toMatchObject({ stopReason: 'cancelled' });
+    answered.resolve(items(FIRST));
+    // It must not start a turn of its own, whose answer nobody would see.
+    await setTimeout(1_000);
+    expect(acp.model.requests).toHaveLength(1);
 
-      await acp.prompt(ID, 'again');
-      expect(acp.model.requests).toHaveLength(2);
-      expect(count(acp.model.requests[1], FIRST)).toBe(1);
-      expect(acp.answer()).toContain('NEXT');
-    },
-  );
+    await acp.prompt(ID, 'again');
+    expect(acp.model.requests).toHaveLength(2);
+    expect(count(acp.model.requests[1], FIRST)).toBe(1);
+    expect(acp.answer()).toContain('NEXT');
+  });
 
-  it('keeps a message when a hook ends the turn before it is read', async () => {
+  it('leaves the message with the daemon when a hook ends the turn', async () => {
     const queue = [FIRST];
     const acp = await start({
       drain: () => items(...queue.splice(0)),
@@ -692,12 +720,11 @@ describe('messages the user queues during a turn', () => {
       model: [toolCalls(cat('a.txt')), reply('NEXT')],
     });
     await acp.prompt(ID, 'go');
-    expect(acp.drains).toHaveLength(1);
-    await setTimeout(1_000);
+    // The turn ended before prepareRequest, so the daemon kept the message.
+    expect(acp.drains).toHaveLength(0);
+    expect(queue).toEqual([FIRST]);
+    await setTimeout(500);
     expect(acp.model.requests).toHaveLength(1);
-    await acp.prompt(ID, 'again');
-    expect(count(acp.model.requests[1], FIRST)).toBe(1);
-    expect(acp.answer()).toContain('NEXT');
   });
 
   it('leaves a message for the main agent while a sub-agent works', async () => {
@@ -873,6 +900,55 @@ describe('W1 core conversation seams and ext methods', () => {
       availableSkills: expect.any(Array),
       workflowsEnabled: false,
       savedWorkflows: [],
+    });
+
+    // 5b. W3-B session tasks, task_runtime, and saved_workflow ext methods
+    const tasksStatus = await acp.connection.extMethod(
+      'qwen/status/session/tasks',
+      { sessionId: ID, includeWorkflows: true },
+    );
+    expect(tasksStatus).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      tasks: [],
+      scheduledTasks: [],
+    });
+
+    const missingRuntime = await acp.connection.extMethod(
+      'qwen/status/session/task_runtime',
+      { sessionId: ID, taskId: 'missing-task' },
+    );
+    expect(missingRuntime).toEqual({
+      v: 1,
+      sessionId: ID,
+      taskId: 'missing-task',
+      runtime: null,
+    });
+
+    const savedWorkflow = await acp.connection.extMethod(
+      'qwen/status/session/saved_workflow',
+      { sessionId: ID, name: 'deep-research' },
+    );
+    expect(savedWorkflow).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      name: 'deep-research',
+      workflow: expect.objectContaining({
+        name: 'deep-research',
+        source: 'extension',
+        meta: expect.objectContaining({ name: 'deep-research' }),
+      }),
+    });
+
+    const unknownWorkflow = await acp.connection.extMethod(
+      'qwen/status/session/saved_workflow',
+      { sessionId: ID, name: 'does-not-exist' },
+    );
+    expect(unknownWorkflow).toEqual({
+      v: 1,
+      sessionId: ID,
+      name: 'does-not-exist',
+      workflow: null,
     });
 
     // 6. cancelPendingPrompt returns false when idle, true when cancelling

@@ -4,13 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { BridgeBackgroundNotification } from '@qwen-code/acp-bridge/bridgeTypes';
+import type {
+  BridgeBackgroundNotification,
+  BridgeSessionExternalRecordRequest,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import {
   escapeXml,
   escapeXmlWithinBudget,
 } from '@qwen-code/qwen-code-core/utils/xml.js';
+
+/** Cap on returned first-turn text, shared by local and Managed sessions. */
+export const MAX_RESULT_CHARS = 32_000;
 
 /** Agent-side validation applies to the fully serialized model text. */
 const MAX_SENT_COMPLETION_MODEL_TEXT_CHARS = 32_768;
@@ -51,6 +57,15 @@ export function sentCompletionStatus(
     return 'cancelled';
   }
   return 'failed';
+}
+
+export function confirmedFirstTurnStatus(
+  stopReason: string,
+): 'completed' | 'failed' | 'cancelled' | undefined {
+  if (stopReason === 'timeout' || stopReason === 'incomplete') {
+    return undefined;
+  }
+  return sentCompletionStatus(stopReason);
 }
 
 function truncateCodePoints(value: string, max: number): string {
@@ -132,6 +147,12 @@ function formatSubSessionTitleWithId(
   return `${escapeMarkdownLinkText(cleanTitle)} (${idDisplay})`;
 }
 
+export type ManagedCompletionMeta = {
+  managedWorkspaceId: string;
+  managedWorkspaceDisplayName: string;
+  managedTurnId: string;
+};
+
 export function buildSentCompletionNotification(
   sessionId: string,
   label: string,
@@ -147,7 +168,11 @@ export function buildSentCompletionNotification(
   fromSession?: BridgeBackgroundNotification['fromSession'],
   sentMessageContext?: string,
   displayTitle?: string,
-  options?: { resultBudget?: number; compactSummary?: boolean },
+  options?: {
+    resultBudget?: number;
+    compactSummary?: boolean;
+    managed?: ManagedCompletionMeta;
+  },
 ): BridgeBackgroundNotification {
   const status = sentCompletionStatus(stopReason);
   const boundedStopReason = truncateCodePoints(stopReason, 128);
@@ -180,22 +205,36 @@ export function buildSentCompletionNotification(
     result.trim() || `No text output (stopReason: ${stopReason}).`;
   const modelTaskId = truncateCodePoints(taskId, 256);
   const modelLabel = truncateUtf16(label, 256);
+  const m = options?.managed;
+  const mWs = m
+    ? subSessionName(m.managedWorkspaceDisplayName) || m.managedWorkspaceId
+    : '';
   const modelTextPrefix = [
     '<task-notification>',
     `<task-id>${escapeXml(modelTaskId)}</task-id>`,
     `<status>${status}</status>`,
     personMessage === undefined
-      ? `<summary>Sub-session ${summaryTitleXml(modelLabel, options?.compactSummary === true)} ${escapeXml(statusText)}.</summary>`
+      ? `<summary>${m ? 'Managed sub-session' : 'Sub-session'} ${summaryTitleXml(modelLabel, options?.compactSummary === true)}${m ? ` in workspace &quot;${escapeXml(mWs)}&quot; (${escapeXml(m.managedWorkspaceId)})` : ''} ${escapeXml(statusText)}.</summary>`
       : personReplySummary(statusText, personMessage),
     // A person's reply is for the person, who has the session in the page.
-    ...(personMessage === undefined
-      ? [`<session-link>${escapeXml(sessionUrl)}</session-link>`]
-      : []),
+    ...(m
+      ? [
+          `<managed-workspace-id>${escapeXml(m.managedWorkspaceId)}</managed-workspace-id>`,
+          `<managed-session-id>${escapeXml(sessionId)}</managed-session-id>`,
+          `<managed-turn-id>${escapeXml(m.managedTurnId)}</managed-turn-id>`,
+        ]
+      : personMessage === undefined
+        ? [`<session-link>${escapeXml(sessionUrl)}</session-link>`]
+        : []),
     '<result>',
   ].join('');
+  const from =
+    fromSession ??
+    (m && workspaceCwd ? { sessionId, workspaceCwd } : undefined);
   return {
-    displayText:
-      personMessage === undefined
+    displayText: m
+      ? `Managed sub-session "${subSessionName(label) || sessionId.slice(0, 8)}" (${sessionId.slice(0, 8)}) in Managed workspace "${mWs}" (${m.managedWorkspaceId}) ${displayStatusText}.`
+      : personMessage === undefined
         ? `Sub-session ${sessionLink} ${displayStatusText}.`
         : `Session ${sessionLink} replied (${displayStatusText}).`,
     modelText: formatSentCompletionModelText(
@@ -206,7 +245,7 @@ export function buildSentCompletionNotification(
     taskId,
     status,
     kind: 'agent' as const,
-    ...(fromSession !== undefined ? { fromSession } : {}),
+    ...(from !== undefined ? { fromSession: from } : {}),
     ...(sentMessageContext !== undefined ? { sentMessageContext } : {}),
     // `subSessionName` strips bidi and control marks and trims, so a name that
     // was only those characters leaves an empty label -- which the receiving
@@ -229,11 +268,13 @@ export function buildSentCompletionPair(input: {
   fromSession?: BridgeBackgroundNotification['fromSession'];
   sentMessageContext?: string;
   displayTitle?: string;
+  managed?: ManagedCompletionMeta;
   redactTitle: boolean;
 }): {
   live: BridgeBackgroundNotification;
   persisted: BridgeBackgroundNotification;
 } {
+  const m = input.managed ? { managed: input.managed } : {};
   const live = buildSentCompletionNotification(
     input.sessionId,
     input.label,
@@ -245,6 +286,7 @@ export function buildSentCompletionPair(input: {
     input.fromSession,
     input.sentMessageContext,
     input.displayTitle,
+    input.managed ? m : undefined,
   );
   if (!input.redactTitle) {
     return { live, persisted: live };
@@ -265,6 +307,7 @@ export function buildSentCompletionPair(input: {
     {
       compactSummary: true,
       resultBudget: sentCompletionResultBudget(live.modelText),
+      ...m,
     },
   );
   if (persisted.modelText.length <= MAX_SENT_COMPLETION_MODEL_TEXT_CHARS) {
@@ -285,7 +328,7 @@ export function buildSentCompletionPair(input: {
       input.fromSession,
       input.sentMessageContext,
       input.displayTitle,
-      { resultBudget: fallbackBudget },
+      { resultBudget: fallbackBudget, ...m },
     ),
     persisted: buildSentCompletionNotification(
       input.sessionId,
@@ -298,7 +341,7 @@ export function buildSentCompletionPair(input: {
       input.fromSession,
       input.sentMessageContext,
       undefined,
-      { compactSummary: true, resultBudget: fallbackBudget },
+      { compactSummary: true, resultBudget: fallbackBudget, ...m },
     ),
   };
 }
@@ -419,5 +462,47 @@ export function linkedCompletionNotification(
     status,
     kind: 'agent',
     ...(effectiveLabel.trim() ? { label: effectiveLabel } : {}),
+  };
+}
+
+/** Room for a `/send` message in a record (the child's cap is 65,536). */
+const MAX_SENT_MESSAGE_TEXT_CHARS = 60_000;
+
+export interface SentMessageTarget {
+  id: string;
+  sessionId: string;
+  workspaceCwd: string;
+  label: string;
+  daemonLink?: string;
+}
+
+/** What a person sent with `/send`, as a record in the caller's conversation. */
+export function sentMessageRecord(
+  target: SentMessageTarget,
+  message: string,
+): BridgeSessionExternalRecordRequest {
+  const daemon = target.daemonLink;
+  const link = daemon ? ` daemon="${escapeXml(daemon)}"` : '';
+  const open =
+    `<sent-message session="${escapeXml(target.sessionId)}" workspace="${escapeXml(target.workspaceCwd)}" task-id="${escapeXml(target.id)}"${link}>` +
+    'The user sent this message to another session with /send. It is not a request to you: that session will answer it, and its reply will come to you to pass on to the user.\n';
+  const close = '</sent-message>';
+  const body = escapeXmlWithinBudget(
+    message,
+    MAX_SENT_MESSAGE_TEXT_CHARS - open.length - close.length,
+  );
+  return {
+    kind: 'agent_mention',
+    recordKey: `send:${target.id}`,
+    modelText: `${open}${body.text}${close}`,
+    payload: {
+      displayText: truncateUtf16(message, MAX_SENT_MESSAGE_TEXT_CHARS),
+      mentionedAgentIds: [],
+      sentTo: {
+        sessionId: target.sessionId,
+        workspaceCwd: target.workspaceCwd,
+        title: daemon ? `${daemon} · ${target.label}` : target.label,
+      },
+    },
   };
 }

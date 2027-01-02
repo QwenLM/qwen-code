@@ -97,6 +97,13 @@ export function useOpenRemoteSession(
   const daemonTarget = useDaemonTargetOptional();
   const panelRef = useRef(panel);
   panelRef.current = panel;
+  const latestLookupIdRef = useRef(0);
+  useEffect(
+    () => () => {
+      latestLookupIdRef.current += 1;
+    },
+    [],
+  );
   const openRemote = useCallback(
     (
       request: Omit<RemoteSessionRequest, 'daemonLink'> & {
@@ -108,7 +115,7 @@ export function useOpenRemoteSession(
     ) => {
       const { daemonLink, sessionId, workspaceId, workspaceGeneration } =
         request;
-      if (!daemonLink) return;
+      if (!daemonLink || options?.isCurrent?.() === false) return;
       const label = request.label ?? '';
       const shownTabId = () =>
         panelRef.current.openRef.current
@@ -132,6 +139,7 @@ export function useOpenRemoteSession(
       // From a panel already open on that daemon.
       if (request.origin) {
         if (request.workspaceCwd) {
+          latestLookupIdRef.current += 1;
           onOpen({
             sessionId,
             workspaceCwd: request.workspaceCwd,
@@ -142,6 +150,7 @@ export function useOpenRemoteSession(
         }
         return;
       }
+      const lookupId = ++latestLookupIdRef.current;
       const reachableOrigins = [
         ...readRemoteConnections(),
         window.location.origin,
@@ -154,7 +163,12 @@ export function useOpenRemoteSession(
             )
           : Promise.resolve(undefined)
       ).then((match) => {
-        if (options?.isCurrent?.() === false) return;
+        if (
+          latestLookupIdRef.current !== lookupId ||
+          options?.isCurrent?.() === false
+        ) {
+          return;
+        }
         if (!match) {
           requestToast(
             'info',
@@ -210,12 +224,15 @@ export function useOpenSubSessionInPanel(
     sessionId: string;
     workspaceCwd: string;
     label: string;
-  }) => void,
+  }) => boolean | void,
 ) {
   return useCallback(
-    (target: SubSessionPanelTarget) => {
+    (
+      target: SubSessionPanelTarget,
+      options?: { onOpened?: () => void; isCurrent?: () => boolean },
+    ) => {
       if (target.daemonLink) {
-        openRemote({
+        const request = {
           daemonLink: target.daemonLink,
           sessionId: target.sessionId,
           workspaceCwd: target.workspaceCwd,
@@ -224,14 +241,23 @@ export function useOpenSubSessionInPanel(
             ? { workspaceGeneration: target.workspaceGeneration }
             : {}),
           label: target.label,
-        });
+        };
+        if (options) {
+          openRemote(request, false, {
+            beforeOpen: options.onOpened,
+            isCurrent: options.isCurrent,
+          });
+        } else {
+          openRemote(request);
+        }
         return;
       }
-      openLocal({
+      const opened = openLocal({
         sessionId: target.sessionId,
         workspaceCwd: target.workspaceCwd,
         label: target.label,
       });
+      if (opened !== false) options?.onOpened?.();
     },
     [openRemote, openLocal],
   );

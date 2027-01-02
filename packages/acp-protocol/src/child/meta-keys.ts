@@ -50,6 +50,12 @@ export const MOD_ROWS_CLIENT_CAPABILITY = 'qwen.modRows';
  * the single-threaded ACP stdio NDJSON pipe.
  */
 export const SAME_HOST_STAGING_CAPABILITY_META_KEY = 'qwenSameHostStaging';
+/**
+ * Advertises that the daemon bridge acknowledges deferred recovered-shell
+ * report markers after a successful session restore.
+ */
+export const RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY =
+  'qwen.recoveredShellReportsAck';
 
 // --- `initialize` response ------------------------------------------------
 
@@ -120,6 +126,8 @@ export const INVOCATION_CONTEXT_META_KEY = 'qwen-code/invocation';
 export const TURN_SKILL_LEASE_META_KEY = 'qwen.daemon.turnSkillLease';
 export const TURN_TIMING_REQUEST_META_KEY = 'qwen.includeTurnTiming';
 export const DAEMON_MODEL_PROMPT_META_KEY = 'qwen.daemon.modelPrompt';
+export const DAEMON_TURN_MODEL_OVERRIDE_META_KEY =
+  'qwen.daemon.turnModelOverride';
 export const DAEMON_EXPECTED_APPROVAL_MODE_META_KEY =
   'qwen.daemon.expectedApprovalMode';
 export const DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY =
@@ -136,7 +144,8 @@ export const DAEMON_PROMPT_DISPLAY_TEXT_META_KEY =
 export const DAEMON_INPUT_ANNOTATIONS_META_KEY = 'inputAnnotations';
 // Wire twins of channel-base's keys of the same names; the packages have no
 // dependency path between them, so a cross-package test
-// (`channel-prompt-wire-key.test.ts`) pins all three values.
+// (`channel-prompt-wire-key.test.ts`) pins the values.
+export const CHANNEL_ATTENDANCE_META_KEY = 'qwen.channel.attendance';
 export const CHANNEL_PROMPT_META_KEY = 'qwen.channel.prompt';
 export const CHANNEL_OUTPUT_MODE_META_KEY = 'qwen.channel.outputMode';
 /** The child repeats it on the approvals and updates of the workflow. */

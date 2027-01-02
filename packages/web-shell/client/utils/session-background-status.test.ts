@@ -128,7 +128,7 @@ describe('session-background-status', () => {
   it('prefers lastUserPromptAt over recencyAt when resolving last chat time', () => {
     expect(
       resolveLastChatTimestamp({
-        lastUserPromptAt: '2026-12-14T08:00:00Z',
+        lastUserPromptAt: ' 2026-12-14T08:00:00Z ',
         recencyAt: '2026-12-14T09:00:00Z',
       }),
     ).toBe('2026-12-14T08:00:00Z');
@@ -140,6 +140,16 @@ describe('session-background-status', () => {
       }),
     ).toBe('2026-12-14T09:00:00Z');
 
+    expect(
+      resolveLastChatTimestamp({
+        lastUserPromptAt: 'not-a-timestamp',
+        recencyAt: '2026-12-14T09:00:00Z',
+      }),
+    ).toBe('2026-12-14T09:00:00Z');
+
+    expect(
+      resolveLastChatTimestamp({ lastUserPromptAt: 'not-a-timestamp' }),
+    ).toBeUndefined();
     expect(resolveLastChatTimestamp({})).toBeUndefined();
   });
 });

@@ -11,6 +11,7 @@ import {
   type DiskHeadroomReading,
   type LoadHeadroomReading,
   type MemoryHeadroomReading,
+  type ResourceHeadroomLevel,
 } from '../sidebar/daemon-resource-headroom.js';
 
 export interface DaemonResourceCopy {
@@ -21,6 +22,9 @@ export interface DaemonResourceCopy {
   readonly memoryAlertHigh: (pct: number) => string;
   readonly memoryAlertCritical: (pct: number) => string;
   readonly elevatedStripLabel: (summary: string) => string;
+  readonly pressureLabel: (
+    level: Exclude<ResourceHeadroomLevel, 'normal'>,
+  ) => string;
   readonly loadTooltip: (reading: LoadHeadroomReading) => string;
   readonly memoryTooltip: (reading: MemoryHeadroomReading) => string;
   readonly diskTooltip: (reading: DiskHeadroomReading) => string;
@@ -201,6 +205,7 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
     memoryAlertHigh: (pct) => `Memory high (${pct}%)`,
     memoryAlertCritical: (pct) => `Memory critical (${pct}%)`,
     elevatedStripLabel: (summary) => `Resources tight · ${summary}`,
+    pressureLabel: (level) => `Resources ${level}`,
     loadTooltip: (r) =>
       `Load admission: ${formatLoadMeta(r)} — open Metrics charts`,
     memoryTooltip: (r) => {
@@ -224,6 +229,12 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
     memoryAlertHigh: (pct) => `内存偏高（${pct}%）`,
     memoryAlertCritical: (pct) => `内存危急（${pct}%）`,
     elevatedStripLabel: (summary) => `资源偏紧 · ${summary}`,
+    pressureLabel: (level) =>
+      level === 'elevated'
+        ? '资源偏高'
+        : level === 'warning'
+          ? '资源警告'
+          : '资源危急',
     loadTooltip: (r) => `负载准入：${formatLoadMeta(r)} — 打开指标图表`,
     memoryTooltip: (r) => {
       const scopeLabel =
@@ -246,6 +257,12 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
     memoryAlertHigh: (pct) => `記憶體偏高（${pct}%）`,
     memoryAlertCritical: (pct) => `記憶體危急（${pct}%）`,
     elevatedStripLabel: (summary) => `資源偏緊 · ${summary}`,
+    pressureLabel: (level) =>
+      level === 'elevated'
+        ? '資源偏高'
+        : level === 'warning'
+          ? '資源警告'
+          : '資源危急',
     loadTooltip: (r) => `負載准入：${formatLoadMeta(r)} — 開啟指標圖表`,
     memoryTooltip: (r) => {
       const scopeLabel =
@@ -268,6 +285,12 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
     memoryAlertHigh: (pct) => `Высокая память (${pct}%)`,
     memoryAlertCritical: (pct) => `Критическая память (${pct}%)`,
     elevatedStripLabel: (summary) => `Ресурсы на пределе · ${summary}`,
+    pressureLabel: (level) =>
+      level === 'elevated'
+        ? 'Повышенная нагрузка на ресурсы'
+        : level === 'warning'
+          ? 'Предупреждение о ресурсах'
+          : 'Критическая нехватка ресурсов',
     loadTooltip: (r) =>
       `Допуск по нагрузке: ${formatLoadMeta(r)} — открыть графики метрик`,
     memoryTooltip: (r) => {
@@ -291,6 +314,12 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
     memoryAlertHigh: (pct) => `الذاكرة مرتفعة (${ltr(`${pct}%`)})`,
     memoryAlertCritical: (pct) => `الذاكرة حرجة (${ltr(`${pct}%`)})`,
     elevatedStripLabel: (summary) => `الموارد مضغوطة · ${summary}`,
+    pressureLabel: (level) =>
+      level === 'elevated'
+        ? 'الموارد مرتفعة'
+        : level === 'warning'
+          ? 'تحذير الموارد'
+          : 'الموارد حرجة',
     loadTooltip: (r) =>
       `حمل الخادم: ${ltr(formatLoadMeta(r))} — فتح رسوم المقاييس`,
     memoryTooltip: (r) => {
@@ -314,6 +343,12 @@ const COPY: Record<WebShellLanguage, DaemonResourceCopy> = {
     memoryAlertHigh: (pct) => `メモリ高水準 (${pct}%)`,
     memoryAlertCritical: (pct) => `メモリ危険水準 (${pct}%)`,
     elevatedStripLabel: (summary) => `リソース逼迫 · ${summary}`,
+    pressureLabel: (level) =>
+      level === 'elevated'
+        ? 'リソース高水準'
+        : level === 'warning'
+          ? 'リソース警告'
+          : 'リソース危険水準',
     loadTooltip: (r) =>
       `負荷アドミッション: ${formatLoadMeta(r)} — メトリクスチャートを開く`,
     memoryTooltip: (r) => {

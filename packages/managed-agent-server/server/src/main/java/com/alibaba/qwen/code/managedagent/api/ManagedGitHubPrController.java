@@ -53,7 +53,9 @@ public class ManagedGitHubPrController {
         try {
             service.requireReadableWorkspace(tenant.tenantId(), actor, workspace);
         } catch (RuntimeException denied) {
-            preview.revoke(tenant.tenantId(), actor, workspace);
+            if (denied instanceof ManagedAgentException error && "workspace_not_found".equals(error.getCode())) {
+                preview.revoke(tenant.tenantId(), actor, workspace);
+            }
             throw denied;
         }
         return preview.read(tenant.tenantId(), actor, request, detail);
@@ -230,12 +232,14 @@ public class ManagedGitHubPrController {
     @PostMapping(WEB_SHELL_BASE + "/workspaces/github/credentials/set")
     public CredentialStatusResponse setCredential(
             TenantContext tenant, @RequestBody SetCredentialRequest request) {
-        return service.setWorkspaceCredential(
+        CredentialStatusResponse status = service.setWorkspaceCredential(
                 tenant.tenantId(),
                 tenant.requireActorId(),
                 request.workspaceId(),
                 request.token(),
                 request.host(),
                 request.clear());
+        preview.revoke(tenant.tenantId(), null, request.workspaceId());
+        return status;
     }
 }

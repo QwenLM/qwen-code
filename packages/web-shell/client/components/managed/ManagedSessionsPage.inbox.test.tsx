@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type {
   ManagedAgentPendingAction,
+  ManagedAgentPendingPermissionAction,
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
@@ -46,7 +47,7 @@ vi.mock('../ChatEditor', async () => {
 import { ManagedSessionsPage } from './ManagedSessionsPage';
 import { ManagedGatewayContext } from './ManagedStandaloneSidebar';
 
-const action: ManagedAgentPendingAction = {
+const action: ManagedAgentPendingPermissionAction = {
   kind: 'permission',
   actionId: 'edit-inbox',
   sessionId: 'session-1',
@@ -161,10 +162,13 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
     } as unknown as ManagedAgentProvider;
   }
 
-  async function renderWithHost(provider: ManagedAgentProvider) {
+  async function renderWithHost(
+    provider: ManagedAgentProvider,
+    initial = 'other',
+  ) {
     const onSelect = vi.fn();
     function Host() {
-      const [selected, setSelected] = useState<string | undefined>('other');
+      const [selected, setSelected] = useState<string | undefined>(initial);
       return (
         <ManagedSessionsPage
           sessionId={selected}
@@ -190,7 +194,7 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
     return onSelect;
   }
 
-  async function openInboxAndClickAction() {
+  async function openInbox() {
     const trigger = document.querySelector<HTMLButtonElement>(
       '[data-web-shell-pending-inbox]',
     );
@@ -199,8 +203,14 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
       trigger!.click();
       await flush();
     });
+  }
+
+  async function openInboxAndClickAction(actionId?: string) {
+    await openInbox();
     const open = document.querySelector<HTMLButtonElement>(
-      '[data-web-shell-managed-pending-open="owner"]',
+      actionId
+        ? `[data-web-shell-managed-pending-item="${actionId}"] [data-web-shell-managed-pending-open="owner"]`
+        : '[data-web-shell-managed-pending-open="owner"]',
     );
     expect(open).not.toBeNull();
     await act(async () => {
@@ -208,6 +218,238 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
       await flush();
     });
   }
+
+  it('retires a visible approval when Inbox learns it expired without waiting for a session refresh', async () => {
+    const current = { ...action, sessionId: 'owner' };
+    const provider = makeProvider({
+      getSession: async () => ownerSummary(),
+      listPending: async () => [current],
+    });
+    await renderWithHost(provider, 'owner');
+    const card = () =>
+      container.querySelector('[data-testid="managed-approval"]');
+    const editor = () =>
+      container.querySelector('[data-testid="mock-chat-editor"]')!;
+    expect(card()).not.toBeNull();
+    expect(editor().closest('[class*="composerHidden"]')).not.toBeNull();
+    vi.mocked(provider.actions!.listPending).mockResolvedValueOnce([
+      { ...current, responseFailureCode: 'action_response_decision_expired' },
+    ]);
+    await openInbox();
+    expect(card()).toBeNull();
+    expect(editor().closest('[class*="composerHidden"]')).toBeNull();
+    expect(provider.actions!.respond).not.toHaveBeenCalled();
+  });
+
+  it.each(['workspace_unavailable', 'invalid_action_response'])(
+    'keeps the composer available when a dropped approval settles with %s',
+    async (code) => {
+      const current = { ...action, sessionId: 'owner' };
+      const summary = ownerSummary();
+      const provider = makeProvider({
+        getSession: async () => ({
+          ...summary,
+          capabilities: { ...summary.capabilities, childAgents: true },
+        }),
+        listPending: async () => [current],
+      });
+      const op = { sessionId: 'owner', operationId: 'op-1' };
+      const finish = Promise.withResolvers<void>();
+      const respond = vi.mocked(provider.actions!.respond);
+      respond.mockImplementationOnce(async (_, __, command) => {
+        command.onAccepted?.(op);
+        await finish.promise;
+        const result = { ...op, status: 'failed' as const, failureCode: code };
+        command.onSettlement?.(result);
+        throw Object.assign(new Error(code), { code });
+      });
+      const listed = vi.mocked(provider.actions!.listPending);
+      const hidden = () =>
+        container
+          .querySelector('[data-testid="mock-chat-editor"]')!
+          .closest('[class*="composerHidden"]');
+      await renderWithHost(provider, 'owner');
+      expect(hidden()).not.toBeNull();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-option-id="allow"]')!
+          .click();
+        await flush();
+      });
+      listed.mockResolvedValueOnce([]);
+      await act(async () => vi.advanceTimersByTimeAsync(3_000));
+      expect(listed).toHaveBeenCalledTimes(2);
+      await act(async () => finish.resolve());
+      expect(hidden()).toBeNull();
+      listed.mockResolvedValue([{ ...current, responseFailureCode: code }]);
+      await act(async () => vi.advanceTimersByTimeAsync(3_000));
+      expect(listed).toHaveBeenCalledTimes(3);
+      expect(respond).toHaveBeenCalledTimes(1);
+      expect(hidden()).toBeNull();
+      expect(
+        container.querySelector('[data-testid="managed-approval"]'),
+      ).toBeNull();
+    },
+  );
+
+  it('allows the original view to retry after another view confirms failed delivery', async () => {
+    const current = { ...action, sessionId: 'owner' };
+    const provider = makeProvider({
+      getSession: async () => ownerSummary(),
+      listPending: async () => [current],
+    });
+    const op = { sessionId: 'owner', operationId: 'op-1' };
+    const respond = vi.mocked(provider.actions!.respond);
+    respond
+      .mockImplementationOnce(async (_, __, command) => {
+        command.onAccepted?.(op);
+        throw new Error('timeout');
+      })
+      .mockImplementationOnce(async (_, __, command) => {
+        command.onAccepted?.(op);
+        command.onSettlement?.({ ...op, status: 'completed' });
+      });
+    const actions = provider.actions!;
+    const confirm = vi.fn<NonNullable<typeof actions.confirmResponse>>(
+      async (_, __, command) => {
+        command.onAccepted?.(op);
+        command.onSettlement?.({ ...op, status: 'failed' });
+        throw Object.assign(new Error('delivery'), {
+          code: 'action_response_delivery_failed',
+        });
+      },
+    );
+    actions.confirmResponse = confirm;
+    const show = (second: boolean) =>
+      act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            {['A', ...(second ? ['B'] : [])].map((id) => (
+              <ManagedSessionsPage
+                key={id}
+                sessionId="owner"
+                onSelectSession={vi.fn()}
+                managedAgentProvider={provider}
+              />
+            ))}
+          </I18nProvider>,
+        );
+        await flush();
+      });
+    const allow = (index: number) =>
+      act(async () => {
+        const buttons = container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="managed-approval"] [data-option-id="allow"]',
+        );
+        expect(buttons[index]!.disabled).toBe(false);
+        buttons[index]!.click();
+        await flush();
+      });
+    await show(false);
+    await allow(0);
+    await show(true);
+    await allow(1);
+    expect(confirm).toHaveBeenCalledWith('owner', 'op-1', expect.anything());
+    expect(respond).toHaveBeenCalledTimes(1);
+    await show(false);
+    expect(provider.getSession).toHaveBeenCalledTimes(2);
+    await allow(0);
+    expect(respond.mock.calls.map(([, , cmd]) => cmd.idempotencyKey)).toEqual([
+      'edit-inbox:allow',
+      'edit-inbox:allow',
+    ]);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-testid="managed-approval"]'),
+    ).toBeNull();
+  });
+
+  it.each(['create_sub_session', 'NewEdit'])(
+    'says who reads the result only when %s delegates to another Workspace',
+    async (toolName) => {
+      const provider = makeProvider({
+        getSession: async () => ownerSummary(),
+        listPending: async () => [{ ...action, sessionId: 'owner', toolName }],
+      });
+      await renderWithHost(provider, 'owner');
+      const card = container.querySelector('[data-testid="managed-approval"]')!;
+      const notice = [...card.querySelectorAll('p')].find((item) =>
+        item.textContent?.startsWith('The result will be readable by everyone'),
+      );
+      const described =
+        card
+          .querySelector('[role="alertdialog"]')!
+          .getAttribute('aria-describedby')
+          ?.split(' ') ?? [];
+      if (toolName === 'NewEdit') {
+        expect(notice).toBeUndefined();
+      } else {
+        expect(notice?.textContent).toContain('only after you approve');
+        expect(described).toContain(notice!.id);
+      }
+      for (const id of described)
+        expect(document.getElementById(id)).not.toBeNull();
+    },
+  );
+
+  it('explains a conflicting decision on remount without submitting it', async () => {
+    const current = {
+      ...action,
+      sessionId: 'owner',
+      options: [...action.options, { id: 'deny', label: 'Reject' }],
+    };
+    const provider = makeProvider({
+      getSession: async () => ownerSummary(),
+      listPending: async () => [current],
+    });
+    vi.mocked(provider.actions!.respond).mockRejectedValue(new Error('lost'));
+    const choose = (option: string) =>
+      act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-option-id="${option}"]`)!
+          .click();
+        await flush();
+      });
+    await renderWithHost(provider, 'owner');
+    await choose('allow');
+    await renderWithHost(provider, 'owner');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await choose('deny');
+    expect(provider.actions!.respond).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[role="alert"]')?.textContent ?? '',
+    ).toContain('Retry the same option');
+  });
+
+  it('focuses the current owner without reopening it or sending any decision', async () => {
+    const first = { ...action, sessionId: 'owner' };
+    const second = {
+      ...first,
+      actionId: 'edit-second',
+      functionCallId: 'call-2',
+      options: [{ id: 'allow-second', label: 'Allow second edit' }],
+    };
+    const provider = makeProvider({
+      getSession: async () => ownerSummary(),
+      listPending: async () => [first, second],
+    });
+    const selectedOption = () =>
+      document
+        .querySelector(
+          '[data-testid="managed-approval"] [data-web-shell-permission-option]',
+        )
+        ?.getAttribute('data-option-id');
+    const onSelect = await renderWithHost(provider, 'owner');
+    expect(selectedOption()).toBe('allow');
+    onSelect.mockClear();
+    await openInboxAndClickAction(second.actionId);
+    expect(selectedOption()).toBe('allow-second');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(
+      document.querySelector('[data-testid="managed-approval"]'),
+    ).not.toBeNull();
+    expect(provider.actions!.respond).not.toHaveBeenCalled();
+  });
 
   it('keeps the inbox focus through a transient owner bootstrap failure and its recovery', async () => {
     let getSessionCalls = 0;
@@ -535,8 +777,13 @@ describe('ManagedSessionsPage inbox focus recovery', () => {
     expect(
       [...document.querySelectorAll('button')].find(
         (button) => button.textContent === 'Permission rules',
-      )?.disabled,
-    ).toBe(true);
+      ),
+    ).toBeUndefined();
+    expect(captured.editorProps?.approvalMenuAction).toMatchObject({
+      label: 'Permission rules',
+      badge: 1,
+      disabled: true,
+    });
     expect(
       document
         .querySelector('[data-testid="mock-chat-editor"]')

@@ -56,6 +56,7 @@ import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import {
   SERVE_CLEANUP_SETTINGS,
+  SERVE_GITHUB_PR_TASKS_SETTINGS,
   SERVE_RESTART_RECOVERY_SETTING,
   SERVE_SESSION_PR_WATCH_SETTINGS,
 } from './serve-settings.js';
@@ -252,6 +253,11 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
           command: hookStringProperty(
             'The command to execute when the hook is triggered. Required for "command" type. With "args", the executable to run.',
           ),
+          requiresCheckout: {
+            type: 'boolean',
+            description:
+              'Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.',
+          },
           args: {
             type: 'array',
             description:
@@ -481,6 +487,19 @@ const SETTINGS_SCHEMA = {
       },
       sessionPrWatch: SERVE_SESSION_PR_WATCH_SETTINGS,
       cleanup: SERVE_CLEANUP_SETTINGS,
+      eventInbox: {
+        type: 'object',
+        label: 'Event Inbox',
+        category: 'Advanced',
+        requiresRestart: true,
+        default: {},
+        description:
+          'Persistent Event Inbox automation settings. Honored from user, system, and system-defaults settings only — a workspace settings file must not map repositories to workspaces or enable PR task processing.',
+        showInDialog: false,
+        properties: {
+          githubPrTasks: SERVE_GITHUB_PR_TASKS_SETTINGS,
+        },
+      },
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
       inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
@@ -2258,9 +2277,9 @@ const SETTINGS_SCHEMA = {
         label: 'Max Tool Calls Per Turn',
         category: 'Model',
         requiresRestart: false,
-        default: undefined as number | undefined,
+        default: 1000,
         description:
-          'Hard per-turn tool-call cap (one model turn plus its tool-result continuations; blocking Stop-hook continuations and runtime-scheduled Goal turns each start a fresh count). The turn stops on the first tool call past the cap. Daemon/ACP sessions check the cap once per tool batch, before execution: a batch that would cross it is skipped whole. Unset (the default), 0 or a negative value means no cap.',
+          'Hard per-turn tool-call cap (one model turn plus its tool-result continuations; blocking Stop-hook continuations and runtime-scheduled Goal turns each start a fresh count). The turn stops on the first tool call past the cap. Daemon/ACP sessions check the cap once per tool batch, before execution: a batch that would cross it is skipped whole. Defaults to 1000; 0 or a negative value means no cap.',
         showInDialog: false,
       },
       skipStartupContext: {
@@ -4229,7 +4248,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: true,
         default: undefined as Record<string, number> | undefined,
         description:
-          'Per-model maximum number of top-level sub-agents that can run concurrently on a given model, keyed by model ID (e.g. { "qwen3-max": 2 }). Bounds both background and foreground launches: a foreground launch on a capped model queues inline (showing "Waiting for a model slot") until a slot frees. Applies to top-level launches only — nested sub-agents, teammate fan-out, foreground interactive forks, external-executor subagents, and agents dispatched by a workflow script are not capped by this setting. For background launches the tighter of this cap and the global maxParallelAgents binds; foreground launches are bounded by this cap alone. Models not listed here fall back to the global maxParallelAgents for background launches and are uncapped for foreground launches — list a model here to bound its foreground fan-out.',
+          'Per-model maximum number of top-level sub-agents that can run concurrently on a given model, keyed by model ID (e.g. { "qwen3-max": 2 }). Bounds both background and foreground launches: a foreground launch on a capped model queues inline (showing "Waiting for a model slot") until a slot frees. Applies to top-level launches only — nested sub-agents, teammate fan-out, external-executor subagents, and agents dispatched by a workflow script are not capped by this setting. For background launches the tighter of this cap and the global maxParallelAgents binds; foreground launches are bounded by this cap alone. Models not listed here fall back to the global maxParallelAgents for background launches and are uncapped for foreground launches — list a model here to bound its foreground fan-out.',
         showInDialog: false,
         mergeStrategy: MergeStrategy.SHALLOW_MERGE,
         jsonSchemaOverride: {
@@ -5859,6 +5878,10 @@ const SETTINGS_SCHEMA = {
 } as const satisfies SettingsSchema;
 
 export type SettingsSchemaType = typeof SETTINGS_SCHEMA;
+export type {
+  GitHubPrTaskActionSettings,
+  GitHubPrTasksSettings,
+} from './serve-settings.js';
 
 export function getSettingsSchema(): SettingsSchemaType {
   // Inject dynamic language options

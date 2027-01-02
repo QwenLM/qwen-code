@@ -14,6 +14,7 @@ import type {
 } from '../tools/tool-registry.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getFolderStructure } from '../utils/getFolderStructure.js';
+import { isLazyWorktree } from '../services/lazy-worktree-paths.js';
 import {
   getShellConfiguration,
   getShellDisplayName,
@@ -230,14 +231,24 @@ export async function getDirectoryContextString(
   }
   const workspaceContext = config.getWorkspaceContext();
   const workspaceDirectories = workspaceContext.getDirectories();
+  const deferredCheckouts = await Promise.all(
+    workspaceDirectories.map((directory) => isLazyWorktree(directory)),
+  );
+  if (workspaceDirectories.length === 1 && deferredCheckouts[0]) {
+    return `I'm currently working in the directory: ${workspaceDirectories[0]}\nThis isolated checkout is deferred. Workspace tools automatically populate it from the session's starting commit.`;
+  }
 
   const permissionManager = config.getPermissionManager?.();
   const folderStructures = await Promise.all(
-    workspaceDirectories.map((dir) =>
-      getFolderStructure(dir, {
-        fileService: config.getFileService(),
-        ...(permissionManager ? { permissionManager } : {}),
-      }),
+    workspaceDirectories.map((dir, index) =>
+      deferredCheckouts[index]
+        ? Promise.resolve(
+            `${dir}\nThis isolated checkout is deferred. Workspace tools automatically populate it from the session's starting commit.`,
+          )
+        : getFolderStructure(dir, {
+            fileService: config.getFileService(),
+            ...(permissionManager ? { permissionManager } : {}),
+          }),
     ),
   );
 
@@ -610,10 +621,15 @@ function isDeferredToolsStartupPart(part: Part): boolean {
 
 export function buildDeferredToolsReminder(
   toolRegistry: ToolRegistry,
+  includeTool?: (tool: DeferredToolSummary) => boolean,
 ): string | null {
   const deferredTools = toolRegistry
     .getDeferredToolSummary()
-    .filter((tool) => !toolRegistry.isDeferredToolRevealed(tool.name));
+    .filter(
+      (tool) =>
+        (!includeTool || includeTool(tool)) &&
+        !toolRegistry.isDeferredToolRevealed(tool.name),
+    );
 
   // Nothing to advertise — return before touching the registry's tool lookup,
   // which callers with minimal registry stubs (e.g. fork-resume tests) may not
@@ -916,7 +932,9 @@ export async function buildStartupContextReminder(
 
 export interface InitialChatHistoryOptions {
   agents?: AgentAvailabilityEntry[];
-  includeDeferredToolsReminder?: boolean;
+  includeDeferredToolsReminder?:
+    | boolean
+    | ((tool: DeferredToolSummary) => boolean);
   // Whether to include the session-start <available_skills> snapshot. Defaults
   // to true; subagents pass false (they often run with a restricted tool list
   // that excludes the Skill tool, so announcing skills they can't invoke wastes
@@ -1012,7 +1030,12 @@ export async function getInitialChatHistory(
     asPart(options.gitStatus ? wrapSystemReminder(options.gitStatus) : null),
     asPart(
       includeDeferredToolsReminder
-        ? buildDeferredToolsReminder(toolRegistry)
+        ? buildDeferredToolsReminder(
+            toolRegistry,
+            includeDeferredToolsReminder === true
+              ? undefined
+              : includeDeferredToolsReminder,
+          )
         : null,
     ),
   ].filter((part): part is Part => part !== null);

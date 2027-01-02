@@ -1101,7 +1101,10 @@ try {
       : [harnessHome]) {
       writeFileSync(
         path.join(home, '.qwen', 'settings.json'),
-        JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+        JSON.stringify({
+          privacy: { usageStatisticsEnabled: false },
+          ui: { enableFollowupSuggestions: false },
+        }),
         { mode: 0o600 },
       );
     }
@@ -1164,6 +1167,7 @@ try {
           : {}),
       },
       modelProviders: { [selectedProviderGroup]: [selectedProvider] },
+      privacy: { usageStatisticsEnabled: false },
       ...(sourceSettings['security'] === undefined
         ? {}
         : { security: sourceSettings['security'] }),
@@ -1175,13 +1179,19 @@ try {
   }
   writeFileSync(
     path.join(runtimeHome, '.qwen', 'settings.json'),
-    JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+    JSON.stringify({
+      privacy: { usageStatisticsEnabled: false },
+      ui: { enableFollowupSuggestions: false },
+    }),
     { mode: 0o600 },
   );
   if (durableFailover) {
     writeFileSync(
       path.join(replacementRuntimeHome, '.qwen', 'settings.json'),
-      JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+      JSON.stringify({
+        privacy: { usageStatisticsEnabled: false },
+        ui: { enableFollowupSuggestions: false },
+      }),
       { mode: 0o600 },
     );
   }
@@ -1210,6 +1220,8 @@ const cleanEnvironment = Object.fromEntries(
       !/(api_?key|token|secret|password|credentials?)$/i.test(key),
   ),
 );
+const usageStatisticsEnabled =
+  process.env['QWEN_USAGE_STATISTICS_ENABLED'] ?? 'false';
 
 type Child = { child: ChildProcess; log: () => string; name: string };
 const children: Child[] = [];
@@ -3481,6 +3493,7 @@ try {
           LC_ALL: process.env['LC_ALL'] ?? 'C',
           NO_PROXY: '127.0.0.1,localhost',
           QWEN_HOME: path.join(runtimeHome, '.qwen'),
+          QWEN_USAGE_STATISTICS_ENABLED: usageStatisticsEnabled,
           TMPDIR: temporary,
           no_proxy: '127.0.0.1,localhost',
           SERVER_PORT: String(springPort),
@@ -3671,6 +3684,7 @@ try {
         LANG: process.env['LANG'] ?? 'C',
         LC_ALL: process.env['LC_ALL'] ?? 'C',
         QWEN_HOME: path.join(harnessHome, '.qwen'),
+        QWEN_USAGE_STATISTICS_ENABLED: usageStatisticsEnabled,
         QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
         QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
         QWEN_HOSTED_HARNESS_HEALTH_FILE: harnessHealthFile,
@@ -4852,6 +4866,7 @@ try {
               LC_ALL: process.env['LC_ALL'] ?? 'C',
               NO_PROXY: '127.0.0.1,localhost',
               QWEN_HOME: path.join(replacementRuntimeHome, '.qwen'),
+              QWEN_USAGE_STATISTICS_ENABLED: usageStatisticsEnabled,
               TMPDIR: temporary,
               no_proxy: '127.0.0.1,localhost',
               SERVER_PORT: String(replacementSpringPort),
@@ -4973,6 +4988,7 @@ try {
             LANG: process.env['LANG'] ?? 'C',
             LC_ALL: process.env['LC_ALL'] ?? 'C',
             QWEN_HOME: path.join(replacementHarnessHome, '.qwen'),
+            QWEN_USAGE_STATISTICS_ENABLED: usageStatisticsEnabled,
             QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
             QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
             QWEN_HOSTED_HARNESS_HEALTH_FILE: replacementHarnessHealthFile,
@@ -5715,7 +5731,10 @@ try {
         });
         writeFileSync(
           path.join(replacementHarnessHome, '.qwen', 'settings.json'),
-          JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+          JSON.stringify({
+            privacy: { usageStatisticsEnabled: false },
+            ui: { enableFollowupSuggestions: false },
+          }),
           { mode: 0o600 },
         );
         await waitUntil(
@@ -6915,7 +6934,10 @@ try {
         });
         writeFileSync(
           path.join(replacementHarnessHome, '.qwen', 'settings.json'),
-          JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+          JSON.stringify({
+            privacy: { usageStatisticsEnabled: false },
+            ui: { enableFollowupSuggestions: false },
+          }),
           { mode: 0o600 },
         );
         await waitUntil(

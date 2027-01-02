@@ -13,6 +13,7 @@ import {
   headers,
   hookPin,
   neverStartedReconcile,
+  requireLifecycleClaim,
   settleTimeoutMs,
   state,
   store,
@@ -1560,8 +1561,10 @@ describe('Hosted Harness no-tool session', () => {
         // let that unrelated call clear the flag and pass a broken build.
         if (opts?.drain) {
           drained.push(this.runtimeSessionId);
-          if (this.runtimeSessionId === hostedRuntimeSessionId(PROMPT_ID))
+          if (this.runtimeSessionId === hostedRuntimeSessionId(PROMPT_ID)) {
+            requireLifecycleClaim(this);
             backgroundLive = false;
+          }
         }
       },
     );

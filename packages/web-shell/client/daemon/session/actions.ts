@@ -5,7 +5,11 @@
  */
 
 import type { Dispatch, SetStateAction } from 'react';
-import { hasTablePreview } from '../../utils/table-preview.js';
+import {
+  beginPendingEffortTimelineChange,
+  beginPendingModelTimelineChange,
+} from './pending-timeline-change.js';
+import { hasPossibleTablePreview } from '../../utils/table-preview.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,
@@ -71,6 +75,7 @@ import {
   isSystemOverloadedError,
 } from './httpErrors.js';
 import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
+import { classifyWorkflowStartError } from './workflow-start-error.js';
 import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import { retainTranscriptTooLarge } from './transcript-too-large.js';
@@ -140,6 +145,12 @@ import {
 } from '../timing.js';
 import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { createTeamSessionActions } from './actions-team.js';
+import {
+  createWorkflowSaveActions,
+  savedWorkflowNotice,
+  startSavedWorkflow,
+} from './actions-workflow.js';
+import { createSwarmSessionActions } from './actions-swarm.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
@@ -471,6 +482,7 @@ export function getConnectionAfterSessionClear(
     delete next.runtimeStopped;
     delete next.runtimeStopPersistenceUnconfirmed;
     delete next.capacityRecovery;
+    delete next.retainedWorktree;
     delete next.clientId;
     delete next.displayName;
     delete next.titleSource;
@@ -641,8 +653,8 @@ export function createDaemonSessionActions({
     // Workspace history stores plain text, so it cannot restore snapshot chips.
     if (
       options?.suppressInputHistory ||
-      hasTablePreview(text) ||
-      hasTablePreview(options?.submittedPrompt ?? '') ||
+      hasPossibleTablePreview(text) ||
+      hasPossibleTablePreview(options?.submittedPrompt ?? '') ||
       options?.inputAnnotations?.some(
         (annotation) => annotation?.reference?.kind === 'table-selection',
       )
@@ -1013,6 +1025,7 @@ export function createDaemonSessionActions({
       );
       pendingSessionLoadRef.current = undefined;
     }
+    pendingSessionLoadIdRef.current += 1;
     store.reset();
     setRestoreSessionId(undefined);
     setRestoreSessionContext(undefined);
@@ -1296,6 +1309,7 @@ export function createDaemonSessionActions({
         return {
           ...base,
           status: 'connecting',
+          retainedWorktree: undefined,
           sessionId,
           sessionContext: targetSessionContext,
           workspaceCwd: targetWorkspaceCwd,
@@ -1464,7 +1478,7 @@ export function createDaemonSessionActions({
     return applied;
   }
 
-  return {
+  const actions: DaemonSessionActions = {
     setDaemonActivePrompt(
       active,
       owner = {
@@ -2869,7 +2883,15 @@ export function createDaemonSessionActions({
         'switch_model',
       );
       const isOwner = captureConfigOwner(session);
-      const initialModel = getConnection().currentModel;
+      const beforeConnection = getConnection();
+      const initialModel = beforeConnection.currentModel;
+      const clearPendingChange = beginPendingModelTimelineChange(
+        setConnection,
+        isOwner,
+        beforeConnection,
+        session.sessionId,
+        modelId,
+      );
       try {
         const result = await trackSessionConfigMutation(
           session,
@@ -2982,6 +3004,8 @@ export function createDaemonSessionActions({
           error,
           'switch_model',
         );
+      } finally {
+        clearPendingChange();
       }
     },
 
@@ -3074,9 +3098,17 @@ export function createDaemonSessionActions({
       if (persistedAction) pendingPersistedReasoningAction = persistedAction;
 
       const actionToken = ++reasoningActionToken;
-      const sourceModel = getConnection().currentModel;
+      const beforeConnection = getConnection();
+      const sourceModel = beforeConnection.currentModel;
       const sourceModelGeneration = modelMutationGeneration;
       const isOwner = captureConfigOwner(session);
+      const clearPendingChange = beginPendingEffortTimelineChange(
+        setConnection,
+        isOwner,
+        beforeConnection,
+        session.sessionId,
+        value,
+      );
       const mutation = beginSessionConfigMutation(
         sessionConfigGeneration,
         session,
@@ -3181,6 +3213,7 @@ export function createDaemonSessionActions({
           'set_reasoning_effort',
         );
       } finally {
+        clearPendingChange();
         mutation.finish();
         if (isOwner() && getConnection().workflowModeStatus !== undefined) {
           queueSessionConfigRefresh(sessionConfigGeneration, session, () => {
@@ -3304,23 +3337,7 @@ export function createDaemonSessionActions({
     },
 
     async restoreWorktreeSession(sessionId, options) {
-      try {
-        return await restoreDetachedWorktreeSession(
-          sessionId,
-          options.workspaceCwd,
-        );
-      } catch (error) {
-        if (isSystemOverloadedError(error)) {
-          dispatchActionError(
-            addNotice,
-            'Restore worktree session failed',
-            error,
-            'load_session',
-            { code: 'system_overloaded' },
-          );
-        }
-        throw error;
-      }
+      return restoreDetachedWorktreeSession(sessionId, options.workspaceCwd);
     },
 
     async reloadSession(signal, options) {
@@ -3550,6 +3567,7 @@ export function createDaemonSessionActions({
               createdSessionContext.kind === 'standalone'
                 ? getStandaloneConnectionState(nextSession.session)
                 : undefined,
+            retainedWorktree: undefined,
             error: undefined,
             errorStatus: undefined,
             transcriptTooLarge: undefined,
@@ -4546,10 +4564,11 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          dedup.fetchSessionWorkflowTasksDeduped(session),
+          dedup.fetchSessionWorkflowTasksDeduped(session, opts?.forceRefresh),
           'Get tasks timed out',
         );
       } catch (error) {
+        if (opts?.isCurrent?.() === false) throw error;
         if (
           error instanceof Error &&
           error.message === 'Daemon session is not connected'
@@ -4578,7 +4597,14 @@ export function createDaemonSessionActions({
       taskId: string,
       kind: DaemonSessionCancelableTaskKind,
       source?: 'cron' | 'wakeup',
+      expectedSessionId?: string,
     ) {
+      if (
+        expectedSessionId !== undefined &&
+        sessionRef.current?.sessionId !== expectedSessionId
+      ) {
+        return { cancelled: false };
+      }
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -4612,7 +4638,14 @@ export function createDaemonSessionActions({
     async controlWorkflowTask(
       taskId: string,
       action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
+      expectedSessionId?: string,
     ) {
+      if (
+        expectedSessionId !== undefined &&
+        sessionRef.current?.sessionId !== expectedSessionId
+      ) {
+        return { changed: false };
+      }
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -4634,7 +4667,17 @@ export function createDaemonSessionActions({
       }
     },
 
-    async runSavedWorkflow(name: string) {
+    ...createWorkflowSaveActions(sessionRef, getConnection, () =>
+      actions.refreshCommands(),
+    ),
+
+    async runSavedWorkflow(name, args, budget, expectedSessionId) {
+      if (
+        expectedSessionId !== undefined &&
+        sessionRef.current?.sessionId !== expectedSessionId
+      ) {
+        return { started: false };
+      }
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -4642,20 +4685,21 @@ export function createDaemonSessionActions({
         'run_saved_workflow',
       );
       try {
+        const commands = getConnection().supportedCommands;
         const { changed, ...result } = await withActionTimeout(
-          session.client.sessionWorkflowTaskAction(
-            session.sessionId,
-            name,
-            'run-saved',
-            session.clientId,
-          ),
+          startSavedWorkflow(session, commands, name, args, budget),
           'Run saved workflow timed out',
         );
         return { started: changed, ...result };
       } catch (error) {
+        const kind = classifyWorkflowStartError(error);
+        const message =
+          kind === 'startTimeout' || kind === 'startUnknown'
+            ? 'Could not confirm the start. Refresh and check Running and History before starting again.'
+            : 'Run saved workflow failed';
         throw dispatchActionError(
-          noticeForSession(session),
-          'Run saved workflow failed',
+          savedWorkflowNotice(noticeForSession(session), message, kind),
+          message,
           error,
           'run_saved_workflow',
         );
@@ -4677,7 +4721,10 @@ export function createDaemonSessionActions({
         return status.workflow;
       } catch (error) {
         throw dispatchActionError(
-          noticeForSession(session),
+          savedWorkflowNotice(
+            noticeForSession(session),
+            'Read saved workflow failed',
+          ),
           'Read saved workflow failed',
           error,
           'read_saved_workflow',
@@ -4753,6 +4800,7 @@ export function createDaemonSessionActions({
 
     ...createGoalStageSessionActions(sessionRef),
     ...createTeamSessionActions(sessionRef),
+    ...createSwarmSessionActions(sessionRef),
 
     applyGoalSnapshot(sessionId: string, snapshot: GoalSnapshotV2) {
       setConnection((current) =>
@@ -5066,6 +5114,7 @@ export function createDaemonSessionActions({
       }
     },
   };
+  return actions;
 }
 
 function waitForAcceptedPromptCompletion(
@@ -5298,7 +5347,7 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
-function markNoticeDispatched(error: Error): Error {
+export function markNoticeDispatched(error: Error): Error {
   return Object.assign(error, {
     _alreadyDispatched: true as const,
   });

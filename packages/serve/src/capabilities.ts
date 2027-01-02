@@ -31,9 +31,11 @@ export {
  */
 export interface AdvertiseFeatureToggles {
   hostedHarness?: boolean;
+  sessionTransferDisabled?: boolean;
   requireAuth?: boolean;
   turnExtensionStoreLeaseAvailable?: boolean;
   sessionRetireIfIdleAvailable?: boolean;
+  managedSubSessionBinding?: string;
   /**
    * Whether the daemon is serving the workspace-agent collaboration routes
    * (`agent_collaboration_v1`) for this response. Resolved from
@@ -93,6 +95,7 @@ export interface AdvertiseFeatureToggles {
   workspaceRuntimeRemovalAvailable?: boolean;
   workspaceDirectoriesAvailable?: boolean;
   nativeDirectoryPickerAvailable?: boolean;
+  worktreeArtifactReleaseAvailable?: boolean;
   workspaceRuntimeAvailable?: boolean;
   workspaceRuntimeStopAvailable?: boolean;
   localPathOpenAvailable?: boolean;
@@ -156,6 +159,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ServeFeature,
   (toggles: AdvertiseFeatureToggles) => boolean
 > = new Map<ServeFeature, (toggles: AdvertiseFeatureToggles) => boolean>([
+  [
+    'workspace_session_transfer_v1',
+    (toggles) => !toggles.hostedHarness && !toggles.sessionTransferDisabled,
+  ],
   ['session_message_deletion', (toggles) => toggles.hostedHarness !== true],
   ['hosted_harness_private_v1', (toggles) => toggles.hostedHarness === true],
   [
@@ -165,6 +172,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'session_retire_if_idle',
     (toggles) => toggles.sessionRetireIfIdleAvailable === true,
+  ],
+  [
+    'session_sub_session_send_managed',
+    (toggles) => !toggles.hostedHarness && !!toggles.managedSubSessionBinding,
   ],
   ['require_auth', (toggles) => toggles.requireAuth === true],
   [
@@ -193,6 +204,8 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   ['session_pr_actions', (toggles) => toggles.hostedHarness !== true],
   ['session_pr_merge', (toggles) => toggles.hostedHarness !== true],
+  ['session_pr_retarget', (toggles) => toggles.hostedHarness !== true],
+  ['workspace_github_pr_retarget', (toggles) => toggles.hostedHarness !== true],
   ['scheduled_task_webhooks', (toggles) => toggles.hostedHarness !== true],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
@@ -353,6 +366,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     (toggles) => toggles.nativeDirectoryPickerAvailable === true,
   ],
   [
+    'workspace_git_worktree_artifact_release',
+    (toggles) => toggles.worktreeArtifactReleaseAvailable === true,
+  ],
+  [
     'workspace_runtime_stop',
     (toggles) => toggles.workspaceRuntimeStopAvailable === true,
   ],
@@ -370,6 +387,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   [
     'skill_zip_file_source',
+    (toggles) => toggles.workspaceRuntimeAvailable === true,
+  ],
+  [
+    'workspace_skill_files',
     (toggles) => toggles.workspaceRuntimeAvailable === true,
   ],
   [
@@ -490,15 +511,19 @@ const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
   new Set<ServeFeature>([
     'session_pr_actions',
     'session_pr_merge',
+    'session_pr_retarget',
+    'workspace_github_pr_retarget',
     'workspace_session_bundle_export_v1',
     'workspace_session_bundle_export_files_v1',
     'workspace_session_import_v1',
     'workspace_session_import_files_v1',
+    'workspace_session_transfer_v1',
     'multi_workspace_session_rewind',
     'workspace_qualified_memory',
     'workspace_skills_config_runtime',
     'skill_archive_install',
     'skill_zip_file_source',
+    'workspace_skill_files',
     'scheduled_task_webhooks',
   ]);
 
@@ -532,6 +557,7 @@ function applyExecutionSandboxFeatureToggles(
     workspaceRuntimeRemovalAvailable: false,
     workspaceDirectoriesAvailable: false,
     nativeDirectoryPickerAvailable: false,
+    worktreeArtifactReleaseAvailable: false,
     localPathOpenAvailable: false,
     localFileOpenAvailable: false,
     localTerminalOpenAvailable: false,

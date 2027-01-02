@@ -100,6 +100,10 @@
       "en": "Optional collection of retired MySQL-only Session resources with SQL polling and RocketMQ wakeups.",
       "zh": "可选的纯 MySQL 已退役 Session 资源回收，支持 SQL 轮询和 RocketMQ 唤醒。"
     },
+    "qwen.managed-agent.session-import": {
+      "en": "Cloud-native JSONL Session import (up to 1 GiB): feature switch, direct-to-OSS upload sizing and TTLs, hot private-journal bounds, parser limits, per-tenant concurrency, worker leases, and staging garbage collection.",
+      "zh": "云端原生 JSONL 会话导入（最高支持 1 GiB）：功能开关、直传 OSS 上传分片与有效期、私有热日志边界、解析器上限、单租户并发、工作节点租约以及暂存对象垃圾回收。"
+    },
     "qwen.managed-agent.session-store": {
       "en": "The private Managed Session Store through which the Hosted Harness reads and writes Session journals on this server's internal routes, and the writer credentials and leases that guard it.",
       "zh": "私有的 Managed Session Store：Hosted Harness 通过本服务的内部路由读写 Session 日志；以及保护它的写入凭据与写入租约。"
@@ -279,9 +283,21 @@
       "en": "How long the automation scanner waits between the end of one tick and the start of the next. Startup refuses a non-positive value when automation is enabled. A plain number is milliseconds.",
       "zh": "自动化扫描器从一轮扫描结束到下一轮开始之间等待的时长。开启自动化时，非正值启动时拒绝。不带单位的数字按毫秒计。"
     },
+    "qwen.managed-agent.automation.scanner-pages-per-scan": {
+      "en": "Maximum candidate pages per scheduled scan, up to 100 definitions per page. A full queue stops paging. Must be positive when automation is enabled.",
+      "zh": "每轮定时扫描最多读取的候选页数，每页最多 100 条定义。扫描队列满时停止翻页。开启自动化时必须为正数。"
+    },
+    "qwen.managed-agent.automation.scanner-queue-capacity": {
+      "en": "Maximum waiting tasks in each of the scan and delivery pools. Rejected work remains eligible for a later scan. Must be positive when automation is enabled.",
+      "zh": "扫描池和投递池各自的最大排队任务数。被拒绝的工作留待后续扫描。开启自动化时必须为正数。"
+    },
     "qwen.managed-agent.automation.scanner-threads": {
-      "en": "How many definition rows one scanner tick works in parallel; the tick waits for all of them before the next tick starts. Because a lease is not counted from the tick's start (see `qwen.managed-agent.automation.lease`), a long tick hands out no already-expired lease. Startup refuses a value below 1 when `qwen.managed-agent.automation.enabled` is true.",
-      "zh": "单个扫描轮次并行处理的定义行数；该轮会等待所有行处理完毕，下一轮才开始。由于租约不是从本轮开始时起算（见 `qwen.managed-agent.automation.lease`），扫描轮次再长也不会发放已经过期的租约。`qwen.managed-agent.automation.enabled` 为 true 时，小于 1 的值启动时拒绝。"
+      "en": "Worker threads in each of the scan and delivery pools. Scheduled scans return after submission without waiting for delivery. Leases start at claim time. Must be positive when automation is enabled.",
+      "zh": "扫描池和投递池各自的工作线程数。定时扫描提交后即返回，不等待投递完成。租约从认领时开始计算。开启自动化时必须为正数。"
+    },
+    "qwen.managed-agent.automation.sharding-enabled": {
+      "en": "Distribute 256 virtual schedule shards across active scanners. Scanners renew membership on the database clock after successful discovery. With automation and sharding enabled, `lease` must exceed `scan-delay`; allow extra time for the scan itself. Drain older writers before migration and enable sharding on all replicas together. Schedule leases and occurrence uniqueness remain authoritative.",
+      "zh": "在活跃扫描器间分配 256 个虚拟分片。扫描器成功完成候选发现后按数据库时钟续约。同时开启自动化和分片时，`lease` 必须大于 `scan-delay`，并应为扫描本身留出时间。迁移前停止旧版写入进程，迁移后统一开启所有副本的分片。规则租约和 Occurrence 唯一性仍是正确性依据。"
     },
     "qwen.managed-agent.channels.claim-lease": {
       "en": "How long a channel adapter's claim on an outbound delivery stays valid without a receipt. Once it lapses, the reconcile pass records the delivery's outcome as unknown and never resends it automatically. A plain number is seconds.",
@@ -316,8 +332,8 @@
       "zh": "是否允许 Managed Web Shell 用户把客户端目录注册进 Session，让 agent 经控制面 relay 使用其文件工具。默认关闭；关闭时所有 client-files 路由拒绝注册，不创建任何 relay 状态。注册是临时会话状态：不持久化任何凭据或目录路径，relay 的有界 TTL 队列仅在受大小限制的 JSON-RPC 请求/响应体（可能含文件内容）结算或过期前暂存，随后删除。文件内容不进入 relay 状态、relay 也从不持久化它；浏览器工具结果遵循 Session 常规的持久化工具结果策略。"
     },
     "qwen.managed-agent.client-files.max-payload-bytes": {
-      "en": "The largest JSON-RPC request or response body, in bytes, the relay forwards between the Runtime and the browser; a larger payload is refused with a structured error. Aligns with the worker MCP result cap by default (60 KiB).",
-      "zh": "relay 在 Runtime 与浏览器之间转发的单条 JSON-RPC 请求或响应体的最大字节数；更大的 payload 以结构化错误拒绝。默认与 worker MCP 结果上限对齐（60 KiB）。"
+      "en": "The largest JSON-RPC request or response body, in bytes, the relay forwards between the Runtime and the browser; a larger payload is refused with a structured error. Must be between 1 and 16777215 bytes (16 MiB - 1). Aligns with the worker MCP result cap by default (60 KiB).",
+      "zh": "relay 在 Runtime 与浏览器之间转发的单条 JSON-RPC 请求或响应体的最大字节数；更大的 payload 以结构化错误拒绝。取值范围为 1 至 16777215 字节（16 MiB - 1）。默认与 worker MCP 结果上限对齐（60 KiB）。"
     },
     "qwen.managed-agent.client-files.queue-depth": {
       "en": "The maximum number of unanswered JSON-RPC requests one Session registration may queue for the browser; a further request is refused with a structured error instead of blocking the Turn. Aligns with the worker MCP in-flight cap by default (32).",
@@ -337,8 +353,8 @@
       "zh": "存储的 AgentDefinition 可在 `model.id` 中指定的模型 ID，以逗号分隔；定义中指定其他模型的 Session 会在准入时被拒绝。每个 ID 应对应 Harness 中配置的一个模型提供方路由。为空时只接受未指定模型的定义。"
     },
     "qwen.managed-agent.definition-tool-profiles": {
-      "en": "The hosted tool profiles a stored AgentDefinition may select in `tools`, as a comma-separated list (such as `hosted-workspace-files/1`, `hosted-workspace-files/4`, `hosted-workspace-shell/1`, `hosted-workspace-shell/4` or `hosted-workspace-mcp/1`); a Session whose definition selects another profile is refused at admission. The internal `hosted-workspace-team-lead/1` and `hosted-workspace-team-lead/2` profiles, Shell profiles other than `hosted-workspace-shell/1`, `hosted-workspace-shell/3` and `hosted-workspace-shell/4`, and a Shell profile whose approval mode is `yolo` are always refused. Preflight checks that the Harness supports each listed profile.",
-      "zh": "存储的 AgentDefinition 可在 `tools` 中选择的托管工具配置，以逗号分隔（如 `hosted-workspace-files/1`、`hosted-workspace-files/4`、`hosted-workspace-shell/1`、`hosted-workspace-shell/4` 或 `hosted-workspace-mcp/1`）；定义选择其他配置的 Session 会在准入时被拒绝。内部的 `hosted-workspace-team-lead/1`、`hosted-workspace-team-lead/2` 配置，`hosted-workspace-shell/1`、`hosted-workspace-shell/3`、`hosted-workspace-shell/4` 以外的 Shell 配置，以及审批模式为 `yolo` 的 Shell 配置始终被拒绝。预检会确认 Harness 支持所列的每个配置。"
+      "en": "The hosted tool profiles a stored AgentDefinition may select in `tools`, as a comma-separated list (such as `hosted-workspace-files/1`, `hosted-workspace-files/4`, `hosted-workspace-shell/1`, `hosted-workspace-shell/4` or `hosted-workspace-mcp/1`); a Session whose definition selects another profile is refused at admission. The internal `hosted-workspace-team-lead/1` and `hosted-workspace-team-lead/2` profiles, Shell profiles other than `hosted-workspace-shell/1`, `hosted-workspace-shell/3`, `hosted-workspace-shell/4` and `hosted-workspace-external-shell/1`, and a local Shell profile whose approval mode is `yolo` are always refused. A stored definition on `hosted-workspace-external-shell/1` must keep an asking initial policy: the definition is admitted, but creating a Session with a compiled `yolo` mode is refused, and the Session owner may select Full Access afterwards when the Harness advertises `external-shell-approval-selection/1`. Preflight checks that the Harness supports each listed profile.",
+      "zh": "存储的 AgentDefinition 可在 `tools` 中选择的托管工具配置，以逗号分隔（如 `hosted-workspace-files/1`、`hosted-workspace-files/4`、`hosted-workspace-shell/1`、`hosted-workspace-shell/4` 或 `hosted-workspace-mcp/1`）；定义选择其他配置的 Session 会在准入时被拒绝。内部的 `hosted-workspace-team-lead/1`、`hosted-workspace-team-lead/2` 配置，`hosted-workspace-shell/1`、`hosted-workspace-shell/3`、`hosted-workspace-shell/4` 与 `hosted-workspace-external-shell/1` 以外的 Shell 配置，以及审批模式为 `yolo` 的本地 Shell 配置始终被拒绝。`hosted-workspace-external-shell/1` 上的存储定义必须保持询问式初始策略：定义本身可发布，但以编译出的 `yolo` 模式创建 Session 会被拒绝；Harness 声明 `external-shell-approval-selection/1` 后，会话所有者可在之后选用完全访问。预检会确认 Harness 支持所列的每个配置。"
     },
     "qwen.managed-agent.deliverables.max-concurrent-reads": {
       "en": "How many deliverable content downloads this server process serves at once; a download beyond that gets HTTP 429 `deliverable_read_limit` with `Retry-After: 1`.",
@@ -527,8 +543,8 @@
       "zh": "是否允许声明 `trust: true` 的扩展 MCP 服务在经策略授权后免确认执行其工具。默认为 false（fail-closed：MCP 工具调用走正常审批，并以 `policy_disabled` 报告拒绝）。启用后应用含 MCP `trust: true` 的扩展包时要求 Hosted 支持 `mcp-trust/1` 能力。"
     },
     "qwen.managed-agent.extensions.platform-packages-file": {
-      "en": "A JSON file that lists the deployment's own extension packages. Every new Session carries all of them, whoever creates it, and a Session that cannot run extensions is refused. The list, the archives and the settings files are read at startup; an invalid list stops startup. Requires `qwen.managed-agent.extensions.enabled`. Empty adds no packages.",
-      "zh": "列出部署自带扩展包的 JSON 文件。每个新 Session 都会带上全部这些扩展包，与创建者无关；无法运行扩展的 Session 会被拒绝。清单、归档和设置文件在启动时读取，清单无效时服务端无法启动。需要开启 `qwen.managed-agent.extensions.enabled`。为空时不添加任何扩展包。"
+      "en": "A JSON file that lists the deployment's own extension packages. Every new Session carries all of them, whoever creates it, and a Session that cannot run extensions is refused. The list, the archives and the settings files are read at startup; an invalid list stops startup. Requires `qwen.managed-agent.extensions.enabled` and an archive store (`qwen.managed-agent.extensions.artifact-directory`); without them the server does not start. Empty adds no packages.",
+      "zh": "列出部署自带扩展包的 JSON 文件。每个新 Session 都会带上全部这些扩展包，与创建者无关；无法运行扩展的 Session 会被拒绝。清单、归档和设置文件在启动时读取，清单无效时服务端无法启动。需要开启 `qwen.managed-agent.extensions.enabled` 并配置归档存储（`qwen.managed-agent.extensions.artifact-directory`），缺少时服务端无法启动。为空时不添加任何扩展包。"
     },
     "qwen.managed-agent.extensions.runtime-skill-import-enabled": {
       "en": "Whether eligible Sessions can explicitly discover and snapshot project Skills from their original ready execution Runtime. Requires `qwen.managed-agent.extensions.self-service-enabled` and the Hosted `managed-runtime-skill-import/1` capability. A changed or unavailable owner fails without fallback or provisioning. Disabling this does not remove published packages or watch/update source directories.",
@@ -594,6 +610,14 @@
       "en": "Reserved client timeout value for the Hosted Harness SDK configuration. Must be positive; a number without a unit is read as seconds.",
       "zh": "Hosted Harness SDK 配置保留的连接超时时长。必须为正值；不带单位的数字按秒解析。"
     },
+    "qwen.managed-agent.harness.same-workspace-worktree-delegation-enabled": {
+      "en": "Allow eligible LOCAL root Sessions to create a new Session from committed HEAD with explicit worktree isolation. Requires session worktrees and same-workspace-worktree-delegation/1.",
+      "zh": "允许符合条件的 LOCAL 根会话显式使用 worktree 隔离，从已提交 HEAD 创建新会话。要求开启会话工作树并支持 same-workspace-worktree-delegation/1。"
+    },
+    "qwen.managed-agent.harness.cross-workspace-delegation-enabled": {
+      "en": "Whether a Session of one Workspace may hand a task to another Workspace, to a new Session or to an existing one that it names by ID. It applies to active Sessions on a public Shell profile that are not owner-only, have no parent Session and were not created by a delegation themselves, and it also needs a Hosted Harness that advertises `cross-workspace-delegation/1`. Turn it on only after every server and Harness runs a version that supports it: an older Harness cannot open a Session that holds such a delegation. While it is on, upgrade the servers before the Harness. Turning it off refuses new delegations; the running ones still finish.",
+      "zh": "是否允许一个 Workspace 的 Session 把任务交给另一个 Workspace：可以新建 Session，也可以用 ID 指定一个已有的 Session。仅适用于使用公开 Shell profile 的活动 Session，且该 Session 不是仅限所有者访问、没有父 Session，自身也不是由委派创建；还要求 Hosted Harness 声明 `cross-workspace-delegation/1`。所有服务端和 Harness 都升级到支持该功能的版本之后才能开启：旧版 Harness 打不开包含此类委派的 Session。开启期间升级时，先升级服务端，再升级 Harness。关闭后拒绝新的委派，运行中的委派会继续完成。"
+    },
     "qwen.managed-agent.harness.credentials-file": {
       "en": "Path to the Harness's own environment file, read instead of setting the shared credentials here: it must set `QWEN_SERVER_TOKEN` and `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST`, and may set `QWEN_HOSTED_HARNESS_INSTANCE_ID`, `QWEN_MANAGED_HARNESS_WORK_URL`, and `QWEN_MANAGED_RUNTIME_BROKER_URL` together with `QWEN_MANAGED_RUNTIME_BROKER_TOKEN`. Read only while `qwen.managed-agent.harness.enabled` is true. Startup refuses it beside `qwen.managed-agent.harness.token` or `qwen.managed-agent.harness.capability-digest`, a file Broker token beside `qwen.managed-agent.runtime-broker.token`, an unreadable file, and any line systemd and a shell would read differently.",
       "zh": "Harness 自身环境文件的路径，用于代替在此处直接配置共享凭据：文件必须设置 `QWEN_SERVER_TOKEN` 和 `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST`，可设置 `QWEN_HOSTED_HARNESS_INSTANCE_ID`、`QWEN_MANAGED_HARNESS_WORK_URL`，并可成对设置 `QWEN_MANAGED_RUNTIME_BROKER_URL` 与 `QWEN_MANAGED_RUNTIME_BROKER_TOKEN`。仅在 `qwen.managed-agent.harness.enabled` 为 true 时读取。与 `qwen.managed-agent.harness.token` 或 `qwen.managed-agent.harness.capability-digest` 同时设置、文件中的 Broker token 与 `qwen.managed-agent.runtime-broker.token` 同时设置、文件不可读，或文件中有 systemd 与 shell 解读不一致的行时，均启动时拒绝。"
@@ -637,6 +661,10 @@
     "qwen.managed-agent.harness.workspace-shell-enabled": {
       "en": "Whether built-in `qwen-code` Workspace Sessions are created with the `hosted-workspace-shell/1` profile: the file tools plus a foreground Shell. Startup requires `qwen.managed-agent.harness.workspace-files-enabled` and approval mode `default` or `auto-edit`. The `external-workspace` provisioner also requires eligible external files, `qwen.managed-agent.managed-extensions.enabled`, `developer-process-group` mode, an absolute extension cache directory, `qwen.managed-agent.extensions.enabled`, tool publication, Runtime `session` isolation and bound-session isolation of `session` or `workspace`. Turning it off refuses fresh Turns on existing Shell Sessions with `409 workspace_unavailable`.",
       "zh": "新建的内置 `qwen-code` Workspace Session 是否使用 `hosted-workspace-shell/1` profile：文件工具加前台 Shell。启动要求 `qwen.managed-agent.harness.workspace-files-enabled` 且审批模式为 `default` 或 `auto-edit`。使用 `external-workspace` provisioner 时，还要求外部文件配置合格、启用 `qwen.managed-agent.managed-extensions.enabled` 和 `qwen.managed-agent.extensions.enabled`，使用 `developer-process-group` 模式及绝对路径的扩展缓存目录，开启工具发布，Runtime 采用 `session` 隔离，绑定 Session 采用 `session` 或 `workspace` 隔离。关闭后，现有 Shell Session 的新 Turn 以 `409 workspace_unavailable` 被拒绝。"
+    },
+    "qwen.managed-agent.host-instructions-enabled": {
+      "en": "Lets a host set `additional_instructions` for a Session or for one Turn: a text of at most 65,536 UTF-8 bytes that the Harness adds as the last layer of the system prompt of the main conversation. Anyone who may send a message to a Session can set or replace its text, so when end users call the API directly they can change it too. The text is stored unencrypted, callers who can read the Session can read it, and the model can repeat it, so never use it for secrets. Every different text of a Session stays stored until the Session is deleted, and a change loses the provider's prompt cache once, so do not put a timestamp or a counter into it. When turned off, Turns admitted later get no text and stored texts stay. Requires the Harness capability `host-instructions/1`. See the [host instructions design](../design/2026-12-30-managed-host-instructions.md).",
+      "zh": "允许宿主为 Session 或单个 Turn 设置 `additional_instructions`：一段最多 65,536 个 UTF-8 字节的文本，由 Harness 作为主对话系统提示词的最后一层加入。凡是能向 Session 发送消息的调用方都能设置或替换该文本，因此终端用户若直接调用 API，也能修改它。文本不加密存储，能读取该 Session 的调用方可以读到它，模型也可能复述它，请勿用于密钥。一个 Session 的每份不同文本都会保留到该 Session 被删除，而且每次修改都会使提供商的提示词缓存失效一次，因此不要在其中写入时间戳或计数器。关闭后，之后受理的 Turn 不再带有文本，已存储的文本保留。要求 Harness 能力 `host-instructions/1`。参见 [宿主指令设计](../design/2026-12-30-managed-host-instructions.zh-CN.md)。"
     },
     "qwen.managed-agent.internal-server.address": {
       "en": "The address the separate internal listener binds when `qwen.managed-agent.internal-server.port` is set; empty means `127.0.0.1`. This listener carries the Session Store and, when enabled, the Runtime Broker's Spring routes. Startup refuses an address that does not resolve, and a non-loopback address without `qwen.managed-agent.session-store.binding-key` unless `qwen.managed-agent.auth.allow-insecure-bind`. Without `qwen.managed-agent.internal-server.ssl.bundle`, the listener serves plaintext and warns when leaving loopback, so remote Harness calls need either native internal TLS or a TLS-protected internal ingress. The `managed-local` profile requires a loopback address.",
@@ -688,8 +716,8 @@
       "type": "duration"
     },
     "qwen.managed-agent.model-catalog": {
-      "en": "The models offered for Sessions of the built-in `qwen-code` agent, selectable at Session creation and changeable later by a Workspace operator. A list of objects with `model-id` (a model ID configured in the Harness; required, unique, at most 128 characters), `label` (display name, defaults to `model-id`, at most 512 characters), and optional `reasoning-efforts` (a list of unique supported tiers from `low`, `medium`, `high`, `xhigh`, `max`); an invalid or duplicate entry is refused at startup. Set it in a YAML configuration file; there is no environment variable. Selection also needs `qwen.managed-agent.harness.workspace-files-enabled` and Harness support (`model-selection/1`, plus `reasoning-effort/1` for reasoning effort).",
-      "zh": "为内置 `qwen-code` agent 的 Session 提供的可选模型，可在创建 Session 时选择，之后也可由 Workspace operator 更改。元素为对象列表，包含 `model-id`（Harness 中配置的模型 ID；必填、唯一、最多 128 个字符）、`label`（显示名称，默认等于 `model-id`，最多 512 个字符）以及可选的 `reasoning-efforts`（去重后的受支持思考强度列表，取值限于 `low`、`medium`、`high`、`xhigh`、`max`）；条目无效或重复时启动时拒绝。需在 YAML 配置文件中设置，没有对应的环境变量。模型选择还要求开启 `qwen.managed-agent.harness.workspace-files-enabled`，且 Harness 支持相应能力（`model-selection/1`，思考强度另需 `reasoning-effort/1`）。",
+      "en": "The static fallback models offered for Sessions of the built-in `qwen-code` agent and of published AgentDefinitions when a tenant has not published a runtime catalog, selectable at Session creation and changeable later by a Workspace operator. A list of objects with `model-id` (a model ID configured in the Harness; required, unique, at most 128 characters), `label` (display name, defaults to `model-id`, at most 512 characters), optional `context-window-size` (positive safe integer token window), and optional `reasoning-efforts` (a list of unique supported tiers from `low`, `medium`, `high`, `xhigh`, `max`); an invalid or duplicate entry is refused at startup. Set it in a YAML configuration file; there is no environment variable. Selection also needs `qwen.managed-agent.harness.workspace-files-enabled` and Harness support (`model-selection/1`, `host-model-catalog/1` when `context-window-size` or a runtime catalog is used, plus `reasoning-effort/1` for reasoning effort).",
+      "zh": "租户未发布运行时模型目录时，为内置 `qwen-code` agent 和已发布 AgentDefinition 的 Session 提供的静态回退可选模型，可在创建 Session 时选择，之后也可由 Workspace operator 更改。元素为对象列表，包含 `model-id`（Harness 中配置的模型 ID；必填、唯一、最多 128 个字符）、`label`（显示名称，默认等于 `model-id`，最多 512 个字符）、可选的 `context-window-size`（正安全整数的 token 上下文窗口大小）以及可选的 `reasoning-efforts`（去重后的受支持思考强度列表，取值限于 `low`、`medium`、`high`、`xhigh`、`max`）；条目无效或重复时启动时拒绝。需在 YAML 配置文件中设置，没有对应的环境变量。模型选择还要求开启 `qwen.managed-agent.harness.workspace-files-enabled`，且 Harness 支持相应能力（`model-selection/1`，使用 `context-window-size` 或运行时目录时另需 `host-model-catalog/1`，思考强度另需 `reasoning-effort/1`）。",
       "default": ""
     },
     "qwen.managed-agent.model-config-base-urls": {
@@ -793,8 +821,8 @@
       "default": ""
     },
     "qwen.managed-agent.runtime-broker.provider-options": {
-      "en": "Provider-specific string settings passed to the selected Runtime factory, configured as a YAML map. Their meaning and validation belong to that provider; built-in backends continue to use their existing settings. Defaults to an empty map.",
-      "zh": "传递给选中 Runtime 工厂的专用字符串配置，以 YAML 映射设置。其含义及校验由该 provider 决定；内置后端继续使用原有配置项。默认为空映射。",
+      "en": "Provider-specific string settings validated by the selected Runtime factory, configured as a YAML map (default empty). For `local-process` with physical pooling enabled, `physical-worker-pool-max-idle` optionally limits the number of confirmed empty processes retained per pool across tenants. Use a nonnegative decimal integer: `0` keeps none, `1` keeps at most one without prewarming. Omit for unchanged reuse without a count limit; ignore this option when pooling is disabled. Explicit trim still applies. Supervised Git on Linux `local-process` requires a dedicated `git-cgroup-root` separate from the Broker’s `cgroup-root`. Grants use `git-index-context`, `git-index-physical`, `git-index-actor` and `git-index-operations`. See [scope requirements](../design/managed-git-d30b-local-wiring.md). [Clone](../design/managed-git-d30b-clone.md) is separately disabled without exact `git-clone-*` grants, trusted GitHub-only egress and independent hard quota evidence.",
+      "zh": "由选中 Runtime 工厂校验的专用字符串配置，以 YAML 映射设置（默认空映射）。`local-process` 启用物理池时，可用 `physical-worker-pool-max-idle` 限制每个池跨租户保留的已确认空进程数。取非负十进制整数：`0` 不保留，`1` 最多保留一个，不预热。省略则维持原有不限数量的复用行为；关闭物理池时忽略该项。显式 trim 仍有效。Linux `local-process` 上的受监督 Git 要求配置独立于 Broker `cgroup-root` 的专用 `git-cgroup-root`。授权使用 `git-index-context`、`git-index-physical`、`git-index-actor` 和 `git-index-operations`。参见[范围要求](../design/managed-git-d30b-local-wiring.zh-CN.md)。[Clone](../design/managed-git-d30b-clone.zh-CN.md) 单独控制，缺少精确的 `git-clone-*` 授权、可信 GitHub 专属出口或独立硬配额证明时禁用。",
       "default": "{}"
     },
     "qwen.managed-agent.runtime-broker.provisioner": {
@@ -908,8 +936,8 @@
       "default": ""
     },
     "qwen.managed-agent.runtime-observation.enabled": {
-      "en": "Whether the Runtime Broker stages worker-owned background observations: it claims one puller per binding, pulls capture deliveries from the worker into `ma_runtime_stage`, settles background execution rows from the pulled terminal, and advertises `runtimeObservation` in writer grants so a Hosted Harness can certify suspension with live background work. Defaults off. Background Shell admission additionally requires `qwen.managed-agent.tool-publication.enabled` (the capture lane shares its object-store configuration), and stamping a suspension seal with a background hold additionally requires `qwen.managed-agent.wake-dispatch.enabled`. The worker process must separately inherit `QWEN_MANAGED_RUNTIME_OBSERVATION=1`: this Broker property alone does not enable the worker-owned capture lane, and without the worker switch publisher registrations never report `observation: true`, so suspension with live background work stays uncertified. With it off, background captures stay attached to the resident Harness and no staging rows are written.",
-      "zh": "Runtime Broker 是否暂存 worker 自有的后台观测：每个 binding 认领一个 puller，从 worker 拉取 capture 投递写入 `ma_runtime_stage`，由拉取到的 terminal 结算后台 execution 行，并在 writer grant 中公告 `runtimeObservation`，使 Hosted Harness 能够认证持活跃后台工作的挂起。默认关闭。后台 Shell 准入还要求 `qwen.managed-agent.tool-publication.enabled`（capture lane 复用其对象存储配置）；挂起 seal 盖后台持有戳还要求 `qwen.managed-agent.wake-dispatch.enabled`。worker 进程还须单独继承 `QWEN_MANAGED_RUNTIME_OBSERVATION=1`：仅凭该 Broker 属性不会启用 worker 自有 capture lane；缺少 worker 开关时，publisher 注册不会上报 `observation: true`，持活跃后台工作的挂起也就无法通过认证。关闭时后台 capture 保持附着在常驻 Harness 上，不写 staging 行。",
+      "en": "Whether the Runtime Broker stages worker-owned background observations: it claims one puller per binding, pulls capture deliveries from the worker into `ma_runtime_stage`, settles background execution rows from the pulled terminal, and advertises `runtimeObservation` in writer grants so a Hosted Harness can certify suspension with live background work. Defaults off. Background Shell admission additionally requires `qwen.managed-agent.tool-publication.enabled` (the capture lane shares its object-store configuration), and stamping a suspension seal with a background hold additionally requires `qwen.managed-agent.wake-dispatch.enabled`. The worker process must separately inherit `QWEN_MANAGED_RUNTIME_OBSERVATION=1`: this Broker property alone does not enable the worker-owned capture lane, and without the worker switch publisher registrations never report `observation: true`, so suspension with live background work stays uncertified. An external Worker that runs extension packages needs neither switch for background Shells and Monitors: the Broker always pulls and stages their output, and `QWEN_MANAGED_RUNTIME_OBSERVATION=0` on that Worker makes such calls be refused. On other Workers, with this property off, background captures stay attached to the resident Harness and no staging rows are written.",
+      "zh": "Runtime Broker 是否暂存 worker 自有的后台观测：每个 binding 认领一个 puller，从 worker 拉取 capture 投递写入 `ma_runtime_stage`，由拉取到的 terminal 结算后台 execution 行，并在 writer grant 中公告 `runtimeObservation`，使 Hosted Harness 能够认证持活跃后台工作的挂起。默认关闭。后台 Shell 准入还要求 `qwen.managed-agent.tool-publication.enabled`（capture lane 复用其对象存储配置）；挂起 seal 盖后台持有戳还要求 `qwen.managed-agent.wake-dispatch.enabled`。worker 进程还须单独继承 `QWEN_MANAGED_RUNTIME_OBSERVATION=1`：仅凭该 Broker 属性不会启用 worker 自有 capture lane；缺少 worker 开关时，publisher 注册不会上报 `observation: true`，持活跃后台工作的挂起也就无法通过认证。运行扩展包的 external Worker 启动后台 Shell 和 Monitor 不需要这两个开关：其输出始终由 Broker 拉取并暂存；在该 Worker 上设置 `QWEN_MANAGED_RUNTIME_OBSERVATION=0` 后，此类调用会被拒绝。在其他 Worker 上，本属性关闭时，后台 capture 保持附着在常驻 Harness 上，不写 staging 行。",
       "type": "boolean"
     },
     "qwen.managed-agent.service-user": {
@@ -945,9 +973,17 @@
       "zh": "Session worktree 任务两次运行之间的间隔；每次运行继续未完成的单 Session Git worktree 步骤，并使 worktree 未能准备好的 Session 的初始 Turn 失败。接受 `1s` 这类时长；不带单位的数字按毫秒计。",
       "type": "duration"
     },
+    "qwen.managed-agent.shell-environment-keys": {
+      "en": "Names of the environment variables that a host may set for the Shell children of a Session or of one Turn, as a comma-separated list; empty turns the feature off. At most 32 names. The server refuses to start when a name is owned by the runtime or the shell (such as `PATH` or `QWEN_*`), controls a loader or an interpreter (such as `LD_*` or `NODE_OPTIONS`), changes which TLS peers a program trusts (such as `SSL_CERT_FILE`), or looks like a credential. Values are stored unencrypted and any command can print them, so never use this for secrets. Requires the Harness capability `shell-environment/1`; upgrade external Workers first. See the [Shell environment design](../design/2026-12-27-managed-shell-environment.md).",
+      "zh": "允许宿主为 Session 或单个 Turn 的 Shell 子进程设置的环境变量名，以逗号分隔；为空时关闭该功能。最多 32 个。变量名若由运行时或 shell 拥有（如 `PATH`、`QWEN_*`）、可控制加载器或解释器（如 `LD_*`、`NODE_OPTIONS`）、会改变程序信任哪些 TLS 对端（如 `SSL_CERT_FILE`），或形似凭据，服务端拒绝启动。变量值不加密存储，且任何命令都能打印，请勿用于密钥。要求 Harness 能力 `shell-environment/1`；请先升级外部 Worker。参见 [Shell 环境变量设计](../design/2026-12-27-managed-shell-environment.zh-CN.md)。"
+    },
     "qwen.managed-agent.side-queries-enabled": {
       "en": "Enables new actor-private BTW and recap generation for ACTIVE Sessions with explicit model_config, execution authority, the Session Store and a Harness advertising side-query/1. Defaults off. Disabling admission preserves authorized result reads and accepted work. Catalog/default-model Sessions are unsupported in this version.",
       "zh": "为具备显式 model_config、执行权限、Session Store 以及声明 side-query/1 的 Harness 的 ACTIVE Session 开启新的 actor 私有 BTW 与 recap 生成。默认关闭。关闭新请求受理后仍保留已授权结果读取和已受理任务。此版本不支持模型目录或默认模型 Session。"
+    },
+    "qwen.managed-agent.skill-disabling-enabled": {
+      "en": "Lets a host disable Skills for a Session or for one Turn with `disabled_skills`: at most 128 names, 8,192 UTF-8 bytes in total. The model does not see a disabled Skill, a call of it is refused, `/name` does not load it, and tools that a loaded Skill pre-approved ask for approval again. A name matches without regard to case; the name of an Extension Skill or Extension command also matches without its Extension prefix. Anyone who may send a message to a Session can set or replace its list, so when end users call the API directly they can change it too. This controls what the Agent may use; it does not protect the files of a Skill: a disabled Skill of an Extension stays readable through the file tools and Shell. When turned off, Turns admitted later get no list and stored lists stay. Requires the Harness capability `disabled-skills/1`. See the [disabled Skills design](../design/2026-12-30-managed-disabled-skills.md).",
+      "zh": "允许宿主通过 `disabled_skills` 为 Session 或单个 Turn 禁用 Skill：最多 128 个名称，总计不超过 8,192 个 UTF-8 字节。模型看不到被禁用的 Skill，调用会被拒绝，`/name` 不会加载它，已加载的 Skill 预先批准的工具会重新请求审批。名称匹配不区分大小写；Extension Skill 和 Extension 命令的名称去掉 Extension 前缀后也能匹配。凡是能向 Session 发送消息的调用方都能设置或替换该列表，因此终端用户若直接调用 API，也能修改它。它只控制 Agent 可以使用什么，不保护 Skill 的文件：Extension 中被禁用的 Skill 仍可通过文件工具和 Shell 读取。关闭后，之后受理的 Turn 不再带有列表，已存储的列表保留。要求 Harness 能力 `disabled-skills/1`。参见 [禁用 Skill 设计](../design/2026-12-30-managed-disabled-skills.zh-CN.md)。"
     },
     "qwen.managed-agent.tool-publication.active-captures": {
       "en": "How many tool output captures one tenant may have open at the same time; a further reservation is refused until one finishes. Required when `qwen.managed-agent.tool-publication.enabled` is true; must be at least 1 (startup refusal).",
@@ -1153,6 +1189,74 @@
     "qwen.managed-agent.runtime-broker.external-owner-recovery-enabled": {
       "en": "Deployment half of the dual gate enabling owner-confirmed loss declaration (`confirm-reattach`) for private `external-workspace` bindings. Defaults to false. Even when true, recovery is admitted only for `EXTERNAL` storages whose `registration_json` explicitly declares both `privateOwnerActorId` (matching the caller) and `ownerSelfRecovery: true`; active or unsettled executions remain fenced and are never replayed. See the [External Workspace Companion Base design](../design/2026-12-21-managed-external-workspace-companion.md).",
       "zh": "开启私有 `external-workspace` binding 归属者确认丢失恢复（`confirm-reattach`）的部署侧门禁（双重门禁之一）。默认 false。即使开启，也仅放行 `registration_json` 显式声明 `privateOwnerActorId`（且与调用方一致）与 `ownerSelfRecovery: true` 的 `EXTERNAL` 存储；存在活跃或未落定执行时保持围栏拒绝，绝不静默重放。参见 [外部工作区伴生底座设计](../design/2026-12-21-managed-external-workspace-companion.zh-CN.md)。"
+    },
+    "qwen.managed-agent.session-import.enabled": {
+      "en": "Whether cloud-native JSONL Session import is enabled. Defaults to false. Requires `qwen.managed-agent.session-store.enabled=true`, `qwen.managed-agent.session-resources.enabled=true`, and configured object storage (`qwen.managed-agent.object-storage.enabled=true`). See the [Cloud Managed Agent JSONL Session Import design](../design/2026-12-19-managed-cloud-jsonl-session-import.md).",
+      "zh": "是否开启云端原生 JSONL 会话导入。默认 false。开启时要求同时启用 `qwen.managed-agent.session-store.enabled=true`、`qwen.managed-agent.session-resources.enabled=true` 与对象存储（`qwen.managed-agent.object-storage.enabled=true`）。参见 [云端 Managed Agent 原生 JSONL 会话导入设计](../design/2026-12-19-managed-cloud-jsonl-session-import.zh-CN.md)。"
+    },
+    "qwen.managed-agent.session-import.max-import-bytes": {
+      "en": "Maximum accepted source JSONL byte size per Session import, up to 1 GiB (`1073741824`).",
+      "zh": "单次会话导入允许的源 JSONL 文件最大字节数，最高 1 GiB（`1073741824`）。"
+    },
+    "qwen.managed-agent.session-import.single-put-max-bytes": {
+      "en": "Size threshold below or equal to which Session import uploads use a single presigned OSS PUT instead of multipart upload. Defaults to 64 MiB (`67108864`).",
+      "zh": "会话导入上传采用单次预签名 PUT（而非分片上传）的大小阈值。默认 64 MiB（`67108864`）。"
+    },
+    "qwen.managed-agent.session-import.upload-ttl": {
+      "en": "How long an initiated Session import stays in `AWAITING_UPLOAD` before expiring and becoming eligible for staging cleanup.",
+      "zh": "发起会话导入后允许处于 `AWAITING_UPLOAD` 状态等待上传的最长时间，超时后自动过期并进入暂存对象清理。"
+    },
+    "qwen.managed-agent.session-import.presign-ttl": {
+      "en": "Lifetime of presigned OSS PUT URLs issued to clients for single-PUT and multipart upload parts (capped at the import's upload deadline).",
+      "zh": "签发给客户端用于单次 PUT 或分片上传的 OSS 预签名 URL 有效期（不超过导入任务的上传截止时间）。"
+    },
+    "qwen.managed-agent.session-import.source-presign-ttl": {
+      "en": "Lifetime of short-lived presigned OSS GET URLs passed to Hosted Harness import workers.",
+      "zh": "下发给 Hosted Harness 导入工作节点用于读取源文件的短期 OSS 预签名 GET URL 有效期。"
+    },
+    "qwen.managed-agent.session-import.part-size-bytes": {
+      "en": "Fixed byte size per multipart upload chunk for Session imports exceeding `single-put-max-bytes`. Defaults to 16 MiB (`16777216`).",
+      "zh": "超过 `single-put-max-bytes` 的会话导入所使用的分片上传单片大小。默认 16 MiB（`16777216`）。"
+    },
+    "qwen.managed-agent.session-import.hot-journal-max-bytes": {
+      "en": "Maximum serialized byte budget for the hot active window written into the private Managed Session Journal during import, up to 32 MiB.",
+      "zh": "导入时写入私有 Managed Session Journal 的活跃热上下文最大序列化字节预算，上限 32 MiB。"
+    },
+    "qwen.managed-agent.session-import.hot-journal-max-turns": {
+      "en": "Maximum number of trailing turns retained in the private Managed Session Journal during import, up to 2000.",
+      "zh": "导入时写入私有 Managed Session Journal 的尾部活跃轮次上限，最高 2000 轮。"
+    },
+    "qwen.managed-agent.session-import.max-records": {
+      "en": "Hard cap on total JSONL records scanned per Session import, up to 500000.",
+      "zh": "单次会话导入扫描的 JSONL 总记录数硬上限，最高 500000 条。"
+    },
+    "qwen.managed-agent.session-import.max-line-bytes": {
+      "en": "Hard cap on a single JSONL line's byte length; longer lines are streamed past without buffering and recorded in diagnostics. Defaults to 16 MiB (`16777216`).",
+      "zh": "单行 JSONL 字节数硬上限；超长行会被流式跳过而不缓冲并计入诊断报告。默认 16 MiB（`16777216`）。"
+    },
+    "qwen.managed-agent.session-import.max-concurrent-per-tenant": {
+      "en": "Maximum number of active (`PENDING` or `RUNNING`) Session imports admitted concurrently per tenant.",
+      "zh": "单个租户同时允许处于活跃状态（`PENDING` 或 `RUNNING`）的会话导入任务并发上限。"
+    },
+    "qwen.managed-agent.session-import.max-attempts": {
+      "en": "Maximum claim/retry attempts allowed for a Session import before a retryable failure transitions to terminal `FAILED`.",
+      "zh": "会话导入任务在可重试失败转为终态 `FAILED` 之前允许的最大认领与重试次数。"
+    },
+    "qwen.managed-agent.session-import.lease-duration": {
+      "en": "Duration of the durable SQL lease granted to a Hosted Harness worker per claim and renewed on each heartbeat.",
+      "zh": "每次认领授予 Hosted Harness 导入工作节点并通过心跳续约的持久化 SQL 租约时长。"
+    },
+    "qwen.managed-agent.session-import.retry-delay": {
+      "en": "Backoff delay applied before a retryably failed Session import becomes eligible for re-claim.",
+      "zh": "会话导入发生可重试失败后再次允许被认领前的退避延迟时间。"
+    },
+    "qwen.managed-agent.session-import.staging-gc-interval": {
+      "en": "Interval between scheduled passes of `SessionImportStagingGc` that expire abandoned uploads and physically delete terminal staging objects.",
+      "zh": "`SessionImportStagingGc` 定时扫描过期未完成上传并物理清理终态任务 OSS 暂存对象的执行间隔。"
+    },
+    "qwen.managed-agent.session-import.oss-key-prefix": {
+      "en": "Object-storage key prefix under which temporary Session import staging blobs are created. Defaults to `session-imports/`.",
+      "zh": "临时存放会话导入原始 JSONL 暂存文件的对象存储键前缀。默认 `session-imports/`。"
     }
   }
 }

@@ -706,11 +706,14 @@ describe('Managed Runtime attestation worker', () => {
       });
       const source = path.join(directory, 'source');
       await mkdir(path.join(source, 'agents'), { recursive: true });
+      await mkdir(path.join(source, 'skills', 'guide'), { recursive: true });
+      await mkdir(path.join(source, 'commands'), { recursive: true });
       await writeFile(
         path.join(source, 'qwen-extension.json'),
         JSON.stringify({
           name: 'agents-fixture',
           version: '1.0.0',
+          contextFileName: 'QWEN.md',
           workflows: 'workflows',
           mcpServers: {
             selected: { httpUrl: 'https://selected.example.test/mcp' },
@@ -721,6 +724,18 @@ describe('Managed Runtime attestation worker', () => {
       await writeFile(
         path.join(source, 'agents', 'reviewer.md'),
         '---\nname: reviewer\ndescription: Reviews changes.\n---\nReview the change.\n',
+      );
+      await writeFile(
+        path.join(source, 'skills', 'guide', 'SKILL.md'),
+        '---\nname: guide\ndescription: Explains package conventions.\n---\nFollow the package conventions.\n',
+      );
+      await writeFile(
+        path.join(source, 'commands', 'check.md'),
+        '---\ndescription: Runs a check.\n---\nCheck everything.\n',
+      );
+      await writeFile(
+        path.join(source, 'QWEN.md'),
+        'Package-level parent context.\n',
       );
       const target =
         process.platform === 'darwin'
@@ -878,6 +893,9 @@ describe('Managed Runtime attestation worker', () => {
       const active = (await admitted.json()).result;
       expect(active.externalPackageChildren).toBe(true);
       expect(active.packages[0].contributions.agents).toHaveLength(1);
+      expect(active.packages[0].contributions.skills).toHaveLength(1);
+      expect(active.packages[0].contributions.commands).toHaveLength(1);
+      expect(active.packages[0].contributions.context).toHaveLength(1);
       expect(active.packages[0].degradedComponents).toEqual(['workflows']);
       const downgraded = await post(
         '/internal/managed-runtime/v3/extensions',
@@ -903,6 +921,16 @@ describe('Managed Runtime attestation worker', () => {
       const childResult = (await childResponse.json()).result;
       expect(childResult.externalPackageChildMcpServers).toEqual(['selected']);
       expect(childResult.packages[0].contributions.agents).toEqual([]);
+      expect(childResult.packages[0].contributions.commands).toEqual([]);
+      expect(childResult.packages[0].contributions.context).toEqual([]);
+      expect(childResult.packages[0].contributions.hooks).toEqual({});
+      expect(childResult.packages[0].contributions.skills).toEqual([
+        expect.objectContaining({
+          name: 'agents-fixture:guide',
+          description: 'Explains package conventions.',
+          assetDirectory: 'skills/guide',
+        }),
+      ]);
       expect(childResult.packages[0].degradedComponents).toBeUndefined();
       expect(
         Object.keys(childResult.packages[0].contributions.mcpServers),
@@ -913,6 +941,50 @@ describe('Managed Runtime attestation worker', () => {
         ),
       ).toEqual(['one:selected']);
       expect((await prepareDirectChild(['unselected'])).status).toBe(409);
+
+      const contentOnlyChildPrepare = prepareRequest(
+        randomUUID(),
+        contextBoot.workspaceId,
+      );
+      contentOnlyChildPrepare.sessionKey.sessionId = randomUUID();
+      const contentOnlyChildResponse = await post(
+        '/internal/managed-runtime/v3/extensions',
+        {
+          ...contentOnlyChildPrepare,
+          operation: {
+            ...contentOnlyChildPrepare.operation,
+            externalPackageChildren: true,
+            externalPackageChildMcpServers: [],
+          },
+        },
+      );
+      expect(contentOnlyChildResponse.status).toBe(200);
+      const contentOnlyChildResult = (await contentOnlyChildResponse.json())
+        .result;
+      expect(contentOnlyChildResult.externalPackageChildMcpServers).toEqual([]);
+      expect(contentOnlyChildResult.packages[0].contributions.skills).toEqual([
+        expect.objectContaining({
+          name: 'agents-fixture:guide',
+          description: 'Explains package conventions.',
+          assetDirectory: 'skills/guide',
+        }),
+      ]);
+      expect(contentOnlyChildResult.packages[0].contributions.agents).toEqual(
+        [],
+      );
+      expect(contentOnlyChildResult.packages[0].contributions.commands).toEqual(
+        [],
+      );
+      expect(contentOnlyChildResult.packages[0].contributions.context).toEqual(
+        [],
+      );
+      expect(contentOnlyChildResult.packages[0].contributions.hooks).toEqual(
+        {},
+      );
+      expect(
+        contentOnlyChildResult.packages[0].contributions.mcpServers,
+      ).toEqual({});
+      expect(contentOnlyChildResult.mcpServers).toEqual([]);
 
       const exited = new Promise<number | null>((resolve) =>
         child.once('exit', resolve),

@@ -22,9 +22,12 @@ export const MANAGED_LIFECYCLE_MESSAGES_EN = {
     'The export snapshot is no longer available. Please start a new export.',
   'managed.sessionState.active': 'Active',
   'managed.sessionState.closing': 'Closing',
+  'managed.sessionState.close_failed': 'Close failed',
   'managed.sessionState.closed': 'Closed · read only',
+  'managed.sessionState.archiving': 'Archiving',
   'managed.sessionState.archived': 'Archived · read only',
   'managed.sessionState.deleting': 'Deleting',
+  'managed.sessionState.delete_failed': 'Delete failed',
   'managed.sessionState.deleted': 'Deleted',
   'managed.lifecycle.close': 'Close session',
   'managed.lifecycle.close_archive': 'Close and archive',
@@ -49,6 +52,16 @@ export const MANAGED_LIFECYCLE_MESSAGES_EN = {
   'managed.lifecycle.stopFirst': 'Stop the running task first, then try again.',
   'managed.lifecycle.storageUnavailable':
     'Browser storage is unavailable. The operation could not be safely saved.',
+  'managed.lifecycle.closingInProgress':
+    'Closing this session… New messages are disabled until closing is confirmed.',
+  'managed.lifecycle.deletingInProgress':
+    'Deleting this session… New messages are disabled until deletion is confirmed.',
+  'managed.lifecycle.closeFailed':
+    'Closing this session failed. The session is not closed yet.',
+  'managed.lifecycle.deleteFailed':
+    'Deleting this session failed. The session has not been deleted yet.',
+  'managed.lifecycle.workspaceBusy':
+    'The workspace is still busy. Wait for active work to finish, then retry.',
 };
 export const MANAGED_LIFECYCLE_MESSAGES_JA = {
   'managed.sessionActions': 'セッションアクション',
@@ -74,9 +87,12 @@ export const MANAGED_LIFECYCLE_MESSAGES_JA = {
     'エクスポートのスナップショットは利用できなくなりました。新しいエクスポートを開始してください。',
   'managed.sessionState.active': 'アクティブ',
   'managed.sessionState.closing': 'クローズ中',
+  'managed.sessionState.close_failed': 'クローズ失敗',
   'managed.sessionState.closed': 'クローズ済み · 読み取り専用',
+  'managed.sessionState.archiving': 'アーカイブ中',
   'managed.sessionState.archived': 'アーカイブ済み · 読み取り専用',
   'managed.sessionState.deleting': '削除中',
+  'managed.sessionState.delete_failed': '削除失敗',
   'managed.sessionState.deleted': '削除済み',
   'managed.lifecycle.close': 'セッションを閉じる',
   'managed.lifecycle.close_archive': '閉じてアーカイブ',
@@ -102,6 +118,30 @@ export const MANAGED_LIFECYCLE_MESSAGES_JA = {
     '先に実行中のタスクを停止してから、もう一度お試しください。',
   'managed.lifecycle.storageUnavailable':
     'ブラウザのストレージが利用できません。操作を安全に保存できませんでした。',
+  'managed.lifecycle.closingInProgress':
+    'このセッションをクローズしています… 完了が確認されるまで新しいメッセージは送信できません。',
+  'managed.lifecycle.deletingInProgress':
+    'このセッションを削除しています… 完了が確認されるまで新しいメッセージは送信できません。',
+  'managed.lifecycle.closeFailed':
+    'このセッションのクローズに失敗しました。セッションはまだクローズされていません。',
+  'managed.lifecycle.deleteFailed':
+    'このセッションの削除に失敗しました。セッションはまだ削除されていません。',
+  'managed.lifecycle.workspaceBusy':
+    'ワークスペースはまだ使用中です。進行中の処理が終わってから再試行してください。',
+  'managed.gitChanges.title': 'セッション変更',
+  'managed.gitChanges.download': 'パッチをダウンロード',
+  'managed.gitChanges.preparing': 'パッチを準備中…',
+  'managed.gitChanges.summary': (v?: Record<string, string | number>) =>
+    `${v?.base} からの差分 · ${v?.count} 件のファイル`,
+  'managed.gitChanges.empty': '差分はありません',
+  'managed.gitChanges.tooLarge':
+    '結果が大きすぎます。変更を減らして更新してください。',
+  'managed.gitChanges.binary':
+    'バイナリ変更が含まれているためパッチをダウンロードできません。',
+  'managed.gitChanges.error':
+    'セッション変更を取得できませんでした。更新して再試行してください。',
+  'managed.gitChanges.exportError':
+    'パッチをダウンロードできませんでした。更新して再試行してください。',
 };
 
 export const MANAGED_LIFECYCLE_MESSAGES_ZH = {
@@ -123,9 +163,12 @@ export const MANAGED_LIFECYCLE_MESSAGES_ZH = {
   'managed.exportChanged': '导出快照已不可用，请重新发起导出。',
   'managed.sessionState.active': '活动',
   'managed.sessionState.closing': '关闭中',
+  'managed.sessionState.close_failed': '关闭失败',
   'managed.sessionState.closed': '已关闭 · 只读',
+  'managed.sessionState.archiving': '归档中',
   'managed.sessionState.archived': '已归档 · 只读',
   'managed.sessionState.deleting': '删除中',
+  'managed.sessionState.delete_failed': '删除失败',
   'managed.sessionState.deleted': '已删除',
   'managed.lifecycle.close': '关闭会话',
   'managed.lifecycle.close_archive': '关闭并归档',
@@ -149,6 +192,14 @@ export const MANAGED_LIFECYCLE_MESSAGES_ZH = {
   'managed.lifecycle.stopFirst': '请先停止正在运行的任务，再重试。',
   'managed.lifecycle.storageUnavailable':
     '浏览器存储不可用，无法可靠保存本次操作。',
+  'managed.lifecycle.closingInProgress':
+    '正在关闭此会话… 在确认关闭完成前暂不可发送新消息。',
+  'managed.lifecycle.deletingInProgress':
+    '正在删除此会话… 在确认删除完成前暂不可发送新消息。',
+  'managed.lifecycle.closeFailed': '关闭此会话失败，会话尚未关闭。',
+  'managed.lifecycle.deleteFailed': '删除此会话失败，会话尚未删除。',
+  'managed.lifecycle.workspaceBusy':
+    '工作空间仍处于忙碌状态，请等待进行中的操作结束后重试。',
 };
 
 export const MANAGED_LIFECYCLE_MESSAGES_RU = {
@@ -174,9 +225,12 @@ export const MANAGED_LIFECYCLE_MESSAGES_RU = {
     'Снимок экспорта больше недоступен. Начните новый экспорт.',
   'managed.sessionState.active': 'Активна',
   'managed.sessionState.closing': 'Закрывается',
+  'managed.sessionState.close_failed': 'Ошибка закрытия',
   'managed.sessionState.closed': 'Закрыта · только чтение',
+  'managed.sessionState.archiving': 'Архивируется',
   'managed.sessionState.archived': 'В архиве · только чтение',
   'managed.sessionState.deleting': 'Удаляется',
+  'managed.sessionState.delete_failed': 'Ошибка удаления',
   'managed.sessionState.deleted': 'Удалена',
   'managed.lifecycle.close': 'Закрыть сессию',
   'managed.lifecycle.close_archive': 'Закрыть и архивировать',
@@ -202,6 +256,29 @@ export const MANAGED_LIFECYCLE_MESSAGES_RU = {
     'Сначала остановите выполняющуюся задачу, затем повторите.',
   'managed.lifecycle.storageUnavailable':
     'Хранилище браузера недоступно. Операцию нельзя было безопасно сохранить.',
+  'managed.lifecycle.closingInProgress':
+    'Закрытие сессии… Новые сообщения отключены до подтверждения закрытия.',
+  'managed.lifecycle.deletingInProgress':
+    'Удаление сессии… Новые сообщения отключены до подтверждения удаления.',
+  'managed.lifecycle.closeFailed':
+    'Не удалось закрыть сессию. Сессия ещё не закрыта.',
+  'managed.lifecycle.deleteFailed':
+    'Не удалось удалить сессию. Сессия ещё не удалена.',
+  'managed.lifecycle.workspaceBusy':
+    'Рабочая область всё ещё занята. Дождитесь завершения активной работы и повторите попытку.',
+  'managed.gitChanges.title': 'Изменения сессии',
+  'managed.gitChanges.download': 'Скачать патч',
+  'managed.gitChanges.preparing': 'Подготовка патча…',
+  'managed.gitChanges.summary': (v?: Record<string, string | number>) =>
+    `Чистые изменения с ${v?.base} · файлов: ${v?.count}`,
+  'managed.gitChanges.empty': 'Нет чистых изменений',
+  'managed.gitChanges.tooLarge':
+    'Результат слишком большой. Уменьшите изменения и обновите.',
+  'managed.gitChanges.binary': 'Патч недоступен для бинарных изменений.',
+  'managed.gitChanges.error':
+    'Изменения сессии недоступны. Обновите и повторите.',
+  'managed.gitChanges.exportError':
+    'Не удалось скачать патч. Обновите и повторите.',
 };
 
 export const MANAGED_LIFECYCLE_MESSAGES_AR = {
@@ -226,9 +303,12 @@ export const MANAGED_LIFECYCLE_MESSAGES_AR = {
   'managed.exportChanged': 'لم تعد لقطة التصدير متاحة. ابدأ تصديراً جديداً.',
   'managed.sessionState.active': 'نشطة',
   'managed.sessionState.closing': 'قيد الإغلاق',
+  'managed.sessionState.close_failed': 'فشل الإغلاق',
   'managed.sessionState.closed': 'مغلقة · للقراءة فقط',
+  'managed.sessionState.archiving': 'قيد الأرشفة',
   'managed.sessionState.archived': 'مؤرشفة · للقراءة فقط',
   'managed.sessionState.deleting': 'قيد الحذف',
+  'managed.sessionState.delete_failed': 'فشل الحذف',
   'managed.sessionState.deleted': 'محذوفة',
   'managed.lifecycle.close': 'إغلاق الجلسة',
   'managed.lifecycle.close_archive': 'إغلاق وأرشفة',
@@ -253,4 +333,25 @@ export const MANAGED_LIFECYCLE_MESSAGES_AR = {
     'أوقف المهمة قيد التشغيل أولاً، ثم حاول مجدداً.',
   'managed.lifecycle.storageUnavailable':
     'تخزين المتصفح غير متاح. تعذر حفظ العملية بأمان.',
+  'managed.lifecycle.closingInProgress':
+    'جارٍ إغلاق هذه الجلسة… تم تعطيل الرسائل الجديدة حتى يتم تأكيد الإغلاق.',
+  'managed.lifecycle.deletingInProgress':
+    'جارٍ حذف هذه الجلسة… تم تعطيل الرسائل الجديدة حتى يتم تأكيد الحذف.',
+  'managed.lifecycle.closeFailed': 'فشل إغلاق هذه الجلسة. لم تُغلق الجلسة بعد.',
+  'managed.lifecycle.deleteFailed': 'فشل حذف هذه الجلسة. لم تُحذف الجلسة بعد.',
+  'managed.lifecycle.workspaceBusy':
+    'مساحة العمل لا تزال مشغولة. انتظر انتهاء العمل النشط ثم أعد المحاولة.',
+  'managed.gitChanges.title': 'تغييرات الجلسة',
+  'managed.gitChanges.download': 'تنزيل التصحيح',
+  'managed.gitChanges.preparing': 'جارٍ تحضير التصحيح…',
+  'managed.gitChanges.summary': (v?: Record<string, string | number>) =>
+    `عدد الملفات المتغيرة: ${v?.count} · منذ ${v?.base}`,
+  'managed.gitChanges.empty': 'لا توجد تغييرات صافية',
+  'managed.gitChanges.tooLarge':
+    'النتيجة كبيرة جداً. قلّل التغييرات وحدّث الصفحة.',
+  'managed.gitChanges.binary': 'التصحيح غير متاح للتغييرات الثنائية.',
+  'managed.gitChanges.error':
+    'تعذر تحميل تغييرات الجلسة. حدّث الصفحة للمحاولة مرة أخرى.',
+  'managed.gitChanges.exportError':
+    'تعذر تنزيل التصحيح. حدّث الصفحة للمحاولة مرة أخرى.',
 };

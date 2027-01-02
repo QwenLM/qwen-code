@@ -126,7 +126,8 @@ vi.mock('../utils/shell-utils.js', async (importOriginal) => {
 
 const mockIsShellCommandReadOnlyAST = vi.hoisted(() => vi.fn());
 const mockExtractCommandRules = vi.hoisted(() => vi.fn());
-vi.mock('../utils/shellAstParser.js', () => ({
+vi.mock('../utils/shellAstParser.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/shellAstParser.js')>()),
   isShellCommandReadOnlyASTInDirectory: mockIsShellCommandReadOnlyAST,
   extractCommandRules: mockExtractCommandRules,
 }));
@@ -140,6 +141,7 @@ import {
   MAX_CONCURRENT_MONITORS,
   MonitorRegistry,
 } from '../services/monitorRegistry.js';
+import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import type {
   ToolCallConfirmationDetails,
   ToolExecuteConfirmationDetails,
@@ -208,6 +210,10 @@ describe('MonitorTool', () => {
       getTargetDir: vi.fn().mockReturnValue('/test/dir'),
       getShellExecutionSandbox: vi.fn().mockReturnValue(undefined),
       getMonitorRegistry: vi.fn().mockReturnValue(monitorRegistry),
+      getBackgroundShellRegistry: vi
+        .fn()
+        .mockReturnValue(new BackgroundShellRegistry()),
+      getJsonSchema: vi.fn(),
       getPermissionManager: vi.fn().mockReturnValue(undefined),
       getWorkspaceContext: vi.fn().mockReturnValue({
         isPathWithinWorkspace: mockIsPathWithinWorkspace,
@@ -219,7 +225,10 @@ describe('MonitorTool', () => {
           .fn()
           .mockReturnValue(['/home/user/.claude/skills']),
         getProjectDir: vi.fn().mockReturnValue('/test/project/.qwen'),
+        getProjectTempDir: vi.fn().mockReturnValue('/test/project/tmp'),
+        getWorkflowRunsDir: vi.fn().mockReturnValue('/test/project/workflows'),
       },
+      getPlansDir: vi.fn().mockReturnValue('/test/plans'),
     } as unknown as Config;
 
     monitorTool = new MonitorTool(mockConfig);
@@ -492,15 +501,21 @@ describe('MonitorTool', () => {
       ]);
     });
 
-    it('falls back to a canonical Monitor rule if command extraction fails', async () => {
-      mockExtractCommandRules.mockRejectedValueOnce(new Error('parse failed'));
-      const details = await confirm(
-        `/bin/bash --noprofile -c 'tail -f /tmp/app.log &'`,
-      );
-      expect(details.permissionRules).toEqual([
-        'Monitor(tail -f /tmp/app.log)',
-      ]);
-    });
+    it.each([false, true])(
+      'keeps a matching fallback rule after extraction fails with read-only result %s',
+      async (readOnly) => {
+        mockIsShellCommandReadOnlyAST.mockResolvedValue(readOnly);
+        mockExtractCommandRules.mockRejectedValueOnce(
+          new Error('parse failed'),
+        );
+        const details = await confirm(
+          `/bin/bash --noprofile -c 'tail -f /tmp/app.log &'`,
+        );
+        expect(details.permissionRules).toEqual([
+          'Monitor(tail -f /tmp/app.log)',
+        ]);
+      },
+    );
 
     it('keeps sub-command in confirmation scope when AST read-only check fails', async () => {
       mockIsShellCommandReadOnlyAST.mockRejectedValueOnce(
@@ -553,17 +568,33 @@ describe('MonitorTool', () => {
         );
         mockIsShellCommandReadOnlyAST.mockResolvedValue(true);
         const invocation = monitorTool.build({
-          command: 'tail -f /tmp/app.log',
+          command: 'tail -f app.log',
           directory,
         });
 
         await expect(invocation.getDefaultPermission()).resolves.toBe('allow');
+        await expect(
+          monitorTool
+            .build({ command: 'tail -f /test/other/app.log', directory })
+            .getDefaultPermission(),
+        ).resolves.toBe('ask');
         const details = await invocation.getConfirmationDetails(
           new AbortController().signal,
         );
         expect(details).not.toHaveProperty('warnings');
       },
     );
+
+    it('lists the part that reads outside the workspace', async () => {
+      vi.mocked(mockConfig.getWorkspaceContext).mockReturnValue(
+        createMockWorkspaceContext('/test/dir'),
+      );
+      mockIsShellCommandReadOnlyAST.mockResolvedValue(true);
+      const details = await createInvocation({
+        command: 'tail app.log && head /test/other/app.log',
+      }).getConfirmationDetails(new AbortController().signal);
+      expect(details).toMatchObject({ rootCommand: 'head' });
+    });
 
     it('asks for a read-only command in a directory outside the workspace', async () => {
       mockIsShellCommandReadOnlyAST.mockResolvedValue(true);
@@ -1236,12 +1267,13 @@ describe('MonitorTool', () => {
     // without running pending setTimeout tasks (idle timer, SIGKILL fallback).
     const withNoisyMonitor = async (
       body: (callback: ReturnType<typeof vi.fn>) => void,
+      idleTimeoutMs?: number,
     ) => {
       vi.useFakeTimers();
       try {
         vi.setSystemTime(0);
         const callback = listen();
-        await run('noisy-cmd');
+        await run('noisy-cmd', { idle_timeout_ms: idleTimeoutMs });
         body(callback);
       } finally {
         monitorRegistry.abortAll({ notify: false });
@@ -1272,6 +1304,53 @@ describe('MonitorTool', () => {
         vi.setSystemTime(2000); // another token refills
         stdout('l9\n');
         expect(callback).toHaveBeenCalledTimes(7);
+      }));
+
+    it('tells the model about dropped lines while the monitor still runs', () =>
+      withNoisyMonitor((callback) => {
+        const notices = () =>
+          callback.mock.calls
+            .map(([displayText]) => displayText as string)
+            .filter((text) => text.includes('dropped'));
+        stdout('l1\nl2\nl3\nl4\nl5\nl6\nl7\n');
+        vi.advanceTimersByTime(4999);
+        expect(notices()).toEqual([]);
+        vi.advanceTimersByTime(1);
+        expect(notices()).toEqual([expect.stringContaining('dropped 2 ')]);
+        vi.advanceTimersByTime(60_000);
+        expect(notices()).toHaveLength(1);
+
+        stdout('b1\nb2\nb3\nb4\nb5\nb6\n');
+        vi.advanceTimersByTime(5000);
+        expect(notices()).toEqual([
+          expect.stringContaining('dropped 2 '),
+          expect.stringContaining('dropped 1 '),
+        ]);
+      }));
+
+    it('keeps the idle timeout when reporting dropped lines', () =>
+      withNoisyMonitor((callback) => {
+        stdout('l1\nl2\nl3\nl4\nl5\nl6\n');
+        const monitor = monitorRegistry.getRunning()[0]!;
+
+        vi.advanceTimersByTime(5000);
+        expect(callback.mock.lastCall![0]).toContain('dropped 1 ');
+        expect(monitor.eventCount).toBe(6);
+
+        vi.advanceTimersByTime(999);
+        expect(monitor.status).toBe('running');
+        vi.advanceTimersByTime(1);
+        expect(monitor.status).toBe('completed');
+        expect(monitor.error).toBe('Idle timeout');
+      }, 6000));
+
+    it('leaves dropped lines to the final notice once the monitor has ended', () =>
+      withNoisyMonitor((callback) => {
+        stdout('l1\nl2\nl3\nl4\nl5\nl6\n');
+        monitorRegistry.complete(monitorRegistry.getRunning()[0]!.monitorId, 0);
+        vi.advanceTimersByTime(5000);
+        expect(callback).toHaveBeenCalledTimes(6);
+        expect(callback.mock.lastCall![0]).toContain('1 lines dropped');
       }));
 
     it('caps refilled tokens at the burst size after a long idle period', () =>

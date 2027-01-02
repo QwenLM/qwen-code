@@ -11,6 +11,44 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
 import { prefetchTranscriptPromptTime } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import { readHeadCommitFast } from '@qwen-code/qwen-code-core/utils/git-head-fast.js';
+
+export function resolvePlainSessionStartCommit(
+  boundWorkspace: string,
+  baseCommit: string | null | undefined,
+  hasBranchOrWorktree: boolean,
+  hostFs: boolean,
+): string | undefined {
+  if (baseCommit === null) return undefined;
+  if (baseCommit !== undefined) return baseCommit;
+  if (hasBranchOrWorktree || !hostFs) return undefined;
+  const fast = readHeadCommitFast(boundWorkspace);
+  return fast.resolved ? fast.commit : getHeadCommit(boundWorkspace);
+}
+
+export function resolveInitialSessionRecencyAt(
+  workspaceCwd: string,
+  sessionId: string,
+  createdAt: string,
+  runtimeBaseDir: string | undefined,
+  options: {
+    executionEngine: string | undefined;
+    recencyAt?: string;
+    freshZeroTurn?: boolean;
+    lifecycleReason?: string;
+    hostFs: boolean;
+  },
+): string | undefined {
+  if (options.executionEngine === 'managed') return undefined;
+  if (options.recencyAt !== undefined) return options.recencyAt;
+  if (options.freshZeroTurn) return createdAt;
+  if (!options.hostFs) return undefined;
+  const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+  return options.lifecycleReason === undefined
+    ? (service.initializeSessionRecencyAt(sessionId, createdAt) ?? createdAt)
+    : service.readSessionRecencyAt(sessionId);
+}
 
 export interface PreloadedSessionTimeline {
   recencyAt?: string;
@@ -85,8 +123,10 @@ async function readRestoredTimeline(
 export async function clearLiveSessionPromptTime(
   entry: { sessionId: string; workspaceCwd: string; lastUserPromptAt?: string },
   runtimeBaseDir: string | undefined,
+  hostFs: boolean,
 ): Promise<void> {
   entry.lastUserPromptAt = undefined;
+  if (!hostFs) return;
   await new SessionService(entry.workspaceCwd, { runtimeBaseDir })
     .setLastUserPromptAt(entry.sessionId, undefined)
     .catch(() => undefined);

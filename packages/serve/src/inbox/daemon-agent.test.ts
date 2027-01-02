@@ -129,6 +129,7 @@ async function start(
     inbox: {
       current: () => events,
       prBinding: () => undefined,
+      lookup: () => undefined,
       subscribe(fn) {
         notify = fn;
         return () => {
@@ -1218,6 +1219,7 @@ it('holds review-flagged cases during auto-settle and prunes unreferenced tombst
         },
       ],
       prBinding: () => undefined,
+      lookup: () => undefined,
       hasEventRow: (id: string) => id === 'pr-live' || id === 'pr-hidden',
       subscribe(fn) {
         listeners.add(fn);

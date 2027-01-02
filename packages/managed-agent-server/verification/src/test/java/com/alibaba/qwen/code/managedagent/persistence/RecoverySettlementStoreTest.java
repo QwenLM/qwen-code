@@ -88,6 +88,48 @@ class RecoverySettlementStoreTest extends RecoverySettlementFixture {
         assertThat(turn().errorMessage()).isNull();
     }
 
+    @Test
+    void aBlockIsAnnouncedAgainOnlyAfterTheTurnWentOnOrForAnotherReason() {
+        transactions.executeWithoutResult(status -> store.appendPublicEventIfAbsent(TENANT, sessionId, turnId,
+                "item.output_text.delta", Map.of("text", "partial"), false, "boot:epoch-original:1"));
+        String harness = AgentStateStore.HARNESS_RECOVERY_BLOCKED;
+        block(harness);
+        assertThat(blockEvents()).containsExactly(harness);
+
+        for (int recheck = 1; recheck <= 2; recheck++) {
+            String from = recheck == 1 ? "epoch-original" : "epoch-1";
+            String to = "epoch-" + recheck;
+            reclaim();
+            transactions.executeWithoutResult(status -> {
+                store.retractContinuationOutput(TENANT, sessionId, turnId, OWNER, "boot", from, 0);
+                store.recordRecoveryAdmission(TENANT, sessionId, turnId, OWNER, from, from, to, 1);
+            });
+            assertThat(turn().errorCode()).isNull();
+            block(harness);
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE session_id=?"
+                + " AND event_type='stream.reconciled'", Integer.class, sessionId)).isEqualTo(1);
+        assertThat(blockEvents()).containsExactly(harness);
+
+        reclaim();
+        transactions.executeWithoutResult(status -> store.recordHarnessEvents(TENANT, sessionId, turnId, OWNER,
+                "epoch-2", List.of(new HarnessEvent(2, "boot:epoch-2:2",
+                        new ProjectedEvent("item.output_text.delta", Map.of("text", "more"),
+                                false, null, null, null)))));
+        block(harness);
+        assertThat(blockEvents()).containsExactly(harness, harness);
+
+        reclaim();
+        String runtime = AgentStateStore.RUNTIME_RECOVERY_BLOCKED;
+        mark();
+        assertThat(blockEvents()).as("an intent is not a block yet").containsExactly(harness, harness);
+        transactions.executeWithoutResult(status -> assertThat(store.parkTurnForRuntimeRecovery(TENANT, sessionId,
+                turnId, OWNER, "unknown outcome", 60_000)).isTrue());
+        assertThat(blockEvents()).containsExactly(harness, harness, runtime);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE session_id=?"
+                + " AND is_terminal=1", Integer.class, sessionId)).isZero();
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void staleOwnersAndExpiredLeasesCannotMarkOrFinish(boolean expired) {
@@ -101,6 +143,10 @@ class RecoverySettlementStoreTest extends RecoverySettlementFixture {
                     .isFalse();
             assertThat(store.failRecoveryBlockedTurn(TENANT, sessionId, turnId, owner, "failure"))
                     .isFalse();
+            assertThat(store.markTurnRecoveryBlocked(TENANT, sessionId, turnId, owner,
+                    AgentStateStore.HARNESS_RECOVERY_BLOCKED, "failure")).isFalse();
+            assertThat(store.parkTurnForRuntimeRecovery(TENANT, sessionId, turnId, owner, "failure", 1))
+                    .isFalse();
         });
         assertThatThrownBy(() -> transactions.executeWithoutResult(status ->
                 store.recordHarnessEvents(TENANT, sessionId, turnId, owner, "epoch-original",
@@ -109,6 +155,7 @@ class RecoverySettlementStoreTest extends RecoverySettlementFixture {
 
         assertThat(turn().status()).isEqualTo("RUNNING");
         assertThat(turn().errorCode()).isNull();
+        assertThat(blockEvents()).isEmpty();
         assertNoFailureEvent();
     }
 
@@ -152,6 +199,29 @@ class RecoverySettlementStoreTest extends RecoverySettlementFixture {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE session_id=?"
                 + " AND event_type='item.output_text.delta'", Integer.class, sessionId)).isEqualTo(1);
         assertNoFailureEvent();
+    }
+
+    private void block(String code) {
+        transactions.executeWithoutResult(status -> assertThat(store.markTurnRecoveryBlocked(TENANT, sessionId,
+                turnId, OWNER, code, "unknown outcome")).isTrue());
+    }
+
+    private void reclaim() {
+        transactions.executeWithoutResult(status -> {
+            assertThat(store.requestRecoveryRecheck(TENANT, sessionId, turnId)).isTrue();
+            assertThat(store.claimTurn(TENANT, sessionId, turnId, OWNER, Duration.ofMinutes(1))).isPresent();
+        });
+    }
+
+    private List<Object> blockEvents() {
+        return store.findEvents(TENANT, sessionId, 0, 100).stream()
+                .filter(event -> "turn.recovery_blocked".equals(event.type()))
+                .peek(event -> {
+                    assertThat(event.turnId()).isEqualTo(turnId);
+                    assertThat(event.terminal()).isFalse();
+                    assertThat(event.data()).containsOnlyKeys("turnId", "code").containsEntry("turnId", turnId);
+                })
+                .map(event -> event.data().get("code")).toList();
     }
 
     protected void mark() {

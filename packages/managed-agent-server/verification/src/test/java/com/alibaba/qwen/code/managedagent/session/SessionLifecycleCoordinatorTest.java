@@ -151,6 +151,42 @@ class SessionLifecycleCoordinatorTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = OperationKind.class, names = {"CLOSE", "DELETE"})
+    void aCloseStaysOwedWhileADelegationStillRuns(OperationKind kind) throws Exception {
+        var store = Mockito.mock(AgentStateStore.class);
+        Mockito.when(store.requireSession("tenant", "session")).thenReturn(Mockito.mock(StoreModels.SessionRecord.class));
+        var operation = new StoreModels.OperationRecord("tenant", "session", "operation", kind,
+                "digest", "DELIVERING", "ACCEPTED", "CLOSING", "ACTIVE", "receipt", "server", 1, 1, null, 0);
+        var harness = Mockito.mock(HarnessConnector.class);
+        var children = Mockito.mock(JdbcChildResultRelayStore.class);
+        var delegations = Mockito.mock(DelegationCloseCascade.class);
+        Mockito.doAnswer(call -> {
+            call.<java.util.function.Consumer<Map<String, Object>>>getArgument(2)
+                    .accept(new java.util.HashMap<>(Map.of("kind", "cancel")));
+            throw new IllegalStateException("The Session still has open delegations");
+        }).when(delegations).stop(Mockito.eq("tenant"), Mockito.eq("session"), Mockito.any());
+        var warmer = Mockito.mock(RuntimeWarmer.class);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var coordinator = new SessionLifecycleCoordinator(store, Mockito.mock(JdbcManagedSessionStore.class), harness, warmer,
+                    children, new ObjectMapper(), admissions(store, warmer), noTurnCancels(), brokerProvider(null), executor, Clock.systemUTC(), new ManagedAgentProperties());
+            coordinator.setDelegations(delegations);
+            try {
+                var settle = SessionLifecycleCoordinator.class.getDeclaredMethod("settle", StoreModels.OperationRecord.class,
+                        AtomicBoolean.class);
+                settle.setAccessible(true);
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> settle.invoke(coordinator, operation, new AtomicBoolean()))
+                        .hasRootCauseMessage("The Session still has open delegations");
+                Mockito.verify(children).findLiveScopes("tenant", "session");
+                Mockito.verify(harness).runChildOperation("tenant", "session", Map.of("kind", "cancel"));
+                Mockito.verifyNoMoreInteractions(harness);
+                Mockito.verifyNoInteractions(warmer);
+            } finally {
+                coordinator.stopRenewals();
+            }
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void detachTearsDownTheClientFilesBindingOnlyPastTheLiveWriterGate(boolean liveWriter) throws Exception {
         var store = Mockito.mock(AgentStateStore.class);
@@ -329,6 +365,41 @@ class SessionLifecycleCoordinatorTest {
             } finally {
                 coordinator.stopRenewals();
             }
+        }
+    }
+
+    @Test
+    void aWorkerThatForgotItsRuntimeBlocksTheCloseAsAnUnverifiedIdentity() {
+        var store = Mockito.mock(com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore.class);
+        var session = Mockito.mock(StoreModels.SessionRecord.class);
+        var workspace = new com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding(
+                "tenant", "workspace", 1, "storage", ".", "config", 1);
+        Mockito.when(session.workspace()).thenReturn(workspace);
+        Mockito.when(store.requireSession("tenant", "session")).thenReturn(session);
+        var operation = new StoreModels.OperationRecord("tenant", "session", "operation", OperationKind.CLOSE,
+                "digest", "RUNNING", "JAVA_DURABLE", "LEASED", "ACTIVE", null, "owner", 1, 1, null, 1);
+        Mockito.when(store.claimOperation(Mockito.eq("tenant"), Mockito.eq("session"), Mockito.eq("operation"),
+                Mockito.anyString(), Mockito.any())).thenReturn(java.util.Optional.of(operation));
+        var lifecycle = Mockito.mock(JdbcWorkspaceLifecycleStore.class);
+        Mockito.when(lifecycle.recoverEffects(operation)).thenReturn(new ObjectMapper().createObjectNode());
+        var warmer = Mockito.mock(RuntimeWarmer.class);
+        Mockito.when(warmer.supportsWorkspaceClose(workspace)).thenReturn(true);
+        Mockito.when(warmer.closeWorkspace("tenant", "session")).thenReturn(CompletableFuture.failedFuture(
+                new com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException(404, "managed_runtime_incompatible",
+                        "Managed Runtime attest request failed (HTTP 404).", false)));
+        var relay = Mockito.mock(JdbcChildResultRelayStore.class);
+        Mockito.when(relay.findLiveScopes("tenant", "session")).thenReturn(List.of());
+        var coordinator = new SessionLifecycleCoordinator(store, Mockito.mock(JdbcManagedSessionStore.class),
+                Mockito.mock(HarnessConnector.class), warmer, relay, new ObjectMapper(), admissions(store, warmer),
+                noTurnCancels(), brokerProvider(null), CoordinatorTestSupport.directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
+        coordinator.setWorkspaceLifecycleStore(lifecycle);
+        try {
+            coordinator.dispatch("tenant", "session", "operation");
+            Mockito.verify(store).blockLifecycleOperation(Mockito.eq("tenant"), Mockito.eq("session"),
+                    Mockito.eq("operation"), Mockito.anyString(), Mockito.eq(1L),
+                    Mockito.eq("workspace_close_identity_unverified"), Mockito.anyLong(), Mockito.eq(false));
+        } finally {
+            coordinator.stopRenewals();
         }
     }
 

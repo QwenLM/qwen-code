@@ -66,6 +66,8 @@ describe('BaseSelectionList', () => {
       activeIndex,
       setActiveIndex: vi.fn(),
       selectIndex: vi.fn(),
+      moveUp: vi.fn(),
+      moveDown: vi.fn(),
     });
 
     mockRenderItem.mockImplementation(
@@ -291,6 +293,8 @@ describe('BaseSelectionList', () => {
         activeIndex: initialActiveIndex,
         setActiveIndex: vi.fn(),
         selectIndex: vi.fn(),
+        moveUp: vi.fn(),
+        moveDown: vi.fn(),
       });
 
       mockRenderItem.mockImplementation(
@@ -309,6 +313,8 @@ describe('BaseSelectionList', () => {
           activeIndex: newIndex,
           setActiveIndex: vi.fn(),
           selectIndex: vi.fn(),
+          moveUp: vi.fn(),
+          moveDown: vi.fn(),
         });
 
         await act(async () => {

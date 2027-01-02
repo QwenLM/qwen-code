@@ -197,6 +197,7 @@ const sharedProxy: Record<string, string | ProxyOptions> = {
   // it the SPA fallback answers with index.html and the dialog fails JSON
   // parsing in dev.
   '/daemon/status': daemonProxy,
+  '/daemon/logs': daemonProxy,
   '/daemon/cleanup': daemonProxy,
   '/daemon/inbox/agent': daemonProxy,
   [DAEMON_INBOX_ROUTE_PROXY]: daemonProxy,
@@ -448,7 +449,9 @@ function createE2eHarnessPreviewMiddleware(
         },
         server: {
           middlewareMode: true,
-          hmr: false,
+          // Keep the harness client on the preview origin instead of Vite's
+          // separate middleware port, which the page CSP blocks.
+          hmr: { server: previewServer.httpServer },
           headers: {
             'Referrer-Policy': 'no-referrer',
           },

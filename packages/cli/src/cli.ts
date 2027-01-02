@@ -13,7 +13,7 @@ import {
   statSync,
 } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import semver from 'semver';
+import nodeModule from 'node:module';
 import type { ArgumentsCamelCase, Argv, Options } from 'yargs';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
@@ -36,6 +36,7 @@ import { initStartupProfiler } from './utils/startupProfiler.js';
 import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { exitAfterStdout } from './utils/flush-stdout.js';
 import { installCliServeHost } from './serve-host.js';
 import {
   handleUncaughtException,
@@ -69,7 +70,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['auth', 'Configure authentication (removed)'],
   [
     'backup',
-    'Back up and restore Qwen data in a directory (no OSS or Managed)',
+    'Back up and restore Qwen data or offline Managed H2 using a directory or OSS',
   ],
   [
     'batch <command>',
@@ -619,7 +620,6 @@ export async function runCliEntry(
   }
 
   async function enableEntryCompileCache(publishToEnv: boolean): Promise<void> {
-    const { default: nodeModule } = await import('node:module');
     const result = nodeModule.enableCompileCache?.();
     if (!publishToEnv) return;
     const { publishEntryCompileCache } = await import(
@@ -741,12 +741,14 @@ export async function runCliEntry(
     return;
   }
 
+  // Install the bundled chunk resolver before importing the full CLI entry
+  // graph (`llm.js` and its 500+ split chunks), unless `serve` already did.
+  if (route !== 'serve') {
+    installBundledChunkResolver(import.meta.url);
+  }
   const isAcpStartup = rawArgv.some(
     (arg) => arg === '--acp' || arg === '--experimental-acp',
   );
-  if (isAcpStartup && route !== 'serve') {
-    installBundledChunkResolver(import.meta.url);
-  }
   const acpStartupProfiler = isAcpStartup
     ? await import('./utils/acp-startup-profiler.js')
     : undefined;
@@ -762,17 +764,16 @@ export async function handleCriticalError(error: unknown): Promise<void> {
     import('./utils/deferred-core-runtime.js'),
     import('./utils/errors.js'),
   ]);
-
   if (error instanceof FatalError) {
     let errorMessage = error.message;
     if (!process.env['NO_COLOR']) {
       errorMessage = `\x1b[31m${errorMessage}\x1b[0m`;
     }
     writeStderrLine(errorMessage);
-    process.exit(error.exitCode);
+    return exitAfterStdout(error.exitCode);
   }
   if (error instanceof AlreadyReportedError) {
-    process.exit(error.exitCode);
+    return exitAfterStdout(error.exitCode);
   }
   writeStderrLine('An unexpected critical error occurred:');
   if (error instanceof Error) {
@@ -780,7 +781,7 @@ export async function handleCriticalError(error: unknown): Promise<void> {
   } else {
     writeStderrLine(String(error));
   }
-  process.exit(1);
+  return exitAfterStdout(1);
 }
 
 function writeStderrLine(line: string): void {
@@ -872,6 +873,17 @@ export function stampCliEntryEnv(entryPath?: string): void {
 // disables the bootstrap guard at the bottom.
 export { handleUncaughtException, isExpectedPtyRaceError };
 
+function isAffectedNodeVersion(version: string): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:\+.*)?$/.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major === 24) return minor < 22 || (minor === 22 && patch <= 1);
+  if (major === 25) return minor < 9 || (minor === 9 && patch === 0);
+  return false;
+}
+
 export async function runCliEntryPoint(
   run: () => Promise<void> = runCliEntry,
   handleError: (error: unknown) => Promise<void> = handleCriticalError,
@@ -886,10 +898,7 @@ export async function runCliEntryPoint(
   if (
     !process.versions['bun'] &&
     checkedNodeVersion !== process.versions.node &&
-    semver.satisfies(
-      process.versions.node,
-      '>=24.0.0 <=24.22.1 || >=25.0.0 <=25.9.0',
-    )
+    isAffectedNodeVersion(process.versions.node)
   ) {
     writeStderrLine(
       `Warning: Node.js ${process.versions.node} can cause high temporary memory usage during shell safety checks. ` +

@@ -9,6 +9,7 @@ import { useEffect, useId, useMemo, useRef } from 'react';
 import {
   ArrowRightIcon,
   LaptopIcon,
+  CheckIcon,
   RefreshCwIcon,
   ServerIcon,
 } from 'lucide-react';
@@ -18,12 +19,15 @@ import { Button } from '../../ui/button';
 import { Field, FieldLabel } from '../../ui/field';
 import {
   formatPersonalWorkerNodeStateLabel,
+  formatWorkerPlatform,
+  formatWorkerVersionLabel,
   isPersonalWorkerNodeOnline,
   resolvePersonalWorkerNodeState,
   sortPersonalWorkerNodes,
   type PersonalWorkerNodeState,
 } from './personal-worker-workspace-meta';
 import type { WorkerGatewayNode } from './worker-gateway-client';
+import { WorkerResourceSummary } from './PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
 export type WorkspaceExecutionTarget = 'local' | 'remote-worker';
@@ -52,6 +56,8 @@ function stateBadgeVariant(
       return 'default';
     case 'DRAINING':
       return 'secondary';
+    case 'UNKNOWN':
+      return 'outline';
     case 'OFFLINE':
       return 'destructive';
     default:
@@ -93,12 +99,10 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
     () => sortedNodes.filter((node) => isPersonalWorkerNodeOnline(node)),
     [sortedNodes],
   );
-  const selectedOnlineNode = useMemo(
-    () =>
-      onlineNodes.find((node) => node.nodeId === selectedNodeId) ??
-      onlineNodes[0],
-    [onlineNodes, selectedNodeId],
-  );
+  // Never move an open directory form to another worker on a status update.
+  const selectedOnlineNode =
+    onlineNodes.find((node) => node.nodeId === selectedNodeId) ??
+    (remoteContent && selectedNodeId ? undefined : onlineNodes[0]);
 
   useEffect(() => {
     if (
@@ -173,7 +177,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
   return (
     <div
       ref={ref}
-      className={cn('min-w-0 space-y-3', className)}
+      className={cn('min-w-0 space-y-2', className)}
       data-testid="workspace-execution-target"
       {...rest}
     >
@@ -182,7 +186,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
         <div
           role="radiogroup"
           aria-labelledby={labelId}
-          className="grid min-w-0 grid-cols-1 gap-2"
+          className="flex min-w-0 flex-wrap gap-2"
           onKeyDown={handleTargetKeyDown}
         >
           <button
@@ -195,7 +199,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
             data-testid="workspace-target-local"
             onClick={() => onTargetChange('local')}
             className={cn(
-              'flex w-full min-w-0 flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'flex min-w-0 grow basis-48 flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
               target === 'local'
                 ? 'border-primary bg-primary/5 text-foreground'
                 : 'border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground',
@@ -205,6 +209,12 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
             <span className="flex w-full min-w-0 items-center gap-2 text-sm font-medium text-foreground">
               <LaptopIcon className="size-4 shrink-0" aria-hidden="true" />
               <span className="min-w-0 truncate">{copy.localTargetTitle}</span>
+              {target === 'local' && (
+                <CheckIcon
+                  className="ms-auto size-4 shrink-0 text-primary"
+                  aria-hidden="true"
+                />
+              )}
             </span>
             <span className="w-full text-xs text-muted-foreground">
               {copy.localTargetDescription}
@@ -221,7 +231,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
             data-testid="workspace-target-remote-worker"
             onClick={() => onTargetChange('remote-worker')}
             className={cn(
-              'flex w-full min-w-0 flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'flex min-w-0 grow basis-64 flex-col items-start gap-0.5 rounded-lg border px-2.5 py-2 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
               target === 'remote-worker'
                 ? 'border-primary bg-primary/5 text-foreground'
                 : 'border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground',
@@ -234,9 +244,15 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                   className="size-4 shrink-0 text-[var(--agent-blue-500)]"
                   aria-hidden="true"
                 />
-                <span className="min-w-0 truncate">
+                <span className="min-w-0 [overflow-wrap:anywhere]">
                   {copy.remoteTargetTitle}
                 </span>
+                {target === 'remote-worker' && (
+                  <CheckIcon
+                    className="ms-auto size-4 shrink-0 text-primary"
+                    aria-hidden="true"
+                  />
+                )}
               </span>
               <Badge
                 variant={onlineNodes.length > 0 ? 'default' : 'secondary'}
@@ -258,7 +274,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
           <p role="status" className="min-w-0 flex-1">
             {copy.nodeLookupFailed}
           </p>
-          {onRefreshNodes && (
+          {onRefreshNodes && target === 'local' && (
             <Button
               type="button"
               variant="ghost"
@@ -280,7 +296,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
 
       {target === 'remote-worker' && (
         <div
-          className="min-w-0 space-y-3"
+          className="min-w-0 space-y-2"
           data-testid="workspace-remote-worker-picker"
         >
           <div className="flex min-w-0 items-center justify-between gap-2">
@@ -312,14 +328,14 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
           <div
             role="radiogroup"
             aria-labelledby={nodeGroupLabelId}
-            className="max-h-52 min-w-0 space-y-2 overflow-y-auto"
+            className="flex max-h-52 min-w-0 flex-col gap-1.5 overflow-y-auto"
             onKeyDown={handleNodeListKeyDown}
           >
             {sortedNodes.map((node) => {
               const state = resolvePersonalWorkerNodeState(node);
               const online = state === 'ONLINE';
               const isSelected =
-                online && selectedOnlineNode?.nodeId === node.nodeId;
+                (selectedOnlineNode?.nodeId ?? selectedNodeId) === node.nodeId;
               const nodeName = node.displayName?.trim() || node.nodeId;
               const firstRoot = node.allowedRoots[0];
               const extraRootCount = Math.max(0, node.allowedRoots.length - 1);
@@ -337,7 +353,9 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                   type="button"
                   role="radio"
                   aria-checked={isSelected}
-                  tabIndex={isSelected ? 0 : -1}
+                  tabIndex={
+                    node === (selectedOnlineNode ?? onlineNodes[0]) ? 0 : -1
+                  }
                   disabled={disabled || !online}
                   data-testid="workspace-remote-node-option"
                   data-node-id={node.nodeId}
@@ -346,7 +364,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                     if (online) onSelectedNodeIdChange(node.nodeId);
                   }}
                   className={cn(
-                    'flex w-full min-w-0 flex-col gap-1 rounded-lg border px-3 py-2 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    'flex w-full min-w-0 shrink-0 flex-col gap-0.5 rounded-lg border px-2.5 py-1.5 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
                     isSelected
                       ? 'border-primary bg-primary/5'
                       : 'border-border bg-background hover:bg-muted/40',
@@ -354,23 +372,57 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                       'cursor-not-allowed opacity-60 hover:bg-background',
                   )}
                 >
-                  <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                    <span className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-foreground">
+                  <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span className="flex min-w-0 flex-auto items-center gap-2 text-sm font-medium text-foreground">
+                      <span
+                        className={cn(
+                          'flex size-4 shrink-0 items-center justify-center rounded-full border',
+                          isSelected
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-muted-foreground/50',
+                        )}
+                        aria-hidden="true"
+                      >
+                        {isSelected && <CheckIcon className="size-3" />}
+                      </span>
                       <ServerIcon
                         className="size-3.5 shrink-0 text-muted-foreground"
                         aria-hidden="true"
                       />
                       <span className="min-w-0 truncate">{nodeName}</span>
                     </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                       {node.platform && (
-                        <Badge variant="outline">{node.platform}</Badge>
+                        <Badge variant="outline" className="max-w-24 truncate">
+                          {formatWorkerPlatform(node.platform)}
+                        </Badge>
                       )}
+                      {(() => {
+                        const versionLabel = formatWorkerVersionLabel(
+                          node.clientVersion,
+                        );
+                        return versionLabel ? (
+                          <Badge
+                            variant="outline"
+                            title={versionLabel}
+                            className="h-auto min-h-5 max-w-full whitespace-normal font-mono tabular-nums [overflow-wrap:anywhere]"
+                            data-testid={`workspace-remote-node-version-${node.nodeId}`}
+                          >
+                            <bdi dir="ltr">{versionLabel}</bdi>
+                          </Badge>
+                        ) : null;
+                      })()}
                       <Badge variant={stateBadgeVariant(state)}>
                         {formatPersonalWorkerNodeStateLabel(state, copy)}
                       </Badge>
                     </div>
                   </div>
+                  {node.resources && (
+                    <WorkerResourceSummary
+                      node={node}
+                      showRoot={!isSelected || !remoteContent}
+                    />
+                  )}
                   {firstRoot && (
                     <span className="block w-full truncate font-mono text-xs text-muted-foreground">
                       {firstRoot}
@@ -384,7 +436,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
             })}
           </div>
 
-          {onlineNodes.length === 0 && (
+          {!error && onlineNodes.length === 0 && (
             <p
               role="status"
               className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"

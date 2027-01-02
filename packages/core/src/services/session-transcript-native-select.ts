@@ -53,14 +53,16 @@ import {
   isValidSessionModelPayload,
   isValidSessionWorkflowModePayload,
   normalizeSessionApprovalModePayload,
-  type AttributionSnapshotPayload,
-  type ChatRecord,
-  type ParentSessionRecordPayload,
   type SessionApprovalModeRecordPayload,
   type SessionModelRecordPayload,
-  type SessionSourceRecordPayload,
   type SessionWorkflowModeRecordPayload,
-  type UiTelemetryRecordPayload,
+} from './chat-record-validators.js';
+import type {
+  AttributionSnapshotPayload,
+  ChatRecord,
+  ParentSessionRecordPayload,
+  SessionSourceRecordPayload,
+  UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { SessionApiHistoryAccumulator } from './session-api-history.js';

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import { holdTurnResourcesFor } from '../extension/turn-resource-work.js';
 import {
   isPortableHook,
@@ -15,7 +16,15 @@ import {
 } from '../extension/agent-plugins-v1/hook-protocol.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import {
@@ -31,6 +40,11 @@ import {
 } from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
+import {
+  canonicalizeLazyWorktreePath,
+  lazyWorktreePendingPath,
+} from '../services/lazy-worktree-paths.js';
+import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
 import { blockOnFailure } from './hook-on-failure.js';
 import type {
   HookConfig,
@@ -374,6 +388,14 @@ const PLAIN_TEXT_CONTEXT_EVENTS: ReadonlySet<HookEventName> = new Set([
   HookEventName.UserPromptExpansion,
   HookEventName.PreCompact,
 ]);
+
+function canOutliveParent(event: HookEventName): boolean {
+  return (
+    event === HookEventName.MessageDisplay ||
+    event === HookEventName.StopFailure ||
+    event === HookEventName.SessionDelete
+  );
+}
 
 function isNoSuchProcessError(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ESRCH';
@@ -777,6 +799,7 @@ export class HookRunner {
   private readonly asyncRegistry: AsyncHookRegistry;
   private readonly circuitBreaker = new HookCircuitBreaker();
   private readonly reportedMissingCommands = new Set<string>();
+  private readonly config?: Config;
   private missingCommandWarningEpoch = 0;
 
   constructor(
@@ -784,6 +807,7 @@ export class HookRunner {
     config?: Config,
     allowPrivateNetworkHooks = config?.getAllowPrivateNetworkHooks(),
   ) {
+    this.config = config;
     this.httpRunner = new HttpHookRunner(
       allowedHttpUrls,
       allowPrivateNetworkHooks,
@@ -903,18 +927,55 @@ export class HookRunner {
 
     // Check if already aborted before starting
     if (signal?.aborted) {
-      const hookId = this.getHookId(hookConfig);
-      return {
-        hookConfig,
-        eventName,
-        success: false,
-        outcome: 'cancelled',
-        error: new Error(`Hook execution cancelled (aborted): ${hookId}`),
-        duration: 0,
-      };
+      return this.cancelledResult(hookConfig, eventName);
     }
 
     try {
+      const checkoutExempt =
+        hookConfig.type !== HookType.Command ||
+        hookConfig.requiresCheckout === false;
+      if (!checkoutExempt) {
+        let canonicalCwd: string | undefined;
+        if (canOutliveParent(eventName)) {
+          // The parent may exit immediately after dispatch. Hand off a ready
+          // checkout to the supervisor before yielding to the event loop.
+          try {
+            canonicalCwd = realpathSync.native(input.cwd);
+          } catch {
+            // A deferred directory may only have an existing ancestor.
+          }
+        }
+        canonicalCwd ??= await canonicalizeLazyWorktreePath(input.cwd);
+        const pending = canonicalCwd
+          ? lazyWorktreePendingPath(canonicalCwd)
+          : undefined;
+        if (
+          canonicalCwd &&
+          pending &&
+          existsSync(pending) &&
+          (!this.config ||
+            isLazyMaterializationPathTrusted(this.config, canonicalCwd))
+        ) {
+          const { materializeLazyWorktree } = await import(
+            '../services/lazy-worktree.js'
+          );
+          if (signal?.aborted) {
+            return this.cancelledResult(hookConfig, eventName);
+          }
+          try {
+            await materializeLazyWorktree(canonicalCwd, signal);
+          } catch (error) {
+            if (signal?.aborted) {
+              return this.cancelledResult(hookConfig, eventName);
+            }
+            throw error;
+          }
+        }
+        // Resolving the cwd also yields for ordinary, fully checked out projects.
+        if (signal?.aborted) {
+          return this.cancelledResult(hookConfig, eventName);
+        }
+      }
       // Check if this is an async command hook
       if (this.isAsyncHook(hookConfig)) {
         // Awaited so a rejection lands in the catch below: executeHook never
@@ -999,6 +1060,22 @@ export class HookRunner {
   /**
    * Check if a hook should be executed asynchronously
    */
+  private cancelledResult(
+    hookConfig: HookConfig,
+    eventName: HookEventName,
+  ): HookExecutionResult {
+    return {
+      hookConfig,
+      eventName,
+      success: false,
+      outcome: 'cancelled',
+      error: new Error(
+        `Hook execution cancelled (aborted): ${this.getHookId(hookConfig)}`,
+      ),
+      duration: 0,
+    };
+  }
+
   private isAsyncHook(hookConfig: HookConfig): boolean {
     return hookConfig.type === HookType.Command && hookConfig.async === true;
   }
@@ -1563,12 +1640,28 @@ export class HookRunner {
               options?.asyncMode ? 'async' : 'sync',
             )
           : undefined;
-      const {
-        executable,
-        args,
-        env,
-        cwd = input.cwd,
-      } = this.commandInvocation(hookConfig, input, options?.environment);
+      const invocation = this.commandInvocation(
+        hookConfig,
+        input,
+        options?.environment,
+      );
+      const { env, cwd = input.cwd } = invocation;
+      let commandLaunch: ReturnType<typeof executionLaunch>;
+      try {
+        commandLaunch = executionLaunch(invocation.executable, invocation.args);
+      } catch (error) {
+        resolve({
+          hookConfig,
+          eventName,
+          success: false,
+          outcome: 'non_blocking_error',
+          error: error instanceof Error ? error : new Error(String(error)),
+          duration: Date.now() - startTime,
+          ...(options?.waitForProcessTree && { processTreeDrained: true }),
+        });
+        return;
+      }
+      const { command: executable, args } = commandLaunch;
       const portable = isPortableHook(hookConfig);
       let chunks: Buffer[] | undefined = portable ? [] : undefined;
       let bytes = 0;
@@ -1593,10 +1686,7 @@ export class HookRunner {
       let isolationUnavailable = false;
 
       const survivesParentExit =
-        !options?.waitForProcessTree &&
-        (eventName === HookEventName.MessageDisplay ||
-          eventName === HookEventName.StopFailure ||
-          eventName === HookEventName.SessionDelete);
+        !options?.waitForProcessTree && canOutliveParent(eventName);
       let parentIndependentInputPath: string | undefined;
       let parentIndependentInvocationPath: string | undefined;
       const removeParentIndependentFiles = () => {

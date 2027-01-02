@@ -2717,7 +2717,31 @@ describe('task activity key', () => {
       expect(
         restored.container.querySelector('[role="tab"]')?.textContent,
       ).toContain(artifact.title);
-      if (kind !== 'workspace') {
+      if (kind === 'workspace') {
+        const frames = () =>
+          restored.container.querySelectorAll(
+            'iframe[title="Web preview frame"]',
+          );
+        const original = frames()[0];
+        expect(original).toBeDefined();
+        for (const sourceSessionId of ['session-1', 'session-2']) {
+          await act(async () => {
+            testState.latestMessageListProps!.onTurnOutputOpen!({
+              kind: 'artifact',
+              id: 'artifact:updated',
+              artifactId: 'updated',
+              title: 'Updated',
+              artifact: { ...artifact, id: 'updated', title: 'Updated' },
+              sourceSessionId,
+              turnId: 'turn-2',
+            });
+          });
+          expect(frames()).toHaveLength(
+            sourceSessionId === 'session-1' ? 1 : 2,
+          );
+          expect(frames()[0]).toBe(original);
+        }
+      } else {
         expect(restored.container.textContent).toContain(
           'This workspace may have been removed or the link is no longer valid.',
         );
@@ -2957,6 +2981,7 @@ describe('task activity key', () => {
               kind: 'terminal',
               title: 'Terminal',
               workspaceCwd: '/tmp/project',
+              selectedAt: 1700000000000,
               output: 'untrusted terminal scrollback',
             },
             {
@@ -2989,6 +3014,7 @@ describe('task activity key', () => {
         .querySelector('[data-terminal-id="terminal:inactive"]')
         ?.getAttribute('data-enabled'),
     ).toBe('false');
+    vi.spyOn(Date, 'now').mockReturnValue(1700000001000);
     act(() => {
       container
         .querySelector<HTMLButtonElement>('button[title="Terminal (2)"]')
@@ -3010,20 +3036,28 @@ describe('task activity key', () => {
         kind: 'terminal',
         title: 'Terminal',
         workspaceCwd: '/tmp/project',
+        selectedAt: 1700000000000,
+        sessionId: 'session-1',
       },
       {
         id: 'terminal:inactive',
         kind: 'terminal',
         title: 'Terminal (2)',
         workspaceCwd: '/tmp/project',
+        selectedAt: 1700000001000,
+        sessionId: 'session-1',
       },
     ]);
 
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     act(() => {
       container
-        .querySelector<HTMLButtonElement>('button[aria-label="Close Terminal"]')
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Terminate and close: Terminal"]',
+        )
         ?.click();
     });
+    confirm.mockRestore();
     expect(mockReleaseWebTerminal).toHaveBeenCalledWith('terminal:stored');
     expect(
       container

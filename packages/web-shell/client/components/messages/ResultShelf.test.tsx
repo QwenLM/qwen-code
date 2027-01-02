@@ -329,6 +329,62 @@ it('keeps equal replays but forgets only the replaced result and its mappings', 
   expect(host.querySelector('select')?.value).toBe('');
 });
 
+it('keeps v2 preferences across equivalent metadata replay and shows metadata in history', () => {
+  const result = parseDataResult(
+    'data-result/v2 ' +
+      JSON.stringify({
+        columns: [{ name: 'key', type: 'int' }],
+        rows: [[1]],
+        truncated: false,
+        source: 'v2',
+        displaySql: 'SELECT 1',
+        execution: {
+          status: 'success',
+          durationMs: 10,
+          timestamp: '2026-12-28T10:15:30Z',
+          engine: 'DB',
+        },
+      }),
+  )!;
+  render([{ id: 'v2', sessionId: 's', result }]);
+  rename('keep');
+  const reordered = parseDataResult(
+    'data-result/v2 ' +
+      JSON.stringify({
+        execution: {
+          engine: 'DB',
+          timestamp: '2026-12-28T10:15:30Z',
+          durationMs: 10,
+          status: 'success',
+        },
+        displaySql: 'SELECT 1',
+        source: 'v2',
+        truncated: false,
+        rows: [[1]],
+        columns: [{ type: 'int', name: 'key' }],
+      }),
+  )!;
+  render([{ id: 'v2', sessionId: 's', result: reordered }]);
+  expect(host.textContent).toContain('keep');
+  click(
+    [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Analysis history',
+    )!,
+  );
+  expect(host.textContent).toContain('Status: Succeeded');
+  expect(host.textContent).toContain('Engine: DB');
+  expect(host.querySelector('time')?.getAttribute('datetime')).toBe(
+    '2026-12-28T10:15:30Z',
+  );
+  expect(host.textContent).not.toContain('Draft explanation request');
+  click(
+    [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Session results',
+    )!,
+  );
+  expect(host.textContent).toContain('keep');
+});
+
 it('revalidates an open comparison when replay replaces only one result', () => {
   render([a, b]);
   rename('keep');

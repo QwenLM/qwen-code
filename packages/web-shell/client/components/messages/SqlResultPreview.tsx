@@ -7,6 +7,83 @@ import { dataResultMessages } from './data-result-messages';
 import { sqlResultMessages } from './sql-result-messages';
 import { sanitizeControlChars } from './toolFormatting';
 
+const statusMessages = {
+  success: 'succeeded',
+  error: 'failed',
+  cancelled: 'cancelled',
+} as const;
+
+function localeFor(language: string) {
+  return language === 'en' ? 'en-US' : language;
+}
+
+function formatDuration(durationMs: number, language: string) {
+  const format = (
+    unit: 'millisecond' | 'second' | 'minute' | 'hour',
+    value: number,
+  ) =>
+    new Intl.NumberFormat(localeFor(language), {
+      style: 'unit',
+      unit,
+      unitDisplay: 'short',
+      maximumFractionDigits: 1,
+    }).format(value);
+  if (durationMs < 1000) return format('millisecond', durationMs);
+  const [unit, scale] =
+    durationMs < 60_000
+      ? (['second', 1000] as const)
+      : durationMs < 3_600_000
+        ? (['minute', 60_000] as const)
+        : (['hour', 3_600_000] as const);
+  return format(unit, Math.floor((durationMs * 10) / scale) / 10);
+}
+
+export function ExecutionMetadata({
+  execution,
+}: {
+  execution?: DataResult['execution'];
+}) {
+  const { language } = useI18n();
+  if (!execution) return null;
+  const m = dataResultMessages[language];
+  const statusKey = execution.status
+    ? statusMessages[execution.status]
+    : undefined;
+  const executionStatus = statusKey ? m[statusKey] : undefined;
+  return (
+    <>
+      {executionStatus && (
+        <span>
+          {m.status}: <bdi>{executionStatus}</bdi>
+        </span>
+      )}
+      {execution.durationMs !== undefined && (
+        <span>
+          {m.duration}:{' '}
+          <bdi>{formatDuration(execution.durationMs, language)}</bdi>
+        </span>
+      )}
+      {execution.timestamp && (
+        <span>
+          {m.time}:{' '}
+          <bdi>
+            <time dateTime={execution.timestamp}>
+              {new Date(execution.timestamp).toLocaleString(
+                localeFor(language),
+              )}
+            </time>
+          </bdi>
+        </span>
+      )}
+      {execution.engine && (
+        <span>
+          {m.engine}: <bdi>{sanitizeControlChars(execution.engine)}</bdi>
+        </span>
+      )}
+    </>
+  );
+}
+
 function CopySql({ sql }: { sql: string }) {
   const { language, t } = useI18n();
   const [status, setStatus] = useState<'pending' | 'copied' | 'copyFailed'>();
@@ -47,8 +124,16 @@ export function SqlResultPreview({
 }) {
   const { language } = useI18n();
   const [wrap, setWrap] = useState(true);
-  const { displaySql, rows, truncated, totalRows, source, resultId, revision } =
-    result;
+  const {
+    displaySql,
+    rows,
+    truncated,
+    totalRows,
+    source,
+    resultId,
+    revision,
+    execution,
+  } = result;
   if (!displaySql) return null;
   const sql = sanitizeControlChars(displaySql);
   const m = dataResultMessages[language];
@@ -82,6 +167,7 @@ export function SqlResultPreview({
             {m.revision}: <bdi>{sanitizeControlChars(revision)}</bdi>
           </span>
         )}
+        <ExecutionMetadata execution={execution} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button

@@ -6,18 +6,21 @@
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { hasEnvVarReferences } from '@qwen-code/qwen-code-core/hooks/envInterpolator.js';
 import { buildHooksListing } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
 import {
-  HOOK_PUBLIC_PROJECTION,
   IDLE_HOOK_EVENTS,
   STATUS_SCHEMA_VERSION,
-  type ServeHookEntry,
+} from '@qwen-code/acp-bridge/status';
+import {
+  HOOK_PUBLIC_PROJECTION,
+  type HookStatusEntry,
   type ServeHookHealthStatus,
   type ServeHookSource,
-  type ServeSessionHooksStatus,
-  type ServeWorkspaceHooksStatus,
-} from '@qwen-code/acp-bridge/status';
-import { serializeHookConfig } from './hooks-wire.js';
+  type SessionHooksResult,
+  type WorkspaceHooksResult,
+} from '@qwen-code/acp-protocol/child/families/hooks.js';
+import { hasUrlCredentials, serializeHookConfig } from './hooks-wire.js';
 import {
   getHookOriginalText,
   HOOK_ORIGINAL_VALUES,
@@ -46,7 +49,11 @@ function mayContainExpandedHookSecrets(config: HookConfig): boolean {
         config.command.includes('$') ||
         hasMapEntries(config.env))) ||
     (config.type === 'http' &&
-      ('urlForDisplay' in config || hasMapEntries(config.headers))) ||
+      ('urlForDisplay' in config ||
+        hasMapEntries(config.headers) ||
+        // The refused request can echo the URL after runtime interpolation.
+        hasEnvVarReferences(config.url) ||
+        hasUrlCredentials(config.url))) ||
     (config.type === 'prompt' && 'promptForDisplay' in config)
   );
 }
@@ -79,7 +86,7 @@ export function buildWorkspaceHooksStatus(
     pendingApprovalHooks?: string[];
     pendingApprovalHash?: string;
   },
-): ServeWorkspaceHooksStatus {
+): WorkspaceHooksResult {
   const workspaceCwd = liveWorkspaceCwd(config);
   const listing = buildHooksListing(config, {
     includeHealth: () => includeHealth,
@@ -87,9 +94,9 @@ export function buildWorkspaceHooksStatus(
   // The workspace view lists the registry only; session hooks have their own
   // per-session status method. Entries a subagent attached while it runs sit
   // in the registry too, but they are not workspace configuration.
-  const hooks: ServeHookEntry[] = listing.rows
+  const hooks: HookStatusEntry[] = listing.rows
     .filter((row) => row.origin === 'registry' && row.agentScope === undefined)
-    .map((row): ServeHookEntry => {
+    .map((row): HookStatusEntry => {
       const originalMatcher =
         getHookOriginalText(row, 'matcher') ??
         getHookOriginalText(row.config, 'matcher');
@@ -142,9 +149,9 @@ export function buildSessionHooksStatus(
   sessionId: string,
   serializeConfig: (
     config: HookConfig,
-  ) => ServeHookEntry['config'] = serializeHookConfig,
+  ) => HookStatusEntry['config'] = serializeHookConfig,
   includeHealth = false,
-): ServeSessionHooksStatus {
+): SessionHooksResult {
   const workspaceCwd = liveWorkspaceCwd(config);
   const disabled = config.getDisableAllHooks();
   const hookSystem = config.getHookSystem();
@@ -165,7 +172,7 @@ export function buildSessionHooksStatus(
       .rows.filter((row) => row.hookId)
       .map((row) => [row.hookId!, row]),
   );
-  const hooks: ServeHookEntry[] = sessionHooks.map((entry) => {
+  const hooks: HookStatusEntry[] = sessionHooks.map((entry) => {
     const row = rowsByHookId.get(entry.hookId);
     const originalMatcher = getHookOriginalText(entry.config, 'matcher');
     const matcher =

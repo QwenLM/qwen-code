@@ -421,7 +421,8 @@ for (const mobile of [false, true]) {
         await page.getByRole('menuitem', { name: 'Chart', exact: true }).tap();
     };
     for (const mode of ['Line', 'Horizontal', 'Scatter', 'Histogram']) {
-      test(`downloaded ${mode} matches the chart-only report`, async ({
+      const smoke = !mobile && mode === 'Line' ? '@smoke ' : '';
+      test(`${smoke}downloaded ${mode} matches the chart-only report`, async ({
         page,
         baseURL,
       }, info) => {

@@ -14,6 +14,7 @@ import {
 import { collectDaemonStorageInventory } from './daemon-storage-inventory.js';
 import { DISK_SPACE_SAMPLE_MS } from './disk-space-monitor.js';
 import { registerDaemonCleanupRoutes } from './routes/daemon-cleanup.js';
+import { registerDaemonLogsRoutes } from './routes/daemon-logs.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
 import { registerDaemonStorageInventoryRoute } from './routes/daemon-storage-inventory.js';
 import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
@@ -31,7 +32,11 @@ export interface RegisterDaemonControlRoutesOptions
   > {
   hostedHarness: boolean;
   isPrimaryWorkspaceTrusted: () => boolean;
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
   ) => readonly string[];
@@ -56,6 +61,7 @@ export function registerDaemonControlRoutes(
     isPrimaryWorkspaceTrusted,
     restartForUpdate,
     daemonUpdateManualOnlyInstructions,
+    managedUpdate,
     mutate,
     serveAppLifecycle,
     ...statusDeps
@@ -64,8 +70,13 @@ export function registerDaemonControlRoutes(
     currentVersion: statusDeps.qwenCodeVersion,
     runtimeToken: statusDeps.opts.token,
     restartForUpdate,
+    managedUpdate,
     manualOnlyInstructions: daemonUpdateManualOnlyInstructions,
     mutate,
+  });
+  registerDaemonLogsRoutes(app, {
+    daemonLog: statusDeps.daemonLog,
+    runtimeToken: statusDeps.opts.token,
   });
 
   if (hostedHarness) {

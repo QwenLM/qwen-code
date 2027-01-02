@@ -22,7 +22,7 @@ import {
 } from '../../model-request/empty-assistant-completion.js';
 import { SINGLE_REQUEST_FORK } from '../../model-request/request-scope.js';
 import { nextRetryDelay } from '../../utils/backoff.js';
-import { delay } from '../../utils/delay.js';
+import { waitForRetry } from '../../utils/delay.js';
 import { isAbortErrorDeep } from '../../utils/errors.js';
 import { composeAbortSignals, disableKeepAlive } from '../../utils/fetch.js';
 import { isProtocolLimitError } from '../../utils/protocol-limits.js';
@@ -68,6 +68,7 @@ export function createRetryingCustomInference(
   } = {},
 ): ModelStreamResponse {
   request.control?.signal?.throwIfAborted();
+  const retryDelay = request.control?.retryDelay;
   const controller = new AbortController();
   const combined = composeAbortSignals(
     request.control?.signal
@@ -273,11 +274,19 @@ export function createRetryingCustomInference(
             emptyRetries,
             delayMs: waitMs,
           });
-          // 分段等待，避免服务端的大 Retry-After 溢出运行时定时器。
-          for (let remaining = waitMs; remaining > 0; ) {
-            const chunk = Math.min(remaining, 30_000);
-            await delay(chunk, signal);
-            remaining -= chunk;
+          // 只有确实需要等待时才调用回调，避免在延迟为零时显示“立即重试”。
+          if (retryDelay && waitMs > 0) {
+            await retryDelay(
+              {
+                delayMs: waitMs,
+                attempt,
+                maxRetries: MAX_INFERENCE_ATTEMPTS - 1,
+                error: contractError(error),
+              },
+              signal,
+            );
+          } else {
+            await waitForRetry(waitMs, signal);
           }
         } finally {
           clearTimeout(timer);

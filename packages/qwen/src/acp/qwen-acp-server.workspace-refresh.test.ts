@@ -193,7 +193,9 @@ describe('QwenAcpServer workspace refresh control methods', () => {
       );
 
       await expect(
-        server.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {}),
+        server.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          modelPreferencesOnly: true,
+        }),
       ).rejects.toMatchObject({ code: -32601 });
       await expect(
         server.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceChange, {}),

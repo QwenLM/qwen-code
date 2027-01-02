@@ -157,7 +157,9 @@ Response format:
 The capital of France is Paris.
 ```
 
-After printing the response, the CLI may still wait for managed memory work before exiting. See [Managed Memory Completion](#managed-memory-completion).
+The run prints each reply as soon as its turn ends. Most runs have one turn. A run that waits for background work, or works on a [Goal](./goals.md), can have several, and prints the replies one after the other. With [`--json-schema`](./structured-output.md), only the validated value is printed.
+
+After printing the last reply, the CLI may still wait for managed memory work before exiting. See [Managed Memory Completion](#managed-memory-completion).
 
 ### JSON Output
 
@@ -234,10 +236,10 @@ Output (streaming as events occur):
 
 #### Terminal Reasons (`terminal_reason`)
 
-JSON and stream-JSON `result` messages include an optional `terminal_reason` string identifying why the turn ended. It is absent on results from older CLIs and on exit paths that do not emit a `result` message; callers should tolerate missing or unfamiliar values.
+JSON and stream-JSON `result` messages include an optional `terminal_reason` string identifying why the turn ended. It can be absent, for example on results from older CLIs; callers should tolerate missing or unfamiliar values.
 
 - **Non-error completions (`is_error: false`):** `completed`, `model_refusal`, `hook_stopped`, `tool_ended_turn`, `session_token_limit`, `user_prompt_blocked`
-- **Error terminations (`is_error: true`):** `max_tokens`, `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
+- **Error terminations (`is_error: true`):** `max_tokens`, `max_turns`, `loop_detected`, `prompt_too_long`, `api_error`, `budget_exceeded`, `cancelled`, `structured_output_missing`, `execution_error`
 
 For one-shot runs, an unrecovered output limit on the final foreground answer sets `terminal_reason` to `max_tokens` and `is_error` to `true`. A content-filtered response uses `model_refusal` and keeps `is_error` set to `false`.
 
@@ -247,13 +249,21 @@ For JSON and stream-JSON output, textual `tool_result.content` values are
 bounded to 65,536 UTF-8 bytes after JSON string serialization. Oversized
 values are emitted as deterministic head/tail previews. The same bound applies
 to persistent stream-JSON sessions, SDK transports, subagent tool results, and
-Dual Output. Text mode still prints only the final response, while retaining
-only the bounded preview internally. This limit does not cap an entire JSON
-session, JSONL event, tool input, or partial message.
+Dual Output. Text mode prints no tool results, and retains only the bounded
+preview internally. This limit does not cap an entire JSON session, JSONL
+event, tool input, or partial message.
 
 ```bash
 qwen -p "Write a Python script" --output-format stream-json --include-partial-messages
 ```
+
+### The last message is the result
+
+Once a one-shot run has started, its JSON or stream-JSON output ends with its `result`, also when the run does not finish. Errors during startup, such as an invalid setting, are only on stderr. The turn limit has the subtype `error_max_turns`; an exceeded run budget and an interruption (Ctrl-C or SIGTERM) have `error_during_execution`. The reason is also on stderr, and the [exit code](../support/troubleshooting.md#exit-codes) tells these endings apart.
+
+Read the output to the end, because a `result` can also appear earlier: for a subagent that failed or, in stream-JSON output, for a message that a `SessionStart` hook put before the prompt. Only the last one is the result of the run. A signal that arrives after it was written, while the run waits for [memory work](#managed-memory-completion), changes only the exit code.
+
+If the model returned no text at all, the run says so on stderr. The exit code stays `0`, because the work may have been done with tools.
 
 ### Truncated responses
 
@@ -261,8 +271,9 @@ A one-shot headless run exits with code `1` if its final answer is cut off
 by the model’s output token limit and automatic recovery does not complete
 the answer. In text mode, the CLI reports
 `Response truncated due to token limits.` on stderr. Any partial answer
-from the final foreground turn goes to stdout. With `--json-schema`,
-stdout stays empty in text mode. JSON and stream-JSON report the same
+from the final foreground turn goes to stdout. A cut-off reply to a
+background task is not printed and does not change the exit code. With
+`--json-schema`, stdout stays empty in text mode. JSON and stream-JSON report the same
 message in a terminal `result` with `is_error: true` and
 `subtype: error_during_execution`. A successfully recovered answer exits
 with code `0`.
@@ -271,9 +282,25 @@ In a reusable stream-JSON session, truncation emits one error result for the
 affected user request or resumed turn. The session can still process the next
 input message.
 
+### Background Work
+
+A one-shot run does not end while work that it started is still going on. When such work ends after the model has answered, the model gets a notice and one more turn. In text output its reply is printed after the earlier ones; in JSON and stream-JSON output the last reply is the `result`.
+
+- **Background agents and workflows** are waited for until they are done.
+- **Background shell commands** are waited for until they exit, for at most 10 minutes each. Only time in which the run has nothing else to do counts: not while the model answers or uses a tool, while a background agent or workflow works, or while a scheduled task is still to come. The model is told to stop servers and watchers before it answers.
+- **Monitors** are followed until their command exits or they reach their silence timeout or event limit, for at most 10 minutes each, counted in the same way. Each event gives the model another turn. If a monitor keeps printing, at least 10 seconds pass between such turns, and the next one gets all events of that time together. The model is told to stop a monitor as soon as it needs no more events.
+
+A command or monitor that reaches the 10 minutes is stopped, the model gets a notice and one more turn, and stderr names it. The exit code does not change.
+
+A command or monitor started while processing a `SessionStart` message keeps running for the prompt that follows, and the run waits for it after the model answers. If the prompt returns locally or the hook message fails, the run stops the remaining ones and reports their final status before the result.
+
+In JSON and stream-JSON output, each background agent, command and monitor has a `task_started` and a `task_notification` system message, and each event of a monitor has a `task_notification` with the status `running`. A command or monitor that the model stops itself starts no further turn.
+
+To limit the whole run, use `--max-wall-time`. When the run is cancelled, reaches a limit or ends with a `structured_output` call, it stops its background work at once.
+
 ### Managed Memory Completion
 
-Pending managed memory work does not delay the terminal `result` message in JSON or stream-JSON output. After writing its terminal output (a result message in JSON formats, or the final response or error in text output), the CLI normally waits for tracked extraction, dreaming, and scheduled skill-review tasks before finishing the invocation. A one-shot process may therefore remain running after its output is written. In a reusable stream-JSON session, the next serialized turn can also wait for those tasks while stdin remains open.
+Pending managed memory work does not delay the terminal `result` message in JSON or stream-JSON output. After writing its terminal output (a result message in JSON formats, or the last reply or error in text output), the CLI normally waits for tracked extraction, dreaming, and scheduled skill-review tasks before finishing the invocation. A one-shot process may therefore remain running after its output is written. In a reusable stream-JSON session, the next serialized turn can also wait for those tasks while stdin remains open.
 
 Normal EOF in `--input-format stream-json` releases the session's memory-wait grace signal: a wait already underway in the current turn stops waiting (its task stays tracked), and the remaining turns complete without a memory bound. When that work settles, the final retained-memory drain gets one fresh 5000 ms grace period; on expiry the CLI stops waiting for memory without cancelling foreground work or changing an already emitted result. The grace period is not measured from EOF and is not consumed by foreground work — a foreground turn still completes even if it runs past any fixed interval. This is not a 5-second limit on the whole shutdown: foreground work, output flushing, recording, and other cleanup can take longer. One-shot invocations have no session EOF moment. Their failure and cancellation terminals each get a 5000 ms window; a successful one-shot instead waits for the memory writes its turn started and is bounded only by the run's own abort, matching the base behavior. Sessions whose stdin remains open wait within their turns under the session's grace signal.
 
@@ -341,12 +368,23 @@ For complete details on all available configuration options, settings files, and
 
 ### Tool approval in one-shot runs
 
-A `qwen -p` run without `--input-format stream-json` has nobody to ask, so a call that needs approval is declined. Allow such calls with rules in [`permissions.allow`](../configuration/settings.md#permissions) or `--allowed-tools`.
+A `qwen -p` run without `--input-format stream-json` has nobody to ask, so a call that needs approval is declined and the run goes on. It starts in Ask Permissions (`default`), in which reading the workspace needs no approval. Allow other calls with rules in [`permissions.allow`](../configuration/settings.md#permissions) or `--allowed-tools`, or choose another mode with `--approval-mode` or [`tools.approvalMode`](../configuration/settings.md#tools):
+
+```bash
+# Runs the tests, and still declines other commands that change something
+qwen -p "Run the tests and explain the failures" --allowed-tools 'Shell(npm test)'
+
+# Lets the classifier decide about calls that need approval
+qwen -p "Summarize the open issues of this repository" --approval-mode auto
+```
+
+- **Shell commands** that only read inside the workspace, such as `git status` or `cat README.md`, run without a rule. Any other command needs one, such as `Shell(npm test)`. Commands for the [`monitor` tool](../../developers/tools/monitor.md), such as `tail -f app.log`, are decided in the same way. In Ask Permissions, a command that writes files also needs the rules `Edit` and `WriteFile`. In an untrusted folder, with `--safe-mode` and in the [tool execution sandbox](./sandbox.md), the model gets neither the shell tool nor the monitor tool unless a rule names it.
+- **File edits** need a rule in Ask Permissions and Auto.
 
 - **Subagents** start without a rule and always use the mode of the run, whatever their definition names. Each call of an in-process subagent is checked like a call of the main agent, while an external executor handles its own tool approvals. A definition with an external `executor`, `mcpServers` or `hooks` starts programs, so it needs a rule such as `Agent(name)`. Creating a Git worktree with `isolation: worktree` or launching in another worktree with `working_dir` also needs approval.
 - **Skills** load without a rule if they have neither `allowedTools` nor `hooks`. Others need a rule such as `Skill(name)`, and so do custom commands and MCP prompts that the model calls.
 - **Auto-Edit** approves file edits only. Web fetches and searches, reading files outside the workspace, scheduled tasks and messages to other agents need a rule, as in Ask Permissions.
-- In **Auto**, the classifier judges the calls that need a rule here, and in **YOLO** they are approved.
+- In **Auto**, the classifier judges the other calls that need a rule here, and in **YOLO** they are approved.
 
 ### Tool schemas in small context windows
 
@@ -371,6 +409,21 @@ establish compatibility with a provider's context limit.
 ## Safety in unattended runs
 
 Headless / CI runs combined with `--yolo` (or `--approval-mode=yolo`) auto-approve every tool call, including `shell`, `write`, and `edit`. **`--yolo` does not enable a sandbox** — those tools run at the host process's privilege level. When Qwen Code detects this combination with no sandbox configured, it prints a one-line warning to stderr at startup. Suppress the warning with `QWEN_CODE_SUPPRESS_YOLO_WARNING=1` once you've reviewed the trade-off.
+
+### What the repository can start
+
+Outside the Docker and Podman whole-CLI sandboxes, a `qwen -p` run, a piped prompt and stream-JSON input start what the repository brings along in every approval mode:
+
+- MCP servers from `.mcp.json` and `.qwen/settings.json`. Calls to their tools are decided like all others, so in Ask Permissions they need a rule such as `mcp__<server>` or the server's `trust` setting.
+- Hooks from `.qwen/settings.json`. A hook can also approve calls.
+
+Together with `tools.approvalMode`, which the repository's settings can also set, this means that a repository you cloned can run programs with your privileges on the first `qwen -p`. To prevent that:
+
+- **Enable [folder trust](../configuration/trusted-folders.md)**, which is off by default. In a folder that you have not trusted, the repository's settings and hooks are ignored and no MCP server starts.
+- Pass `--safe-mode` to ignore the repository's configuration, and your own hooks and MCP servers too, for one run.
+- Reject single items: `qwen mcp reject <name>` for a server, or the approval prompt of an interactive session for a server or the hooks. Whatever you rejected stays off in later runs, also after it changed, and the run names it on stderr. The decision counts for that folder only, not for another clone of the repository.
+
+Docker and Podman whole-CLI sandboxes use the existing project approval rules. In a container without a TTY, an unattended run lists project MCP servers skipped for lack of approval on stderr. Pipe the prompt into `qwen` to see this notice when launching from a terminal. When folder trust is enabled inside the sandbox, unattended project hooks also require trust in the target folder.
 
 ### Run-level budgets
 

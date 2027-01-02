@@ -184,6 +184,18 @@
   cursor: pointer;
 }
 
+.stackMemberPrIcon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.stackMemberPrIcon svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+
 .desktopGroupBadges {
   display: inline-flex;
 }
@@ -237,26 +249,6 @@
 
   .stackMemberButton {
     min-height: 44px;
-  }
-}
-
-/* The running indicator mirrors the sidebar's session-loading spinner: only
-   shown while a turn is active, so idle sessions stay visually quiet. */
-.loading {
-  width: 12px;
-  height: 12px;
-  flex: 0 0 12px;
-  display: inline-flex;
-  border: 1.5px solid
-    color-mix(in srgb, var(--muted-foreground) 28%, transparent);
-  border-top-color: var(--muted-foreground);
-  border-radius: 999px;
-  animation: overviewSpin 0.8s linear infinite;
-}
-
-@keyframes overviewSpin {
-  to {
-    transform: rotate(360deg);
   }
 }
 

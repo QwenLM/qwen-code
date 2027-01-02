@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Part } from '@google/genai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { drain, modelChunk, streamOf } from '../test-utils/model-fixtures.js';
 import { AuthType, type ContentGenerator } from './contentGenerator.js';
+import { AUTO_MEMORY_SNAPSHOT_METADATA } from './environmentContext.js';
 import { LlmChat } from './llm-chat.js';
 import { GetContextRemainingTool } from '../tools/get-context-remaining.js';
 
@@ -16,6 +18,55 @@ describe('LlmChat context usage snapshot', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
+
+  it.each([
+    [0, false],
+    [2, false],
+    [2, true],
+  ] as const)(
+    'keeps %i startup parts separate from permission context (filtered catalog: %s)',
+    async (startupPartCount, hiddenCatalog) => {
+      const model = 'qwen3-coder-plus';
+      const config = makeFakeConfig({ model, usageStatisticsEnabled: false });
+      vi.spyOn(config, 'getContentGeneratorConfig').mockReturnValue({
+        model,
+        authType: AuthType.USE_OPENAI,
+      });
+      vi.spyOn(config, 'getContentGenerator').mockReturnValue({
+        generateContent: vi.fn(),
+        embedContent: vi.fn(),
+        generateContentStream: async () =>
+          streamOf(
+            modelChunk([{ text: 'ok' }], 'STOP', { promptTokenCount: 321 }),
+          ),
+      });
+      const parts: Part[] = ['environment', 'tools']
+        .slice(0, startupPartCount)
+        .map((text) => ({
+          text: `<system-reminder>${text}</system-reminder>`,
+        }));
+      if (hiddenCatalog) {
+        parts.push({
+          text: 'hidden catalog',
+          partMetadata: { [AUTO_MEMORY_SNAPSHOT_METADATA]: true },
+        });
+      }
+      const chat = new LlmChat(
+        config,
+        {},
+        parts.length ? [{ role: 'user', parts }] : [],
+      );
+      chat.enablePermissionContext();
+      await drain(
+        await chat.sendMessageStream(model, { message: 'hello' }, 'first'),
+      );
+
+      const snapshot = chat.getLastPromptSnapshot();
+      expect(snapshot?.contents[0].parts).toHaveLength(startupPartCount + 2);
+      expect(snapshot?.contents[0].parts?.at(-1)?.text).toBe('hello');
+      expect(snapshot?.startupPartCount).toBe(startupPartCount);
+    },
+  );
 
   it('reports the window of the route the last request used (#17320)', async () => {
     // The send path sizes its ladder on the window it resolved for the
@@ -36,8 +87,9 @@ describe('LlmChat context usage snapshot', () => {
       batchEmbedContents: vi.fn(),
     } as unknown as ContentGenerator;
     const config = makeFakeConfig({ usageStatisticsEnabled: false });
+    let activeRoute = 'route:active';
     vi.spyOn(config, 'getModelRouteIdentity').mockImplementation((model) =>
-      model ? `route:${model}` : 'route:active',
+      model ? `route:${model}` : activeRoute,
     );
     vi.spyOn(config, 'getBaseLlmClient').mockReturnValue({
       resolveForModel: vi.fn().mockResolvedValue({
@@ -65,6 +117,8 @@ describe('LlmChat context usage snapshot', () => {
 
     // The session's own window is 200K; the request went to a 32K route.
     const requestRoute = 'route:vision-agent';
+    // Equal counts must not let the active route borrow the request's prompt.
+    chat.setLastPromptTokenCount(321);
     await drain(
       await chat.sendMessageStream(
         'openai:vision-agent\0https://vision.example.com/v1\0',
@@ -113,5 +167,16 @@ describe('LlmChat context usage snapshot', () => {
     // Reading did not hand the counters back: the request route's count
     // is still where the keyed read for it left it.
     expect(chat.getLastPromptTokenCount(requestRoute)).toBe(321);
+
+    activeRoute = requestRoute;
+    const prompt = chat.getLastPromptSnapshot();
+    expect(prompt).toBeDefined();
+    activeRoute = 'route:active';
+    expect(chat.getLastPromptSnapshot()).toBeUndefined();
+    expect(chat.getLastPromptTokenCount()).toBe(321);
+    activeRoute = requestRoute;
+    expect(chat.getLastPromptSnapshot()).toBe(prompt);
+    chat.truncateHistory(1);
+    expect(chat.getLastPromptSnapshot()).toBeUndefined();
   });
 });

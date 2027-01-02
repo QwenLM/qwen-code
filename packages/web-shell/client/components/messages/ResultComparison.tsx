@@ -1,4 +1,5 @@
 import { useI18n } from '../../i18n';
+import { useMemo } from 'react';
 import type { DataResult } from './data-result';
 import { compareResults } from './result-comparison';
 import { shelfMessages } from './result-shelf-messages';
@@ -31,9 +32,13 @@ export function ResultComparison({
   const m = shelfMessages[useI18n().language];
   const [a, b] = keys.map(Number);
   const used = new Set(fields.values());
-  const diff = keys.every(Boolean)
-    ? compareResults(left.result, right.result, [a, b], [...fields])
-    : undefined;
+  const diff = useMemo(
+    () =>
+      keys.every(Boolean)
+        ? compareResults(left.result, right.result, [a, b], [...fields])
+        : undefined,
+    [a, b, fields, keys, left.result, right.result],
+  );
   const style =
     'block w-full min-w-0 rounded-md border border-input bg-background p-1.5 text-foreground';
   return (

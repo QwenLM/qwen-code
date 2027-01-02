@@ -27,6 +27,14 @@ class WorkspaceGitProtocolTest {
         String longest = "d/".repeat(511) + "ok";
         assertThat(WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", longest)))
                 .containsEntry("path", longest);
+        String s = "a".repeat(127);
+        String astralPath = (s + "/").repeat(7) + "a".repeat(126) + "😀";
+        assertThat(astralPath.length()).isEqualTo(1024);
+        assertThat(WorkspaceGitProtocol.indexPath(astralPath + "x")).isTrue();
+        assertThat(WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", astralPath)))
+                .containsEntry("path", astralPath);
+        assertThatThrownBy(() -> WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", astralPath + "x")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, e -> assertThat(e.getCode()).isEqualTo("invalid_request"));
         for (String path : List.of("", "a/..", "C:a", "s:a", "/a", "a//b", "a\\b", "a\0b", ".git/index",
                 ".qwen-managed-worktrees/x", "\uD800.txt", "\uDC00.txt", "a\nb", "a\u0085b", longest + "x")) {
             assertThatThrownBy(() -> WorkspaceGitProtocol.request(Map.of("operation", "diffFile", "path", path)))

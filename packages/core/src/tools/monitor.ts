@@ -16,6 +16,7 @@
  * Auto-stops after max_events or idle_timeout_ms of silence.
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
@@ -26,6 +27,7 @@ import { randomUUID } from 'node:crypto';
 import stripAnsi from 'strip-ansi';
 import type { Config } from '../config/config.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
+import { runningMonitorGuidance } from './shell-background-guidance.js';
 import { sanitizeMonitorLine } from './monitor-sanitize.js';
 import type {
   ToolInvocation,
@@ -44,21 +46,34 @@ import {
   buildShellExecWarnings,
   getCommandRoot,
   getShellConfiguration,
+  hasNonPlainMonitorWrapper,
   hasUnsafeMonitorBackgroundOperator,
   normalizeMonitorCommand as normalizeMonitorShellCommand,
   splitCommands,
+  unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { truncateNotificationLabel } from '../utils/terminalSafe.js';
 import { isSubpaths } from '../utils/paths.js';
+import { stopLeftovers as stopProcessGroup } from '../utils/stop-leftovers.js';
 import {
   getMonitorOutputPath,
   type MonitorTaskRegistration,
 } from '../services/monitorRegistry.js';
 import { MAX_CONCURRENT_MONITORS } from '../services/monitorRegistry.js';
 import {
-  extractCommandRules,
+  getShellReadContextChange,
   isShellCommandReadOnlyASTInDirectory,
+  shellOutputPartsAfterDirectoryChanges,
 } from '../utils/shellAstParser.js';
+import {
+  extractShellRules,
+  hasReadOnlyShellPart,
+  isUnpromptedShellRead,
+  needsRuleForEveryPart,
+  unmatchedShellParts,
+} from '../permissions/shell-read-scope.js';
+import { canReadWithoutApproval } from './file-read-permission.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { getShellContextEnvVars } from '../services/shellContextEnv.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
@@ -76,6 +91,8 @@ const PARTIAL_LINE_BUFFER_CAP = 4096;
 // Throttling constants (token bucket)
 const THROTTLE_BURST_SIZE = 5;
 const THROTTLE_REFILL_INTERVAL_MS = 1000; // 1 token per second
+/** Collects the dropped lines of a burst, and limits the notices of a flood. */
+const DROP_NOTICE_DELAY_MS = 5000;
 
 function truncateDisplayDescription(description: string): string {
   return description.length > MAX_DISPLAY_DESCRIPTION_LENGTH
@@ -138,8 +155,9 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Like read_file outside the workspace: ask rather than reject at build
     // time, so an approval (or YOLO) can let it run.
     if (this.isDirectoryOutsideWorkspace()) return 'ask';
-    const normalized = normalizeMonitorShellCommand(this.params.command);
-    const command = normalized.safetyCommand;
+    const command = unwrapPlainShell(
+      normalizeMonitorShellCommand(this.params.command).spawnCommand,
+    );
     const cwd =
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
 
@@ -156,9 +174,10 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Bash(...) — see comment in getConfirmationDetails); only the
     // substitution-deny half is removed.
     try {
-      const isReadOnly = await isShellCommandReadOnlyASTInDirectory(
+      const isReadOnly = await isUnpromptedShellRead(
         command,
         cwd,
+        canReadWithoutApproval(this.config),
       );
       if (isReadOnly) {
         return 'allow';
@@ -177,20 +196,53 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const cwd =
       this.params.directory || this.config.getTargetDir?.() || process.cwd();
     const subCommands = splitCommands(normalized.safetyCommand);
+    const canRead = canReadWithoutApproval(this.config);
+    const pm = this.config.getPermissionManager?.();
+    const shellSandbox = this.config.getShellExecutionSandbox?.();
+    const nonPlainWrapper = hasNonPlainMonitorWrapper(normalized);
+    const listsEveryPart =
+      nonPlainWrapper ||
+      (shellSandbox
+        ? await needsRuleForEveryPart(normalized.safetyCommand, cwd, canRead)
+        : (await getShellReadContextChange(normalized.safetyCommand)) ===
+          'directory');
+    const independentOutputs =
+      listsEveryPart &&
+      !nonPlainWrapper &&
+      !shellSandbox &&
+      getShellConfiguration().shell === 'bash'
+        ? await shellOutputPartsAfterDirectoryChanges(
+            normalized.safetyCommand,
+            subCommands,
+          )
+        : undefined;
     const confirmableSubCommands: string[] = [];
 
-    for (const sub of subCommands) {
-      // Only filter out read-only commands via AST analysis.
-      // We intentionally do NOT consult pm.isCommandAllowed() here because
-      // that evaluates under 'run_shell_command' context, which would let
-      // existing Bash(...) allow rules shrink the monitor confirmation scope.
-      // Monitor is a long-running background process with a different risk
-      // profile than one-shot shell execution and should maintain its own
-      // permission boundary.
-      let isReadOnly = false;
+    for (const [index, sub] of subCommands.entries()) {
+      // Check existing approvals in Monitor's permission context.
+      const context = { toolName: ToolNames.MONITOR, command: sub, cwd };
+      let isAllowed = false;
       try {
-        if (!this.config.getShellExecutionSandbox?.())
-          isReadOnly = await isShellCommandReadOnlyASTInDirectory(sub, cwd);
+        if (listsEveryPart && !shellSandbox) {
+          // A relative read after cd or a read in a non-plain wrapper still
+          // needs a matching rule. Independent output uses its normal check.
+          isAllowed =
+            pm && independentOutputs?.has(index)
+              ? (await pm.evaluate(context)) === 'allow'
+              : (await pm?.hasMatchingAllowRule(context)) === true;
+        } else if (!listsEveryPart && !shellSandbox) {
+          isAllowed = await isUnpromptedShellRead(sub, cwd, canRead);
+          // Re-normalizing a nested wrapper can match a rule for different text.
+          if (
+            !isAllowed &&
+            subCommands.length > 1 &&
+            pm &&
+            (normalizeMonitorShellCommand(sub).safetyCommand === sub ||
+              (await isShellCommandReadOnlyASTInDirectory(sub, cwd)))
+          ) {
+            isAllowed = (await pm.evaluate(context)) === 'allow';
+          }
+        }
       } catch (e) {
         // Conservative fallback: if AST analysis fails, keep the sub-command
         // in the confirmation scope instead of accidentally dropping it.
@@ -200,7 +252,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
         );
       }
 
-      if (isReadOnly) {
+      if (isAllowed) {
         continue;
       }
 
@@ -217,20 +269,31 @@ class MonitorToolInvocation extends BaseToolInvocation<
       ),
     ];
 
-    let permissionRules: string[] = [];
+    const isReadOnlyCommand =
+      (!!shellSandbox && listsEveryPart && !nonPlainWrapper) ||
+      (!shellSandbox &&
+        (await isShellCommandReadOnlyASTInDirectory(
+          normalized.safetyCommand,
+          cwd,
+        )));
+    let allRules: string[];
     try {
-      const allRules: string[] = [];
-      for (const sub of effectiveSubCommands) {
-        const rules = await extractCommandRules(sub);
-        allRules.push(...rules);
-      }
-      permissionRules = [...new Set(allRules)].map(
-        (rule) => `Monitor(${rule})`,
-      );
+      allRules = await extractShellRules(effectiveSubCommands);
     } catch (e) {
       debugLogger.warn('Failed to extract monitor command rules:', e);
-      permissionRules = [`Monitor(${normalized.safetyCommand})`];
+      allRules =
+        listsEveryPart && !nonPlainWrapper ? [] : [normalized.safetyCommand];
     }
+    const unmatched = unmatchedShellParts(effectiveSubCommands, allRules);
+    const hideAlwaysAllow =
+      unmatched.length > 0 &&
+      (isReadOnlyCommand ||
+        (!shellSandbox &&
+          confirmableSubCommands.length > 0 &&
+          (await hasReadOnlyShellPart(unmatched, cwd))));
+    const permissionRules = hideAlwaysAllow
+      ? []
+      : [...new Set(allRules)].map((rule) => `Monitor(${rule})`);
 
     // Flag command substitution ($(), backticks, <(), >()) so the user
     // sees a visible warning in the confirmation dialog. Mirrors the
@@ -257,6 +320,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
         rootCommands.join(', ') ||
         (getCommandRoot(normalized.safetyCommand) ?? normalized.spawnCommand),
       permissionRules,
+      ...(hideAlwaysAllow ? { hideAlwaysAllow: true } : {}),
       onConfirm: async (
         _outcome: ToolConfirmationOutcome,
         _payload?: ToolConfirmationPayload,
@@ -348,8 +412,9 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const sandboxed = Boolean(this.config.getShellExecutionSandbox?.());
     let child: ChildProcess | undefined;
     try {
-      if (!sandboxed)
-        child = spawn(executable, [...argsPrefix, command], {
+      if (!sandboxed) {
+        const launch = executionLaunch(executable, [...argsPrefix, command]);
+        child = spawn(launch.command, launch.args, {
           cwd,
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
@@ -364,6 +429,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
             ...getShellContextEnvVars(),
           },
         });
+      }
     } catch (err) {
       const message = `Monitor failed to start: ${getErrorMessage(err)}`;
       return {
@@ -393,6 +459,16 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const stderrBuf = { value: '' };
     let tokenBucket = THROTTLE_BURST_SIZE;
     let lastRefill = Date.now();
+    let unreportedDrops = 0;
+
+    const reportDrops = (): void => {
+      registry.emitNotice(
+        monitorId,
+        `Monitor "${truncateNotificationLabel(description)}" dropped ${unreportedDrops} output line(s), which you have not seen: it passes on ${THROTTLE_BURST_SIZE} lines at once, then 1 per second. What you wait for may be among them and may not be printed again. Check the source directly, for example the log file, or monitor a command that prints only the lines you need.`,
+        { recordActivity: false },
+      );
+      unreportedDrops = 0;
+    };
 
     const throttledEmit = (line: string): void => {
       // Apply prompt-injection defenses uniformly across every emission
@@ -428,6 +504,9 @@ class MonitorToolInvocation extends BaseToolInvocation<
         registry.emitEvent(monitorId, sanitized);
       } else {
         registration.droppedLines++;
+        if (unreportedDrops++ === 0) {
+          setTimeout(reportDrops, DROP_NOTICE_DELAY_MS).unref();
+        }
       }
     };
 
@@ -460,24 +539,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
           ),
         );
       } else {
-        try {
-          process.kill(-pid, 'SIGTERM');
-        } catch (err) {
-          debugLogger.warn(
-            `Monitor ${monitorId} SIGTERM failed (pid=${pid}): ${getErrorMessage(err)}`,
-          );
-        }
-        setTimeout(() => {
-          if (!exited) {
-            try {
-              process.kill(-pid, 'SIGKILL');
-            } catch (err) {
-              debugLogger.warn(
-                `Monitor ${monitorId} SIGKILL escalation failed (pid=${pid}): ${getErrorMessage(err)}`,
-              );
-            }
-          }
-        }, 200).unref?.();
+        stopProcessGroup(pid);
       }
     };
 
@@ -716,7 +778,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
         `idle_timeout: ${idleTimeoutMs}ms\n` +
         `Events will be delivered as notifications. ` +
         `The monitor auto-stops after ${maxEvents} events or ${idleTimeoutMs}ms of silence.\n` +
-        `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates).`,
+        runningMonitorGuidance(this.config, monitorId),
       ...codeModeFields(() => ({
         task_id: monitorId,
         max_events: maxEvents,

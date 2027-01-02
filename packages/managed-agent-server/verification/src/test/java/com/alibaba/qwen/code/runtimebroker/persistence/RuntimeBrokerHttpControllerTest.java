@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -87,7 +88,8 @@ public class RuntimeBrokerHttpControllerTest {
             var response = fixture.post("/runtimes:capabilities", body);
             assertEquals(200, response.statusCode(), response.body());
             var actual = JSON.parseObject(response.body());
-            assertEquals(Set.of("protocolVersion", "harnessSessionId", "scope"), actual.keySet());
+            assertEquals(Set.of("protocolVersion", "harnessSessionId", "scope", "grepSupported"), actual.keySet());
+            assertFalse(actual.getBooleanValue("grepSupported"));
             assertEquals(WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST,
                     actual.getJSONObject("scope").getString("capabilityDigest"));
             assertEquals("workspace", actual.getJSONObject("scope").getString("isolationClass"));
@@ -101,6 +103,33 @@ public class RuntimeBrokerHttpControllerTest {
             assertEquals(409, fixture.post("/runtimes:capabilities", body).statusCode());
             assertEquals(2, admissions.get());
             assertNull(fixture.bindings.findActive(new RuntimeProvisionRequest(scope, null, "static")));
+        }
+    }
+
+    @Test
+    void capabilityReadsAnswerTheWorkingDirectoryAndItsProjectDirectory() throws Exception {
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace");
+        HarnessSessionResolver resolver = new HarnessSessionResolver() {
+            @Override public CompletionStage<RuntimeScope> resolve(String id) {
+                throw new AssertionError("Capabilities must use the admission resolver");
+            }
+
+            @Override public CompletionStage<Capabilities> resolveCapabilities(String id, RuntimeLifecycleAuthority authority) {
+                return CompletableFuture.completedFuture(new Capabilities(scope,
+                        new WorkspaceContext(".qwen-managed-worktrees/id/queries", "3", "queries"), true));
+            }
+        };
+        try (Fixture fixture = new Fixture(false, resolver, scope)) {
+            var response = fixture.post("/runtimes:capabilities", Map.of(
+                    "protocolVersion", 1, "requestId", "capabilities", "harnessSessionId", "harness"));
+            assertEquals(200, response.statusCode(), response.body());
+            var actual = JSON.parseObject(response.body());
+            assertEquals(Map.of("cwdRelative", ".qwen-managed-worktrees/id/queries", "contextRevision", "3",
+                    "projectRelative", "queries"), actual.getJSONObject("workspaceContext"));
+            assertTrue(actual.getBooleanValue("grepSupported"));
+            assertEquals(0, fixture.transport.acquisitions.get());
+            assertEquals(0, fixture.transport.executions.get());
         }
     }
 
@@ -565,7 +594,8 @@ public class RuntimeBrokerHttpControllerTest {
                         "protocolVersion", 1, "requestId", "stale-release", "harnessSessionId", "harness"));
                 assertEquals(503, released.statusCode(), released.body());
                 assertEquals("runtime_reconciliation_required", JSON.parseObject(released.body()).getString("code"));
-                assertEquals(2, lookups.get());
+                // The third one asks, after the refusal, whether the provider ended this generation.
+                assertEquals(3, lookups.get());
                 assertEquals(RuntimeSessionRecord.State.READY,
                         new JdbcRuntimeSessionRepository(source)
                                 .findHistorical("tenant", "harness", "runtime").getState());
@@ -850,6 +880,12 @@ public class RuntimeBrokerHttpControllerTest {
                     public CompletionStage<Void> drain(RuntimeLease lease, RuntimeBindingRecord binding,
                             ToolExecutionRecord execution, RuntimePublicationGrant grant, String channelId,
                             Map<String, Object> result) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
+                            ToolExecutionRecord execution, RuntimePublicationGrant grant) {
                         return CompletableFuture.completedFuture(null);
                     }
                 };

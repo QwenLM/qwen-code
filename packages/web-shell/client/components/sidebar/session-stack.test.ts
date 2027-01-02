@@ -6,10 +6,17 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   deriveSessionStacks,
+  sameStackPrSnapshot,
+  selectStackMemberDeliveryPr,
   sortSessionStackSiblings,
+  stackDeliveryUrl,
   type SessionStackInfo,
 } from './session-stack';
-import { sessionStackEntryLabel } from './SessionTreeControls';
+import { deriveStackLifecycle } from './session-stack-lifecycle';
+import {
+  buildSessionStackDetails,
+  sessionStackEntryLabel,
+} from './SessionTreeControls';
 
 const REPO = 'https://github.com/o/r';
 
@@ -42,7 +49,200 @@ function session(
 const chainOf = (stacks: Map<string, SessionStackInfo>, id: string) =>
   stacks.get(id)?.stackChain;
 
+describe('sameStackPrSnapshot', () => {
+  const base: DaemonSessionPrInfo = {
+    number: 2,
+    url: `${REPO}/pull/2`,
+    source: 'create',
+    activity: { observedAt: '2026-01-01T00:00:00.000Z', headSha: 'not-a-sha' },
+  };
+  it('compares invalid head observations verbatim instead of collapsing them', () => {
+    expect(
+      sameStackPrSnapshot(base, {
+        ...base,
+        activity: { ...base.activity!, headSha: 'still-not-a-sha' },
+      }),
+    ).toBe(false);
+    expect(
+      sameStackPrSnapshot(base, {
+        ...base,
+        activity: { ...base.activity!, headSha: 'NOT-A-SHA' },
+      }),
+    ).toBe(true);
+  });
+});
+
+describe('stackDeliveryUrl', () => {
+  it.each([
+    ['PULL/42', 'pull/42'],
+    ['Pull/42/CHECKS/?tab=ci#summary', 'pull/42'],
+    ['pull/42/files?diff=split#file', 'pull/42/files?diff=split#file'],
+    ['pull/42/commits', 'pull/42/commits'],
+    ['pull/42.patch?download=1', 'pull/42'],
+    ['pull/42/files//?view=1', 'pull/42/files?view=1'],
+    ['pull/42/checks//', 'pull/42'],
+    ['pull/42.DIFF#top', 'pull/42'],
+    ['pull/43.patch', 'pull/43.patch'],
+    ['pull/42.patch/extra', 'pull/42.patch/extra'],
+    ['pull/42/checks/123', 'pull/42/checks/123'],
+    ['pull/43/checks', 'pull/43/checks'],
+  ])('opens %s as %s', (path, expected) => {
+    const repo = 'http://ghe.example.org:8080/Org/Repo';
+    expect(stackDeliveryUrl({ url: `${repo}/${path}`, number: 42 })).toBe(
+      `${repo}/${expected}`,
+    );
+  });
+});
+
+describe('exact PR dependencies', () => {
+  const upstream = { ...pr(3), source: 'worktree' as const };
+  const downstream = {
+    ...pr(2),
+    source: 'create' as const,
+    dependsOnPrs: [pr(3, { repo: 'https://github.com/O/R' })],
+  };
+  const child = session('child', {
+    prs: [downstream, { ...pr(9), source: 'create' }],
+    dependsOnSessionIds: ['legacy'],
+  });
+  it('matches the exact owner independently of binding order and legacy edges', () => {
+    const stacks = deriveSessionStacks([
+      child,
+      session('legacy'),
+      session('parent', { prs: [upstream, pr(7)] }),
+      session('other', {
+        prs: [{ ...upstream, url: 'https://github.com/o/s/pull/3' }],
+      }),
+      session('review', { prs: [{ ...upstream, source: 'review' }] }),
+      session('verify', { prs: [{ ...upstream, role: 'verify' }] }),
+      session('remote', { workspaceCwd: '/other', prs: [upstream] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual([
+      'legacy',
+      'parent',
+    ]);
+  });
+  it('matches an owner binding stored with an equivalent URL variant', () => {
+    const stacks = deriveSessionStacks([
+      session('child', { prs: [downstream] }),
+      session('parent', {
+        prs: [{ ...upstream, url: `${upstream.url}/?view=1` }],
+      }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it.each([
+    'http://github.com/o/r/pull/3',
+    'https://github.com/o/r/PULL/3/files',
+    'https://github.com/o/r/pull/3.DIFF',
+  ])('matches an owner binding stored with URL variant %s', (url) => {
+    const stacks = deriveSessionStacks([
+      session('child', { prs: [downstream] }),
+      session('parent', { prs: [{ ...upstream, url }] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it('keeps stack edges across duplicate records inside one workspace', () => {
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [upstream] }),
+      session('parent', { prs: [upstream] }),
+      session('child', { prs: [downstream] }),
+    ]);
+    const childStack = stacks.get('child');
+    expect(childStack).toMatchObject({
+      upstreamSessionIds: ['parent'],
+      stackChain: ['parent', 'child'],
+      stackSize: 2,
+      stackPosition: 2,
+    });
+    expect(childStack?.stackMembers.map((member) => member.sessionId)).toEqual([
+      'parent',
+      'child',
+    ]);
+    const siblings = [
+      session('child', { prs: [downstream] }),
+      session('parent', { prs: [upstream] }),
+      session('parent', { prs: [upstream] }),
+    ];
+    expect(sortSessionStackSiblings(siblings, stacks)).toBe(siblings);
+  });
+  it('matches a legacy owner binding without source provenance', () => {
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [pr(3)] }),
+      session('child', { prs: [downstream] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it('counts duplicate bindings from the same owner once', () => {
+    const stacks = deriveSessionStacks([
+      session('child', { prs: [downstream] }),
+      session('parent', {
+        prs: [upstream, { ...upstream, url: `${upstream.url}/?view=1` }],
+      }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it('keeps an edge when the child repeats its binding with an equivalent spelling', () => {
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [upstream] }),
+      session('child', {
+        prs: [downstream, { ...downstream, url: `${downstream.url}/?view=1` }],
+      }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it('deduplicates exact declarations whose upstream URL spellings are equivalent', () => {
+    const variant = {
+      ...downstream,
+      dependsOnPrs: [
+        {
+          number: 3,
+          url: 'https://www.github.com/O/R/pull/3',
+        },
+      ],
+    };
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [upstream] }),
+      session('child', { prs: [downstream, variant] }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it('ignores ambiguous owners and non-delivery children', () => {
+    const parent = session('parent', { prs: [upstream] });
+    expect(
+      deriveSessionStacks([
+        child,
+        parent,
+        session('duplicate', { prs: [upstream] }),
+      ]).size,
+    ).toBe(0);
+    expect(
+      deriveSessionStacks([
+        parent,
+        session('review', { prs: [{ ...downstream, role: 'review' }] }),
+      ]).size,
+    ).toBe(0);
+  });
+});
+
 describe('deriveSessionStacks — PR branch evidence', () => {
+  it.each(['review', 'verify'] as const)(
+    'ignores %s bindings at either end of a PR edge',
+    (role) => {
+      const head = pr(1, { head: 'feature' });
+      const base = pr(2, { base: 'feature' });
+      for (const [up, down] of [
+        [{ ...head, role }, base],
+        [head, { ...base, role }],
+      ] as const) {
+        const target = session('b', { prs: [down] });
+        const sessions = [session('a', { prs: [up] }), target];
+        expect(deriveSessionStacks(sessions).size).toBe(0);
+        expect(deriveStackLifecycle(sessions, target)).toBeUndefined();
+      }
+    },
+  );
+
   it('stacks a PR whose base is another session PR head', () => {
     const stacks = deriveSessionStacks([
       session('a', { prs: [pr(101, { head: 'feat/a', base: 'main' })] }),
@@ -100,6 +300,22 @@ describe('deriveSessionStacks — PR branch evidence', () => {
           }),
         ],
       }),
+    ]);
+
+    expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
+  });
+
+  it('matches branch evidence for uppercase PULL URL spellings', () => {
+    const stacks = deriveSessionStacks([
+      session('a', {
+        prs: [
+          {
+            ...pr(101, { head: 'feat/a' }),
+            url: 'https://github.com/o/r/PULL/101',
+          },
+        ],
+      }),
+      session('b', { prs: [pr(102, { head: 'feat/b', base: 'feat/a' })] }),
     ]);
 
     expect(chainOf(stacks, 'b')).toEqual(['a', 'b']);
@@ -481,6 +697,47 @@ describe('sortSessionStackSiblings', () => {
 
     expect(deriveSessionStacks(page).size).toBe(0);
   });
+
+  it('rejects malformed PR suffixes when deriving a stack', () => {
+    const page = [
+      session('up', {
+        prs: [
+          {
+            ...pr(101, { head: 'feat/up' }),
+            url: `${REPO}/pull/101junk`,
+          },
+        ],
+      }),
+      session('down', {
+        prs: [pr(102, { head: 'feat/down', base: 'feat/up' })],
+      }),
+    ];
+
+    expect(deriveSessionStacks(page).size).toBe(0);
+  });
+
+  it('accepts /files and /commits PR subpaths', () => {
+    const page = [
+      session('up', {
+        prs: [
+          {
+            ...pr(101, { head: 'feat/up' }),
+            url: `${REPO}/pull/101/files`,
+          },
+        ],
+      }),
+      session('down', {
+        prs: [
+          {
+            ...pr(102, { head: 'feat/down', base: 'feat/up' }),
+            url: `${REPO}/pull/102/commits`,
+          },
+        ],
+      }),
+    ];
+
+    expect(chainOf(deriveSessionStacks(page), 'up')).toEqual(['up', 'down']);
+  });
 });
 
 describe('deriveSessionStacks — evidence scope and determinism', () => {
@@ -599,21 +856,100 @@ describe('deriveSessionStacks — evidence scope and determinism', () => {
 });
 
 describe('sessionStackEntryLabel', () => {
-  it('names the latest delivered PR, skipping ones the session only reviewed', () => {
+  it.each(['open', undefined] as const)(
+    'prefers the latest active delivery (%s) over a later merged PR',
+    (state) => {
+      const active = { ...pr(101), state };
+      const member = session('a', {
+        prs: [
+          { ...pr(100), state: 'open' },
+          active,
+          { ...pr(102), state: 'merged' },
+        ],
+      });
+      expect(selectStackMemberDeliveryPr(member.prs)).toBe(active);
+      expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#101');
+    },
+  );
+
+  it('falls back to the latest terminal delivery when none are active', () => {
+    const closed = { ...pr(102), state: 'closed' as const };
+    const member = session('a', {
+      prs: [{ ...pr(101), state: 'merged' }, closed],
+    });
+    expect(selectStackMemberDeliveryPr(member.prs)).toBe(closed);
+    expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#102');
+  });
+
+  it('keeps the latest snapshot per URL before preferring active deliveries', () => {
+    const merged = { ...pr(601), state: 'merged' as const };
+    const stale = { ...merged, url: `${merged.url}/`, state: 'open' as const };
+    const other = pr(601, { repo: 'https://github.com/other/repo' });
+    expect(selectStackMemberDeliveryPr([stale, merged])).toBe(merged);
+    expect(selectStackMemberDeliveryPr([other, stale, merged])).toBe(other);
+    const mismatched = { ...merged, number: 602 };
+    expect(selectStackMemberDeliveryPr([stale, mismatched])).toBe(stale);
+  });
+
+  it.each(['/checks', '/files', '/commits', '.patch', '.diff'])(
+    'ranks only the latest delivery across the %s and base URLs',
+    (suffix) => {
+      const base = pr(601);
+      const alias = { ...base, url: base.url + suffix };
+      for (const [older, newer] of [
+        [base, alias],
+        [alias, base],
+      ] as const) {
+        const merged = { ...newer, state: 'merged' as const };
+        const stale = { ...older, state: 'open' as const };
+        expect(selectStackMemberDeliveryPr([stale, merged])).toBe(merged);
+        const other = pr(601, { repo: 'https://enterprise.example/o/r' });
+        expect(selectStackMemberDeliveryPr([other, stale, merged])).toBe(other);
+      }
+    },
+  );
+
+  it.each([
+    { role: 'verify' },
+    { role: 'review' },
+    { source: 'review' },
+  ] as const)(
+    'keeps a delivery when a later binding for the same PR is %o',
+    (binding) => {
+      const delivery = pr(602);
+      const other = { ...delivery, ...binding };
+      expect(selectStackMemberDeliveryPr([delivery, other])).toBe(delivery);
+      expect(selectStackMemberDeliveryPr([other, delivery])).toBe(delivery);
+    },
+  );
+
+  it('labels the supplied delivery instead of selecting again', () => {
+    const selected = pr(101);
+    const member = session('a', { prs: [selected, pr(102)] });
+    expect(sessionStackEntryLabel(member, 'Untitled', selected)).toBe('#101');
+  });
+
+  it('names the latest delivered PR, skipping reviewed and verified bindings', () => {
     const member = session('a', {
       prs: [
         pr(101, { head: 'feat/a' }),
         { ...pr(999, { head: 'feat/other' }), source: 'review' },
+        { ...pr(998, { head: 'feat/verify' }), role: 'verify' },
+        { ...pr(997, { head: 'feat/review' }), role: 'review' },
       ],
     });
 
     expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#101');
   });
 
-  it('falls back to the name when every binding is a reviewed PR', () => {
+  it('falls back to the name when every binding is a reviewed or verified PR', () => {
     const member = session('a', {
       displayName: 'Payment retry',
-      prs: [{ ...pr(999, { head: 'feat/other' }), source: 'review' }],
+      prs: [
+        { ...pr(999, { head: 'feat/other' }), source: 'review' },
+        { ...pr(998, { head: 'feat/verify' }), role: 'verify' },
+        { ...pr(997, { head: 'feat/review' }), role: 'review' },
+      ],
     });
 
     expect(sessionStackEntryLabel(member, 'Untitled')).toBe('Payment retry');
@@ -621,5 +957,50 @@ describe('sessionStackEntryLabel', () => {
 
   it('falls back to the name when the session holds no PR', () => {
     expect(sessionStackEntryLabel(session('a'), 'Untitled')).toBe('a');
+  });
+
+  it('attaches the exact same delivery PR to stack details entries and skips review/verify bindings', () => {
+    const mergedOld = {
+      ...pr(100, { head: 'feat/old' }),
+      state: 'merged' as const,
+    };
+    const openCurrent = {
+      ...pr(101, { head: 'feat/a' }),
+      state: 'open' as const,
+    };
+    const reviewOnly = {
+      ...pr(999, { head: 'feat/other' }),
+      source: 'review' as const,
+      state: 'closed' as const,
+    };
+    const base = session('a', { prs: [mergedOld, openCurrent, reviewOnly] });
+    const child = session('b', {
+      displayName: 'Follow-up',
+      prs: [{ ...pr(102, { head: 'feat/b', base: 'feat/a' }), state: 'open' }],
+    });
+    const reviewOnlyChild = session('c', {
+      displayName: 'Review follow-up',
+      dependsOnSessionIds: ['b'],
+      prs: [reviewOnly],
+    });
+    const stacks = deriveSessionStacks([base, child, reviewOnlyChild]);
+    const details = buildSessionStackDetails({
+      stack: stacks.get('b'),
+      session: child,
+      workspaceCwd: '/w',
+      untitledLabel: 'Untitled',
+      readOnly: false,
+      canOpenWorkspace: () => true,
+      onOpenSession: () => undefined,
+    });
+
+    expect(selectStackMemberDeliveryPr(base.prs)).toBe(openCurrent);
+    expect(selectStackMemberDeliveryPr(reviewOnlyChild.prs)).toBeUndefined();
+    expect(details?.entries[0]?.label).toBe('#101');
+    expect(details?.entries[0]?.pr).toBe(openCurrent);
+    expect(details?.entries[1]?.label).toBe('#102');
+    expect(details?.entries[1]?.pr).toBe(child.prs![0]);
+    expect(details?.entries[2]?.label).toBe('Review follow-up');
+    expect(details?.entries[2]?.pr).toBeUndefined();
   });
 });

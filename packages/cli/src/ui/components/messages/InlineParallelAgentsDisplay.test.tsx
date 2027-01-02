@@ -149,7 +149,7 @@ describe('<InlineParallelAgentsDisplay />', () => {
     const frame = lastFrame() ?? '';
     expect(frame).toContain('1/2 done');
     // Completed glyph rendered for the finished agent.
-    expect(frame).toContain('✔');
+    expect(frame).toContain('●');
     // Running glyph for the in-flight one.
     expect(frame).toContain('○');
   });

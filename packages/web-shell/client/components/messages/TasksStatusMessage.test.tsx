@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonSessionAgentTaskStatus,
@@ -34,6 +35,13 @@ const {
 }));
 const retryVideoDownload = vi.fn();
 let retryHistorical: boolean | undefined = true;
+const connectionState = {
+  status: 'connected',
+  sessionId: 'session-1',
+  commandsSessionId: 'session-1',
+  workflowsEnabled: true,
+  captureRun: true,
+};
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => ({
     retryVideoDownload,
@@ -43,8 +51,15 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     controlWorkflowTask: controlWorkflowTaskMock,
   }),
   useConnection: () => ({
+    status: connectionState.status,
+    sessionId: connectionState.sessionId,
     supportedCommands: {
-      workflowToolFeatures: { retryHistorical },
+      sessionId: connectionState.commandsSessionId,
+      workflowsEnabled: connectionState.workflowsEnabled,
+      workflowToolFeatures: {
+        retryHistorical,
+        captureRun: connectionState.captureRun,
+      },
     },
   }),
 }));
@@ -69,6 +84,13 @@ afterEach(() => {
   cancelTaskMock.mockReset();
   controlWorkflowTaskMock.mockReset();
   retryHistorical = true;
+  Object.assign(connectionState, {
+    status: 'connected',
+    sessionId: 'session-1',
+    commandsSessionId: 'session-1',
+    workflowsEnabled: true,
+    captureRun: true,
+  });
   vi.useRealTimers();
 });
 
@@ -152,6 +174,20 @@ function workflowTask(
     pendingApprovals: [],
     ...overrides,
   };
+}
+
+async function confirmRecovery(trigger: HTMLButtonElement) {
+  const before = controlWorkflowTaskMock.mock.calls.length;
+  await act(async () => trigger.click());
+  expect(controlWorkflowTaskMock).toHaveBeenCalledTimes(before);
+  const confirm = document.querySelector<HTMLButtonElement>(
+    '[data-slot="alert-dialog-action"]',
+  )!;
+  await act(async () => {
+    confirm.click();
+    confirm.click();
+  });
+  expect(controlWorkflowTaskMock).toHaveBeenCalledTimes(before + 1);
 }
 
 function renderPanel(
@@ -697,7 +733,12 @@ describe('TasksStatusMessage workflow details', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x' }));
     });
 
-    expect(cancelTaskMock).toHaveBeenCalledWith('workflow-b', 'workflow');
+    expect(cancelTaskMock).toHaveBeenCalledWith(
+      'workflow-b',
+      'workflow',
+      undefined,
+      'session-1',
+    );
   });
 
   it('opens the live graph and stops the workflow through the task API', async () => {
@@ -724,7 +765,12 @@ describe('TasksStatusMessage workflow details', () => {
 
     await act(async () => stop!.click());
 
-    expect(cancelTaskMock).toHaveBeenCalledWith('workflow-1', 'workflow');
+    expect(cancelTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'workflow',
+      undefined,
+      'session-1',
+    );
   });
 
   it('pauses and resumes a background workflow through the task API', async () => {
@@ -751,7 +797,11 @@ describe('TasksStatusMessage workflow details', () => {
 
     await act(async () => pause!.click());
 
-    expect(controlWorkflowTaskMock).toHaveBeenCalledWith('workflow-1', 'pause');
+    expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'pause',
+      'session-1',
+    );
     // A second action must still be accepted. `busy` is released only by
     // the session-guarded finally; stuck true, every handler returns early
     // on `if (busy) return` and every control renders disabled until
@@ -765,7 +815,12 @@ describe('TasksStatusMessage workflow details', () => {
     expect(stop).toBeDefined();
     expect(stop!.disabled).toBe(false);
     await act(async () => stop!.click());
-    expect(cancelTaskMock).toHaveBeenCalledWith('workflow-1', 'workflow');
+    expect(cancelTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'workflow',
+      undefined,
+      'session-1',
+    );
 
     controlWorkflowTaskMock.mockResolvedValue({
       changed: true,
@@ -786,11 +841,12 @@ describe('TasksStatusMessage workflow details', () => {
       pausedContainer.querySelectorAll<HTMLButtonElement>('button'),
     ).find((button) => button.textContent === 'Resume');
 
-    await act(async () => resume!.click());
+    await confirmRecovery(resume!);
 
     expect(controlWorkflowTaskMock).toHaveBeenLastCalledWith(
       'workflow-1',
       'resume',
+      'session-1',
     );
   });
 
@@ -806,6 +862,10 @@ describe('TasksStatusMessage workflow details', () => {
     );
     const sessionATask = workflowTask({ id: 'workflow-a', label: 'run-a' });
     const sessionBTask = workflowTask({ id: 'workflow-b', label: 'run-b' });
+    Object.assign(connectionState, {
+      sessionId: 'session-a',
+      commandsSessionId: 'session-a',
+    });
     const container = renderPanel([sessionATask], {
       embedded: true,
       keyboardShortcuts: false,
@@ -828,6 +888,10 @@ describe('TasksStatusMessage workflow details', () => {
       now: 11_000,
       tasks: [sessionBTask],
     };
+    Object.assign(connectionState, {
+      sessionId: 'session-b',
+      commandsSessionId: 'session-b',
+    });
     const root = mounted.at(-1)!.root;
     act(() => {
       root.render(
@@ -886,7 +950,298 @@ describe('TasksStatusMessage workflow details', () => {
     expect(controlWorkflowTaskMock).toHaveBeenLastCalledWith(
       'workflow-b',
       'pause',
+      'session-b',
     );
+  });
+
+  it('allows capture when only the UUID owner casing differs', () => {
+    const sessionId = 'a5aa07cb-19b0-4d66-aa05-3153ce68066b';
+    Object.assign(connectionState, { sessionId, commandsSessionId: sessionId });
+    const task = workflowTask({
+      id: 'wf_abc',
+      status: 'completed',
+      parentSessionId: sessionId.toUpperCase(),
+      workflowName: undefined,
+      captureAvailable: true,
+    });
+    const container = renderPanel([task], { embedded: true, sessionId });
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    expect(container.textContent).toContain('Save as workflow');
+  });
+
+  it.each([
+    [{}, true],
+    [{ workflowName: 'named' }, false],
+    [{ parentSessionId: 'other' }, false],
+    [{ captureAvailable: undefined }, false],
+    [{ status: 'failed' }, false],
+  ] as const)('gates capture in expanded detail %j', (patch, visible) => {
+    const task = workflowTask({
+      id: 'wf_abc',
+      status: 'completed',
+      parentSessionId: 'session-1',
+      workflowName: undefined,
+      captureAvailable: true,
+      ...patch,
+    });
+    const container = renderPanel([task], { embedded: true });
+    expect(container.textContent).not.toContain('Save as workflow');
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    expect(container.textContent?.includes('Save as workflow')).toBe(visible);
+  });
+
+  it.each([
+    [{}, true],
+    [{ status: 'disconnected' }, false],
+    [{ sessionId: 'other' }, false],
+    [{ commandsSessionId: 'other' }, false],
+    [{ workflowsEnabled: false }, false],
+    [{ captureRun: false }, false],
+  ] as const)('gates capture on the connection state %j', (patch, visible) => {
+    Object.assign(connectionState, patch);
+    const task = workflowTask({
+      id: 'wf_abc',
+      status: 'completed',
+      parentSessionId: 'session-1',
+      workflowName: undefined,
+      captureAvailable: true,
+    });
+    const container = renderPanel([task], { embedded: true });
+    expect(container.textContent).not.toContain('Save as workflow');
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    expect(container.textContent?.includes('Save as workflow')).toBe(visible);
+  });
+
+  it.each([
+    ['failed', 'Retry failed path', 'same run ID'],
+    ['completed', 'Rerun all', 'No previous results'],
+    ['paused', 'Resume', 'paused run online'],
+  ] as const)(
+    'previews %s recovery without dispatch or private data',
+    async (status, label, explanation) => {
+      const task = workflowTask({
+        status,
+        isHistorical: status !== 'paused',
+        agentsCompleted: 732,
+      });
+      const container = renderPanel([task], { embedded: true });
+      act(() =>
+        container.querySelector<HTMLElement>('[aria-expanded]')!.click(),
+      );
+      const trigger = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent === label,
+      )!;
+      await act(async () => trigger.click());
+      const dialog = document.querySelector('[role="alertdialog"]')!;
+      expect(dialog.textContent).toContain(explanation);
+      expect(dialog.textContent).toContain(task.id);
+      expect(dialog.textContent).not.toContain('Review behavior regressions');
+      expect(dialog.textContent).not.toContain('732');
+      if (status === 'failed') {
+        expect(dialog.textContent).toContain('all later calls');
+        expect(dialog.textContent).toContain('unknown');
+      }
+      if (status !== 'paused') {
+        expect(dialog.textContent).toContain(
+          'one-time limits and default model',
+        );
+        expect(dialog.textContent).toContain('external requests may repeat');
+      } else {
+        expect(dialog.textContent).not.toContain('one-time limits');
+      }
+      await act(async () =>
+        dialog
+          .querySelector<HTMLButtonElement>(
+            '[data-slot="alert-dialog-cancel"]',
+          )!
+          .click(),
+      );
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(controlWorkflowTaskMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('hides Resume on historical paused tasks and hides recovery actions on stale sessions', () => {
+    const historicalPaused = renderPanel(
+      [workflowTask({ status: 'paused', isHistorical: true })],
+      { embedded: true },
+    );
+    act(() =>
+      historicalPaused.querySelector<HTMLElement>('[aria-expanded]')!.click(),
+    );
+    expect(
+      Array.from(historicalPaused.querySelectorAll('button')).map(
+        (b) => b.textContent,
+      ),
+    ).not.toContain('Resume');
+
+    Object.assign(connectionState, {
+      sessionId: 'session-2',
+      commandsSessionId: 'session-2',
+    });
+    for (const [status, isHistorical, label] of [
+      ['paused', false, 'Resume'],
+      ['failed', true, 'Retry failed path'],
+      ['completed', true, 'Rerun all'],
+    ] as const) {
+      const container = renderPanel([workflowTask({ status, isHistorical })], {
+        embedded: true,
+      });
+      act(() =>
+        container.querySelector<HTMLElement>('[aria-expanded]')!.click(),
+      );
+      const labels = Array.from(container.querySelectorAll('button')).map(
+        (b) => b.textContent,
+      );
+      expect(labels).not.toContain(label);
+      if (isHistorical) expect(labels).not.toContain('Delete saved run');
+    }
+    const running = renderPanel(
+      [workflowTask({ status: 'running', isBackgrounded: true })],
+      { embedded: true },
+    );
+    act(() => running.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    const runningLabels = Array.from(running.querySelectorAll('button')).map(
+      (b) => b.textContent,
+    );
+    expect(runningLabels).not.toContain('Pause');
+    expect(runningLabels).not.toContain('Stop');
+  });
+
+  it('ignores the x shortcut on a stale session without reporting already stopped', async () => {
+    vi.useFakeTimers();
+    Object.assign(connectionState, {
+      sessionId: 'session-2',
+      commandsSessionId: 'session-2',
+    });
+    const container = renderPanel([agentTask('bg-stale')]);
+    expect(container.textContent).not.toContain('x stop');
+    const event = new KeyboardEvent('keydown', { key: 'x', cancelable: true });
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+      window.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(cancelTaskMock).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('Task already stopped');
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    });
+    expect(container.textContent).not.toContain('x stop');
+  });
+
+  it.each(['list', 'detail'])(
+    'disarms a foreground stop when the mounted %s loses its session',
+    async (view) => {
+      vi.useFakeTimers();
+      const tasks = [agentTask('fg', { isBackgrounded: false })];
+      const snapshot = {
+        v: 1,
+        sessionId: 'session-1',
+        now: 10_000,
+        tasks,
+      } as const;
+      const container = renderPanel(tasks);
+      const { root } = mounted.at(-1)!;
+      const connect = (sessionId: string) => {
+        Object.assign(connectionState, {
+          sessionId,
+          commandsSessionId: sessionId,
+        });
+        act(() =>
+          root.render(
+            <I18nProvider language="en">
+              <TranscriptRenderModeProvider value="interactive">
+                <TasksStatusMessage
+                  message={{ snapshot }}
+                  manageActiveEvent={false}
+                />
+              </TranscriptRenderModeProvider>
+            </I18nProvider>,
+          ),
+        );
+      };
+      const press = async (key: string) => {
+        act(() => vi.advanceTimersByTime(100));
+        await act(async () => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+        });
+      };
+      if (view === 'detail') await press('Enter');
+      expect(container.textContent).toContain('x stop');
+      await press('x');
+      expect(container.textContent).toContain('x again to confirm stop');
+      connect('session-2');
+      expect(container.textContent).not.toContain('x again to confirm stop');
+      expect(container.textContent).not.toContain('x stop');
+      await press('x');
+      expect(cancelTaskMock).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Task already stopped');
+      connect('session-1');
+      expect(container.textContent).toContain('x stop');
+      await press('x');
+      expect(cancelTaskMock).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('x again to confirm stop');
+      cancelTaskMock.mockResolvedValue({ cancelled: true });
+      getTasksMock.mockResolvedValue({ ...snapshot, tasks: [] });
+      await press('x');
+      expect(cancelTaskMock).toHaveBeenCalledExactlyOnceWith(
+        'fg',
+        'agent',
+        undefined,
+        'session-1',
+      );
+    },
+  );
+
+  it('closes an open recovery dialog when the same task updates to another session in place', async () => {
+    const task = workflowTask({ status: 'failed', isHistorical: true });
+    const container = renderPanel([task], {
+      embedded: true,
+      sessionId: 'session-1',
+    });
+    const entry = mounted.at(-1)!;
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Retry failed path')!
+        .click(),
+    );
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    Object.assign(connectionState, {
+      sessionId: 'session-2',
+      commandsSessionId: 'session-2',
+    });
+    const actGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      flushSync(() =>
+        entry.root.render(
+          <I18nProvider language="en">
+            <TranscriptRenderModeProvider value="interactive">
+              <TasksStatusMessage
+                embedded
+                manageActiveEvent={false}
+                message={{
+                  snapshot: {
+                    v: 1,
+                    sessionId: 'session-2',
+                    now: 10_000,
+                    tasks: [task],
+                  },
+                }}
+              />
+            </TranscriptRenderModeProvider>
+          </I18nProvider>,
+        ),
+      );
+    } finally {
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+    }
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    await act(async () => {});
+    expect(controlWorkflowTaskMock).not.toHaveBeenCalled();
   });
 
   it('refuses a retry the daemon says is no longer valid', async () => {
@@ -920,9 +1275,13 @@ describe('TasksStatusMessage workflow details', () => {
     ).find((button) => button.textContent === 'Retry failed path');
     expect(retry).toBeDefined();
 
-    await act(async () => retry!.click());
+    await confirmRecovery(retry!);
 
-    expect(controlWorkflowTaskMock).toHaveBeenCalledWith('workflow-1', 'retry');
+    expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'retry',
+      'session-1',
+    );
     expect(onWorkflowRunStarted).not.toHaveBeenCalled();
     expect(getWorkflowTasksMock).not.toHaveBeenCalled();
     expect(container.textContent).toContain(
@@ -967,9 +1326,13 @@ describe('TasksStatusMessage workflow details', () => {
     ).find((button) => button.textContent === 'Retry failed path');
     expect(retry).toBeDefined();
 
-    await act(async () => retry!.click());
+    await confirmRecovery(retry!);
 
-    expect(controlWorkflowTaskMock).toHaveBeenCalledWith('workflow-1', 'retry');
+    expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'retry',
+      'session-1',
+    );
     expect(onWorkflowRunStarted).toHaveBeenCalledOnce();
     expect(getWorkflowTasksMock).toHaveBeenCalledOnce();
     expect(getTasksMock).not.toHaveBeenCalled();
@@ -1022,9 +1385,13 @@ describe('TasksStatusMessage workflow details', () => {
     );
     expect(rerunAll).toBeDefined();
 
-    await act(async () => rerunAll!.click());
+    await confirmRecovery(rerunAll!);
 
-    expect(controlWorkflowTaskMock).toHaveBeenCalledWith('workflow-1', 'rerun');
+    expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
+      'workflow-1',
+      'rerun',
+      'session-1',
+    );
     expect(onWorkflowRunStarted).toHaveBeenCalledOnce();
     expect(container.textContent).toContain('Fresh run agent');
     expect(container.textContent).toContain('Compare runs');
@@ -1113,7 +1480,7 @@ describe('TasksStatusMessage workflow details', () => {
       const retry = Array.from(container.querySelectorAll('button')).find(
         (button) => button.textContent === 'Retry failed path',
       );
-      await act(async () => retry?.click());
+      await confirmRecovery(retry!);
     };
 
     controlWorkflowTaskMock.mockRejectedValue(refusal);
@@ -1356,6 +1723,7 @@ describe('TasksStatusMessage workflow details', () => {
     expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
       'wf-abcd',
       'delete-history',
+      'session-1',
     );
     expect(getWorkflowTasksMock).not.toHaveBeenCalled();
     expect(container.textContent).toContain(
@@ -1398,6 +1766,7 @@ describe('TasksStatusMessage workflow details', () => {
     expect(controlWorkflowTaskMock).toHaveBeenCalledWith(
       'wf-abcd',
       'delete-history',
+      'session-1',
     );
     expect(getWorkflowTasksMock).toHaveBeenCalledOnce();
     expect(getTasksMock).not.toHaveBeenCalled();
@@ -1591,7 +1960,12 @@ describe('TasksStatusMessage nested-agent tree', () => {
     await press('ArrowDown'); // select the child (row 2)
     await press('x');
     expect(cancelTaskMock).toHaveBeenCalledTimes(1);
-    expect(cancelTaskMock).toHaveBeenCalledWith('fg-child', 'agent');
+    expect(cancelTaskMock).toHaveBeenCalledWith(
+      'fg-child',
+      'agent',
+      undefined,
+      'session-1',
+    );
   });
 
   it('requires a second press to cancel a user-blocking agent', async () => {
@@ -1620,7 +1994,12 @@ describe('TasksStatusMessage nested-agent tree', () => {
     expect(cancelTaskMock).not.toHaveBeenCalled();
     await press('x'); // second press confirms
     expect(cancelTaskMock).toHaveBeenCalledTimes(1);
-    expect(cancelTaskMock).toHaveBeenCalledWith('fg-root', 'agent');
+    expect(cancelTaskMock).toHaveBeenCalledWith(
+      'fg-root',
+      'agent',
+      undefined,
+      'session-1',
+    );
   });
 
   it('tags [blocking] only on a fully-foreground chain', () => {

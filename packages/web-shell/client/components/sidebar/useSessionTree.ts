@@ -22,7 +22,7 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
-import { deriveSessionStacks } from './session-stack';
+import { deriveSessionStacks, type SessionStackInfo } from './session-stack';
 
 function getActiveElements(element: HTMLElement): Element[] {
   const activeElements: Element[] = [];
@@ -118,6 +118,7 @@ function isFocusedElement(element: HTMLElement): boolean {
 }
 
 export interface SessionTreeControllers {
+  stacks: ReadonlyMap<string, SessionStackInfo>;
   focusedChildSessionId: string | null;
   focusedDisclosureParentId: string | null;
   focusedSessionId: string | null;
@@ -127,7 +128,10 @@ export interface SessionTreeControllers {
   toggleAll: (parentId: string) => void;
   clearShowAll: (parentId: string) => void;
   /** Rows for one surface (a flat list or one group section). */
-  buildRows: (sessions: readonly DaemonSessionSummary[]) => SessionTreeRow[];
+  buildRows: (
+    sessions: readonly DaemonSessionSummary[],
+    options?: { revealEditingParent?: boolean },
+  ) => SessionTreeRow[];
   /** Per-row state to hand to the session row renderer. */
   renderOptions: (row: SessionTreeRow) => SessionTreeRenderOptions;
 }
@@ -473,8 +477,16 @@ export function useSessionTree(
     [searchedSessions, stackPageSessions],
   );
 
-  const buildRows = useCallback(
-    (sessions: readonly DaemonSessionSummary[]) => {
+  const buildRows = useCallback<SessionTreeControllers['buildRows']>(
+    (sessions, options) => {
+      const editingParentId =
+        options?.revealEditingParent && editingSessionId
+          ? sessions.find((session) => session.sessionId === editingSessionId)
+              ?.parentSessionId
+          : undefined;
+      const expandedForRender = editingParentId
+        ? new Set(forcedExpandedParentIds).add(editingParentId)
+        : forcedExpandedParentIds;
       const treeOptions: SessionTreeOptions = {
         expandedParentIds,
         activeSessionId,
@@ -483,8 +495,8 @@ export function useSessionTree(
         menuAnchorSessionId,
         showAllParentIds,
         childLimit: searchActive ? undefined : isTouchActions ? 3 : 5,
-        ...(forcedExpandedParentIds
-          ? { forceExpandedParentIds: forcedExpandedParentIds }
+        ...(expandedForRender
+          ? { forceExpandedParentIds: expandedForRender }
           : {}),
         ...(isSessionUnread ? { isSessionUnread } : {}),
         stacks,
@@ -514,6 +526,7 @@ export function useSessionTree(
       isLastChild: row.isLastChild,
       childStatus: row.childStatus,
       childStatusCount: row.childStatusCount,
+      completedChildGoals: row.completedChildGoals,
       ...(row.stack ? { stack: row.stack } : {}),
       onToggle: () => toggle(row.session.sessionId),
       onRowFocus: (element: HTMLElement) =>
@@ -533,6 +546,7 @@ export function useSessionTree(
       menuAnchorSessionId,
       focusDisclosure,
       blurDisclosure,
+      stacks,
       buildRows,
       renderOptions,
       toggleAll,
@@ -547,6 +561,7 @@ export function useSessionTree(
       focusedDisclosureParentId,
       menuAnchorSessionId,
       renderOptions,
+      stacks,
       toggleAll,
     ],
   );

@@ -7,7 +7,10 @@
 import { useState } from 'react';
 import { useI18n } from '../../i18n';
 import { selectionMessages } from '../table-selection/messages';
-import type { TableSelection } from '../table-selection/selection';
+import {
+  isDataResultSelection,
+  type TableSelection,
+} from '../table-selection/selection';
 import { Button } from '../ui/button';
 import type { ChartSample } from './chart-data';
 import { chartMessages } from './messages';
@@ -74,7 +77,7 @@ export function ChartPoint({
       <div role="status">
         <div className="text-muted-foreground">
           {selection.source === 'Markdown' ||
-          selection.source === 'data-result/v1'
+          isDataResultSelection(selection.source)
             ? m.row
             : m.record}{' '}
           <bdi>#{row}</bdi>

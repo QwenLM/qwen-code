@@ -39,6 +39,7 @@ import {
   MANAGED_SESSION_HEADER_SUBTYPE,
   MANAGED_SESSION_LIMITS,
   ManagedSessionAppendUnsettledError,
+  ManagedSessionResourceUnreadableError,
   createManagedSessionEventInterner,
   managedSessionEventRefs,
   managedSessionEventsDigest,
@@ -7445,6 +7446,9 @@ describe('HTTP Managed Session store', () => {
         if (name === 'ordered response' || singles > 0) {
           await expect(read).resolves.toEqual(bodies);
         } else if (status === 200) {
+          await expect(read).rejects.toThrow(
+            ManagedSessionResourceUnreadableError,
+          );
           await expect(read).rejects.toThrow('integrity verification');
         } else {
           await expect(read).rejects.toMatchObject({
@@ -11927,6 +11931,9 @@ it('allows up to 1 MiB inline for managed-hook-plan and managed-hook-input witho
   );
   expect(managedSessionInlineResourceBytes('managed-hook-input')).toBe(
     MANAGED_SESSION_LIMITS.maxEventBytes,
+  );
+  expect(managedSessionInlineResourceBytes('managed-workspace-rules')).toBe(
+    1024 * 1024,
   );
   expect(managedSessionInlineResourceBytes('managed-hook-result')).toBe(
     HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes,

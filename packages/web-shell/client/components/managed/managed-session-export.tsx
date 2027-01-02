@@ -32,8 +32,14 @@ function text(value: unknown) {
   return typeof value === 'string' ? value : '';
 }
 function blocks(items: readonly ManagedExportItem[]): ExportBlock[] {
-  return items.map((item) => {
+  const blocks = items.map((item): ExportBlock | undefined => {
     const attributes = object(item.attributes);
+    if (
+      item.type === 'tool_call' &&
+      attributes['kind'] === 'tool_call_update' &&
+      (attributes['status'] === 'queued' || attributes['status'] === 'pending')
+    )
+      return undefined;
     const result = object(attributes['result']);
     const preview = object(result['preview']);
     const images: ExportBlock['images'] = [];
@@ -104,6 +110,7 @@ function blocks(items: readonly ManagedExportItem[]): ExportBlock[] {
       images,
     };
   });
+  return blocks.filter((block): block is ExportBlock => block !== undefined);
 }
 function delay(signal: AbortSignal) {
   return new Promise<void>((resolve) => {

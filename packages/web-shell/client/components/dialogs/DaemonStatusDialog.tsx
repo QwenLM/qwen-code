@@ -86,6 +86,7 @@ import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { RemoteComputeNodesCard } from '../managed/compute-nodes/RemoteComputeNodesCard';
 import { usePersonalWorkerCatalog } from '../managed/compute-nodes/PersonalWorkerCatalogProvider';
 import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
+import { DaemonAuditPanel } from './DaemonAuditPanel';
 import {
   combineDaemonStatusWithManagedOps,
   deriveManagedLocalOpsIssues,
@@ -93,6 +94,7 @@ import {
   type ManagedLocalOpsSyncUpdate,
 } from '../managed/managed-local-ops-diagnostics';
 import { hasManagedAppMarker } from '../../utils/managed-app-marker';
+import { isPlaceholderVersion } from '../client-version-mismatch';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -120,6 +122,10 @@ import {
   DaemonCleanupSection,
   type DaemonCleanupClient,
 } from './DaemonCleanupSection';
+import {
+  DaemonLogsViewerCard,
+  type DaemonLogsClient,
+} from './DaemonLogsViewerCard';
 import {
   DaemonModelPerformanceSection,
   type DaemonModelPerformanceClient,
@@ -1301,6 +1307,7 @@ function DaemonStatusDialogInner({
     ? undefined
     : (workspace as { client?: DaemonUpdateStatusClient }).client;
   const cleanupClient = (workspace as { client?: DaemonCleanupClient }).client;
+  const logsClient = (workspace as { client?: DaemonLogsClient }).client;
   const modelPerfClient = (
     workspace as { client?: DaemonModelPerformanceClient }
   ).client;
@@ -2947,6 +2954,11 @@ function DaemonStatusDialogInner({
                   request={managedOpsRequester}
                   gatewayOrigin={workspace.baseUrl}
                   refreshKey={managedOpsRefreshKey}
+                  pollingPaused={autoRefreshPaused}
+                  expectedClientVersion={[
+                    managedOps.status?.runtime?.hostCliVersion,
+                    managedOps.status?.runtime?.cliVersion,
+                  ].find((candidate) => !isPlaceholderVersion(candidate))}
                   onWorkspaceCreated={
                     isPageOriginDaemon(workspace.baseUrl)
                       ? personalWorkerCatalog.notifyWorkspaceBound
@@ -2956,6 +2968,8 @@ function DaemonStatusDialogInner({
               </ErrorBoundary>
             </>
           )}
+
+          <DaemonAuditPanel key={`${workspace.baseUrl}:${daemon.pid}`} />
 
           <StaticConfigCollapsibleSection
             security={security}
@@ -3072,6 +3086,7 @@ function DaemonStatusDialogInner({
                   daemon={logsDaemon}
                   detailDaemon={fullReport?.daemon}
                 />
+                <DaemonLogsViewerCard client={logsClient} />
               </div>
               {fullReport?.full && fullTargetMatchesSelection ? (
                 <DaemonStatusDiagnosticsDetail

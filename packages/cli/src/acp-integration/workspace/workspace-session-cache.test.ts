@@ -916,4 +916,58 @@ describe('env re-expansion parity against workspace .env under settings reuse', 
     });
     expect(applied).toEqual([2560000]);
   });
+
+  it('reuses settings containing ${ENV} when no workspace env is pending and invalidates when envGeneration changes', async () => {
+    process.env['MY_BASE_URL'] = 'https://container.example/v1';
+    fs.writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        security: {
+          folderTrust: { enabled: false },
+          auth: { baseUrl: '${MY_BASE_URL}' },
+        },
+      }),
+    );
+
+    const settings = loadSettings(wsDir, {
+      preserveInvalidWorkspaceSettings: true,
+    });
+    const cache = new AcpWorkspaceSessionCache();
+    const snapshot = cache.captureSettingsSnapshot(settings, wsDir, {
+      providerReloadRevision: 0,
+      generatedUiReloadRevision: 0,
+      hooksReloadRevision: 0,
+      modelPreferencesReloadRevision: 0,
+    });
+    expect(snapshot.hasUnappliedWorkspaceEnv).toBe(false);
+    expect(cache.isSettingsFilesUnchanged(settings, snapshot)).toBe(true);
+
+    const config = makeReconcileConfig();
+    const ensureAuthenticated = vi.fn().mockResolvedValue(undefined);
+    await reconcileSessionSettingsBeforePublish({
+      daemonRoot: wsDir,
+      config,
+      settings,
+      workspaceSessionCache: cache,
+      settingsSnapshot: snapshot,
+      configProviderRevision: 0,
+      deferWorkspaceActivation: false,
+      signal: undefined,
+      getProviderReloadRevision: () => 0,
+      getGeneratedUiReloadRevision: () => 0,
+      syncHostBaseUrlLayers: vi.fn(),
+      ensureAuthenticated,
+    });
+    expect(config.reloadModelProvidersConfig).not.toHaveBeenCalled();
+    expect(ensureAuthenticated).not.toHaveBeenCalled();
+    // No-op env reload keeps snapshot valid for the immediate hooks reconcile.
+    expect(cache.isSettingsFilesUnchanged(settings, snapshot)).toBe(true);
+
+    // Mutating env via a new workspace .env invalidates immediately.
+    fs.writeFileSync(
+      path.join(wsDir, '.env'),
+      'MY_BASE_URL=https://override.example/v1\n',
+    );
+    expect(cache.isSettingsFilesUnchanged(settings, snapshot)).toBe(false);
+  });
 });

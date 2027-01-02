@@ -161,14 +161,14 @@ describe('GitDialog PR worktree cwd isolation', () => {
       21553,
       undefined,
       undefined,
-      'QwenLM/qwen-code',
+      'github.com/QwenLM/qwen-code',
     );
     const decisionCall = workspaceJsonRequest.mock.calls.find(
       (call) => typeof call[1] === 'string' && call[1].includes('/decision'),
     );
     expect(decisionCall).toBeDefined();
     expect(decisionCall?.[1]).toBe(
-      '/github/prs/21553/decision?repo=QwenLM%2Fqwen-code',
+      '/github/prs/21553/decision?repo=github.com%2FQwenLM%2Fqwen-code',
     );
 
     const openInPanel = document.body.querySelector<HTMLButtonElement>(

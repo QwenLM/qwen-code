@@ -25,6 +25,7 @@ import path from 'node:path';
 import { readRangeAsync } from '@qwen-code/qwen-code-core/noFollowOpen';
 import lockfile from 'proper-lockfile';
 import type { BackupStreamFile } from './backup/engine.js';
+import type { BackupSource } from './backup/sources.js';
 import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
 const OWNER_DIRECTORY = 0o700;
@@ -149,8 +150,10 @@ export interface ManagedLocalStorageDiagnosis {
 
 export interface DiagnoseManagedLocalStartupFailureOptions {
   dataDirectory: string;
+  team?: boolean;
   logPath: string;
   logStartOffset?: number;
+  runtimeFingerprint?: string;
   backupPath?: string;
   originalError?: string;
   databaseEngine?: 'h2' | 'mysql';
@@ -1337,6 +1340,43 @@ export function checkManagedLocalMySqlRestartCompatibility(
   );
 }
 
+const STARTUP_BLOCKER = 'startup-blocker.json';
+
+async function checkSchemaBlocker(
+  directory: string,
+  target: string,
+  fingerprint: string,
+) {
+  const file = path.join(directory, STARTUP_BLOCKER);
+  const opened = await openNoFollowRegularFileForRead(file);
+  if (!opened.ok) return;
+  try {
+    if (opened.stat.size > MAX_CONTROL_FILE_BYTES) return;
+    const bytes = Buffer.alloc(MAX_CONTROL_FILE_BYTES);
+    const size = await readRangeAsync(opened.handle, bytes, bytes.length, 0);
+    const record: unknown = JSON.parse(bytes.toString('utf8', 0, size));
+    if (
+      !isObjectRecord(record) ||
+      record['databaseTarget'] !== target ||
+      record['runtimeFingerprint'] !== fingerprint
+    )
+      return;
+    const reason = record['reason'];
+    if (
+      reason === 'schema-version-newer' ||
+      reason === 'flyway-checksum-mismatch'
+    ) {
+      throw new Error(
+        `Managed MySQL startup blocked [${reason}]. Use a compatible runtime or remove ${file} after resolving the schema incompatibility to retry.`,
+      );
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  } finally {
+    await opened.handle.close();
+  }
+}
+
 export async function prepareManagedLocalStorageForStartup(
   dataDirectory: string,
   options: ManagedLocalStartupPrepareOptions,
@@ -1365,6 +1405,13 @@ export async function prepareManagedLocalStorageForStartup(
       corrupt,
       options.databaseTarget,
     );
+    if (options.runtimeFingerprint) {
+      await checkSchemaBlocker(
+        canonical,
+        options.databaseTarget,
+        options.runtimeFingerprint,
+      );
+    }
     await persistManagedLocalMySqlBinding(
       canonical,
       meta,
@@ -1557,6 +1604,11 @@ export async function recordManagedLocalStorageReady(
       : {}),
   };
   await writeJsonAtomically(path.join(canonical, STORAGE_META_FILE), updated);
+  if (resolvedDatabaseEngine === 'mysql') {
+    await rm(path.join(canonical, STARTUP_BLOCKER), { force: true }).catch(
+      () => {},
+    );
+  }
   return updated;
 }
 
@@ -1648,7 +1700,7 @@ function buildMySqlRecoverySteps(
   }
   if (kind === 'mysql-catalog-invalid') {
     return [
-      `Create the target application database${target} in MySQL before starting qwen serve --managed.`,
+      `Create the target application database${target} in MySQL before retrying startup.`,
       'Grant privileges on that database plus SELECT on performance_schema.user_variables_by_thread to your MySQL user, then retry.',
     ];
   }
@@ -1672,21 +1724,25 @@ function buildMySqlRecoverySteps(
 
 function buildRecoverySteps(
   kind: ManagedLocalFailureKind,
-  dataDirectory: string,
+  {
+    dataDirectory,
+    team,
+    databaseEngine,
+    databaseTarget,
+  }: DiagnoseManagedLocalStartupFailureOptions,
   backupPath?: string,
   backupManifest?: ManagedLocalBackupManifest,
   meta?: ManagedLocalStorageMeta,
-  databaseEngine: 'h2' | 'mysql' = 'h2',
-  databaseTarget?: string,
 ): string[] {
   if (databaseEngine === 'mysql') {
     return buildMySqlRecoverySteps(kind, databaseTarget);
   }
   const databasePath = path.join(dataDirectory, 'database');
+  const command = team ? 'qwen serve --managed --team' : 'qwen serve --managed';
   if (kind === 'database-locked') {
     return [
-      `Stop any existing 'qwen serve --managed' or Java process holding ${databasePath}.`,
-      'Retry starting qwen serve --managed once the previous process exits cleanly.',
+      `Stop any existing '${command}' or Java process holding ${databasePath}.`,
+      `Retry ${command} with the original arguments once the previous process exits cleanly.`,
     ];
   }
   const steps: string[] = [];
@@ -1721,8 +1777,14 @@ function buildRecoverySteps(
   }
   if (backupPath) {
     steps.push(
-      `To roll back: stop 'qwen serve --managed', replace ${databasePath} contents with ${path.join(backupPath, 'database')} (state.json was not modified by the upgrade), then restart with the previous CLI version.`,
+      `To roll back: stop '${command}', replace ${databasePath} contents with ${path.join(backupPath, 'database')} (state.json was not modified by the upgrade), then restart with the previous CLI version.`,
     );
+  }
+  if (team) {
+    steps.push(
+      `After recovery, restart '${command}' with the original arguments, including any --managed-data-dir, to reopen ${dataDirectory}.`,
+    );
+    return steps;
   }
   steps.push(
     `To start fresh without losing historical data: stop 'qwen serve --managed' and run 'qwen serve --managed --reset-local-storage' (add '--managed-data-dir ${dataDirectory}' if using a custom data directory), or manually move ${databasePath} and ${path.join(dataDirectory, 'workspaces')} (stale workspace storage markers block a fresh start) into ${path.join(dataDirectory, 'backups')} (for example archived-reset-<timestamp>-<shortId>/), then restart; state.json keeps your installation identity and ports.`,
@@ -1782,6 +1844,29 @@ export async function diagnoseManagedLocalStartupFailure(
   if (!matched) {
     return undefined;
   }
+  const blocked =
+    /^QWEN_SCHEMA_BLOCKED:(newer|checksum):([\d.]+):([\d.]+)$/mu.exec(logSlice);
+  if (
+    databaseEngine === 'mysql' &&
+    options.databaseTarget &&
+    options.runtimeFingerprint &&
+    blocked &&
+    matched.pattern.kind ===
+      (blocked[1] === 'newer'
+        ? 'schema-version-newer'
+        : 'flyway-checksum-mismatch')
+  ) {
+    await writeJsonAtomically(
+      path.join(options.dataDirectory, STARTUP_BLOCKER),
+      {
+        reason: matched.pattern.kind,
+        databaseTarget: options.databaseTarget,
+        runtimeFingerprint: options.runtimeFingerprint,
+        databaseVersion: blocked[2],
+        runtimeVersion: blocked[3],
+      },
+    ).catch(() => {});
+  }
   const title =
     databaseEngine === 'mysql' && matched.pattern.mysqlTitle
       ? matched.pattern.mysqlTitle
@@ -1807,12 +1892,10 @@ export async function diagnoseManagedLocalStartupFailure(
   );
   const recoverySteps = buildRecoverySteps(
     matched.pattern.kind,
-    options.dataDirectory,
+    options,
     backupPath,
     backupManifest,
     meta,
-    databaseEngine,
-    options.databaseTarget,
   );
   const backupDetail =
     backupPath && backupManifest
@@ -2262,7 +2345,7 @@ async function* portableSnapshot(
       const stream = chunks();
       try {
         yield {
-          source: 'managed',
+          source: 'managed' satisfies BackupSource,
           path: PORTABLE_DB,
           size: database.bytes,
           chunks: stream,
@@ -2273,7 +2356,7 @@ async function* portableSnapshot(
       }
       for (const [name, data] of controls) {
         yield {
-          source: 'managed',
+          source: 'managed' satisfies BackupSource,
           path: name,
           size: data.length,
           chunks: (async function* () {
@@ -2396,7 +2479,7 @@ export async function restorePortableManagedH2(
     for (const name of portableFiles.keys()) {
       const data = name === BACKUP_MANIFEST_FILE ? manifest : files.get(name)!;
       yield {
-        source: 'managed',
+        source: 'managed' satisfies BackupSource,
         path: `managed/${name}`,
         size: data.byteLength,
         chunks: (async function* () {
@@ -2439,7 +2522,7 @@ export async function restorePortableManagedH2Stream(
         const { source, path: key, size, chunks } = file;
         const name = key.slice('managed/'.length);
         if (
-          source !== 'managed' ||
+          source !== ('managed' satisfies BackupSource) ||
           !key.startsWith('managed/') ||
           !remaining.delete(name)
         )

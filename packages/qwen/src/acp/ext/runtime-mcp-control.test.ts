@@ -158,7 +158,8 @@ describe('runtime MCP control handlers', () => {
     });
     expect(addDynamicMcpServer).toHaveBeenCalledTimes(2);
 
-    // __runtimeMcpIfAbsent returns runtime_name_conflict against a different existing server
+    // Pin the exact wire literal so a constant rename cannot silently pass.
+    expect(RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG).toBe('__qwenRuntimeMcpIfAbsent');
     expect(
       await sessionAdd({
         sessionId: 's1',
@@ -167,7 +168,7 @@ describe('runtime MCP control handlers', () => {
         config: {
           command: 'node',
           args: ['third.js'],
-          [RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG]: true,
+          __qwenRuntimeMcpIfAbsent: true,
         },
       }),
     ).toEqual({

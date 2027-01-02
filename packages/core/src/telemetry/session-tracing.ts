@@ -36,7 +36,7 @@ import {
 } from './constants.js';
 export type { ModelFailureReason, ToolFailureKind };
 import { ApiRequestPhase, recordApiRequestBreakdown } from './metrics.js';
-import { isTelemetrySdkInitialized } from './sdk.js';
+import { isTelemetrySdkInitialized } from './sdk-state.js';
 import {
   mergeLocalLlmSpanIdentity,
   registerLocalLlmSpanIdentity,

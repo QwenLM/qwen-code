@@ -4668,7 +4668,7 @@ describe('release workflow', () => {
         ].map((id) => [id, releaseYaml.jobs[id]['timeout-minutes']]),
       ),
     ).toEqual({
-      prepare: 30,
+      prepare: 45,
       // The three bounds an operator can retune without a PR; their defaults
       // are pinned by their own tests above.
       quality_static:

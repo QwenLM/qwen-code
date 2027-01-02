@@ -422,7 +422,7 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
-    void onlyARecoveryReadForAViewGivesUpEarlyOnASilentHolder() {
+    void onlyARecoveryReadForAViewShortensItsWaitForTheHolder() {
         var placements = placementStore();
         var requests = mock(HarnessRequestStore.class);
         var channelLeaf = leaf();
@@ -736,6 +736,19 @@ class HarnessPoolConnectorTest {
                     capabilities("e", bootE, "event-ingest/1", "model-selection/1", "plan-mode/1"));
             assertThat(pool.acceptsWorkPullClaims("e", bootE)).isTrue();
             assertThat(pool.supportsPlanMode()).isFalse();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void modelReasoningFollowsItsOwnFeature(boolean supported) {
+        String boot = UUID.randomUUID().toString();
+        String feature = supported ? "model-reasoning/1" : "reasoning-effort/1";
+        try (var pool = pool(placementStore(), leaf())) {
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "event-ingest/1", "model-selection/1",
+                    feature));
+            assertThat(pool.awaitsContract()).isFalse();
+            assertThat(pool.supportsModelReasoning()).isEqualTo(supported);
         }
     }
 

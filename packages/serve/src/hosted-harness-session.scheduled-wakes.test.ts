@@ -801,6 +801,19 @@ describe('Hosted Harness no-tool session', () => {
   it('defers a future loop wakeup and delivers it once due', async () => {
     const loopTurnId = 'loop:wakeup-compaction';
     await prewriteLoopWakeupInput(Date.now() + 600);
+    const hostInstructionsRef = await LocalManagedSessionResourceStore.create({
+      runtimeBaseDir: state.root,
+      sessionKey: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        sessionId: SESSION_ID,
+      },
+    }).publish('managed-host-instructions', Buffer.from('ALPHA_RULES'));
+    state.turnSettings.set(loopTurnId, {
+      shellEnvironment: { PROJECT_ID: 'alpha' },
+      hostInstructionsRef,
+      disabledSkills: ['export'],
+    });
     mockBrokerBroker();
     state.model.mockReset();
     state.model.mockResolvedValue({ text: 'stub reply', model: 'stub-model' });
@@ -838,7 +851,13 @@ describe('Hosted Harness no-tool session', () => {
       },
       { timeout: settleTimeoutMs(), interval: 50 },
     );
-    expect(state.model).toHaveBeenCalled();
+    expect(state.model.mock.calls[0]![0]).toMatchObject({
+      hostInstructions: 'ALPHA_RULES',
+      toolTurn: {
+        shellEnvironment: { PROJECT_ID: 'alpha' },
+        turnSettings: { hostInstructionsRef, disabledSkills: ['export'] },
+      },
+    });
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   });
 

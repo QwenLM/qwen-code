@@ -158,7 +158,10 @@ Common fields:
 - `model`: model override for this session
 - `permission_mode`: one of `default`, `plan`, `auto-edit`, `auto`, or `yolo`;
   `auto` lets an LLM classifier approve tool calls; `yolo` auto-approves all
-  tools, so use it only in trusted or sandboxed environments
+  tools, so use it only in trusted or sandboxed environments. On supported CLI
+  versions, omitting `permission_mode` uses `tools.approvalMode` from the
+  settings files and falls back to `default`, where calls that need approval
+  go to `can_use_tool`
 - `env`: extra environment variables passed to the CLI process
 - `system_prompt` / `append_system_prompt`: override or extend the system
   prompt

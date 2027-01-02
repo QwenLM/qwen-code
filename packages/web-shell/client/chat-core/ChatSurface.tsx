@@ -21,6 +21,8 @@ import {
   TranscriptViewport,
   type TranscriptViewportProps,
 } from '../components/TranscriptViewport.js';
+import { isExitPlanApprovalRequest } from '../utils/todos.js';
+import type { PlanApprovalConfig } from '../components/messages/PlanApprovalFooter.js';
 import { ToolApproval } from '../components/messages/ToolApproval.js';
 import type { SessionContentGenerator } from '../components/messages/AssistantMessage.js';
 import {
@@ -466,6 +468,40 @@ export function ChatSurface({
     decisionRef !== undefined ||
     decisionHeader !== undefined ||
     decisionFooter !== undefined;
+  const planApprovalConfig = useMemo<PlanApprovalConfig | undefined>(() => {
+    if (
+      !activeApproval ||
+      planExecutionMode === undefined ||
+      !isExitPlanApprovalRequest(activeApproval.request)
+    ) {
+      return undefined;
+    }
+    return {
+      planExecutionMode,
+      availableModes: composerProps?.availableModes ?? [],
+      currentModel: composerProps?.currentModel ?? '',
+      availableModels: composerProps?.availableModels ?? [],
+      unavailableModels: composerProps?.unavailableModels,
+      currentReasoning: composerProps?.reasoning,
+      compactOverlays: composerProps?.compactOverlays,
+      modelShortcutsKey: composerProps?.modelShortcutsKey,
+      modelRoutes: composerProps?.modelRoutes,
+      mountUnavailableModelTooltip: composerProps?.mountUnavailableModelTooltip,
+    };
+  }, [
+    activeApproval,
+    planExecutionMode,
+    composerProps?.availableModes,
+    composerProps?.currentModel,
+    composerProps?.availableModels,
+    composerProps?.unavailableModels,
+    composerProps?.reasoning,
+    composerProps?.compactOverlays,
+    composerProps?.modelShortcutsKey,
+    composerProps?.modelRoutes,
+    composerProps?.mountUnavailableModelTooltip,
+  ]);
+
   const decisionCards = (
     <>
       {activeApproval && (
@@ -485,14 +521,17 @@ export function ChatSurface({
             keyboardActive={approvalKeyboardActive}
             showBrowserNotifications={showBrowserNotifications}
             planExecutionMode={planExecutionMode}
+            planApprovalConfig={planApprovalConfig}
             planTodos={planTodos}
             generateContent={generateContent}
             extraDescriptionId={approvalExtraDescriptionId}
             workspaceCwd={atWorkspaceCwd}
-            onConfirm={async (id, optionId) => {
+            onConfirm={async (id, optionId, planSelection) => {
               const confirmSessionId = controller.sessionId;
               const token = committedTokenRef.current;
-              const result = await controller.respondApproval(id, optionId);
+              const result = planSelection
+                ? await controller.respondApproval(id, optionId, planSelection)
+                : await controller.respondApproval(id, optionId);
               if (result.admission !== 'accepted') {
                 // ToolApproval re-arms only through rejection; a non-accepted
                 // admission must surface as an error, not a silent success.
@@ -794,6 +833,7 @@ export function ChatSurface({
     <ReplyQuoteBridgeContext.Provider value={replyQuoteBridge}>
       <div
         className={className ? `${styles.root} ${className}` : styles.root}
+        data-web-shell-chat-surface
         data-testid="chat-surface"
       >
         {header}

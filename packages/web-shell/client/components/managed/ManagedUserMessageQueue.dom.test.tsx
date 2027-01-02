@@ -18,13 +18,18 @@ const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 function render(
   snapshot: ManagedUserMessageSnapshot,
   command = vi.fn().mockResolvedValue(undefined),
+  active = false,
 ) {
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
   act(() =>
     root.render(
-      <ManagedUserMessageQueue snapshot={snapshot} command={command} />,
+      <ManagedUserMessageQueue
+        snapshot={snapshot}
+        command={command}
+        active={active}
+      />,
     ),
   );
   mounted.push({ root, container });
@@ -203,5 +208,116 @@ describe('ManagedUserMessageQueue', () => {
       messageId: 'umsg_1',
       expectedRevision: 3,
     });
+  });
+
+  it('shows Send now while active for a single queued message and dispatches send_now', async () => {
+    const { container, command } = render(snapshot, undefined, true);
+    await act(async () => button(container, 'queue.sendNow').click());
+    expect(command).toHaveBeenCalledWith({ action: 'send_now' });
+  });
+
+  it('shows Send all now while active when multiple messages are queued', async () => {
+    const { container, command } = render(
+      {
+        paused: false,
+        messages: [
+          snapshot.messages[0],
+          {
+            id: 'umsg_2',
+            sequence: 2,
+            revision: 1,
+            state: 'queued',
+            input: [{ type: 'text', text: 'second' }],
+          },
+        ],
+      },
+      undefined,
+      true,
+    );
+    await act(async () => button(container, 'queue.sendAll').click());
+    expect(command).toHaveBeenCalledWith({ action: 'send_now' });
+  });
+
+  it('hides Send now when idle, paused, or editing disables it', () => {
+    const idle = render(snapshot, undefined, false);
+    expect(idle.container.textContent).not.toContain('queue.sendNow');
+
+    const paused = render({ ...snapshot, paused: true }, undefined, true);
+    expect(paused.container.textContent).not.toContain('queue.sendNow');
+
+    const active = render(snapshot, undefined, true);
+    const sendNowBtn = button(active.container, 'queue.sendNow');
+    expect(sendNowBtn.disabled).toBe(false);
+    act(() => button(active.container, 'managed.queue.edit').click());
+    expect(sendNowBtn.disabled).toBe(true);
+  });
+
+  it('uses compact inline secondary/ghost actions and marks the root for ComposerStatusStack docking', async () => {
+    const { container, command } = render({ ...snapshot, paused: true });
+    const root = container.querySelector<HTMLElement>(
+      'section[data-web-shell-queued-prompts]',
+    );
+    expect(root).not.toBeNull();
+    expect(root?.getAttribute('aria-label')).toBe('managed.queue.title');
+
+    const resumeBtn = button(container, 'managed.queue.resume');
+    expect(resumeBtn.dataset.variant).toBe('secondary');
+    expect(resumeBtn.dataset.size).toBe('xs');
+    // Resume lives inline inside the header row alongside the paused title,
+    // never as a direct stretched flex-col child of the section.
+    expect(resumeBtn.parentElement?.parentElement?.textContent).toContain(
+      'managed.queue.paused',
+    );
+    expect(resumeBtn.parentElement).not.toBe(root);
+
+    const editBtn = button(container, 'managed.queue.edit');
+    const withdrawBtn = button(container, 'managed.queue.withdraw');
+    expect(editBtn.dataset.variant).toBe('ghost');
+    expect(editBtn.dataset.size).toBe('xs');
+    expect(withdrawBtn.dataset.variant).toBe('ghost');
+    expect(withdrawBtn.dataset.size).toBe('xs');
+
+    await act(async () => resumeBtn.click());
+    expect(command).toHaveBeenCalledWith({ action: 'resume' });
+  });
+
+  it('explains paused future submissions and offers Resume queue when paused with zero queued messages', async () => {
+    const { container, command } = render({ paused: true, messages: [] });
+    const root = container.querySelector<HTMLElement>(
+      'section[data-web-shell-queued-prompts]',
+    );
+    expect(root).not.toBeNull();
+    expect(root?.getAttribute('aria-label')).toBe('managed.queue.pausedTitle');
+    expect(root?.dataset.queuePaused).toBe('true');
+    expect(root?.dataset.queueEmpty).toBe('true');
+    expect(container.textContent).toContain('managed.queue.pausedTitle');
+    expect(container.textContent).toContain('managed.queue.emptyPausedNotice');
+    expect(container.textContent).not.toContain('managed.queue.resume ');
+
+    const resumeBtn = button(container, 'managed.queue.resumeEmpty');
+    expect(resumeBtn.disabled).toBe(false);
+    expect(
+      [...container.querySelectorAll('button')].some(
+        (btn) => btn.textContent === 'managed.queue.resume',
+      ),
+    ).toBe(false);
+
+    await act(async () => resumeBtn.click());
+    expect(command).toHaveBeenCalledWith({ action: 'resume' });
+  });
+
+  it('keeps the non-empty paused wording without the empty notice when messages are queued', () => {
+    const { container } = render({ ...snapshot, paused: true });
+    const root = container.querySelector<HTMLElement>(
+      'section[data-web-shell-queued-prompts]',
+    );
+    expect(root?.dataset.queuePaused).toBe('true');
+    expect(root?.dataset.queueEmpty).toBeUndefined();
+    expect(container.textContent).toContain('managed.queue.title');
+    expect(container.textContent).toContain('managed.queue.paused');
+    expect(container.textContent).not.toContain(
+      'managed.queue.emptyPausedNotice',
+    );
+    expect(button(container, 'managed.queue.resume')).toBeDefined();
   });
 });

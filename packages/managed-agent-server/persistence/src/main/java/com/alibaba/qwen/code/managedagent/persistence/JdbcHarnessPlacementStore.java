@@ -44,6 +44,8 @@ public class JdbcHarnessPlacementStore
     private static final String JOIN_COLUMNS = "m.tenant_id, m.session_id, m.workspace_id, m.harness_instance_id, "
             + "m.harness_owner_boot_id, m.harness_placement_epoch, m.harness_placement_state";
     private static final long CLAIM_RESERVATION_MILLIS = 30_000;
+    private static final String ACTIVE_TURN = "SELECT 1 FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+            + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')";
     private static final int BATCH = 500;
     // A pull holder counts as live inside its claim reservation, or once it acquired, while its writer lease lasts.
     private static final String LIVE = "CASE"
@@ -243,13 +245,22 @@ public class JdbcHarnessPlacementStore
 
     @Transactional
     public boolean abandonClaim(String tenant, String session, String instance, String boot, long epoch) {
-        // The reservation lapses now rather than clearing, since NULL means consumed; the demand keeps its age.
-        boolean abandoned = jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = " + ManagedSchemaTime.SQL_NOW
+        // A queued MySQL locking read compares against its pre-wait statement time.
+        // Zero predates that read; NULL would mean a writer consumed the reservation.
+        boolean abandoned = jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = 0"
                 + " WHERE tenant_id = ? AND session_id = ? AND harness_instance_id = ? AND harness_owner_boot_id = ?"
                 + " AND harness_placement_epoch = ? AND harness_placement_state = 'ACTIVE'"
                 + " AND harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW,
                 tenant, session, instance, boot, epoch) == 1;
         if (abandoned) {
+            // Zero no longer tells reserveClaim how old the demand was when the poller refused it.
+            jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL"
+                    + " WHERE tenant_id = ? AND session_id = ? AND status = 'ACTIVE'"
+                    + " AND harness_claim_requested_at + ? <= " + ManagedSchemaTime.SQL_NOW
+                    + " AND NOT EXISTS (SELECT 1 FROM ma_session_head WHERE tenant_id = ?"
+                    + " AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION')"
+                    + " AND NOT EXISTS (" + ACTIVE_TURN + ")",
+                    tenant, session, CLAIM_RESERVATION_MILLIS, tenant, session, tenant, session);
             JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch);
         }
         return abandoned;
@@ -423,6 +434,21 @@ public class JdbcHarnessPlacementStore
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
+    // A queued MySQL locking read compares against its pre-wait statement time.
+    // Zero predates that read; NULL would mean a writer consumed the reservation.
+    static void expireLifecycleClaim(JdbcTemplate jdbc, String tenant, String session) {
+        var epochs = jdbc.queryForList("SELECT harness_placement_epoch FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ? AND harness_placement_state IN ('ACTIVE', 'QUIESCING')"
+                + " FOR UPDATE", Long.class, tenant, session);
+        if (!epochs.isEmpty()) {
+            long epoch = epochs.getFirst();
+            jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL,"
+                    + " harness_claim_reserved_until = 0"
+                    + " WHERE tenant_id = ? AND session_id = ? AND harness_placement_epoch = ?", tenant, session, epoch);
+            JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch);
+        }
+    }
+
     /** Writer acquisition consumes the claim; the caller already holds the Session row lock. */
     static void consumeClaim(JdbcTemplate jdbc, String tenant, String session) {
         jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL, harness_claim_reserved_until = NULL"
@@ -578,8 +604,7 @@ public class JdbcHarnessPlacementStore
     }
 
     private boolean hasActiveTurn(String tenant, String session) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
-                + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')", Integer.class, tenant, session) > 0;
+        return jdbc.queryForObject("SELECT EXISTS (" + ACTIVE_TURN + ")", Boolean.class, tenant, session);
     }
 
     // The private daemon indexes Sessions by id, independent of tenant.

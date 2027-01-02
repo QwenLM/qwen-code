@@ -110,6 +110,7 @@ class ManagedActionsTest {
     @Autowired private AgentStateStore sessions;
     @Autowired private ManagedAgentStore store;
     @Autowired private ManagedAgentService readableSessions;
+    @Autowired private JdbcManagedExtensionRecordStore records;
 
     @TestBean(methodName = "createHarness")
     private HarnessConnector harness;
@@ -391,6 +392,33 @@ class ManagedActionsTest {
     }
 
     @Test
+    void childCursorAndDirectEligibilityUseCanonicalSessionId() throws Exception {
+        String tenant = tenant();
+        String root = session(tenant);
+        String child = childSession(tenant, root);
+        jdbc.update("UPDATE ma_session SET tool_profile='hosted-workspace-files/1'"
+                + " WHERE tenant_id=? AND session_id IN (?,?)", tenant, root, child);
+        var rootAction = new ActionJournal(journals, tenant, root, 200, 9_007_199_254_740_991L)
+                .withInput(inputBytes(root, "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"notes.md\",\"content\":\"hello\"}}"));
+        rootAction.change("requested", null);
+        action(tenant, child, 100, 9_007_199_254_740_991L);
+        String requested = root + " ";
+        var checked = mock(ManagedAgentService.class, delegatesTo(readableSessions));
+        var service = new ManagedActionService(checked, actions, records,
+                mock(ActionResponseCoordinator.class), new RequestDigests(), Clock.systemUTC(), json);
+        doReturn(readableSessions.requireReadableSession(tenant, "owner", root))
+                .when(checked).requireReadableSession(tenant, "owner", requested);
+        assertThat(service.get(tenant, "owner", requested, rootAction.id, true)
+                        .path("inboxResponseEligible").asBoolean()).isTrue();
+        var first = service.listWebShell(tenant, "owner", requested, null, 1, true);
+        assertThat(first.data()).extracting(row -> row.path("sessionId").asText()).containsExactly(root);
+        assertThat(first.data().get(0).path("inboxResponseEligible").asBoolean()).isTrue();
+        var second = service.listWebShell(tenant, "owner", requested, first.nextCursor(), 1, true);
+        assertThat(second.data()).extracting(row -> row.path("sessionId").asText()).containsExactly(child);
+        assertThat(second.data().get(0).path("inboxResponseEligible").asBoolean()).isFalse();
+    }
+
+    @Test
     void childAggregationDoesNotJoinActionsFromAnotherScope() throws Exception {
         String tenant = tenant();
         String root = session(tenant);
@@ -418,7 +446,7 @@ class ManagedActionsTest {
     @ParameterizedTest
     @ValueSource(strings = {"web_fetch", "read_file", "write_file", "edit", "run_shell_command", "record_artifact",
             "todo_write", "loop_wakeup", "cron_create", "cron_list", "cron_delete", "context_search", "context_remember", "context_get", "context_forget",
-            "team_create", "task_create", "task_update", "workflow",
+            "team_create", "task_create", "task_update", "workflow", "wait_sub_sessions",
             "request_shutdown", "exit_plan_mode", "team_plan_approval"})
     void previewsExactInputOnPublicAndWebShellListsAndDetails(String tool) throws Exception {
         String tenant = tenant();
@@ -444,6 +472,7 @@ class ManagedActionsTest {
             case "task_create" -> "{ \"subject\" : \"Audit\", \"description\" : \"the diff\" }";
             case "task_update" -> "{ \"taskId\" : \"1\", \"status\" : \"in_progress\", \"owner\" : \"alice\" }";
             case "workflow" -> "{ \"script\" : \"return 1;\" }";
+            case "wait_sub_sessions" -> "{ \"taskId\" : \"task_" + "a".repeat(64) + "\", \"timeoutMs\" : 800 }";
             case "request_shutdown" -> "{ \"to\" : \"alice\" }";
             case "exit_plan_mode" -> "{ \"plan\" : \"Read then edit\" }";
             case "team_plan_approval" -> "{ \"request_id\" : \"cmd_plan\", \"decision\" : \"approve\" }";
@@ -463,6 +492,41 @@ class ManagedActionsTest {
         }
         mvc.perform(auth(get(path(session, journal.id)), tenant(), "owner"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void previewLeavesOutTheHostShellEnvironment() throws Exception {
+        String tenant = tenant();
+        String session = session(tenant);
+        ActionJournal journal = inputJournal(tenant, session, "{\"toolName\":\"run_shell_command\",\"input\":"
+                + "{\"command\":\"printenv\",\"managedEnvironment\":{\"PROJECT_ID\":\"private\"}}}");
+        journal.options.put("toolName", "run_shell_command");
+        journal.change("requested", null);
+        assertPreview(tenant, session, journal.id,
+                "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"printenv\"}}");
+
+        // The !{...} step of an extension command saves its input without a wrapper.
+        String other = session(tenant);
+        ActionJournal step = new ActionJournal(journals, tenant, other, 100, 9007199254740991L)
+                .withInput("{\"command\":\"printenv\",\"managedEnvironment\":{\"PROJECT_ID\":\"private\"}}"
+                        .getBytes(StandardCharsets.UTF_8));
+        step.options.put("toolName", "run_shell_command");
+        step.change("requested", null);
+        ObjectNode ref = (ObjectNode) step.options.path("inputRef");
+        ref.put("kind", "managed-extension-command-input");
+        corruptOptions(tenant, other, step);
+        jdbc.update("UPDATE ma_resource SET kind = ? WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",
+                ref.path("kind").asText(), tenant, other, ref.path("resourceId").asText());
+        assertPreview(tenant, other, step.id, "{\"command\":\"printenv\"}");
+    }
+
+    private void assertPreview(String tenant, String session, String id, String visible) throws Exception {
+        for (JsonNode view : inputViews(tenant, session, id)) {
+            boolean web = view.has("actionId");
+            JsonNode preview = view.path(web ? "inputPreview" : "input_preview");
+            assertThat(preview.path("text").asText()).isEqualTo(visible);
+            assertThat(preview.path(web ? "byteLength" : "byte_length").asInt()).isEqualTo(visible.length());
+        }
     }
 
     @Test
@@ -507,8 +571,11 @@ class ManagedActionsTest {
                     ? prefix + "a".repeat(8191 - prefix.length()) + "😀tail" + suffix
                     : prefix + "a".repeat(length - prefix.length() - suffix.length()) + suffix;
             ActionJournal journal = inputAction(tenant, session, payload);
+            jdbc.update("UPDATE ma_session SET tool_profile='hosted-workspace-files/1' WHERE tenant_id=? AND session_id=?", tenant, session);
             for (JsonNode view : inputViews(tenant, session, journal.id)) {
                 boolean web = view.has("actionId");
+                assertThat(view.has("inboxResponseEligible")).isEqualTo(web);
+                assertThat(view.path("inboxResponseEligible").asBoolean()).isEqualTo(web && "exact".equals(boundary));
                 JsonNode preview = view.path(web ? "inputPreview" : "input_preview");
                 String text = preview.path("text").asText();
                 assertThat(text).isEqualTo(payload.substring(0, prefixBytes));

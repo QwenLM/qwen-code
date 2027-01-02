@@ -112,6 +112,67 @@ describe('managed-local diagnostics routes & helpers', () => {
     return appUrl;
   }
 
+  it('only forwards authenticated, unambiguous release selections', async () => {
+    const options = makeOptions();
+    options.localOps!.harnessToken = SECRETS.harnessToken;
+    const results = [{ id: 'a:1', released: true }];
+    const calls: string[] = [];
+    javaHandler = (req, res) => {
+      calls.push(`${req.method} ${req.url}`);
+      res.end(JSON.stringify({ results }));
+    };
+    const url = `${await startFrontDoor(options)}/managed/local/resources/release`;
+    const post = (body: string, token: string = SECRETS.publicToken) =>
+      fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body,
+      });
+    const valid = JSON.stringify({ ids: ['a:1'] });
+    expect((await post(valid, 'wrong')).status).toBe(401);
+    const duplicate = JSON.stringify({ ids: ['a:1', 'a:1'] });
+    expect((await post(duplicate)).status).toBe(400);
+    const malformed = await post('{"ids":');
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toEqual({ error: 'invalid_resources' });
+    expect(await (await post(valid)).json()).toEqual({ results });
+    expect(calls).toEqual(['POST /internal/managed-ops/v1/resources/release']);
+  });
+
+  it('authenticates the inventory and samples local worker memory', async () => {
+    const options = makeOptions();
+    options.localOps!.harnessToken = SECRETS.harnessToken;
+    javaHandler = (req, res) => {
+      if (
+        req.url !== '/internal/managed-ops/v1/resources' ||
+        req.headers.authorization !== `Bearer ${SECRETS.harnessToken}`
+      ) {
+        res.writeHead(403).end();
+        return;
+      }
+      res.end(JSON.stringify({ items: [{ id: 'one', pid: process.pid }] }));
+    };
+    const url = `${await startFrontDoor(options)}/managed/local/resources`;
+    expect((await fetch(url)).status).toBe(401);
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${SECRETS.publicToken}` },
+    });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const supportsRss = ['darwin', 'linux'].includes(process.platform);
+    expect(await response.json()).toEqual({
+      items: [
+        {
+          id: 'one',
+          pid: process.pid,
+          ...(supportsRss ? { rssBytes: expect.any(Number) } : {}),
+        },
+      ],
+    });
+  });
+
   beforeEach(async () => {
     rootDir = await mkdtemp(path.join(tmpdir(), 'qwen-managed-ops-'));
     dataDir = path.join(rootDir, 'managed-local');

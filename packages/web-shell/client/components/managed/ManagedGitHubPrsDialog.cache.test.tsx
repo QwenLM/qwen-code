@@ -315,6 +315,226 @@ it('keeps open detail without pending search on SWR replacement and advances ent
   expect(list.mock.calls[2]![1]).toMatchObject({ ifEntryId: 'b' });
 });
 
+it('closes open detail and restores focus inside the dialog when SWR drops the open PR', async () => {
+  files.mockResolvedValue({ available: false });
+  const next = Promise.withResolvers<unknown>();
+  list
+    .mockResolvedValueOnce(stale)
+    .mockReturnValueOnce(next.promise)
+    .mockResolvedValue(fresh);
+  await render();
+  await click('pr-row-2');
+  const back = button('pr-detail-back')!;
+  expect(back).not.toBeNull();
+  await act(async () => {
+    back.focus();
+  });
+  expect(document.activeElement).toBe(back);
+  await act(async () => {
+    next.resolve({
+      ...fresh,
+      entryId: 'b',
+      cacheState: 'fresh',
+      pullRequests: [
+        {
+          ...fresh.pullRequests[0],
+          number: 9,
+          title: 'Replacement PR',
+          url: 'https://github.com/a/b/pull/9',
+        },
+      ],
+    });
+  });
+  expect(button('pr-detail-back')).toBeNull();
+  expect(button('pr-row-9')).not.toBeNull();
+  expect(document.activeElement).toBe(button('github-prs-refresh'));
+  expect(document.activeElement).not.toBe(document.body);
+  expect(container.contains(document.activeElement)).toBe(true);
+  await click('github-prs-refresh');
+  expect(list).toHaveBeenCalledTimes(3);
+  expect(list.mock.calls[2]![1]).toMatchObject({ ifEntryId: 'b' });
+});
+
+it('does not pull focus to refresh when SWR drops the open PR while focus is outside content', async () => {
+  files.mockResolvedValue({ available: false });
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(stale).mockReturnValueOnce(next.promise);
+  await render();
+  await click('pr-row-2');
+  expect(button('pr-detail-back')).not.toBeNull();
+  await act(async () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+  });
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => {
+    next.resolve({
+      ...fresh,
+      entryId: 'b',
+      cacheState: 'fresh',
+      pullRequests: [],
+    });
+  });
+  expect(button('pr-detail-back')).toBeNull();
+  expect(document.activeElement).not.toBe(button('github-prs-refresh'));
+});
+
+it('restores focus to refresh when SWR drops a focused list row', async () => {
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(stale).mockReturnValueOnce(next.promise);
+  await render();
+  const row2 = button('pr-row-2')!;
+  expect(row2).not.toBeNull();
+  await act(async () => {
+    row2.focus();
+  });
+  expect(document.activeElement).toBe(row2);
+  await act(async () => {
+    next.resolve({
+      ...fresh,
+      entryId: 'b',
+      cacheState: 'fresh',
+      pullRequests: [
+        {
+          ...fresh.pullRequests[0],
+          number: 9,
+          title: 'Replacement PR',
+          url: 'https://github.com/a/b/pull/9',
+        },
+      ],
+    });
+  });
+  expect(button('pr-row-2')).toBeNull();
+  expect(button('pr-row-9')).not.toBeNull();
+  expect(document.activeElement).toBe(button('github-prs-refresh'));
+});
+
+it('keeps focus on a surviving list row across SWR replacement', async () => {
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(stale).mockReturnValueOnce(next.promise);
+  await render();
+  const row2 = button('pr-row-2')!;
+  expect(row2).not.toBeNull();
+  await act(async () => {
+    row2.focus();
+  });
+  expect(document.activeElement).toBe(row2);
+  await act(async () => {
+    next.resolve({ ...fresh, entryId: 'b', cacheState: 'fresh' });
+  });
+  expect(document.activeElement).toBe(button('pr-row-2'));
+});
+
+it('does not pull focus to refresh when SWR drops a list row while focus is outside content', async () => {
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(stale).mockReturnValueOnce(next.promise);
+  await render();
+  expect(button('pr-row-2')).not.toBeNull();
+  await act(async () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+  });
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => {
+    next.resolve({
+      ...fresh,
+      entryId: 'b',
+      cacheState: 'fresh',
+      pullRequests: [],
+    });
+  });
+  expect(button('pr-row-2')).toBeNull();
+  expect(document.activeElement).not.toBe(button('github-prs-refresh'));
+});
+
+it('does not latch stale restoreFocus when scope resets during an empty initial load', async () => {
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  const third = Promise.withResolvers<unknown>();
+  list
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValueOnce(third.promise);
+  await render();
+  const closedChip = button('github-prs-state-closed')!;
+  expect(closedChip).not.toBeNull();
+  await act(async () => {
+    closedChip.focus();
+    closedChip.click();
+  });
+  const openChip = button('github-prs-state-open')!;
+  await act(async () => {
+    openChip.focus();
+    openChip.click();
+  });
+  expect(document.activeElement).toBe(openChip);
+  await act(async () => {
+    openChip.blur();
+  });
+  expect(document.activeElement).toBe(document.body);
+  await act(async () => {
+    third.resolve(fresh);
+  });
+  expect(button('pr-row-2')).not.toBeNull();
+  expect(document.activeElement).not.toBe(button('github-prs-refresh'));
+});
+
+it('restores focus inside a shadow-DOM portal root when SWR drops the open PR', async () => {
+  files.mockResolvedValue({ available: false });
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(stale).mockReturnValueOnce(next.promise);
+  const host = document.createElement('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const portal = document.createElement('div');
+  const mount = document.createElement('div');
+  shadow.append(portal, mount);
+  document.body.append(host);
+  const shadowReactRoot = createRoot(mount);
+  try {
+    await act(async () =>
+      shadowReactRoot.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={api}
+              githubPrListCache
+              workspaceId="w"
+              workspaceLabel="Repo"
+              clientId="c"
+              sessions={[]}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    const row2 = shadow.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-row-2"]',
+    )!;
+    await act(async () => row2.click());
+    const back = shadow.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-detail-back"]',
+    )!;
+    await act(async () => back.focus());
+    expect(shadow.activeElement).toBe(back);
+    expect(document.activeElement).toBe(host);
+    await act(async () => {
+      next.resolve({
+        ...fresh,
+        entryId: 'b',
+        cacheState: 'fresh',
+        pullRequests: [],
+      });
+    });
+    const refresh = shadow.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-refresh"]',
+    )!;
+    expect(shadow.querySelector('[data-testid="pr-detail-back"]')).toBeNull();
+    expect(shadow.activeElement).toBe(refresh);
+  } finally {
+    await act(async () => shadowReactRoot.unmount());
+    host.remove();
+  }
+});
+
 it('prefers only default queries and never loops on a stale replacement', async () => {
   list
     .mockResolvedValueOnce(stale)
@@ -485,4 +705,52 @@ it('resets on directory and credential changes, ignoring late responses', async 
   );
   expect(list.mock.calls[3]![1]).not.toHaveProperty('ifEntryId');
   expect(button('github-prs-retry')).not.toBeNull();
+});
+
+it('contains focus inside the dialog across a keyed content remount on directory change', async () => {
+  files.mockResolvedValue({ available: false });
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(fresh).mockReturnValueOnce(next.promise);
+  await render();
+  await search('Previous');
+  await click('pr-row-2');
+  const back = button('pr-detail-back')!;
+  expect(back).not.toBeNull();
+  const dialog = back.closest('[data-web-shell-dialog]')!;
+  expect(dialog).not.toBeNull();
+  await act(async () => back.focus());
+  expect(document.activeElement).toBe(back);
+
+  await render('sub');
+  expect(button('pr-detail-back')).toBeNull();
+  expect(list.mock.lastCall?.[2]).toBe('sub');
+  const input = container.querySelector<HTMLInputElement>(
+    '[data-testid="github-prs-search"]',
+  );
+  expect(input?.value).toBe('');
+  expect(document.activeElement).not.toBe(document.body);
+  expect(dialog.contains(document.activeElement)).toBe(true);
+
+  await act(async () => next.resolve(fresh));
+  expect(button('pr-row-2')).not.toBeNull();
+  expect(dialog.contains(document.activeElement)).toBe(true);
+});
+
+it('keeps search focused while a debounced query replaces a loaded list', async () => {
+  const next = Promise.withResolvers<unknown>();
+  list.mockResolvedValueOnce(fresh).mockReturnValueOnce(next.promise);
+  await render();
+  const input = await search('Previous');
+  expect(button('pr-row-2')).not.toBeNull();
+  expect(document.activeElement).toBe(input);
+
+  await act(async () => vi.advanceTimersByTimeAsync(400));
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(list.mock.lastCall![1].search).toBe('Previous');
+  expect(button('pr-row-2')).toBeNull();
+  expect(document.activeElement).toBe(input);
+
+  await act(async () => next.resolve(fresh));
+  expect(button('pr-row-2')).not.toBeNull();
+  expect(document.activeElement).toBe(input);
 });

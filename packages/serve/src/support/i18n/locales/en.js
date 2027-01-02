@@ -26,6 +26,8 @@ export default {
     'Auto mode could not classify consecutive actions. Review this action manually.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.",
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    "Auto Mode couldn't classify this action{{detail}}. Review it manually.",
   'Media upload failed. No video generation request was sent.':
     'Media upload failed. No video generation request was sent.',
   'Video submission timed out.': 'Video submission timed out.',
@@ -257,6 +259,15 @@ export default {
   'Claude plugin marketplace': 'Claude plugin marketplace',
   Commands: 'Commands',
   'Components:': 'Components:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'not running: {{reason}}',
+  'Skipped:': 'Skipped:',
+  'hooks for {{events}}': 'hooks for {{events}}',
+  'Failures:': 'Failures:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} in this session, last: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'another Mod was disabled or removed; restart to run the rest',
   'Could not load this marketplace.': 'Could not load this marketplace.',
   'Current: {{scope}}': 'Current: {{scope}}',
   Disabled: 'Disabled',
@@ -1254,6 +1265,9 @@ export default {
     'No extensions active in this workspace. Use --all to see all installed versions.',
   'Removes unreferenced versioned extensions.':
     'Removes unreferenced versioned extensions.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Checks the Mod in a local extension and lists what runs in Qwen Code.',
+  'The directory of the extension.': 'The directory of the extension.',
   'Show what would be pruned without modifying disk or store state.':
     'Show what would be pruned without modifying disk or store state.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1662,12 +1676,12 @@ export default {
     'No managed auto-memory entries matched: {{query}}',
   'Bind a GitHub pull request to this session':
     'Bind a GitHub pull request to this session',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Usage: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'No PRs bound to this session.',
   'Bound PRs: {{list}}': 'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2481,6 +2495,9 @@ export default {
   'Background agent needs approval': 'Background agent needs approval',
   'Approve or deny the request above': 'Approve or deny the request above',
   'from nested agent': 'from nested agent',
+  'Requested by {{agent}}': 'Requested by {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" needs your approval. Send or clear your input to answer.',
   Running: 'Running',
   Pausing: 'Pausing',
   Paused: 'Paused',
@@ -3366,4 +3383,19 @@ export default {
     'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
   'advisory context only; use /permissions for enforced rules':
     'advisory context only; use /permissions for enforced rules',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR dependency set: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'PR dependency cleared: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR dependencies are supported only for GitHub HTTPS pull request URLs.',
+  'A PR cannot depend on itself.': 'A PR cannot depend on itself.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Cannot set a dependency on a review or verify PR.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Multiple bindings match PR #{{number}}; cannot choose a dependency target.',
+  'Failed to update PR dependency: {{message}}':
+    'Failed to update PR dependency: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR dependency conflict. Refresh with /pr before retrying.',
+  'Failed to update PR dependency.': 'Failed to update PR dependency.',
 };

@@ -16,6 +16,11 @@ describe('subSessionCreateParams', () => {
     expect(subSessionCreateParams(approved)).toEqual(approved);
   });
 
+  it('forwards the request for a completion notice', () => {
+    const asked = { ...base, notifyOnCompletion: true } as const;
+    expect(subSessionCreateParams(asked)).toEqual(asked);
+  });
+
   it('omits the stack parameters when unset', () => {
     expect(subSessionCreateParams(base)).toEqual({
       prompt: 'edit',

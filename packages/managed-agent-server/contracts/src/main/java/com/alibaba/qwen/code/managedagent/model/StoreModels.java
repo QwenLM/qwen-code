@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
@@ -28,7 +29,41 @@ public final class StoreModels {
             String approvalMode, String toolProfile,
             String agentDefinitionDigest, int publicChildAgentsVersion, String modelConfigDigest,
             String memoryStoreId, boolean ownerOnly, String preview, Long lastActivity,
-            boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled) {
+            boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled, boolean confirmedNonPlanRoot,
+            boolean shellEnvironment, boolean hostInstructions, boolean disabledSkills) {
+        public SessionRecord(String tenantId, String sessionId,
+                String agentId, String agentRevision, String title,
+                String status, String harnessBootId, String harnessEventEpoch,
+                long harnessLastEventId, long lastSequence,
+                long replayFloorSequence, long createdAt, long updatedAt,
+                Long deletedAt, long version, ContextBinding workspace,
+                String approvalMode, String toolProfile,
+                String agentDefinitionDigest, int publicChildAgentsVersion, String modelConfigDigest,
+                String memoryStoreId, boolean ownerOnly, String preview, Long lastActivity,
+                boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled, boolean confirmedNonPlanRoot) {
+            this(tenantId, sessionId, agentId, agentRevision, title, status, harnessBootId,
+                    harnessEventEpoch, harnessLastEventId, lastSequence, replayFloorSequence,
+                    createdAt, updatedAt, deletedAt, version, workspace, approvalMode, toolProfile,
+                    agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId,
+                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled,
+                    confirmedNonPlanRoot, false, false, false);
+        }
+        public SessionRecord(String tenantId, String sessionId,
+                String agentId, String agentRevision, String title,
+                String status, String harnessBootId, String harnessEventEpoch,
+                long harnessLastEventId, long lastSequence,
+                long replayFloorSequence, long createdAt, long updatedAt,
+                Long deletedAt, long version, ContextBinding workspace,
+                String approvalMode, String toolProfile,
+                String agentDefinitionDigest, int publicChildAgentsVersion, String modelConfigDigest,
+                String memoryStoreId, boolean ownerOnly, String preview, Long lastActivity,
+                boolean modelConfigReasoningEffort, boolean askUserQuestionEnabled) {
+            this(tenantId, sessionId, agentId, agentRevision, title, status, harnessBootId,
+                    harnessEventEpoch, harnessLastEventId, lastSequence, replayFloorSequence,
+                    createdAt, updatedAt, deletedAt, version, workspace, approvalMode, toolProfile,
+                    agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId,
+                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled, false);
+        }
         public SessionRecord(String tenantId, String sessionId,
                 String agentId, String agentRevision, String title,
                 String status, String harnessBootId, String harnessEventEpoch,
@@ -43,7 +78,7 @@ public final class StoreModels {
                     harnessEventEpoch, harnessLastEventId, lastSequence, replayFloorSequence,
                     createdAt, updatedAt, deletedAt, version, workspace, approvalMode, toolProfile,
                     agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId,
-                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, true);
+                    ownerOnly, preview, lastActivity, modelConfigReasoningEffort, true, false);
         }
         public SessionRecord(String tenantId, String sessionId,
                 String agentId, String agentRevision, String title,
@@ -122,7 +157,8 @@ public final class StoreModels {
                     replayFloorSequence, createdAt, updatedAt, deletedAt,
                     version, workspace, approvalMode, toolProfile,
                     agentDefinitionDigest, publicChildAgentsVersion, modelConfigDigest, memoryStoreId, ownerOnly,
-                    preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled);
+                    preview, lastActivity, modelConfigReasoningEffort, askUserQuestionEnabled, confirmedNonPlanRoot,
+                    shellEnvironment, hostInstructions, disabledSkills);
         }
     }
 
@@ -176,8 +212,43 @@ public final class StoreModels {
         }
     }
 
+    /**
+     * The model, the Shell environment, the host's instructions and the disabled Skills frozen for a Turn; null
+     * for each that the Turn does not have.
+     */
+    public record TurnSelection(TurnModelSelection model, Map<String, String> shellEnvironment,
+            ToolResultResourceRef hostInstructions, List<String> disabledSkills) {
+        public TurnSelection(TurnModelSelection model, Map<String, String> shellEnvironment) {
+            this(model, shellEnvironment, null, null);
+        }
+    }
+
     /** A Turn and whether its dispatch lease was live by database time when it was read. */
     public record LeasedTurn(TurnRecord turn, boolean leaseLive) {
+    }
+
+    /** Frozen catalog model metadata persisted on a Session or Turn for Hosted execution. */
+    public record TurnModelSelection(
+            String modelId,
+            long revision,
+            String reasoningEffort,
+            Long contextWindowSize,
+            List<String> reasoningEfforts,
+            boolean hostCatalog,
+            ReasoningDeclaration reasoning) {
+        public TurnModelSelection {
+            reasoningEfforts = reasoningEfforts == null || reasoningEfforts.isEmpty()
+                    ? null : List.copyOf(reasoningEfforts);
+        }
+
+        public TurnModelSelection(String modelId, long revision, String reasoningEffort, Long contextWindowSize,
+                List<String> reasoningEfforts, boolean hostCatalog) {
+            this(modelId, revision, reasoningEffort, contextWindowSize, reasoningEfforts, hostCatalog, null);
+        }
+
+        public boolean requiresHostModelCatalog() {
+            return hostCatalog || contextWindowSize != null;
+        }
     }
 
     public record EventRecord(String tenantId, String sessionId,
@@ -225,9 +296,17 @@ public final class StoreModels {
     /**
      * H4b: a child Session's ancestry (V54). v1 children run at depth 1;
      * the tree root for a first-level child is the parent Session itself.
+     * At creation it also hands over the Shell environment and the disabled
+     * Skills of the parent's Turn and the parent's resource with the host's
+     * instructions; a lineage read back never has them.
      */
     public record SessionLineage(String parentSessionId, String rootSessionId,
-            String parentChildRunId, int depth) {
+            String parentChildRunId, int depth, Map<String, String> shellEnvironment,
+            String hostInstructionsResourceId, List<String> disabledSkills) {
+        public SessionLineage(String parentSessionId, String rootSessionId,
+                String parentChildRunId, int depth) {
+            this(parentSessionId, rootSessionId, parentChildRunId, depth, null, null, null);
+        }
     }
 
     public enum SessionMutationKind {
@@ -438,7 +517,20 @@ public final class StoreModels {
 
     /** The fields of a Turn that its public view shows, without its input. */
     public record TurnSummary(String sessionId, String turnId, String status,
-            long createdAt, Long completedAt, String errorCode) {
+            long createdAt, Long completedAt, String errorCode,
+            int consecutiveFailures, Long retryAfter) {
+        public TurnSummary(String sessionId, String turnId, String status,
+                long createdAt, Long completedAt, String errorCode) {
+            this(sessionId, turnId, status, createdAt, completedAt, errorCode,
+                    0, null);
+        }
+    }
+
+    /** Batched summary counters shown on Web Shell session cards and tooltips. */
+    public record SessionSummaryMetrics(int queuedMessageCount,
+            boolean hasRunningBackgroundTasks, int childSessionCount) {
+        public static final SessionSummaryMetrics EMPTY =
+                new SessionSummaryMetrics(0, false, 0);
     }
 
     public record TurnPage(List<TurnSummary> turns, boolean hasMore) {

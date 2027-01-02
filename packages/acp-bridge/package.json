@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/acp-bridge",
   "private": true,
-  "version": "0.32.0",
+  "version": "0.36.1",
   "description": "Shared ACP bridge core (createHttpAcpBridge factory, BridgeClient, defaultSpawnChannelFactory, BridgeFileSystem injection seam) + primitives (EventBus, AcpChannel, in-memory channel, PermissionMediator interface) used by qwen serve, channels, IDE, TUI, and remote-control adapters.",
   "repository": {
     "type": "git",
@@ -143,6 +143,10 @@
     "./channelControlTimeouts": {
       "types": "./dist/channel/channel-control-timeouts.d.ts",
       "import": "./dist/channel/channel-control-timeouts.js"
+    },
+    "./channelWorkerClientId": {
+      "types": "./dist/channel/channel-worker-client-id.d.ts",
+      "import": "./dist/channel/channel-worker-client-id.js"
     },
     "./internal/testUtils": {
       "types": "./dist/internal/testUtils.d.ts",

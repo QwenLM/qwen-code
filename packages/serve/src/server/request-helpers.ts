@@ -14,6 +14,7 @@ import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import type { WorkspaceRequestContext } from '../workspace-service/index.js';
 import { requestWasAuthenticated } from '../auth.js';
+import { ipv4FromIpv4MappedAddress } from '../loopback-binds.js';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';
 import { getRequestOAuthSession } from '../remote-oauth/csrf.js';
 
@@ -292,9 +293,8 @@ export function detectFromLoopback(req: {
   if (addr === '::1') return true;
   // IPv4 loopback: 127.0.0.0/8.
   if (addr.startsWith('127.')) return true;
-  // IPv4-mapped IPv6 loopback: ::ffff:127.0.0.0/104.
-  if (addr.startsWith('::ffff:127.')) return true;
-  return false;
+  // IPv4-mapped IPv6 loopback in dotted or hex-compressed form.
+  return ipv4FromIpv4MappedAddress(addr)?.startsWith('127.') === true;
 }
 
 /**

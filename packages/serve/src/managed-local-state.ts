@@ -18,10 +18,12 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:net';
 import lockfile from 'proper-lockfile';
+import { z } from 'zod';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getServeHost } from './host.js';
 import type { ManagedLocalDatabaseConfig } from './managed-local-database.js';
@@ -174,8 +176,56 @@ function parseGitRefEntries(stdout: string): GitRefEntry[] {
   return entries;
 }
 
-export interface ManagedLocalState {
-  schemaVersion: 1;
+export const localUsername = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u);
+
+const localUser = z.strictObject({
+  actorId: z.uuidv4(),
+  username: localUsername,
+  role: z.enum(['ADMIN', 'MEMBER']),
+  enabled: z.boolean(),
+  passwordDigest: z
+    .strictObject({
+      algorithm: z.literal('scrypt-v1'),
+      salt: z.string().regex(/^[0-9a-f]{32}$/u),
+      hash: z.string().regex(/^[0-9a-f]{64}$/u),
+    })
+    .optional(),
+});
+
+const localTeam = z
+  .strictObject({
+    adminActorId: z.uuidv4(),
+    users: z.array(localUser),
+  })
+  .refine(
+    ({ adminActorId, users }) =>
+      new Set(users.map((user) => user.actorId)).size === users.length &&
+      new Set(users.map((user) => user.username)).size === users.length &&
+      users.some(
+        (user) =>
+          user.actorId === adminActorId &&
+          user.role === 'ADMIN' &&
+          user.enabled,
+      ),
+  );
+
+type LocalIdentity =
+  | { schemaVersion: 1; team?: never }
+  | { schemaVersion: 2; team: z.infer<typeof localTeam> };
+
+function initialIdentity(team: boolean): LocalIdentity {
+  if (!team) return { schemaVersion: 1 };
+  const actorId = randomUUID();
+  return {
+    schemaVersion: 2,
+    team: {
+      adminActorId: actorId,
+      users: [{ actorId, username: 'admin', role: 'ADMIN', enabled: true }],
+    },
+  };
+}
+
+export type ManagedLocalState = LocalIdentity & {
   installationId: string;
   publicToken: string;
   signingKey: string;
@@ -187,7 +237,7 @@ export interface ManagedLocalState {
   javaPort: number;
   harnessPort: number;
   internalPort?: number;
-}
+};
 
 const HEX_SECRETS = [
   'publicToken',
@@ -202,7 +252,11 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
     throw new Error('Invalid local state');
   const state = value as Record<string, unknown>;
   if (
-    state['schemaVersion'] !== 1 ||
+    !(
+      (state['schemaVersion'] === 1 && state['team'] === undefined) ||
+      (state['schemaVersion'] === 2 &&
+        localTeam.safeParse(state['team']).success)
+    ) ||
     typeof state['installationId'] !== 'string' ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
       state['installationId'],
@@ -253,7 +307,16 @@ async function freePort(): Promise<number> {
   });
 }
 
+function assertLocalMode(state: ManagedLocalState, team = false): void {
+  if ((state.schemaVersion === 2) !== team) {
+    throw new Error(
+      'Managed directory mode mismatch. Use --team only with a team directory or choose a fresh --managed-data-dir.',
+    );
+  }
+}
+
 export interface OpenManagedLocalStateOptions {
+  team?: boolean;
   cliVersion?: string;
   serverJarPath?: string;
   runtimeFingerprint?: string;
@@ -276,9 +339,16 @@ export interface ManagedLocalStateHandle {
   release(): Promise<void>;
 }
 
-export function resolveManagedLocalStateDirectory(directory?: string): string {
+export function resolveManagedLocalStateDirectory(
+  directory?: string,
+  team = false,
+): string {
   return resolveManagedLocalDataDirectory(
-    directory ?? path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+    directory ??
+      path.join(
+        Storage.getGlobalQwenDir(),
+        team ? 'managed-local-team' : 'managed-local',
+      ),
   );
 }
 
@@ -786,7 +856,7 @@ async function assertUntrackedInGitAncestor(
   }
 }
 
-async function validateGitAncestors(canonical: string): Promise<string[]> {
+function assertManagedLocalGitPathShape(canonical: string): void {
   if (canonical.split(/[\\/]+/u).some((segment) => segment === '.git')) {
     throw new Error(
       `Managed data directory "${canonical}" cannot be inside a .git metadata directory. Use --managed-data-dir outside the repository metadata.`,
@@ -797,6 +867,10 @@ async function validateGitAncestors(canonical: string): Promise<string[]> {
       `Managed data directory "${canonical}" cannot contain "${path.delimiter}" because GIT_CEILING_DIRECTORIES uses it as the path list separator. Use a different --managed-data-dir.`,
     );
   }
+}
+
+async function validateGitAncestors(canonical: string): Promise<string[]> {
+  assertManagedLocalGitPathShape(canonical);
   const gitAncestors = await findGitAncestors(canonical);
   if (await isReservedDataRoot(canonical)) {
     throw new Error(
@@ -831,9 +905,24 @@ function assertValidH2DataPath(canonical: string): void {
   }
 }
 
-export async function validateManagedLocalH2RestoreTarget(
+function assertManagedLocalH2EdgeWhitespace(canonical: string): void {
+  if (canonical.trim() !== canonical) {
+    throw new Error(
+      `Managed data directory "${canonical}" must not have leading or trailing whitespace.`,
+    );
+  }
+}
+
+export function assertManagedLocalH2PathShape(canonical: string): void {
+  assertManagedLocalGitPathShape(canonical);
+  assertManagedLocalH2EdgeWhitespace(canonical);
+  assertValidH2DataPath(canonical);
+}
+
+export async function validateManagedLocalH2RestorePath(
   canonical: string,
 ): Promise<void> {
+  assertManagedLocalH2EdgeWhitespace(canonical);
   // Stricter than startup: ambient Git roots have no launcher-written .gitignore here.
   if ((await validateGitAncestors(canonical)).length > 0) {
     throw new Error(
@@ -841,6 +930,12 @@ export async function validateManagedLocalH2RestoreTarget(
     );
   }
   assertValidH2DataPath(canonical);
+}
+
+export async function validateManagedLocalH2RestoreTarget(
+  canonical: string,
+): Promise<void> {
+  await validateManagedLocalH2RestorePath(canonical);
   await chmod(canonical, 0o700);
 }
 
@@ -877,6 +972,54 @@ async function ensureManagedLocalGitignore(canonical: string): Promise<void> {
   }
 }
 
+const MAX_STATE_BYTES = 16 * 1024;
+
+async function writeState(directory: string, state: ManagedLocalState) {
+  const data = `${JSON.stringify(state, null, 2)}\n`;
+  if (Buffer.byteLength(data) > MAX_STATE_BYTES) throw new Error('state_full');
+  const temporary = path.join(directory, `state-${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, data, { mode: 0o600, flag: 'wx' });
+    await rename(temporary, path.join(directory, 'state.json'));
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+const teamLocks = new WeakMap<
+  ManagedLocalState,
+  { directory: string; pending: Promise<void> }
+>();
+
+export async function updateTeamUsers<T>(
+  directory: string,
+  state: ManagedLocalState,
+  mutate: (users: Array<z.infer<typeof localUser>>) => Promise<T>,
+): Promise<T> {
+  const lock = teamLocks.get(state);
+  const team = state.team;
+  if (!team || lock?.directory !== directory) throw new Error('forbidden');
+  const result = lock.pending.then(async () => {
+    const users = team.users.map((user) => ({ ...user }));
+    const value = await mutate(users);
+    const current = await readValidatedManagedLocalStateFile(directory);
+    if (!isDeepStrictEqual(current, state)) throw new Error('conflict');
+    const next = validateManagedLocalState({
+      ...state,
+      team: { ...team, users },
+    });
+    await writeState(directory, next);
+    team.users = users;
+    return value;
+  });
+  lock.pending = result.then(
+    () => {},
+    () => {},
+  );
+  return result;
+}
+
 async function readValidatedManagedLocalStateFile(
   canonical: string,
 ): Promise<ManagedLocalState> {
@@ -885,7 +1028,7 @@ async function readValidatedManagedLocalStateFile(
   if (
     !metadata.isFile() ||
     metadata.isSymbolicLink() ||
-    metadata.size > 16 * 1024 ||
+    metadata.size > MAX_STATE_BYTES ||
     (metadata.mode & 0o077) !== 0
   ) {
     throw new Error(
@@ -970,7 +1113,13 @@ export async function resetManagedLocalStorageBeforeStartup(
       options?.reasonNote ?? 'Explicit --reset-local-storage archive and reset',
     now: options?.now,
     ...(hasStateFile
-      ? { validateStateBeforeReset: readValidatedManagedLocalStateFile }
+      ? {
+          validateStateBeforeReset: async (dir: string) => {
+            const state = await readValidatedManagedLocalStateFile(dir);
+            assertLocalMode(state);
+            return state;
+          },
+        }
       : {}),
   });
   return {
@@ -980,10 +1129,10 @@ export async function resetManagedLocalStorageBeforeStartup(
 }
 
 export async function openManagedLocalState(
-  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+  directory?: string,
   options?: OpenManagedLocalStateOptions,
 ): Promise<ManagedLocalStateHandle> {
-  const requested = resolveManagedLocalDataDirectory(directory);
+  const requested = resolveManagedLocalStateDirectory(directory, options?.team);
   const preCreateCanonical = await canonicalizeBeforeCreate(requested);
   let ambientGitAncestors = await validateGitAncestors(preCreateCanonical);
   await mkdir(requested, { recursive: true, mode: 0o700 });
@@ -1017,11 +1166,11 @@ export async function openManagedLocalState(
       );
     });
   try {
-    const file = path.join(canonical, 'state.json');
     let state: ManagedLocalState;
     const entries = await readdir(canonical);
     if (entries.includes('state.json')) {
       state = await readValidatedManagedLocalStateFile(canonical);
+      assertLocalMode(state, options?.team);
       if (options?.requireInternalPort && state.internalPort === undefined) {
         let internalPort = await freePort();
         while (
@@ -1031,17 +1180,7 @@ export async function openManagedLocalState(
           internalPort = await freePort();
         }
         state = { ...state, internalPort };
-        const temporary = path.join(canonical, `state-${randomUUID()}.tmp`);
-        try {
-          await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
-            mode: 0o600,
-            flag: 'wx',
-          });
-          await rename(temporary, file);
-        } catch (error) {
-          await rm(temporary, { force: true }).catch(() => {});
-          throw error;
-        }
+        await writeState(canonical, state);
       }
     } else {
       if (entries.some((name) => name !== '.launcher.lock')) {
@@ -1059,7 +1198,7 @@ export async function openManagedLocalState(
       ];
       const secret = () => randomBytes(32).toString('hex');
       state = {
-        schemaVersion: 1,
+        ...initialIdentity(options?.team ?? false),
         installationId: randomUUID(),
         publicToken: secret(),
         signingKey: secret(),
@@ -1072,17 +1211,7 @@ export async function openManagedLocalState(
         harnessPort,
         ...(internalPort !== undefined ? { internalPort } : {}),
       };
-      const temporary = path.join(canonical, `state-${randomUUID()}.tmp`);
-      try {
-        await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
-          mode: 0o600,
-          flag: 'wx',
-        });
-        await rename(temporary, file);
-      } catch (error) {
-        await rm(temporary, { force: true }).catch(() => {});
-        throw error;
-      }
+      await writeState(canonical, state);
     }
     if (ambientGitAncestors.length > 0) {
       await ensureManagedLocalGitignore(canonical);
@@ -1128,6 +1257,13 @@ export async function openManagedLocalState(
       }
       await chmod(target, 0o700);
     }
+    if (state.team) {
+      teamLocks.set(state, {
+        directory: canonical,
+        pending: Promise.resolve(),
+      });
+    }
+    let closing: Promise<void> | undefined;
     return {
       directory: canonical,
       state,
@@ -1150,8 +1286,10 @@ export async function openManagedLocalState(
       ) =>
         diagnoseManagedLocalStartupFailure({
           dataDirectory: canonical,
+          team: state.schemaVersion === 2,
           logPath,
           logStartOffset,
+          runtimeFingerprint,
           backupPath:
             storageBackup.backupPath ?? storageBackup.latestBackupPath,
           originalError,
@@ -1159,7 +1297,13 @@ export async function openManagedLocalState(
           databaseTarget,
           redactedSecrets: options?.redactedSecrets,
         }),
-      release,
+      release() {
+        if (closing) return closing;
+        const lock = teamLocks.get(state);
+        teamLocks.delete(state);
+        closing = lock ? lock.pending.then(() => release()) : release();
+        return closing;
+      },
     };
   } catch (error) {
     await release();

@@ -35,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -88,6 +89,7 @@ class SessionRecoveryServiceTest {
                 + " turn_id VARCHAR, stream_kind VARCHAR, is_terminal INT, source_key VARCHAR)");
         when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(session);
         when(store.findLatestTurns("tenant", List.of("session"))).thenReturn(Map.of());
+        when(harness.confirmRecovery(any(), any(), any())).thenCallRealMethod();
         service = new SessionRecoveryService(sessions, store, coordinator, harness, new com.alibaba.qwen.code.managedagent.persistence.JdbcSessionRecoveryRepository(jdbc), mock(JdbcManagedSessionStore.class));
     }
 
@@ -934,6 +936,33 @@ class SessionRecoveryServiceTest {
         var recovery = service.recheck("tenant", "actor", "session", "turn");
         assertThat(recovery.state()).isEqualTo("cleanup_pending");
         assertThat(recovery.nextTurnAllowed()).isFalse();
+        verify(harness).recheckRecoveryCleanup("tenant", "session", "private-prompt");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CANCELLED", "FAILED"})
+    void aRecheckStillUsesTheAnswerOfAHarnessTooSlowForTheView(String status) {
+        endBeforeAdmission(status);
+        when(harness.inspectRecovery("tenant", "session", null)).thenThrow(new IllegalStateException("too slow"));
+        doReturn(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending", "named-prompt", true, true, false))
+                .when(harness).confirmRecovery("tenant", "session", null);
+        when(harness.recheckRecoveryCleanup("tenant", "session", "named-prompt")).thenReturn(true);
+
+        assertThat(service.query("tenant", "actor", "session").reasonCode()).isEqualTo("recovery_evidence_unavailable");
+        assertThat(service.recheck("tenant", "actor", "session", "turn").state()).isEqualTo("cleanup_pending");
+        verify(harness).recheckRecoveryCleanup("tenant", "session", "named-prompt");
+    }
+
+    @Test
+    void aRecheckOfABlockedTurnStillUsesTheAnswerOfAHarnessTooSlowForTheView() {
+        turn("RUNNING", TurnExecutionStore.HARNESS_RECOVERY_BLOCKED);
+        when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                .thenThrow(new IllegalStateException("too slow"));
+        doReturn(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending", "private-prompt", true, true, false))
+                .when(harness).confirmRecovery("tenant", "session", "private-prompt");
+        when(harness.recheckRecoveryCleanup("tenant", "session", "private-prompt")).thenReturn(true);
+
+        assertThat(service.recheck("tenant", "actor", "session", "turn").turnId()).isEqualTo("turn");
         verify(harness).recheckRecoveryCleanup("tenant", "session", "private-prompt");
     }
 

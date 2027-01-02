@@ -7,9 +7,12 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
-import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
+import {
+  ManagedRuntimeTerminals,
+  type UserShellEnvironmentFactory,
+} from './managed-runtime-terminal.js';
 import {
   MANAGED_USER_SHELL_WORKER_ROUTE,
   registerManagedUserShellRoutes,
@@ -45,10 +48,12 @@ afterEach(async () => {
   }
 });
 
-async function start(): Promise<string> {
+async function start(
+  createEnvironment?: UserShellEnvironmentFactory,
+): Promise<string> {
   terminals = new ManagedRuntimeTerminals(IDENTITY, process.cwd(), process.env);
   const app = express();
-  registerManagedUserShellRoutes(app, IDENTITY, terminals);
+  registerManagedUserShellRoutes(app, IDENTITY, terminals, createEnvironment);
   server = createServer(app);
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
   return `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
@@ -100,7 +105,7 @@ describe('managed user-shell route', () => {
     const origin = await start();
     const answer = await post(origin, validBody({ cwdRelative: '../x' }));
     expect(answer.status).toBe(409);
-    expect(answer.body).toEqual({ code: 'managed_user_shell_unavailable' });
+    expect(answer.body).toEqual({ code: 'managed_user_shell_not_started' });
   });
 
   it('refuses a stale command id before starting a PTY', async () => {
@@ -108,15 +113,24 @@ describe('managed user-shell route', () => {
     const stale = `cmd-${Date.now() - 120_000}-${randomUUID()}`;
     const answer = await post(origin, validBody({ executionId: stale }));
     expect(answer.status).toBe(409);
-    expect(answer.body).toEqual({ code: 'managed_user_shell_unavailable' });
+    expect(answer.body).toEqual({ code: 'managed_user_shell_not_started' });
   });
 
-  it('refuses a second concurrent command for the same owner', async () => {
+  it('refuses a future-skewed command id before starting a PTY', async () => {
+    const origin = await start();
+    const future = `cmd-${Date.now() + 180_000}-${randomUUID()}`;
+    const answer = await post(origin, validBody({ executionId: future }));
+    expect(answer.status).toBe(409);
+    expect(answer.body).toEqual({ code: 'managed_user_shell_not_started' });
+  });
+
+  it('refuses a second concurrent command for the same owner as not started', async () => {
     const origin = await start();
     const controller = new AbortController();
+    const firstId = commandId();
     const first = terminals!.runCommand(
       'session-a',
-      commandId(),
+      firstId,
       '.',
       'sleep 30',
       controller.signal,
@@ -127,10 +141,57 @@ describe('managed user-shell route', () => {
         validBody({ sessionId: 'session-a', command: 'echo second' }),
       );
       expect(answer.status).toBe(409);
-      expect(answer.body).toEqual({ code: 'managed_user_shell_unavailable' });
+      expect(answer.body).toEqual({ code: 'managed_user_shell_not_started' });
+
+      // Duplicate delivery of an already-admitted executionId must remain
+      // managed_user_shell_unavailable so the control plane keeps the hold.
+      const duplicate = await post(
+        origin,
+        validBody({
+          sessionId: 'session-a',
+          executionId: firstId,
+          command: 'sleep 30',
+        }),
+      );
+      expect(duplicate.status).toBe(409);
+      expect(duplicate.body).toEqual({
+        code: 'managed_user_shell_unavailable',
+      });
     } finally {
       controller.abort();
       await first.catch(() => {});
+    }
+  });
+
+  it('keeps a completed command result when environment cleanup fails', async () => {
+    const origin = await start(async () => ({
+      env: { ...process.env, HOME: process.env['HOME'] ?? '/private' },
+      cleanupPath: '/tmp/qwen-pw-command-fixture',
+      dispose: async () => {
+        throw Object.assign(new Error('fixture cleanup failed'), {
+          code: 'EACCES',
+        });
+      },
+    }));
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    try {
+      const body = validBody({ command: 'echo done' });
+      const answer = await post(origin, body);
+      expect(answer.status).toBe(200);
+      expect(answer.body).toMatchObject({
+        executionId: body.executionId,
+        exitCode: 0,
+        output: expect.stringMatching(/^done\s*$/),
+      });
+      const reported = stderr.mock.calls
+        .map(([chunk]) => String(chunk))
+        .join('');
+      expect(reported).toContain('EACCES');
+      expect(reported).toContain('/tmp/qwen-pw-command-fixture');
+    } finally {
+      stderr.mockRestore();
     }
   });
 

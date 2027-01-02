@@ -5,7 +5,13 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { Config, ApprovalMode, deriveConfig } from '../config/config.js';
+import {
+  Config,
+  ApprovalMode,
+  deriveConfig,
+  deriveAgentConfig,
+  deriveWorktreeConfig,
+} from '../config/config.js';
 import type { ConfigParameters } from '../config/config.js';
 import { ConditionalRulesRegistry } from '../config/rulesDiscovery.js';
 import { SubagentManager } from './subagent-manager.js';
@@ -122,6 +128,42 @@ describe('SubagentManager.buildSubagentContextOverride bound-tool isolation', ()
     expect(await read(child, 'd.ts')).toBeUndefined();
     expect(await read(parent, 'd.ts')).toBeUndefined();
     expect(await read(sibling, 'd.ts')).toBeUndefined();
+  });
+
+  it('retains the discovered project root for teammates launched from a subdirectory', async () => {
+    const dir = '/tmp/src';
+    const { parent } = await createParent({ cwd: dir, targetDir: dir });
+    parent.setConditionalRulesRegistry(rules('Use cents'));
+    const child = deriveAgentConfig(parent, dir).config;
+    const registry = child.getConditionalRulesRegistry();
+    expect(await registry?.matchAndConsume('/tmp/src/a.ts')).toContain(
+      'Use cents',
+    );
+    expect(parent.getConditionalRulesRegistry()?.injectedCount).toBe(0);
+  });
+
+  it('matches the delegated root and retains the original rule source on refresh', async () => {
+    const { parent } = await createParent();
+    parent.setConditionalRulesRegistry(rules('First'));
+    const worker = await buildChild(deriveWorktreeConfig(parent, '/linked'));
+    const teammate = deriveAgentConfig(
+      parent,
+      '/tmp/.qwen/worktrees/one',
+    ).config;
+    for (const body of ['First', 'Updated']) {
+      if (body === 'Updated') parent.setConditionalRulesRegistry(rules(body));
+      for (const context of [teammate, worker, parent]) {
+        const registry = context.getConditionalRulesRegistry()!;
+        const file = context.getWorkingDir() + '/src/file.ts';
+        expect(
+          await registry.matchAndConsume('/unrelated/src/file.ts'),
+        ).toBeUndefined();
+        expect(await registry.matchAndConsume(file)).toContain(
+          '--- Rule from: rule.md ---\n' + body,
+        );
+        expect(await registry.matchAndConsume(file)).toBeUndefined();
+      }
+    }
   });
 
   it('follows parent rule refreshes without sharing injection state', async () => {

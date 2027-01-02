@@ -81,19 +81,57 @@ public final class ApiModels {
             @JsonProperty("model_config") JsonNode modelConfig,
             @JsonProperty("memory_store_id") @Size(min = 1, max = 128) String memoryStoreId,
             @JsonProperty("tool_profile") @Size(max = 128) String toolProfile,
-            @JsonProperty("ask_user_question_enabled") Boolean askUserQuestionEnabled) {
+            @JsonProperty("ask_user_question_enabled") Boolean askUserQuestionEnabled,
+            JsonNode environment,
+            @JsonProperty("additional_instructions") JsonNode additionalInstructions,
+            @JsonProperty("disabled_skills") JsonNode disabledSkills) {
         public CreateSessionRequest(String agentId, String agentRevision, List<InputBlock> input,
                 Map<String, Object> metadata, Boolean stream, JsonNode workspace,
                 List<Map<String, Object>> skills, List<Pin> extensionPins, JsonNode worktree,
                 JsonNode modelConfig, String memoryStoreId, String toolProfile) {
             this(agentId, agentRevision, input, metadata, stream, workspace, skills, extensionPins,
-                    worktree, modelConfig, memoryStoreId, toolProfile, null);
+                    worktree, modelConfig, memoryStoreId, toolProfile, null, null, null, null);
         }
     }
 
     public record SessionEventRequest(@NotBlank String type,
             @Size(max = 100) List<@Valid InputBlock> input,
-            @JsonProperty("turn_id") String turnId) {
+            @JsonProperty("turn_id") String turnId, JsonNode environment,
+            @JsonProperty("additional_instructions") JsonNode additionalInstructions,
+            @JsonProperty("disabled_skills") JsonNode disabledSkills) {
+        public SessionEventRequest(String type, List<InputBlock> input, String turnId) {
+            this(type, input, turnId, null, null, null);
+        }
+    }
+
+    /** The host-supplied environment of a Session's Shell children. */
+    public record PublicShellEnvironment(String object, @JsonProperty("session_id") String sessionId,
+            long revision, Map<String, String> environment) {
+    }
+
+    public record UpdateShellEnvironmentRequest(
+            @JsonProperty("expected_revision") @NotNull @Min(0) Long expectedRevision,
+            @NotNull JsonNode environment) {
+    }
+
+    /** The additional instructions that the host of a Session supplies. */
+    public record PublicHostInstructions(String object, @JsonProperty("session_id") String sessionId,
+            long revision, @JsonProperty("additional_instructions") String additionalInstructions) {
+    }
+
+    public record UpdateHostInstructionsRequest(
+            @JsonProperty("expected_revision") @NotNull @Min(0) Long expectedRevision,
+            @JsonProperty("additional_instructions") @NotNull JsonNode additionalInstructions) {
+    }
+
+    /** The Skills that the host of a Session disabled. */
+    public record PublicDisabledSkills(String object, @JsonProperty("session_id") String sessionId,
+            long revision, @JsonProperty("disabled_skills") List<String> disabledSkills) {
+    }
+
+    public record UpdateDisabledSkillsRequest(
+            @JsonProperty("expected_revision") @NotNull @Min(0) Long expectedRevision,
+            @JsonProperty("disabled_skills") @NotNull JsonNode disabledSkills) {
     }
 
     public record UpdateSessionRequest(
@@ -138,10 +176,11 @@ public final class ApiModels {
     }
 
     public record WebShellWorkspace(String workspaceId, String cwdRelative,
-            long contextRevision, String state, boolean filesSupported) {
+            long contextRevision, String state, boolean filesSupported,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean filePreviewSupported) {
         public WebShellWorkspace(String workspaceId, String cwdRelative,
                 long contextRevision, String state) {
-            this(workspaceId, cwdRelative, contextRevision, state, true);
+            this(workspaceId, cwdRelative, contextRevision, state, true, null);
         }
     }
 
@@ -533,17 +572,35 @@ public final class ApiModels {
         }
     }
 
-    public record WebShellSessionOptionsRequest(@NotBlank @Size(max = 128) String agentId) {
+    public record WebShellSessionOptionsRequest(@NotBlank @Size(max = 128) String agentId,
+            @Size(min = 1, max = 128) String workspaceId) {
     }
 
     public record WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
             boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
-            boolean modelSelectionSupported, boolean reasoningEffortSupported) {
+            boolean modelSelectionSupported, boolean reasoningEffortSupported,
+            List<WebShellModelOption> models, boolean sessionImportSupported) {
+        public WebShellSessionOptions {
+            models = models == null ? List.of() : List.copyOf(models);
+        }
+        public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
+                boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
+                boolean modelSelectionSupported, boolean reasoningEffortSupported,
+                List<WebShellModelOption> models) {
+            this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
+                    modelSelectionSupported, reasoningEffortSupported, models, false);
+        }
+        public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
+                boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
+                boolean modelSelectionSupported, boolean reasoningEffortSupported) {
+            this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
+                    modelSelectionSupported, reasoningEffortSupported, List.of(), false);
+        }
         public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
                 boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
                 boolean modelSelectionSupported) {
             this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
-                    modelSelectionSupported, false);
+                    modelSelectionSupported, false, List.of());
         }
         public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
                 boolean planModeSupported, boolean inputAttachments, boolean skillsSupported) {
@@ -595,11 +652,23 @@ public final class ApiModels {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellModelOption(String modelId, String label,
-            List<String> reasoningEfforts) {
+            List<String> reasoningEfforts, Long contextWindowSize, WebShellModelReasoning reasoning) {
+        public WebShellModelOption(String modelId, String label,
+                List<String> reasoningEfforts, Long contextWindowSize) {
+            this(modelId, label, reasoningEfforts, contextWindowSize, null);
+        }
+        public WebShellModelOption(String modelId, String label,
+                List<String> reasoningEfforts) {
+            this(modelId, label, reasoningEfforts, null);
+        }
         public WebShellModelOption(String modelId, String label) {
-            this(modelId, label, null);
+            this(modelId, label, null, null);
         }
     }
+
+    /** What a client can offer for a model with a reasoning declaration. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record WebShellModelReasoning(boolean canDisable, boolean toggleOnly, String defaultEffort) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellModelSelection(String modelId, long revision,
@@ -769,7 +838,7 @@ public final class ApiModels {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellTurn(String turnId, String sessionId,
             String status, long submittedAt, Long completedAt,
-            String errorCode) {
+            String errorCode, Integer retryCount, Long retryAfter) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -804,13 +873,16 @@ public final class ApiModels {
             Long compactionRevision, String contextCompressionOperationId,
             WebShellLifecycleOperation lifecycleOperation, SessionRecovery recovery,
             SessionWorktreeStore.Descriptor worktree,
-            List<WebShellSessionPr> prs, Boolean pendingApproval, Boolean pendingQuestion) {
+            List<WebShellSessionPr> prs, Boolean pendingApproval, Boolean pendingQuestion,
+            Integer queuedMessageCount, Boolean hasRunningBackgroundTasks,
+            Integer childSessionCount) {
         public WebShellSession withAttention(boolean approval, boolean question) {
             return new WebShellSession(sessionId, title, agentId, status, createdAt, updatedAt,
                     activeTurn, environment, lastSequence, workspace, capabilities, approvalMode,
                     modelContext, modelSelection, approvalRevision, initialApprovalMode, planMode,
                     planModeSupported, compactionRevision, contextCompressionOperationId,
-                    lifecycleOperation, recovery, worktree, prs, approval, question);
+                    lifecycleOperation, recovery, worktree, prs, approval, question,
+                    queuedMessageCount, hasRunningBackgroundTasks, childSessionCount);
         }
 
         public WebShellSession(String sessionId, String title, String agentId, String status,
@@ -824,7 +896,8 @@ public final class ApiModels {
             this(sessionId, title, agentId, status, createdAt, updatedAt, activeTurn, environment, lastSequence,
                     workspace, capabilities, approvalMode, modelContext, modelSelection, approvalRevision,
                     initialApprovalMode, planMode, planModeSupported, compactionRevision,
-                    contextCompressionOperationId, lifecycleOperation, recovery, worktree, null, null, null);
+                    contextCompressionOperationId, lifecycleOperation, recovery, worktree, null, null, null,
+                    null, null, null);
         }
         public WebShellSession(String sessionId, String title, String agentId, String status,
                 long createdAt, long updatedAt, WebShellTurn activeTurn, Object environment,
@@ -885,7 +958,8 @@ public final class ApiModels {
                     workspace, capabilities, approvalMode, modelContext,
                     modelSelection, approvalRevision, initialApprovalMode,
                     planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
-                    lifecycleOperation, value, worktree, prs, pendingApproval, pendingQuestion);
+                    lifecycleOperation, value, worktree, prs, pendingApproval, pendingQuestion,
+                    queuedMessageCount, hasRunningBackgroundTasks, childSessionCount);
         }
 
         public WebShellSession withWorktree(SessionWorktreeStore.Descriptor value) {
@@ -894,7 +968,8 @@ public final class ApiModels {
                     workspace, capabilities, approvalMode, modelContext,
                     modelSelection, approvalRevision, initialApprovalMode,
                     planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
-                    lifecycleOperation, recovery, value, prs, pendingApproval, pendingQuestion);
+                    lifecycleOperation, recovery, value, prs, pendingApproval, pendingQuestion,
+                    queuedMessageCount, hasRunningBackgroundTasks, childSessionCount);
         }
 
         public WebShellSession withPrs(List<WebShellSessionPr> value) {
@@ -904,7 +979,21 @@ public final class ApiModels {
                     modelSelection, approvalRevision, initialApprovalMode,
                     planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
                     lifecycleOperation, recovery, worktree,
-                    value == null || value.isEmpty() ? null : List.copyOf(value), pendingApproval, pendingQuestion);
+                    value == null || value.isEmpty() ? null : List.copyOf(value), pendingApproval, pendingQuestion,
+                    queuedMessageCount, hasRunningBackgroundTasks, childSessionCount);
+        }
+
+        public WebShellSession withSummaryMetrics(
+                Integer queuedMessages, Boolean runningBackgroundTasks, Integer childSessions) {
+            return new WebShellSession(sessionId, title, agentId, status,
+                    createdAt, updatedAt, activeTurn, environment, lastSequence,
+                    workspace, capabilities, approvalMode, modelContext,
+                    modelSelection, approvalRevision, initialApprovalMode,
+                    planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
+                    lifecycleOperation, recovery, worktree, prs, pendingApproval, pendingQuestion,
+                    queuedMessages != null && queuedMessages > 0 ? queuedMessages : null,
+                    Boolean.TRUE.equals(runningBackgroundTasks) ? Boolean.TRUE : null,
+                    childSessions != null && childSessions > 0 ? childSessions : null);
         }
     }
 
@@ -1027,13 +1116,17 @@ public final class ApiModels {
                     List<String> actionCapabilities,
             @JsonProperty("child_session_id") String childSessionId,
             @JsonProperty("stop_requested") Boolean stopRequested,
-            @JsonProperty("approval_mode") String approvalMode) {
+            @JsonProperty("approval_mode") String approvalMode,
+            @JsonProperty("target_workspace_id") String targetWorkspaceId,
+            @JsonProperty("target_session_id") String targetSessionId,
+            @JsonProperty("target_turn_id") String targetTurnId) {
         public PublicTask(String id, String object, String sessionId, String kind,
                 String state, Long definitionRevision, String runtimeState, long createdAt,
                 Long startedAt, Long settledAt, String outputCursor, List<String> artifactRefs,
                 List<String> actionCapabilities, String childSessionId) {
             this(id, object, sessionId, kind, state, definitionRevision, runtimeState, createdAt,
-                    startedAt, settledAt, outputCursor, artifactRefs, actionCapabilities, childSessionId, null, null);
+                    startedAt, settledAt, outputCursor, artifactRefs, actionCapabilities, childSessionId, null, null,
+                    null, null, null);
         }
     }
 
@@ -1043,13 +1136,15 @@ public final class ApiModels {
             long createdAt, Long startedAt, Long settledAt,
             String outputCursor,
             List<String> artifactRefs, List<String> actionCapabilities,
-            String childSessionId, Boolean stopRequested, String approvalMode) {
+            String childSessionId, Boolean stopRequested, String approvalMode,
+            String targetWorkspaceId, String targetSessionId, String targetTurnId) {
         public WebShellTask(String taskId, String sessionId, String kind, String state,
                 Long definitionRevision, String runtimeState, long createdAt, Long startedAt,
                 Long settledAt, String outputCursor, List<String> artifactRefs,
                 List<String> actionCapabilities, String childSessionId) {
             this(taskId, sessionId, kind, state, definitionRevision, runtimeState, createdAt,
-                    startedAt, settledAt, outputCursor, artifactRefs, actionCapabilities, childSessionId, null, null);
+                    startedAt, settledAt, outputCursor, artifactRefs, actionCapabilities, childSessionId, null, null,
+                    null, null, null);
         }
     }
 
@@ -1247,9 +1342,33 @@ public final class ApiModels {
 
     public record ToolResultResponse(JsonNode result, ArtifactAccess access) { }
 
+    public static final int MAX_TOOL_DETAILS_BATCH_ITEMS = 20;
+
     public record WebShellToolDetails(JsonNode input, String inputStatus, String output, String error,
             boolean truncated, String resultStatus, boolean mediaOmitted,
             @JsonInclude(JsonInclude.Include.NON_NULL) WebShellShellResult shellResult) { }
+
+    public record WebShellToolDetailsBatchEntry(String status,
+            @JsonInclude(JsonInclude.Include.NON_NULL) WebShellToolDetails details) {
+        public static final String STATUS_AVAILABLE = "available";
+        public static final String STATUS_UNAVAILABLE = "unavailable";
+        public static final String STATUS_LIMIT_EXCEEDED = "limit_exceeded";
+
+        public static WebShellToolDetailsBatchEntry available(WebShellToolDetails details) {
+            return new WebShellToolDetailsBatchEntry(STATUS_AVAILABLE, details);
+        }
+
+        public static WebShellToolDetailsBatchEntry unavailable() {
+            return new WebShellToolDetailsBatchEntry(STATUS_UNAVAILABLE, null);
+        }
+
+        public static WebShellToolDetailsBatchEntry limitExceeded() {
+            return new WebShellToolDetailsBatchEntry(STATUS_LIMIT_EXCEEDED, null);
+        }
+    }
+
+    public record WebShellToolDetailsBatchResponse(
+            Map<String, WebShellToolDetailsBatchEntry> items) { }
 
     public record WebShellShellResult(String type, int version, String text, String output,
             String directory, Long exitCode, Long signal, Long pid, String error,
@@ -1259,6 +1378,17 @@ public final class ApiModels {
 
     public record WebShellToolResultRequest(@NotBlank String sessionId,
             @NotBlank String itemId) { }
+
+    public record WebShellToolDetailsBatchRequest(
+            @NotBlank @Size(max = 128) String sessionId,
+            @NotNull @Size(min = 1, max = MAX_TOOL_DETAILS_BATCH_ITEMS)
+            List<@NotBlank @Size(max = 128) String> itemIds) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown tool details batch request field: " + name);
+        }
+    }
 
     public record WebShellArtifactRequest(@NotBlank String sessionId,
             @NotBlank String artifactId) { }

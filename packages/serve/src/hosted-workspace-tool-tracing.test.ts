@@ -15,7 +15,7 @@ const mockState = vi.hoisted(() => ({
   sdkInitialized: true,
 }));
 
-vi.mock('@qwen-code/qwen-code-core/telemetry/sdk.js', () => ({
+vi.mock('@qwen-code/qwen-code-core/telemetry/sdk-state.js', () => ({
   isTelemetrySdkInitialized: () => mockState.sdkInitialized,
 }));
 

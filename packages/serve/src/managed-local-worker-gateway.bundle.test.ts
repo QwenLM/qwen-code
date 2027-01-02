@@ -5,6 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
 import {
   mkdir,
   mkdtemp,
@@ -13,6 +14,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -34,6 +36,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/bundlePaths.js', async () => {
 import {
   isManagedWorkerGatewayEntry,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
+  startManagedLocalWorkerGateway,
   resolveDefaultManagedWorkerGatewayEntry,
   resolveManagedLocalWorkerGatewayConfig,
 } from './managed-local-worker-gateway.js';
@@ -44,6 +47,40 @@ async function makeTempDir(prefix: string): Promise<string> {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
   tempDirs.push(dir);
   return dir;
+}
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        server.close(() => reject(new Error('Expected a TCP port.')));
+        return;
+      }
+      const { port } = address;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function exitCodeWithin(
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<number | null> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve(child.exitCode);
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('worker-gateway did not exit after IPC disconnect.'));
+    }, timeoutMs);
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      resolve(code);
+    });
+  });
 }
 
 afterEach(async () => {
@@ -78,6 +115,84 @@ describe('bundled worker-gateway resolution, trust anchor, and token auto-genera
     expect(config.managementToken).toMatch(/^wg_mgmt_[0-9a-f]{48}$/);
     expect(config.managementTokenExplicit).toBe(false);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'isolates the bundled gateway from foreground signals and keeps parent IPC',
+    async () => {
+      bundleState.dir = await makeTempDir('wg-signals-');
+      const entry = path.join(bundleState.dir, 'worker-gateway', 'cli.js');
+      await mkdir(path.dirname(entry));
+      await writeFile(
+        entry,
+        "if (process.connected) { process.on('disconnect', () => process.exit(0)); process.stdout.write('connected'); }",
+      );
+      const config = resolveManagedLocalWorkerGatewayConfig(
+        { enabled: true, dbPath: ':memory:' },
+        {},
+      );
+      const output = vi.fn();
+      const gateway = await startManagedLocalWorkerGateway(config, {
+        onOutput: output,
+        waitForReady: false,
+      });
+      try {
+        await vi.waitFor(() =>
+          expect(output).toHaveBeenCalledWith('stdout', 'connected'),
+        );
+        expect(gateway.pid).toBeDefined();
+        expect(process.kill(-gateway.pid!, 0)).toBe(true);
+      } finally {
+        await gateway.stop();
+      }
+    },
+  );
+
+  it.each(['ready', 'before-ready'] as const)(
+    'exits when launcher IPC disconnects from the real worker-gateway entry (%s)',
+    async (mode) => {
+      const entry = await realpath(
+        path.resolve(import.meta.dirname, '../../worker-gateway/dist/cli.js'),
+      );
+      const [publicPort, providerPort, proxyPort] = await Promise.all([
+        freePort(),
+        freePort(),
+        freePort(),
+      ]);
+      const child = spawn(process.execPath, [entry], {
+        env: {
+          ...process.env,
+          WORKER_GATEWAY_PUBLIC_HOST: '127.0.0.1',
+          WORKER_GATEWAY_PUBLIC_PORT: String(publicPort),
+          WORKER_GATEWAY_PROVIDER_PORT: String(providerPort),
+          WORKER_GATEWAY_PROXY_PORT: String(proxyPort),
+          WORKER_GATEWAY_DB_PATH: ':memory:',
+          WORKER_GATEWAY_PROVIDER_TOKEN: 'provider-token-123456',
+          WORKER_GATEWAY_MANAGEMENT_TOKEN: 'management-token-123456',
+        },
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      });
+      let stdout = '';
+      child.stdout!.setEncoding('utf8');
+      child.stdout!.on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      try {
+        if (mode === 'ready') {
+          await vi.waitFor(
+            () => expect(stdout).toContain('[worker-gateway] listening'),
+            { timeout: 15_000 },
+          );
+        }
+        if (child.connected) child.disconnect();
+        await expect(exitCodeWithin(child, 6_000)).resolves.toBe(0);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+        }
+      }
+    },
+    25_000,
+  );
 
   it('preserves an explicit management token with managementTokenExplicit=true', async () => {
     const installDir = await makeTempDir('wg-explicit-tok-');

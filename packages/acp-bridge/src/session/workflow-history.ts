@@ -4,23 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sameSessionId } from '@qwen-code/qwen-code-core/utils/session-id.js';
 import {
   MAX_RETAINED_SNAPSHOTS,
   snapshotArgsUnavailable,
   type WorkflowSnapshot,
 } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import type {
+  SessionTasksResponseWithAnchor,
+  WorkflowHistoryStorageAnchor,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
+import type {
   ServeSessionTaskStatus,
   ServeSessionTasksStatus,
   ServeSessionWorkflowTaskStatus,
 } from '../status.js';
 
-export type WorkflowHistoryStorageAnchor = 'workspace' | 'effective';
-
-export type SessionTasksResponseWithAnchor = ServeSessionTasksStatus & {
-  workflowHistoryAnchor?: WorkflowHistoryStorageAnchor;
-  deletedWorkflowRunIds?: string[];
-};
+export type { SessionTasksResponseWithAnchor, WorkflowHistoryStorageAnchor };
 
 export function stripWorkflowHistoryAnchor(
   status: SessionTasksResponseWithAnchor,
@@ -94,7 +94,7 @@ export async function resolveSessionTasksStatus(params: {
   );
   const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor(raw);
   if (!omitWorkflowHistory || !anchor || !params.readLocalWorkflowHistory) {
-    return clean;
+    return scopeWorkflowCaptureTasks(clean);
   }
   const entry = params.lookupEntry();
   const persisted = await params.readLocalWorkflowHistory({
@@ -143,9 +143,19 @@ export function mergeLocalWorkflowHistoryTasks(
   const mergedTasks = [...nonHistoricalTasks, ...retainedHistory].sort(
     (a, b) => a.startTime - b.startTime,
   );
+  return scopeWorkflowCaptureTasks({ ...status, tasks: mergedTasks });
+}
+
+function scopeWorkflowCaptureTasks(
+  status: ServeSessionTasksStatus,
+): ServeSessionTasksStatus {
   return {
     ...status,
-    tasks: mergedTasks,
+    tasks: status.tasks.map((task) =>
+      task.kind === 'workflow'
+        ? scopeWorkflowCapture(task, status.sessionId)
+        : task,
+    ),
   };
 }
 
@@ -167,13 +177,31 @@ function plannedPhasesFromMeta(
   );
 }
 
+// Serve shares serialized history by directory. Never mutate a cached row.
+export function scopeWorkflowCapture(
+  task: ServeSessionWorkflowTaskStatus,
+  sessionId: string,
+): ServeSessionWorkflowTaskStatus {
+  if (!task.captureAvailable || sameSessionId(task.parentSessionId, sessionId))
+    return task;
+  const { captureAvailable: _omitted, ...rest } = task;
+  return rest;
+}
+
 export function serializeWorkflowSnapshot(
   snapshot: WorkflowSnapshot,
+  sessionId?: string,
 ): ServeSessionWorkflowTaskStatus {
   const end = snapshot.endTime ?? snapshot.startTime;
   return {
     kind: 'workflow',
     id: snapshot.runId,
+    ...(snapshot.status === 'completed' &&
+    sameSessionId(snapshot.parentSessionId, sessionId) &&
+    !snapshot.workflowName &&
+    snapshot.script?.trim()
+      ? { captureAvailable: true as const }
+      : {}),
     ...optionalField('parentSessionId', snapshot.parentSessionId),
     isHistorical: true,
     ...optionalField('argsOmitted', snapshot.argsOmitted),

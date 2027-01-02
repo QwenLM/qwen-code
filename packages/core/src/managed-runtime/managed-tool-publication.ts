@@ -21,6 +21,10 @@ import {
   type ManagedSessionJsonValue,
   type ManagedSessionKey,
 } from './managed-session-records.js';
+import {
+  MANAGED_SHELL_ENVIRONMENT_FIELD,
+  parseManagedShellEnvironment,
+} from './managed-shell-environment.js';
 import type { ToolResultExpectedIdentity } from './managed-tool-result-store.js';
 
 export const TOOL_PUBLICATION_PROTOCOL = 'managed-tool-publication/1';
@@ -396,6 +400,13 @@ export function assertToolPublicationPayload(
   );
 }
 
+function assertPublicationEnvironment(
+  input: Record<string, ManagedSessionJsonValue>,
+): void {
+  const environment = input[MANAGED_SHELL_ENVIRONMENT_FIELD];
+  if (environment !== undefined) parseManagedShellEnvironment(environment);
+}
+
 function assertShellPublicationInput(
   input: Record<string, ManagedSessionJsonValue>,
   sessionId: string,
@@ -413,6 +424,7 @@ function assertShellPublicationInput(
     );
     parseManagedExtensionPin(context['pin']);
   }
+  assertPublicationEnvironment(input);
   requireValue(
     typeof input['command'] === 'string' &&
       input['command'].length > 0 &&
@@ -424,6 +436,7 @@ function assertShellPublicationInput(
           'is_background',
           'directory',
           'managedExtension',
+          MANAGED_SHELL_ENVIRONMENT_FIELD,
         ].includes(key),
       ) &&
       (input['timeout'] === undefined ||
@@ -443,6 +456,7 @@ function assertShellPublicationInput(
 function assertMonitorPublicationInput(
   input: Record<string, ManagedSessionJsonValue>,
 ): void {
+  assertPublicationEnvironment(input);
   requireValue(
     typeof input['command'] === 'string' &&
       input['command'].length > 0 &&
@@ -454,6 +468,7 @@ function assertMonitorPublicationInput(
           'idle_timeout_ms',
           'directory',
           'is_monitor',
+          MANAGED_SHELL_ENVIRONMENT_FIELD,
         ].includes(key),
       ) &&
       (input['description'] === undefined ||

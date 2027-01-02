@@ -52,8 +52,9 @@ class ManagedSchemaTimeContractTest {
             "ma_pr_watch_binding=gmt_create",
             "ma_delivery=claimed_at,claim_until,available_at,gmt_create,gmt_modified",
             "ma_channel_segment=gmt_create,gmt_modified",
-            "ma_schedule=armed_at,watermark_slot,lease_until,gate_last_at,gmt_create,gmt_modified",
+            "ma_schedule=armed_at,next_fire_at,watermark_slot,lease_until,gate_last_at,gmt_create,gmt_modified",
             "ma_schedule_occurrence=slot,next_retry_at,gmt_create,gmt_modified",
+            "ma_automation_scheduler=lease_until,gmt_create,gmt_modified",
             "ma_client_files_binding=expires_at,gmt_create,gmt_modified",
             "ma_client_files_request=expires_at,gmt_create,gmt_modified",
             "ma_terminal_ticket=expires_at,gmt_create",
@@ -71,7 +72,12 @@ class ManagedSchemaTimeContractTest {
             "ma_usage_rollup_hourly=bucket_hour_ms,gmt_create,gmt_modified",
             "ma_ops_audit_log=gmt_create",
             "ma_ops_harness_drain=gmt_create,gmt_modified",
-            "ma_ops_tenant_throttle=expires_at,gmt_create,gmt_modified");
+            "ma_ops_tenant_throttle=expires_at,gmt_create,gmt_modified",
+            "ma_workspace_git_journal=gmt_create,gmt_modified",
+            "ma_model_catalog=gmt_create,gmt_modified",
+            "ma_clone_gate=gmt_create,gmt_modified",
+            "ma_clone_claim=gmt_create,gmt_modified",
+            "ma_actor_workspace_order=gmt_create,gmt_modified");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -97,7 +103,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(136, count);
+        assertEquals(150, count);
         assertAll(checks);
     }
 
@@ -163,6 +169,11 @@ class ManagedSchemaTimeContractTest {
                 while (columns.find()) {
                     declarations.put(tables.group(1) + "." + columns.group(1), columns.group(2));
                 }
+            }
+            var additions = Pattern.compile("ALTER TABLE (ma_[a-z_]+)\\s+ADD COLUMN ([a-z0-9_]+) ([^\\n;]+)",
+                    Pattern.CASE_INSENSITIVE).matcher(script.sql());
+            while (additions.find()) {
+                declarations.put(additions.group(1) + "." + additions.group(2), additions.group(3));
             }
         }
         return declarations;

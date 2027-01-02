@@ -56,6 +56,7 @@ const badChild: ChildUnderTest = {
   }),
   toolCalls: {
     readFile: (input) => ({ name: 'read', input }),
+    createFile: (input) => ({ name: 'write', input }),
   },
   unsupported: process.env['BAD_CHILD_ADMITS']
     ? {

@@ -332,6 +332,22 @@ it.each(['policy', 'invalid', 'collateral'] as const)(
 );
 
 it.each([
+  [{ cwdRelative: 'x', contextRevision: '1', projectRelative: 'docs' }, 'docs'],
+  // An older server answers no project directory.
+  [{ cwdRelative: 'docs', contextRevision: '1' }, 'docs'],
+  [null, '.'],
+])(
+  'reads the project directory once per Turn from %j',
+  async (context, directory) => {
+    broker.readWorkspaceContext.mockResolvedValue(context);
+    const signal = new AbortController().signal;
+    expect(await turn.projectDirectory(signal)).toBe(directory);
+    expect(await turn.projectDirectory(signal)).toBe(directory);
+    expect(broker.readWorkspaceContext).toHaveBeenCalledExactlyOnceWith(signal);
+  },
+);
+
+it.each([
   [{ cwdRelative: 'docs', contextRevision: '7' }, 'docs/file.txt'],
   [null, null],
 ])(
@@ -812,6 +828,32 @@ it('loads the Skill selected by PreToolUse updatedInput without a new approval',
   expect(broker.prepare).not.toHaveBeenCalled();
   expect(broker.execute).not.toHaveBeenCalled();
 });
+
+it.each([{ disabled: ['review'] }, { disabled: ['review', 'testing'] }])(
+  'answers a call of a disabled Skill and goes on: $disabled',
+  async ({ disabled }) => {
+    const skills = new HostedSkillCatalog(
+      ['review', 'testing'].map((name) => ({
+        name,
+        description: name,
+        body: `${name} body`,
+      })),
+    ).without(disabled);
+    turn = createTurn(false, { mode: 'default' }, undefined, skills);
+    const call = { ...calls[0], name: 'skill', args: { skill: 'review' } };
+    const responses = await turn.execute(
+      [call],
+      [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
+      'model',
+      new AbortController().signal,
+    );
+    expect(responses[0].functionResponse?.response?.['error']).toContain(
+      'Skill "review" is disabled for this Turn.',
+    );
+    expect(actionIds()).toEqual([]);
+    expect(broker.execute).not.toHaveBeenCalled();
+  },
+);
 
 it('commits the whole batch before the first dispatch and each receipt before resolving it', async () => {
   const original = harness.resolveAwaitRuntime.bind(harness);
