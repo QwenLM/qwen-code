@@ -446,6 +446,12 @@ class Issue13181QueryBudgetTest {
                     .isEqualTo(index == 2 || index == 5 ? 3 : 2);
         }
 
+        // Two turns are retrying, and the page still reads the database clock
+        // exactly once: a per-row read would show up as a third query.
+        fixture.jdbc.update("UPDATE ma_turn SET consecutive_failures = 2,"
+                + " retry_after = CAST(UNIX_TIMESTAMP() AS BIGINT) * 1000 + 60000"
+                + " WHERE tenant_id = ? AND session_id IN (?, ?)",
+                plain, plainIds.get(3), plainIds.get(4));
         fixture.ledger.reset();
         var webShellPage = fixture.service.listWebShellSessions(plain, null,
                 null, 20).data();
@@ -454,7 +460,9 @@ class Issue13181QueryBudgetTest {
                 + fixture.ledger.summary());
         // Page + latest turns + summary metrics + environment events + lifecycle summary; unbound rows read no model metadata.
         // The private-external-workspace exclusion adds one constant per-tenant read.
-        assertThat(fixture.ledger.total()).isEqualTo(6);
+        assertThat(fixture.ledger.total()).isEqualTo(7);
+        assertThat(fixture.ledger.count("select unix_timestamp(), extract(microsecond"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
                 .isEqualTo(1);
         assertThat(fixture.ledger.count("row_number() over (partition by o.session_id",

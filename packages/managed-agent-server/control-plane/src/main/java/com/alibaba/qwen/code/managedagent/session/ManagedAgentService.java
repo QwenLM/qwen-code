@@ -2527,6 +2527,12 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .map(SessionRecord::sessionId).collect(Collectors.toSet()) : Set.of();
             hints = placement.localHints(tenantId, sessions, terminalCandidates);
         }
+        // One database clock read serves the whole page; a per-session read
+        // would turn a retrying fleet into an N+1.
+        long retryClockNow = latestTurns.values().stream()
+                .anyMatch(ManagedAgentService::isRetryingTurn)
+                        ? store.databaseNow()
+                        : Long.MIN_VALUE;
         return sessions.stream()
                 .map(session -> {
                     SessionSummaryMetrics metrics = summaryMetrics.getOrDefault(
@@ -2556,7 +2562,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                             childLineages.containsKey(session.sessionId()),
                             externalPackageAdmissions.contains(session.sessionId()),
                             planModeSupported.contains(session.sessionId()),
-                            externalPackageAllowed, nonLocalFilePreviews)
+                            externalPackageAllowed, nonLocalFilePreviews, retryClockNow)
                             .withPrs(sessionPrs.get(session.sessionId()))
                             .withSummaryMetrics(
                                     "ACTIVE".equals(session.status()) ? metrics.queuedMessageCount() : null,
@@ -2593,7 +2599,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             WebShellApprovalSelection approvalSelection, boolean approvalSupported, SessionWorktreeStore.Descriptor worktree,
             boolean publicChildAgentsSupported, boolean childSession, boolean externalPackageChildAdmission,
             boolean planModeSupported, Map<ContextBinding, Boolean> externalPackageAllowed,
-            Map<String, Boolean> nonLocalFilePreviews) {
+            Map<String, Boolean> nonLocalFilePreviews, long retryClockNow) {
         boolean visible = session.deletedAt() == null;
         boolean publicChild = session.publicChildAgentsVersion() == 1 && childSession;
         maySubmit = maySubmit && !publicChild;
@@ -2650,9 +2656,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 }
             }
         }
-        long retryClockNow = latestTurn != null && isRetryingTurn(latestTurn)
-                ? store.databaseNow()
-                : Long.MIN_VALUE;
+
         return new WebShellSession(
                 session.sessionId(),
                 session.title(),
