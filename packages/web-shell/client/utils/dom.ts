@@ -14,7 +14,7 @@ const OPEN_OTHER_MODAL_SURFACE_SELECTOR = OPEN_MODAL_SURFACE_SELECTOR.replace(
   '[data-slot="drawer-content"][data-state="open"]:not([data-artifact-panel-drawer="true"])',
 );
 
-const OPEN_OVERLAY_SURFACE_SELECTOR =
+export const OPEN_OVERLAY_SURFACE_SELECTOR =
   '[data-slot="popover-content"][data-state="open"], ' +
   '[data-slot="select-content"][data-state="open"], ' +
   '[data-slot="dropdown-menu-content"][data-state="open"], ' +

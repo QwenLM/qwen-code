@@ -9,7 +9,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
-import type { FixedViewport, WebPreviewState } from './web-preview';
+import {
+  MAX_DIMENSION,
+  MIN_DIMENSION,
+  type FixedViewport,
+  type WebPreviewState,
+} from './web-preview';
 import {
   useWebPreviewViewport,
   WebPreviewViewport,
@@ -61,12 +66,14 @@ class ResizeObserverStub {
 function ViewportProbe({
   viewport,
   onRender,
+  active = true,
 }: {
   viewport: WebPreviewState['viewport'];
   onRender?: () => void;
+  active?: boolean;
 }) {
   onRender?.();
-  const layout = useWebPreviewViewport(viewport, true);
+  const layout = useWebPreviewViewport(viewport, active);
   return (
     <div>
       <div ref={layout.ref} data-testid="host" />
@@ -221,6 +228,46 @@ describe('useWebPreviewViewport', () => {
       observer.trigger();
     });
     expect(renders).toBe(settled);
+  });
+
+  it('does not measure or observe while inactive', async () => {
+    mockPanelSize({ width: 900, height: 700 });
+    ResizeObserverStub.instances = [];
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <ViewportProbe
+          viewport={{ width: 1280, height: 720, zoom: 'fit' }}
+          active={false}
+        />,
+      );
+    });
+
+    expect(ResizeObserverStub.instances).toHaveLength(0);
+    expect(probe().label).toBe('');
+  });
+
+  it('uses the panel height when it is the tighter fit constraint', async () => {
+    mockPanelSize({ width: 800, height: 400 });
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <ViewportProbe viewport={{ width: 1280, height: 720, zoom: 'fit' }} />,
+      );
+    });
+
+    const result = probe();
+    expect(result.label).toBe('1280 × 720 · 56%');
+    expect(result.style.transform).toBe(`scale(${400 / 720})`);
+    expect(result.footprint).toEqual({
+      width: (1280 * 400) / 720,
+      height: 400,
+    });
   });
 
   it('recomputes fit scaling when the observed panel resizes', async () => {
@@ -413,6 +460,108 @@ describe('WebPreviewViewport', () => {
     expect(rotate.disabled).toBe(false);
   });
 
+  it('marks Fit active for a fixed fit viewport', async () => {
+    await mountViewport({
+      fixed: { width: 1280, height: 720, zoom: 'fit' },
+      label: '1280 × 720 · 100%',
+    });
+    const { content } = await openPopover();
+    const fit = buttonByText(content, 'Fit')!;
+    expect(fit.getAttribute('aria-pressed')).toBe('true');
+    expect(fit.dataset['variant']).toBe('secondary');
+    expect(buttonByText(content, '50%')!.getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+  });
+
+  it('rotates dimensions, preserves zoom and resets the draft', async () => {
+    const onChange = vi.fn();
+    await mountViewport({
+      fixed: { width: 1280, height: 720, zoom: 75 },
+      label: '1280 × 720 · 75%',
+      onChange,
+    });
+    const { content } = await openPopover();
+    const input = content.querySelector<HTMLInputElement>(
+      'input[name="width"]',
+    )!;
+    await setInputValue(input, '960');
+    await act(async () => {
+      buttonByText(content, 'Rotate')!.click();
+    });
+    expect(onChange).toHaveBeenLastCalledWith({
+      width: 720,
+      height: 1280,
+      zoom: 75,
+    });
+    expect(input.value).toBe('720');
+  });
+
+  it('marks the active mode and wires desktop/mobile mode buttons', async () => {
+    const onChange = vi.fn();
+    await mountViewport({ onChange });
+    const desktop = () =>
+      container!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Desktop width"]',
+      )!;
+    const mobile = () =>
+      container!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Mobile width (390 px)"]',
+      )!;
+    expect(desktop().getAttribute('aria-pressed')).toBe('true');
+    expect(desktop().dataset['variant']).toBe('secondary');
+    expect(mobile().getAttribute('aria-pressed')).toBe('false');
+    expect(mobile().dataset['variant']).toBe('ghost');
+    await act(async () => {
+      mobile().click();
+    });
+    expect(onChange).toHaveBeenLastCalledWith('mobile');
+
+    await act(() => root!.unmount());
+    root = undefined;
+    container?.remove();
+    await mountViewport({
+      fixed: { width: 390, height: 844, zoom: 'fit' },
+      label: '390 × 844 · 100%',
+      onChange,
+    });
+    expect(mobile().getAttribute('aria-pressed')).toBe('true');
+    expect(mobile().dataset['variant']).toBe('secondary');
+    expect(desktop().getAttribute('aria-pressed')).toBe('false');
+    await act(async () => {
+      desktop().click();
+    });
+    expect(onChange).toHaveBeenLastCalledWith('desktop');
+  });
+
+  it('submits custom width with fixed zoom, guarded input and Apply button', async () => {
+    const onChange = vi.fn();
+    await mountViewport({
+      fixed: { width: 1280, height: 720, zoom: 75 },
+      label: '1280 × 720 · 75%',
+      onChange,
+    });
+    const { content } = await openPopover();
+    const input = content.querySelector<HTMLInputElement>(
+      'input[name="width"]',
+    )!;
+    expect(input.type).toBe('number');
+    expect(input.required).toBe(true);
+    expect(input.min).toBe(String(MIN_DIMENSION));
+    expect(input.max).toBe(String(MAX_DIMENSION));
+    const apply = buttonByText(content, 'Apply')!;
+    expect(apply.type).toBe('submit');
+    await setInputValue(input, '960');
+    await act(async () => {
+      apply.click();
+    });
+    expect(onChange).toHaveBeenLastCalledWith({
+      width: 960,
+      height: 720,
+      zoom: 75,
+    });
+  });
+
   it('keeps the active zoom when choosing a size preset', async () => {
     const onChange = vi.fn();
     await mountViewport({
@@ -595,6 +744,14 @@ describe('WebPreviewViewport', () => {
     expect(trigger.getAttribute('aria-label')).toBe(
       'Viewport: 1280 × 720 · 100%',
     );
-    expect(trigger.getAttribute('aria-description')).toBe('1280 × 720 · 100%');
+    expect(trigger.getAttribute('aria-description')).toBeNull();
+  });
+
+  it('falls back to the plain Viewport name without dimensions', async () => {
+    await mountViewport({});
+    const trigger = container!.querySelector<HTMLButtonElement>(
+      '[data-slot="popover-trigger"]',
+    )!;
+    expect(trigger.getAttribute('aria-label')).toBe('Viewport');
   });
 });

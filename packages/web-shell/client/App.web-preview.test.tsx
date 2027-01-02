@@ -116,9 +116,14 @@ async function renderOpenPreview() {
 async function renderRestoringPreview({
   includeMonitor = true,
   extraTabs = [],
+  viewport = 'mobile',
 }: {
   includeMonitor?: boolean;
   extraTabs?: Array<Record<string, unknown>>;
+  viewport?:
+    | 'desktop'
+    | 'mobile'
+    | { width: number; height: number; zoom: 'fit' | 50 | 75 | 100 };
 } = {}) {
   const tasks =
     deferred<Awaited<ReturnType<typeof mockSessionActions.getTasks>>>();
@@ -128,7 +133,7 @@ async function renderRestoringPreview({
     kind: 'web_preview',
     title: artifact.title,
     url: artifact.url,
-    viewport: 'mobile',
+    viewport,
     liveSource: JSON.stringify([null, '/tmp/project', 'session-1']),
   };
   window.localStorage.setItem(
@@ -162,6 +167,20 @@ async function renderRestoringPreview({
 }
 
 describe('web preview App integration', () => {
+  it('restores a persisted fixed viewport', async () => {
+    const fixed = { width: 768, height: 1024, zoom: 75 as const };
+    const view = await renderRestoringPreview({ viewport: fixed });
+    await view.finishRestore();
+    expect(storedPreviewTabs()[0]?.['viewport']).toEqual(fixed);
+    const frame = view.container.querySelector<HTMLIFrameElement>(
+      'iframe[title="Web preview frame"]',
+    );
+    expect(frame?.style.width).toBe('768px');
+    expect(frame?.style.height).toBe('1024px');
+    expect(frame?.style.transform).toBe('scale(0.75)');
+    view.unmount();
+  });
+
   it('reuses the saved preview while the panel is waiting for tasks', async () => {
     const view = await renderRestoringPreview();
     const { preview } = view;

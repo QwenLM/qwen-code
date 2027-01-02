@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { WEB_SHELL_LANGUAGES, getTranslator } from './i18n';
+import { viewportLabels } from './i18n/web-preview-viewport';
 import { SIMPLIFIED_ONLY_GLYPHS } from './test/zh-tw-glyphs';
 
 const WEB_PREVIEW_KEYS = [
@@ -56,5 +57,23 @@ describe('web preview catalog parity', () => {
     expect(ja('webPreview.remoteCapture')).toContain(
       ja('webPreview.diagnostics'),
     );
+  });
+
+  it('keeps viewport labels localized and glyph-safe in every catalog', () => {
+    const source = viewportLabels.en;
+    const keys = Object.keys(source) as Array<keyof typeof source>;
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const labels = viewportLabels[language];
+      expect(labels).toBeDefined();
+      for (const key of keys) {
+        expect(labels[key]).toBeTruthy();
+        if (language !== 'en') {
+          expect(labels[key]).not.toBe(source[key]);
+        }
+        if (language === 'zh-TW') {
+          expect(labels[key]).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
   });
 });

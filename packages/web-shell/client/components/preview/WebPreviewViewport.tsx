@@ -141,7 +141,6 @@ export function WebPreviewViewport({
             variant="outline"
             size="sm"
             aria-label={label ? `${text.viewport}: ${label}` : text.viewport}
-            aria-description={label}
             title={text.viewport}
           >
             {/* A digit change must not wrap the toolbar and resize the measured frame. */}

@@ -374,8 +374,12 @@ function OverlayLayerHost({ onEscape }: { onEscape: () => void }) {
   );
 }
 
-function LockedModalHost() {
-  useOverlayLayer({ band: 'modal', dismissOnEscape: false });
+function LockedModalHost({ onEscape }: { onEscape: () => void }) {
+  useOverlayLayer({
+    band: 'modal',
+    dismissOnEscape: false,
+    onEscape,
+  });
   return (
     <div role="dialog" aria-modal="true" aria-label="Locked dialog">
       <button type="button">Locked dialog action</button>
@@ -522,8 +526,10 @@ describe('WebPreviewPanel overlay Escape ordering', () => {
   });
 
   it('keeps inspection armed beneath a locked modal overlay layer', async () => {
-    await mountInspecting({ extra: <LockedModalHost /> });
+    const onEscape = vi.fn();
+    await mountInspecting({ extra: <LockedModalHost onEscape={onEscape} /> });
     const event = await pressEscape(findButton('Locked dialog action')!);
+    expect(onEscape).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
     expect(inspectPressed()).toBe('true');
   });
@@ -533,12 +539,26 @@ describe('WebPreviewPanel overlay Escape ordering', () => {
     expect(
       container!.querySelector('[data-slot="drawer-content"]'),
     ).not.toBeNull();
+    expect(overlayStack.getSnapshot().counts.drawer).toBe(2);
     const event = await pressEscape(findButton('Inspect', container!)!);
     expect(event.defaultPrevented).toBe(true);
     expect(inspectPressed()).toBe('false');
+    expect(overlayStack.getSnapshot().counts.drawer).toBe(1);
     expect(
       container!.querySelector('[data-slot="drawer-content"]'),
     ).not.toBeNull();
+    expect(container!.querySelector('[data-drawer-closed]')).toBeNull();
+  });
+
+  it('cancels editable Escape inside an open drawer through the panel layer', async () => {
+    await mountInspecting({ insideDrawer: true });
+    const address = container!.querySelector<HTMLInputElement>(
+      'input[data-web-preview-address="true"]',
+    )!;
+    expect(address.dataset.webPreviewDraft).toBe('false');
+    const event = await pressEscape(address);
+    expect(event.defaultPrevented).toBe(true);
+    expect(inspectPressed()).toBe('false');
     expect(container!.querySelector('[data-drawer-closed]')).toBeNull();
   });
 

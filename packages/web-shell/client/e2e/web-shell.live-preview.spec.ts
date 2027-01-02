@@ -358,6 +358,7 @@ test('@smoke keeps a live preview and its viewport across turns', async ({
   await second.click();
   await expect(input).toHaveValue('');
   await expect(frames).not.toHaveCSS('width', '390px');
+  await expect(frames).not.toHaveCSS('width', '960px');
   await openPreview(page, `${fixtureUrl}/?manual`);
   await openPreview(page, fixtureUrl);
   await first.click();
