@@ -456,6 +456,55 @@ describe('POST /session/:id/worktree-restore', () => {
     expect(existsSync(fixture.worktreeDir)).toBe(true);
   });
 
+  it('limits samples to the active workspace, client, session and operation and clears failures', async () => {
+    const fixture = makeFixture({ primary: false });
+    const id = randomUUID();
+    await fixture.seed(id);
+    const cwd = fixture.runtime.workspaceCwd;
+    const operationId = randomUUID();
+    const query = { cwd, operationId };
+    const read = (
+      params: Record<string, string>,
+      session = id,
+      client = 'observer',
+    ) =>
+      request(fixture.app)
+        .get(`/session/${session}/worktree-restore/progress`)
+        .set('X-Qwen-Client-Id', client)
+        .query(params);
+    const gate = deferred();
+    restoreMocks.restore.mockImplementation(async ({ onProgress }) => {
+      onProgress?.({ stage: 'extracting', percent: 37 });
+      await gate.promise;
+      throw new Error('restore failed');
+    });
+    const pending = request(fixture.app)
+      .post(`/session/${id}/worktree-restore`)
+      .set('X-Qwen-Client-Id', 'observer')
+      .send(query)
+      .then((res) => res);
+    try {
+      await vi.waitFor(() =>
+        expect(restoreMocks.restore).toHaveBeenCalledOnce(),
+      );
+      const sample = await read(query).expect(200);
+      expect(sample.headers['cache-control']).toContain('no-store');
+      expect(sample.body).toEqual({ stage: 'extracting', percent: 37 });
+      await read({ operationId }).expect(204);
+      await read({
+        cwd: path.join(root, 'primary-workspace'),
+        operationId,
+      }).expect(204);
+      await read({ cwd, operationId: randomUUID() }).expect(204);
+      await read(query, randomUUID()).expect(204);
+      await read(query, id, 'another').expect(204);
+    } finally {
+      gate.resolve();
+      await pending;
+    }
+    await read(query).expect(204);
+  });
+
   it('maps an unavailable selected snapshot pair to a typed 409', async () => {
     const fixture = makeFixture({ primary: false });
     const id = randomUUID();
@@ -643,11 +692,19 @@ describe('POST /session/:id/worktree-restore', () => {
         reconstructed: true,
       });
 
+      const query = {
+        cwd: fixture.runtime.workspaceCwd,
+        operationId: randomUUID(),
+      };
       const response = await request(fixture.app)
         .post(`/session/${id}/worktree-restore`)
-        .send(primary ? {} : { cwd: fixture.runtime.workspaceCwd });
+        .send(primary ? {} : query);
 
       expect(response.status).toBe(200);
+      await request(fixture.app)
+        .get(`/session/${id}/worktree-restore/progress`)
+        .query(query)
+        .expect(204);
       expect(response.body.state).toEqual({
         phase: 'loaded-after-restore',
       });

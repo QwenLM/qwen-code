@@ -789,6 +789,11 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       ],
       ['POST', '/session/secondary-session/rewind', 'POST /session/:id/rewind'],
       ['POST', '/session/secondary-session/shell', 'POST /session/:id/shell'],
+      [
+        'GET',
+        '/session/secondary-session/worktree-restore/progress',
+        'GET /session/:id/worktree-restore/progress',
+      ],
     ] as const) {
       const res = mockRes(200);
       mw(mockReq(method, path), res, vi.fn() as unknown as NextFunction);
@@ -1449,17 +1454,17 @@ describe('legacy session telemetry route catalog', () => {
   // streaming search, title suggestion, chapter titles, turn bookmarks,
   // swarm, reports, Generated UI state and retirement routes resolve ownership
   // in the handler, preserving two pre-resolved routes.
-  it('contains 124 unique routes with the audited 122/2 attribution split', () => {
+  it('contains 125 unique routes with the audited 123/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(124);
-    expect(new Set(keys).size).toBe(124);
+    expect(keys).toHaveLength(125);
+    expect(new Set(keys).size).toBe(125);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(122);
+    ).toHaveLength(123);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',

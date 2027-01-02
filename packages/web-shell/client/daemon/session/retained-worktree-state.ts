@@ -7,6 +7,7 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type {
   DaemonCapabilities,
+  DaemonClient,
   DaemonSessionClient,
 } from '@qwen-code/sdk/daemon';
 import { markNoticeDispatched } from './actions.js';
@@ -21,6 +22,38 @@ export type RetainedWorktreeTarget = NonNullable<
 >;
 
 export type RetainedWorktreeResolution = 'none' | 'stale' | 'park';
+
+export function createRestoreBarrier() {
+  const active = new Map<
+    string,
+    { client: DaemonClient; released: Promise<void> }
+  >();
+  return {
+    track(
+      client: DaemonClient,
+      cwd: string,
+      sessionId: string,
+      released: Promise<void>,
+    ) {
+      const key = JSON.stringify([cwd, sessionId]);
+      const entry = { client, released };
+      active.set(key, entry);
+      const clear = () => {
+        if (active.get(key) === entry) active.delete(key);
+      };
+      void released.then(clear, clear);
+    },
+    pending(
+      client: DaemonClient,
+      context: DaemonProductSessionContext | undefined,
+      sessionId: string,
+    ) {
+      if (context?.kind !== 'workspace') return;
+      const entry = active.get(JSON.stringify([context.cwd, sessionId]));
+      return entry?.client === client ? entry.released : undefined;
+    },
+  };
+}
 
 export function createRetainedWorktreeTracker(
   pendingSessionLoadIdRef: MutableRefObject<number>,

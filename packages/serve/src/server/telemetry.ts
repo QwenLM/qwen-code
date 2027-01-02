@@ -110,6 +110,12 @@ export const legacySessionTelemetryRoutes = [
     route: 'POST /session/:id/worktree-restore',
   },
   {
+    method: 'GET',
+    path: '/session/:id/worktree-restore/progress',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/worktree-restore/progress',
+  },
+  {
     method: 'POST',
     path: '/session/:id/worktree-branch',
     attribution: 'handler_resolved',

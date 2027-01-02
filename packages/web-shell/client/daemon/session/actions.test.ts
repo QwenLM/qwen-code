@@ -4401,12 +4401,14 @@ describe('createDaemonSessionActions', () => {
     const { actions, getConnection, pendingSessionLoadRef } =
       createActionsHarness({ restoreDetachedWorktreeSession });
 
+    const onProgress = vi.fn();
     const restoredSession = await actions.restoreWorktreeSession('session-b', {
       workspaceCwd: '/work/b',
+      onProgress,
     });
     expect(restoreDetachedWorktreeSession).toHaveBeenCalledExactlyOnceWith(
       'session-b',
-      '/work/b',
+      { workspaceCwd: '/work/b', onProgress },
     );
     expect(restoredSession).toBe(restored);
 
@@ -4489,6 +4491,13 @@ describe('createDaemonSessionActions', () => {
     const second = createMockSession('session-b', 'restore-b');
     const { actions, pendingSessionLoadRef } = createActionsHarness();
 
+    let finishDetach!: () => void;
+    first.detach.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDetach = resolve;
+        }),
+    );
     const firstLoad = actions.loadSession('session-a', {
       restoredSession: first as unknown as DaemonSessionClient,
     });
@@ -4496,6 +4505,11 @@ describe('createDaemonSessionActions', () => {
       restoredSession: second as unknown as DaemonSessionClient,
     });
 
+    const settled = vi.fn();
+    void firstLoad.catch(settled);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).not.toHaveBeenCalled();
+    finishDetach();
     await expect(firstLoad).rejects.toMatchObject({ name: 'AbortError' });
     expect(first.detach).toHaveBeenCalledOnce();
     expect(second.detach).not.toHaveBeenCalled();

@@ -26,6 +26,7 @@ import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import type { RestoreProgress } from '../routes/session/worktree-restore-progress.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   canonicalPathForTesting,
@@ -127,6 +128,7 @@ export interface RestoredWorktreeBinding {
 }
 
 export async function restoreWorktreeFromSessionSnapshot(options: {
+  onProgress?: (sample: RestoreProgress) => void;
   runtime: WorkspaceRuntime;
   sessionId: string;
   archiveCoordinator: SessionArchiveCoordinator;
@@ -327,6 +329,7 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
           );
         }
         expectedBranch = current.branch;
+        options.onProgress?.({ stage: 'verifying' });
         const firstExistingMatch = await verifyRestoredWorktreeSnapshot({
           worktreePath: expected,
           snapshotPath: selected.snapshotPath,
@@ -347,6 +350,7 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
             selected.meta.headCommit,
           ));
         assertNotRetirementFenced(runtime.bridge, [sessionId]);
+        options.onProgress?.({ stage: 'checkout' });
         const created = await source.createUserWorktree(
           latest.sidecar.slug,
           selected.meta.headCommit,
@@ -407,7 +411,9 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
             selected.snapshotPath,
             expected,
             selected.meta,
+            options.onProgress,
           );
+          options.onProgress?.({ stage: 'verifying' });
           // Verify restored content/HEAD before claiming the directory with
           // the exclusive marker so a first-pass mismatch cleanly rolls back
           // the newly created checkout instead of stranding retries.

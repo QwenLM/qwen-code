@@ -12,6 +12,7 @@ import type {
 } from '../../components/swarm/swarm-types.js';
 import type {
   CreateSessionRequest,
+  RestoreWorktreeSessionRequest,
   DaemonBranchSessionRequest,
   DaemonWorktreeBranchResult,
   DaemonWorktreeHandoffResult,
@@ -811,7 +812,11 @@ export interface DaemonSessionActions {
    */
   restoreWorktreeSession(
     sessionId: string,
-    options: { workspaceCwd: string },
+    options: {
+      workspaceCwd: string;
+      onProgress?: RestoreWorktreeSessionRequest['onProgress'];
+      released?: Promise<void>;
+    },
   ): Promise<DaemonSessionClient>;
   /** `memory` replay is reserved for the provider's live-journal repair. */
   reloadSession(
@@ -1245,6 +1250,8 @@ export interface PendingSessionLoad {
   mode: 'load' | 'resume' | 'attach';
   sessionContext?: DaemonProductSessionContext;
   timeout?: ReturnType<typeof setTimeout>;
+  restartWatchdog?: () => void;
+  detachingRestore?: Promise<void>;
   /** SDK timeout for load/resume; `0` disables its timer. */
   requestTimeoutMs?: number;
   resolve: () => void;

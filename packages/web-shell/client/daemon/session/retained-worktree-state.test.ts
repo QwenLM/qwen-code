@@ -4,10 +4,41 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { DaemonHttpError } from '@qwen-code/sdk/daemon';
+import { DaemonClient, DaemonHttpError } from '@qwen-code/sdk/daemon';
 import { describe, expect, it } from 'vitest';
-import { createRetainedWorktreeTracker } from './retained-worktree-state';
+import {
+  createRestoreBarrier,
+  createRetainedWorktreeTracker,
+} from './retained-worktree-state';
 import type { DaemonConnectionState } from './types';
+
+it('waits only for the matching client and checkout, without clearing a later attempt', async () => {
+  const barrier = createRestoreBarrier();
+  const client = new DaemonClient({ baseUrl: 'http://localhost' });
+  const context = { kind: 'workspace', cwd: '/secondary' } as const;
+  const first = Promise.resolve();
+  const next = Promise.resolve();
+  barrier.track(client, context.cwd, 'a', first);
+  expect(barrier.pending(client, context, 'a')).toBe(first);
+  expect(barrier.pending(client, context, 'b')).toBeUndefined();
+  expect(
+    barrier.pending(client, { ...context, cwd: '/primary' }, 'a'),
+  ).toBeUndefined();
+  expect(
+    barrier.pending(
+      new DaemonClient({ baseUrl: 'http://localhost' }),
+      context,
+      'a',
+    ),
+  ).toBeUndefined();
+  expect(barrier.pending(client, undefined, 'a')).toBeUndefined();
+  const checkReplacement = first.then(() =>
+    expect(barrier.pending(client, context, 'a')).toBe(next),
+  );
+  barrier.track(client, context.cwd, 'a', next);
+  await checkReplacement;
+  expect(barrier.pending(client, context, 'a')).toBeUndefined();
+});
 
 describe('createRetainedWorktreeTracker', () => {
   it('parks the target on the retained error and clears a stale transcript-too-large card', () => {

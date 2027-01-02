@@ -31,6 +31,7 @@ import {
 } from './hooks/use-retained-worktree.js';
 import type { UseComposerCoreOptions } from './hooks/useComposerCore.js';
 import { useI18n } from './i18n';
+import { restoreLabels } from './hooks/worktree-restore-labels.js';
 import type { WebShellLanguage } from './i18n-language.js';
 import { useWebShellPortalRoot } from './portalRoot';
 import { isAbortError } from './utils/errorDetail';
@@ -207,8 +208,13 @@ export function RetainedWorktreeBanner({
     failureKind !== 'permanent';
   const showRetry = Boolean(canRestore && manualOnly && !busy && retryable);
   const restoreLabel = t('sessionsOverview.restoreWorktree');
+  const progress = retainedWorktree?.progress;
   const status = busy
-    ? t('sessionsOverview.restoringWorktree')
+    ? !progress
+      ? ''
+      : progress.stage === 'preparing'
+        ? t('sessionsOverview.restoringWorktree')
+        : restoreLabels[progress.stage][language]
     : retainedWorktree
       ? failureKind === 'open'
         ? t('worktreeRestore.openFailed')
@@ -245,6 +251,12 @@ export function RetainedWorktreeBanner({
           >
             {status || retainedWorktreeHint[language]}
           </span>
+          {progress?.stage === 'extracting' &&
+            progress.percent !== undefined && (
+              <bdi className="shrink-0 tabular-nums" aria-hidden="true">
+                {progress.percent}%
+              </bdi>
+            )}
           {showRetry && (
             <button
               type="button"

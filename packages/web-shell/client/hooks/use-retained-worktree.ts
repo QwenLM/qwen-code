@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   DaemonClient,
   DaemonSessionClient,
   DaemonSessionSummary,
+  WorktreeRestoreProgress,
 } from '@qwen-code/sdk/daemon';
 import {
   isRetryableWorktreeRestoreFailure,
@@ -73,8 +74,13 @@ export function useRetainedWorktree(
       current.current = undefined;
     };
   }, [target]);
-  const pending = useRef(new Set<string>());
-  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  type Attempt = {
+    target: Target;
+    visit: () => boolean;
+    sample?: WorktreeRestoreProgress;
+  };
+  const pending = useRef(new Map<string, Attempt>());
+  const [busy, setBusy] = useState<ReadonlyMap<string, Attempt>>(new Map());
   const attempted = useRef<Target | undefined>(undefined);
   const failure = useRef<
     | {
@@ -136,12 +142,39 @@ export function useRetainedWorktree(
   }
   const openFailure =
     !target && failure.current?.kind === 'open' ? failure.current : undefined;
-  if (!target && !openFailure) return undefined;
+  const returning =
+    connection.status === 'connecting' &&
+    sessionContext?.kind === 'workspace' &&
+    sessionContext.cwd === workspaceCwd &&
+    sessionId
+      ? busy.get(JSON.stringify([workspaceCwd, sessionId]))
+      : undefined;
   const restoreTarget = target;
-  const activeTarget = restoreTarget ?? openFailure!.target;
+  const activeTarget =
+    restoreTarget ?? openFailure?.target ?? returning?.target;
+  const activeKey = activeTarget
+    ? JSON.stringify([activeTarget.workspaceCwd, activeTarget.sessionId])
+    : undefined;
+  const activeAttempt = activeKey ? busy.get(activeKey) : undefined;
+  const genericKey =
+    activeTarget &&
+    activeAttempt &&
+    !(activeAttempt.target === activeTarget && activeAttempt.visit())
+      ? activeKey
+      : undefined;
+  const [readyGeneric, setReadyGeneric] = useState<string>();
+  useEffect(() => {
+    if (!genericKey) {
+      setReadyGeneric(undefined);
+      return;
+    }
+    const timer = setTimeout(() => setReadyGeneric(genericKey), 800);
+    return () => clearTimeout(timer);
+  }, [genericKey]);
+  if (!activeTarget) return undefined;
   const { sessionId: targetSessionId, workspaceCwd: targetWorkspaceCwd } =
     activeTarget;
-  const key = JSON.stringify([targetWorkspaceCwd, targetSessionId]);
+  const key = activeKey!;
   const unavailable =
     summary !== undefined &&
     summary.sessionId === targetSessionId &&
@@ -162,8 +195,27 @@ export function useRetainedWorktree(
     if (args && attempted.current === restoreTarget) return;
     const generation = owner.current;
     const sameVisit = () => owner.current === generation && isCurrent();
-    pending.current.add(key);
-    setBusy(new Set(pending.current));
+    const publish = (sample?: WorktreeRestoreProgress) => {
+      pending.current.set(key, {
+        target: restoreTarget,
+        visit: sameVisit,
+        sample,
+      });
+      setBusy(new Map(pending.current));
+    };
+    publish();
+    let latest: WorktreeRestoreProgress = { stage: 'preparing' };
+    const onProgress = (sample: WorktreeRestoreProgress) => {
+      const attempt = pending.current.get(key);
+      if (attempt?.visit !== sameVisit || !active() || !sameVisit()) return;
+      latest = sample;
+      if (attempt.sample) publish(sample);
+    };
+    const delay = setTimeout(() => publish(latest), 800);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     let failureStage: RetainedWorktreeFailureStage = 'restore';
     let snapshot: DaemonSessionSummary | undefined;
     try {
@@ -199,6 +251,8 @@ export function useRetainedWorktree(
         targetSessionId,
         {
           workspaceCwd: targetWorkspaceCwd,
+          onProgress,
+          released,
         },
       );
       if (!active() || !sameVisit()) {
@@ -253,8 +307,10 @@ export function useRetainedWorktree(
       };
       onFailure(error, failureStage);
     } finally {
+      release();
+      clearTimeout(delay);
       pending.current.delete(key);
-      setBusy(new Set(pending.current));
+      setBusy(new Map(pending.current));
     }
   };
   const send: UseComposerCoreOptions['onSubmit'] = (...args) => {
@@ -262,11 +318,20 @@ export function useRetainedWorktree(
       void restore(args);
     return false;
   };
+  const progress: WorktreeRestoreProgress | undefined =
+    activeAttempt?.sample &&
+    activeAttempt.target === activeTarget &&
+    activeAttempt.visit()
+      ? activeAttempt.sample
+      : genericKey && readyGeneric === genericKey
+        ? { stage: 'preparing' }
+        : undefined;
   return {
     restore: () => restore(),
     send,
     canRestore,
-    busy: busy.has(key),
+    busy: Boolean(activeAttempt),
+    progress,
     manualOnly: attempted.current === activeTarget,
     failureKind:
       failure.current?.target === activeTarget

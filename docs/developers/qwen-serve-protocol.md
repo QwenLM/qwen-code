@@ -3325,6 +3325,22 @@ atomic by portable path-based checks. Explicit ignored-directory mutations are
 allowed and audit events annotate `matchedIgnore` when applicable; creation
 records `sizeBytes: 0`.
 
+### `GET /session/:id/worktree-restore/progress`
+
+An authenticated client may opt in by including the registered workspace `cwd`
+and a unique `operationId` (32 hexadecimal digits or a UUID) in the existing
+`POST /session/:id/worktree-restore` body. Poll with the same session, `cwd`
+and `operationId` as query parameters while the POST is pending. If the POST
+sends `X-Qwen-Client-Id`, send the same header on each read. No capability
+negotiation is required. A missing endpoint on older servers, malformed samples
+or read failures must not cause a second POST.
+
+A `200` sample contains `stage` (`preparing`, `checkout`, `scanning`,
+`extracting`, `links`, `verifying` or `loading`). Only `extracting` can include
+an integer `percent` (0–100) with a known positive denominator. This is not
+whole-operation progress. A `204` indicates no matching active sample. Results
+are not cached or persisted. Only the POST determines success or failure.
+
 ### `GET /session/:id/context`
 
 ```json

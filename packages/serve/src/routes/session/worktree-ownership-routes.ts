@@ -18,7 +18,11 @@ import {
   transferWorktreeSessionMarkerOwner,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
-import type { WorkspaceRuntime } from '../../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../../workspace-registry.js';
+import { createRestoreProgressRegistry } from './worktree-restore-progress.js';
 import {
   WorktreeResetActiveError,
   WorktreeResetInvalidStateError,
@@ -52,6 +56,7 @@ import {
   type SessionArchiveCoordinator,
 } from '../../server/session-archive.js';
 import type { SendBridgeError } from '../../server/error-response.js';
+import { setDaemonTelemetryWorkspace } from '../../server/telemetry.js';
 import type { LoadAdmissionSnapshot } from '../../load-admission.js';
 import type { DaemonLogger } from '../../daemon-logger.js';
 import type { ParsedSessionRestoreFields } from '../restore-request-fields.js';
@@ -83,6 +88,7 @@ import {
 } from './shared.js';
 
 export interface SessionWorktreeOwnershipRouteDeps {
+  workspaceRegistry: WorkspaceRegistry;
   archiveCoordinator: SessionArchiveCoordinator;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
@@ -945,6 +951,7 @@ export function registerSessionWorktreeOwnershipRoutes(
   };
   app.post('/session/:id/worktree-reset', mutate(), worktreeResetHandler);
 
+  const progress = createRestoreProgressRegistry(deps.workspaceRegistry);
   const worktreeRestoreHandler = async (
     req: Request,
     res: Response,
@@ -962,6 +969,7 @@ export function registerSessionWorktreeOwnershipRoutes(
     }
     const body = safeBody(req);
     let worktreeRestoreHandoff: WorktreeRestoreHandoff | undefined;
+    let observation: ReturnType<typeof progress.start>;
     try {
       const resolved = await resolveRuntimeForSessionRestore(
         body,
@@ -1061,8 +1069,16 @@ export function registerSessionWorktreeOwnershipRoutes(
           );
         }
       }
+      observation = progress.start(
+        req,
+        body,
+        runtime,
+        storedSessionId,
+        assertRuntimeGenerationOpen,
+      );
       await runOwnerRuntimeActivity(runtime, async () => {
         await restoreWorktreeFromSessionSnapshot({
+          onProgress: observation?.update,
           runtime,
           sessionId: storedSessionId,
           archiveCoordinator,
@@ -1074,6 +1090,7 @@ export function registerSessionWorktreeOwnershipRoutes(
         });
       });
       invalidateSessionListsAndMarkCatalog(runtime, ['active']);
+      observation?.update({ stage: 'loading' });
       await restoreSessionHandler(
         'load',
         fields,
@@ -1092,10 +1109,21 @@ export function registerSessionWorktreeOwnershipRoutes(
       }
       sendBridgeError(res, err, { route, sessionId });
     } finally {
+      observation?.clear();
       worktreeRestoreHandoff?.release();
     }
   };
   app.post('/session/:id/worktree-restore', mutate(), worktreeRestoreHandler);
+  app.get('/session/:id/worktree-restore/progress', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const observed = progress.read(req);
+    if (observed) {
+      setDaemonTelemetryWorkspace(res, observed.workspaceCwd);
+      res.json(observed.sample);
+    } else {
+      res.status(204).end();
+    }
+  });
 
   // "Create branch here" (Codex parity): turn a detached managed worktree
   // into a named branch at its current HEAD, in place. No session transfer —

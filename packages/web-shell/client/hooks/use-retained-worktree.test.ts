@@ -14,7 +14,56 @@ import {
 import type { DaemonConnectionState } from '../daemon/session/types.js';
 import { useRetainedWorktree } from './use-retained-worktree.js';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+it('locks immediately, delays only progress and ignores late samples after retry', async () => {
+  vi.useFakeTimers();
+  const s = fixture();
+  let reject!: (error: Error) => void;
+  s.actions.restoreWorktreeSession.mockImplementation(
+    () =>
+      new Promise((_, fail) => {
+        reject = fail;
+      }),
+  );
+  act(() => {
+    void s.result.current!.restore();
+  });
+  const report = s.actions.restoreWorktreeSession.mock.calls[0][1].onProgress;
+  expect(s.result.current!.busy).toBe(true);
+  act(() => {
+    report({ stage: 'extracting', percent: 27 });
+    vi.advanceTimersByTime(799);
+  });
+  expect(s.result.current!.progress).toBeUndefined();
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(s.result.current!.progress).toEqual({
+    stage: 'extracting',
+    percent: 27,
+  });
+  act(() => report({ stage: 'verifying' }));
+  expect(s.result.current!.progress).toEqual({ stage: 'verifying' });
+  await act(async () => reject(new Error('busy')));
+  expect(s.result.current!.failureKind).toBe('retryable');
+  expect(s.result.current!.progress).toBeUndefined();
+  act(() => {
+    void s.result.current!.restore();
+  });
+  act(() => report({ stage: 'loading' }));
+  expect(s.result.current!.progress).toBeUndefined();
+  act(() => {
+    vi.advanceTimersByTime(800);
+  });
+  expect(s.result.current!.progress).toEqual({ stage: 'preparing' });
+  await act(async () => reject(new Error('again')));
+  expect(s.result.current!.failureKind).toBe('retryable');
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 function fixture(summary?: DaemonSessionSummary) {
   const target = { sessionId: 'a', workspaceCwd: '/secondary' };
@@ -275,6 +324,8 @@ it('hands off exactly one scoped client on repeated activation', async () => {
   });
   expect(actions.restoreWorktreeSession).toHaveBeenCalledExactlyOnceWith('a', {
     workspaceCwd: '/secondary',
+    onProgress: expect.any(Function),
+    released: expect.any(Promise),
   });
   expect(actions.loadSession).toHaveBeenCalledExactlyOnceWith('a', {
     workspaceCwd: '/secondary',
@@ -305,6 +356,105 @@ it.each(['workspace', 'session', 'navigation', 'unmount'])(
     );
   },
 );
+
+it.each(['workspace', 'session'])(
+  'drops visible and late progress across %s switches',
+  async (change) => {
+    vi.useFakeTimers();
+    const s = fixture();
+    let finish!: () => void;
+    s.actions.restoreWorktreeSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(s.restored);
+        }),
+    );
+    act(() => {
+      void s.result.current!.restore();
+    });
+    const report = s.actions.restoreWorktreeSession.mock.calls[0][1].onProgress;
+    act(() => {
+      vi.advanceTimersByTime(800);
+      report({ stage: 'extracting', percent: 24 });
+    });
+    expect(s.result.current?.progress?.percent).toBe(24);
+    const target =
+      change === 'workspace'
+        ? { workspaceCwd: '/primary', sessionId: 'a' }
+        : { workspaceCwd: '/secondary', sessionId: 'b' };
+    s.rerender({
+      ...s.connection,
+      ...target,
+      retainedWorktree: target,
+      sessionContext: { kind: 'workspace', cwd: target.workspaceCwd },
+    });
+    expect(s.result.current?.busy).toBe(false);
+    act(() => {
+      report({ stage: 'verifying' });
+    });
+    expect(s.result.current?.progress).toBeUndefined();
+    s.rerender({
+      ...s.connection,
+      status: 'connecting',
+      retainedWorktree: undefined,
+      loadingTranscript: true,
+    });
+    expect(s.result.current?.busy).toBe(true);
+    expect(s.result.current?.progress).toBeUndefined();
+    act(() => {
+      vi.advanceTimersByTime(800);
+    });
+    expect(s.result.current?.progress).toEqual({ stage: 'preparing' });
+    s.rerender(s.connection);
+    expect(s.result.current?.busy).toBe(true);
+    expect(s.result.current?.progress).toEqual({ stage: 'preparing' });
+    await act(async () => finish());
+    expect(s.result.current?.progress).toBeUndefined();
+    expect(s.restored.detach).toHaveBeenCalledOnce();
+  },
+);
+
+it('does not show a generic flash when a revisit finishes within 800ms', async () => {
+  vi.useFakeTimers();
+  const s = fixture();
+  let finish!: () => void;
+  s.actions.restoreWorktreeSession.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(s.restored);
+      }),
+  );
+  act(() => {
+    void s.result.current!.restore();
+  });
+  const report = s.actions.restoreWorktreeSession.mock.calls[0][1].onProgress;
+  act(() => {
+    vi.advanceTimersByTime(800);
+    report({ stage: 'extracting', percent: 24 });
+  });
+  s.rerender({
+    ...s.connection,
+    sessionId: 'b',
+    retainedWorktree: undefined,
+    sessionContext: { kind: 'workspace', cwd: '/secondary' },
+  });
+  s.rerender({
+    ...s.connection,
+    status: 'connecting',
+    retainedWorktree: undefined,
+    loadingTranscript: true,
+  });
+  expect(s.result.current?.busy).toBe(true);
+  expect(s.result.current?.progress).toBeUndefined();
+  act(() => {
+    vi.advanceTimersByTime(799);
+  });
+  expect(s.result.current?.progress).toBeUndefined();
+  await act(async () => finish());
+  expect(s.result.current?.busy ?? false).toBe(false);
+  expect(s.result.current?.progress).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it('does not act on stale state or a missing capability', async () => {
   const { result, actions, connection, rerender } = fixture();

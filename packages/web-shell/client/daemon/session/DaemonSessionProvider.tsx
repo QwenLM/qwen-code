@@ -1570,6 +1570,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     undefined,
   );
   const pendingSessionLoadIdRef = useRef(0);
+  const [restoring] = useState(retainedState.createRestoreBarrier);
   const liveJournalRepairRef = useRef<LiveJournalRepairEpisode | undefined>(
     undefined,
   );
@@ -2886,6 +2887,24 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const standaloneAdapter = standalone
                 ? sessionAdapterRef.current
                 : undefined;
+              // A revisit must not race the restore's archive lock or its stale client detach.
+              const released = restoring.pending(
+                client,
+                effectSessionContext,
+                targetSessionId,
+              );
+              if (released) {
+                clearTimeout(attemptedLoad?.timeout);
+                await released;
+                if (
+                  disposed ||
+                  abort.signal.aborted ||
+                  (attemptedLoad &&
+                    pendingSessionLoadRef.current !== attemptedLoad)
+                )
+                  return;
+                attemptedLoad?.restartWatchdog?.();
+              }
               retained.track(effectSessionContext, targetSessionId);
               if (workspaceAdapter && effectWorkspaceCwd) {
                 nextSession = await workspaceAdapter.load(
@@ -5960,6 +5979,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     };
   }, [
     teardownRef,
+    restoring,
     autoConnect,
     autoReconnect,
     generatedUiLifecycle,
@@ -6323,7 +6343,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             summaryReplay: subagentTranscriptModeRef.current === 'summary',
           });
         },
-        restoreDetachedWorktreeSession: (sessionId, workspaceCwd) => {
+        restoreDetachedWorktreeSession: (
+          sessionId,
+          { workspaceCwd, onProgress, released },
+        ) => {
           const client =
             workspaceClientRef.current ??
             createDaemonClient({
@@ -6335,11 +6358,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const requestClientId = legacyClientIdDependency
             ? clientIdRef.current
             : getStableClientId(undefined, sessionId);
+          if (released)
+            restoring.track(client, workspaceCwd, sessionId, released);
           return DaemonSessionClient.restoreWorktree(
             client,
             sessionId,
             {
               workspaceCwd,
+              onProgress,
               timeoutMs:
                 resolveSessionRestoreTimeouts(capabilities).requestTimeoutMs,
               ...(sessionSourceTypeRef.current !== undefined
@@ -6446,6 +6472,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       }),
     [
       teardownRef,
+      restoring,
       addNotice,
       invalidateGeneratedUi,
       clientId,

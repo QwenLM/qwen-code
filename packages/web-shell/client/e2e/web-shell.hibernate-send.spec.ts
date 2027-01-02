@@ -145,7 +145,22 @@ for (const outcome of [
         });
       },
     );
-    await page.goto(`/session/${sessionId}?language=en`);
+    let stage = 'extracting';
+    await page.route(
+      `**/session/${sessionId}/worktree-restore/progress?*`,
+      async (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        expect(params.get('cwd')).toBe(workspaceCwd);
+        expect(params.get('operationId')).toBeTruthy();
+        if (outcome !== 'success') return route.fulfill({ status: 404 });
+        await route.fulfill({
+          json: stage === 'extracting' ? { stage, percent: 42 } : { stage },
+        });
+      },
+    );
+    await page.goto(`/session/${sessionId}?language=en`, {
+      waitUntil: 'domcontentloaded',
+    });
     const banner = page.getByTestId('retained-worktree');
     await expect(page.getByText('Earlier retained prompt')).toBeVisible();
     await expect(banner).toHaveCount(0);
@@ -188,10 +203,21 @@ for (const outcome of [
     await editor.press('Enter');
     await editor.press('Enter');
     await expect.poll(() => restores, { timeout: 5000 }).toBe(1);
-    await expect(banner).toContainText('Restoring');
-    await expect(page.getByTestId('retained-worktree-status')).toHaveText(
-      'Restoring…',
-    );
+    const live = page.getByTestId('retained-worktree-status');
+    if (outcome === 'success') {
+      await expect(banner).toContainText(/Extracting snapshot…\s*42%/);
+      await expect(live).toHaveText('Extracting snapshot…');
+      await expect(banner.locator('bdi')).toHaveAttribute(
+        'aria-hidden',
+        'true',
+      );
+      stage = 'verifying';
+      await expect(banner).toHaveText('Verifying restored files…');
+      await expect(live).toHaveText('Verifying restored files…');
+    } else {
+      await expect(banner).toContainText('Restoring');
+      await expect(live).toHaveText('Restoring…');
+    }
     await expect(banner.getByRole('button')).toHaveCount(0);
     expect(uploads).toHaveLength(0);
     expect(daemon.promptRequests()).toHaveLength(0);

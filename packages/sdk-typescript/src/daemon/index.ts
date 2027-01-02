@@ -211,6 +211,7 @@ export {
   type ResumeSessionRequest,
   type SubscribeOptions,
   type WorktreeResetSessionRequest,
+  type WorktreeRestoreProgress,
 } from './DaemonClient.js';
 export {
   isSessionLevelNotFound,
