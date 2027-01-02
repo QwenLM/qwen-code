@@ -156,7 +156,9 @@ The reply is `{ "cursor": 131, "leaseRenewAfterMillis": 20000, "terminal": false
 | Transport failure                                                            | Resend the same request                                                                     |
 
 For a refused `recovery_blocked` marker, `journal_behind` keeps retrying and
-backs off if the sequence does not advance; `turn_state_unsupported` stops
+backs off if the sequence does not advance. Before each retry the Harness
+settles a commit that had no answer: it may have landed, and a blocked Turn has
+no later write that would find out (#23755). `turn_state_unsupported` stops
 immediately, except while the Turn is `CANCELLING`: the Harness then drops the
 marker, never repeats it, and keeps pushing so that the cancelled result
 arrives. Any other or missing reason allows one retry at the same sequence.

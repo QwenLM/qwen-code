@@ -284,7 +284,7 @@ describe('session-pr-stack-context', () => {
       expect(ctx.recommendedBaseBranch).toBeUndefined();
     }
   });
-  it('picks the lowest session id deterministically for an inferred upstream match', () => {
+  it('never chooses a retarget destination by session id for a secondary PR', () => {
     const displayedPr = pr(910, {
       headRefName: 'feat/child',
       baseRefName: 'feat/x',
@@ -302,12 +302,20 @@ describe('session-pr-stack-context', () => {
       pr(911, { headRefName: 'feat/secondary', baseRefName: 'main' }),
     ]);
     const run = (sessions: DaemonSessionSummary[]) =>
-      deriveSessionPrStackRetargetContext(sessions, displayed, displayedPr)
-        .recommendedBaseBranch;
+      deriveSessionPrStackRetargetContext(sessions, displayed, displayedPr);
     const z = merged('s-z', 920, 'staging');
     const a = merged('s-a', 921, 'production');
-    expect(run([z, a, displayed])).toBe('production');
-    expect(run([displayed, a, z])).toBe('production');
+    for (const page of [
+      [z, a, displayed],
+      [displayed, a, z],
+    ]) {
+      const context = run(page);
+      expect(context.needsRetargetAfterUpstreamMerge).toBe(false);
+      expect(context.recommendedBaseBranch).toBeUndefined();
+      expect(context.syncFollowUpPrompt).toBeUndefined();
+    }
+    expect(run([z, displayed]).recommendedBaseBranch).toBe('staging');
+    expect(run([a, displayed]).recommendedBaseBranch).toBe('production');
   });
   it('keeps the first upstream in a catalog larger than the history limit', () => {
     const { parent, child, downstreamPr } = stackPair();
@@ -470,5 +478,392 @@ describe('session-pr-stack-context', () => {
     expect(ctx.isStackedTarget).toBe(false);
     expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
     expect(ctx.targetsOpenUpstreamPr).toBe(false);
+  });
+
+  it('does not recommend retargeting a PR onto its own head branch', () => {
+    const { parent } = stackPair('merged');
+    const selfHead = pr(102, {
+      headRefName: 'main',
+      baseRefName: 'feat/parent',
+    });
+    const child = makeSession('s-child', [selfHead]);
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      selfHead,
+      { defaultBranch: 'main' },
+    );
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.recommendedBaseBranch).toBeUndefined();
+    expect(ctx.syncFollowUpPrompt).toBeUndefined();
+  });
+
+  it('does not infer an upstream from a session whose matching PR has conflicting snapshots', () => {
+    const parentPr = pr(101, {
+      state: 'merged',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const parent = makeSession('s-parent', [
+      parentPr,
+      { ...parentPr, state: 'open', headRefName: 'feat/other' },
+    ]);
+    const displayedPr = pr(102, {
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+    });
+    const child = makeSession('s-child', [
+      displayedPr,
+      pr(103, { headRefName: 'feat/sibling', baseRefName: 'main' }),
+    ]);
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      displayedPr,
+      { defaultBranch: 'main' },
+    );
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.recommendedBaseBranch).toBeUndefined();
+    expect(ctx.syncFollowUpPrompt).toBeUndefined();
+  });
+
+  it('does not select a second candidate when another matching candidate has conflicting snapshots', () => {
+    const mergedParent = pr(201, {
+      state: 'merged',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const conflicting = makeSession('s-conflict', [
+      mergedParent,
+      { ...mergedParent, state: 'open', headRefName: 'feat/other' },
+    ]);
+    const clean = makeSession('s-clean', [
+      pr(202, {
+        state: 'merged',
+        headRefName: 'feat/parent',
+        baseRefName: 'other',
+      }),
+    ]);
+    const displayedPr = pr(203, {
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+    });
+    const child = makeSession('s-child', [
+      displayedPr,
+      pr(204, { headRefName: 'feat/sibling', baseRefName: 'main' }),
+    ]);
+    const ctx = deriveSessionPrStackRetargetContext(
+      [conflicting, clean, child],
+      child,
+      displayedPr,
+      { defaultBranch: 'main' },
+    );
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.recommendedBaseBranch).toBeUndefined();
+    expect(ctx.syncFollowUpPrompt).toBeUndefined();
+  });
+
+  it('does not infer an upstream from conflicting snapshots split across sessions', () => {
+    const parentPr = pr(301, {
+      state: 'merged',
+      headRefName: 'feat/parent',
+      baseRefName: 'main',
+    });
+    const displayedPr = pr(302, {
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+    });
+    const child = makeSession('s-child', [
+      displayedPr,
+      pr(303, { headRefName: 'feat/sibling', baseRefName: 'main' }),
+    ]);
+    const ctx = deriveSessionPrStackRetargetContext(
+      [
+        makeSession('s-a', [parentPr]),
+        makeSession('s-b', [
+          { ...parentPr, state: 'open', headRefName: 'feat/other' },
+        ]),
+        child,
+      ],
+      child,
+      displayedPr,
+      { defaultBranch: 'main' },
+    );
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.recommendedBaseBranch).toBeUndefined();
+    expect(ctx.syncFollowUpPrompt).toBeUndefined();
+  });
+
+  it('does not recommend a retarget when the upstream chain cycles back to the target', () => {
+    const parent = {
+      ...makeSession('s-parent', [
+        pr(401, {
+          state: 'merged',
+          headRefName: 'feat/parent',
+          baseRefName: 'main',
+        }),
+      ]),
+      dependsOnSessionIds: ['s-child'],
+    } as DaemonSessionSummary;
+    const displayedPr = pr(402, {
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+    });
+    const child = makeSession('s-child', [displayedPr]);
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      displayedPr,
+      { defaultBranch: 'main' },
+    );
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.recommendedBaseBranch).toBeUndefined();
+    expect(ctx.syncFollowUpPrompt).toBeUndefined();
+  });
+
+  it('does not recommend retargeting to a parent PR from another repository on a Git branch match', () => {
+    const parent = {
+      ...makeSession('s-parent', [
+        pr(501, {
+          state: 'merged',
+          headRefName: 'feat/parent',
+          baseRefName: 'main',
+          url: 'https://github.com/other/widgets/pull/501',
+        }),
+      ]),
+      branch: { name: 'feat/parent', baseBranch: 'main' },
+    } as DaemonSessionSummary;
+    const displayedPr = pr(502, {
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+    });
+    const child = {
+      ...makeSession('s-child', [displayedPr]),
+      branch: { name: 'feat/child', baseBranch: 'feat/parent' },
+    } as DaemonSessionSummary;
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      displayedPr,
+      { defaultBranch: 'main' },
+    );
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.recommendedBaseBranch).toBeUndefined();
+    expect(ctx.syncFollowUpPrompt).toBeUndefined();
+  });
+
+  it.each(['a', 'z'])(
+    'does not fall back to retargeting when any matching upstream session cycles back (%s)',
+    (id) => {
+      const parentPr = pr(601, {
+        state: 'merged',
+        headRefName: 'feat/parent',
+        baseRefName: 'release',
+      });
+      const cleanHolder = makeSession('m', [parentPr]);
+      const cycleHolder = {
+        ...makeSession(id, [parentPr]),
+        dependsOnSessionIds: ['s-child'],
+      } as DaemonSessionSummary;
+      const displayedPr = pr(602, {
+        headRefName: 'feat/child',
+        baseRefName: 'feat/parent',
+      });
+      const child = makeSession('s-child', [
+        displayedPr,
+        pr(603, { headRefName: 'feat/sibling', baseRefName: 'main' }),
+      ]);
+      const ctx = deriveSessionPrStackRetargetContext(
+        [cleanHolder, cycleHolder, child],
+        child,
+        displayedPr,
+        { defaultBranch: 'main' },
+      );
+      expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+      expect(ctx.recommendedBaseBranch).toBeUndefined();
+      expect(ctx.syncFollowUpPrompt).toBeUndefined();
+    },
+  );
+
+  it('does not fall back to retargeting when the upstream has no destination base', () => {
+    const parent = makeSession('s-parent', [
+      pr(701, { state: 'merged', headRefName: 'feat/parent' }),
+    ]);
+    const displayedPr = pr(702, {
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+    });
+    const child = makeSession('s-child', [
+      displayedPr,
+      pr(703, { headRefName: 'feat/sibling', baseRefName: 'main' }),
+    ]);
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      displayedPr,
+      { defaultBranch: 'main' },
+    );
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.recommendedBaseBranch).toBeUndefined();
+    expect(ctx.syncFollowUpPrompt).toBeUndefined();
+  });
+
+  it('keeps an open upstream cue when the fallback candidate cycles back to the target', () => {
+    const parent = {
+      ...makeSession('s-parent', [
+        pr(801, { headRefName: 'feat/parent', baseRefName: 'main' }),
+      ]),
+      dependsOnSessionIds: ['s-child'],
+    } as DaemonSessionSummary;
+    const displayedPr = pr(802, {
+      headRefName: 'feat/child',
+      baseRefName: 'feat/parent',
+    });
+    const child = makeSession('s-child', [
+      displayedPr,
+      pr(803, { headRefName: 'feat/sibling', baseRefName: 'main' }),
+    ]);
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      displayedPr,
+      { defaultBranch: 'main' },
+    );
+    expect(ctx.targetsOpenUpstreamPr).toBe(true);
+  });
+
+  it('lets live delivery snapshots supersede stale remembered snapshots for the same PR', () => {
+    const workspaceCwd = '/remembered-supersede';
+    const staleParentPr = pr(101, {
+      state: 'merged',
+      headRefName: 'stable',
+      baseRefName: 'production',
+    });
+    const unrelatedPr = pr(205, {
+      state: 'merged',
+      headRefName: 'feat/other-parent',
+      baseRefName: 'main',
+    });
+    const staleParent = {
+      ...makeSession('s-stale-parent', [staleParentPr, unrelatedPr]),
+      workspaceCwd,
+    };
+    deriveSessionPrStackRetargetContextForPr([staleParent], {
+      number: staleParentPr.number,
+      url: staleParentPr.url,
+      headRefName: staleParentPr.headRefName,
+      baseRefName: staleParentPr.baseRefName,
+      state: staleParentPr.state,
+    });
+    const { parent, child, downstreamPr } = stackPair();
+    const ctx = deriveSessionPrStackRetargetContextForPr(
+      [
+        { ...parent, workspaceCwd },
+        { ...child, workspaceCwd },
+      ],
+      {
+        number: downstreamPr.number,
+        url: downstreamPr.url,
+        headRefName: downstreamPr.headRefName,
+        baseRefName: downstreamPr.baseRefName,
+        state: downstreamPr.state,
+      },
+      { defaultBranch: 'main' },
+    );
+    expect(ctx?.targetsOpenUpstreamPr).toBe(true);
+    expect(ctx?.upstreamPr?.number).toBe(101);
+    const otherChild = {
+      ...makeSession('s-other-child', [
+        pr(206, {
+          headRefName: 'feat/other-child',
+          baseRefName: 'feat/other-parent',
+        }),
+      ]),
+      workspaceCwd,
+    };
+    const otherCtx = deriveSessionPrStackRetargetContextForPr(
+      [otherChild],
+      {
+        number: 206,
+        url: 'https://github.com/QwenLM/qwen-code/pull/206',
+        headRefName: 'feat/other-child',
+        baseRefName: 'feat/other-parent',
+        state: 'open',
+      },
+      { defaultBranch: 'main' },
+    );
+    expect(otherCtx?.needsRetargetAfterUpstreamMerge).toBe(true);
+    expect(otherCtx?.upstreamPr?.number).toBe(205);
+  });
+
+  it('does not let a live review binding evict a remembered delivery snapshot for the same PR', () => {
+    const workspaceCwd = '/remembered-review-preserves-delivery';
+    const { parent, child, upstreamPr, downstreamPr } = stackPair('merged');
+    deriveSessionPrStackRetargetContextForPr(
+      [
+        { ...parent, workspaceCwd },
+        { ...child, workspaceCwd },
+      ],
+      {
+        number: downstreamPr.number,
+        url: downstreamPr.url,
+        headRefName: downstreamPr.headRefName,
+        baseRefName: downstreamPr.baseRefName,
+        state: downstreamPr.state,
+      },
+      { defaultBranch: 'main' },
+    );
+    const reviewSession = {
+      ...makeSession('s-review-only', [
+        { ...upstreamPr, source: 'review', role: 'review' },
+      ]),
+      workspaceCwd,
+    };
+    const ctx = deriveSessionPrStackRetargetContextForPr(
+      [reviewSession, { ...child, workspaceCwd }],
+      {
+        number: downstreamPr.number,
+        url: downstreamPr.url,
+        headRefName: downstreamPr.headRefName,
+        baseRefName: downstreamPr.baseRefName,
+        state: downstreamPr.state,
+      },
+      { defaultBranch: 'main' },
+    );
+    expect(ctx?.needsRetargetAfterUpstreamMerge).toBe(true);
+    expect(ctx?.upstreamPr?.number).toBe(101);
+  });
+
+  it('still blocks upstream inference when two live sessions hold conflicting snapshots for the same PR', () => {
+    const workspaceCwd = '/live-conflict-preserved';
+    const { parent, child, downstreamPr } = stackPair();
+    const conflictingLiveParent = {
+      ...makeSession('s-conflicting-live-parent', [
+        pr(101, {
+          state: 'merged',
+          headRefName: 'stable',
+          baseRefName: 'production',
+        }),
+      ]),
+      workspaceCwd,
+    };
+    const ctx = deriveSessionPrStackRetargetContextForPr(
+      [
+        { ...parent, workspaceCwd },
+        conflictingLiveParent,
+        { ...child, workspaceCwd },
+      ],
+      {
+        number: downstreamPr.number,
+        url: downstreamPr.url,
+        headRefName: downstreamPr.headRefName,
+        baseRefName: downstreamPr.baseRefName,
+        state: downstreamPr.state,
+      },
+      { defaultBranch: 'main' },
+    );
+    expect(ctx?.targetsOpenUpstreamPr).toBe(false);
+    expect(ctx?.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx?.upstreamPr).toBeUndefined();
   });
 });

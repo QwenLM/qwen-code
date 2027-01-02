@@ -165,9 +165,16 @@ describe('stable release notes workflow', () => {
   });
 
   it('requests one bot approval and uses GitHub auto-merge', () => {
+    const pr = getStep(
+      finalizeWorkflow,
+      'Create PR to merge release branch into main',
+    );
     const approve = getStep(finalizeWorkflow, 'Approve release PR');
     const merge = getStep(finalizeWorkflow, 'Enable auto-merge for release PR');
 
+    expect(pr).toContain("GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'");
+    expect(finalizeWorkflow).not.toContain('CI_REVIEW_BOT_PAT');
+    expect(approve).toContain("GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'");
     expect(
       finalizeWorkflow.match(/^\s+gh pr review .* --approve\b/gm),
     ).toHaveLength(1);

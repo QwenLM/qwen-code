@@ -9,9 +9,12 @@ import {
   createCustomModelProviders,
   type ModelProvider,
   type ModelTransportManager,
+  type PluginManager,
+  type PluginManagerHost,
   type ProxyInstance,
 } from '@qwen-code/core';
 import type { SettingsService } from '@qwen-code/resource';
+import { createQwenPluginManager } from './legacy-extensions-plugin-manager.js';
 import { withHistoryOwners } from './legacy-transcript/history-owner.js';
 import { QwenSettingsService } from './settings-preparation.js';
 
@@ -65,13 +68,16 @@ export const createQwenFramework: CliFrameworkFactory = async (
         protected override createAppPlugins(): readonly AppPlugin[] {
           return [...super.createAppPlugins(), new LegacyResumeAppPlugin()];
         }
-
         protected override createModelProviders(): readonly ModelProvider[] {
           return withEnvOpenAIProviders(
             super.createModelProviders(),
             this.settingsService,
             this.modelTransportManager!.get(),
           );
+        }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
         }
       }
       return new QwenTuiAppFramework(signal, settings, input);
@@ -91,6 +97,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
             this.modelTransportManager!.get(),
           );
         }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
+        }
       }
       return new QwenSdkAppFramework(signal, settings, input);
     }
@@ -102,6 +112,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
             this.settingsService,
             this.modelTransportManager!.get(),
           );
+        }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
         }
       }
       return new QwenHeadlessAppFramework(signal, settings, input);
@@ -118,6 +132,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
             this.proxyInstance!.get(),
           );
         }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
+        }
       }
       return new QwenDaemonAppFramework(signal, settings, input);
     }
@@ -130,6 +148,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
             this.modelTransportManager!.get(),
           );
         }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
+        }
       }
       return new QwenRemoteWorkerAppFramework(signal, settings, input);
     }
@@ -141,6 +163,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
             this.settingsService,
             this.modelTransportManager!.get(),
           );
+        }
+
+        override createPluginManager(host: PluginManagerHost): PluginManager {
+          return createQwenPluginManager(host);
         }
       }
       return new QwenCommandAppFramework(signal, settings, input);

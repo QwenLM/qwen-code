@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import type { Terminal } from '@xterm/headless';
@@ -469,27 +470,28 @@ export class WebTerminalRegistry {
     let warnedInputQueue = false;
     let warnedInputQueueOnStderr = false;
     let errorDisposable: { dispose(): void } | undefined;
-    const spawnPty = (useBundled: boolean) =>
-      ptyImpl.module.spawn(file, args, {
-        name: 'xterm-256color',
-        cols: 80,
-        rows: 24,
-        cwd: options.workspaceCwd,
-        env: {
-          ...env,
-          TERM: 'xterm-256color',
-          COLORTERM: 'truecolor',
-          CLICOLOR: '1',
-          PROMPT_EOL_MARK: '',
-        },
-        // Windows: with the inbox ConPTY backend a natural shell exit orphans
-        // the `conhost.exe --headless` it spawned (microsoft/node-pty#965);
-        // the bundled backend releases its host reference right after spawn.
-        // Mirrors the #11497 shell path. Off Windows the option is inert:
-        // `useConptyDll` appears nowhere in the POSIX prebuilds.
-        useConptyDll: useBundled,
-      });
     try {
+      const launch = executionLaunch(file, args);
+      const spawnPty = (useBundled: boolean) =>
+        ptyImpl.module.spawn(launch.command, launch.args, {
+          name: 'xterm-256color',
+          cols: 80,
+          rows: 24,
+          cwd: options.workspaceCwd,
+          env: {
+            ...env,
+            TERM: 'xterm-256color',
+            COLORTERM: 'truecolor',
+            CLICOLOR: '1',
+            PROMPT_EOL_MARK: '',
+          },
+          // Windows: with the inbox ConPTY backend a natural shell exit orphans
+          // the `conhost.exe --headless` it spawned (microsoft/node-pty#965);
+          // the bundled backend releases its host reference right after spawn.
+          // Mirrors the #11497 shell path. Off Windows the option is inert:
+          // `useConptyDll` appears nowhere in the POSIX prebuilds.
+          useConptyDll: useBundled,
+        });
       try {
         spawned = spawnPty(useBundledConpty) as SpawnedWebTerminalPty;
       } catch (firstError) {

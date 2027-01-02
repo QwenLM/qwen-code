@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLauncherEnabled } from '../utils/execution-launcher.js';
 import type { RecordFileEdit } from '../services/file-rewind.js';
 import { measureToolOutput } from './tool-output-size.js';
 import fs from 'node:fs';
@@ -2958,6 +2959,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
   private getSedEditInfo(): SedEditInfo | null {
     if (
+      executionLauncherEnabled ||
       this.config.getShellExecutionSandbox?.() ||
       this.params.is_background ||
       LEADING_ENV_ASSIGNMENT_RE.test(this.params.command)

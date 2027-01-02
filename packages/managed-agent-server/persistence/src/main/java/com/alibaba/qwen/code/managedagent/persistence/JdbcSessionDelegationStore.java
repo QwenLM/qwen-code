@@ -26,9 +26,12 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Supplier;
 
 /**
@@ -145,8 +148,8 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
     static void lockCreationSourceIfDelegated(JdbcTemplate jdbc, String tenant, DelegationOrigin origin) {
         if (origin != null) {
             // Serialize competing dispatches before InnoDB checks the unique creation receipt.
-            jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
-                    tenant, origin.sessionId());
+            var stack = origin.localStack();
+            lockSessions(jdbc, tenant, origin.sessionId(), stack == null ? List.of() : stack.dependsOnSessionIds());
         }
     }
 
@@ -203,8 +206,20 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
                         String.class, tenant, target).equals(List.of(tree.plan().cwdRelative()));
     }
 
+    static void lockSessions(JdbcTemplate jdbc, String tenant, String parent, List<String> dependencies) {
+        var lockIds = new TreeSet<>(dependencies);
+        lockIds.add(parent);
+        lockIds.forEach(id -> jdbc.queryForList(
+                "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE", tenant, id));
+    }
+
     static void requireSource(JdbcTemplate jdbc, String tenant, DelegationOrigin origin, String actor,
             String creationMode, Plan worktree) {
+        requireSource(jdbc, tenant, origin, actor, creationMode, worktree, null);
+    }
+
+    static void requireSource(JdbcTemplate jdbc, String tenant, DelegationOrigin origin, String actor,
+            String creationMode, Plan worktree, JdbcLocalDelivery localDelivery) {
         var binding = origin.binding();
         boolean followUp = creationMode == null;
         if (binding == null || followUp != (binding.targetSessionId() != null)
@@ -212,6 +227,11 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
                 || !binding.targetMode().equals(DelegatedApprovalMode.of(binding.sourceMode(),
                         followUp ? binding.targetMode() : creationMode))) {
             throw policyMismatch();
+        }
+        var stack = origin.localStack();
+        if (stack != null && followUp) {
+            throw new ManagedAgentException(409, "delegation_base_unavailable",
+                    "Stacked worktree references apply only to new local worktrees.");
         }
         String session = origin.sessionId();
         String prompt = binding.sourcePromptId();
@@ -252,11 +272,23 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
             }
         }
         requirePolicy(jdbc, tenant, session, prompt, true, binding.sourceMode(), binding.sourceRevision(), false);
+        if (stack != null) {
+            if (!local || localDelivery == null) {
+                throw new ManagedAgentException(409, "delegation_base_unavailable",
+                        "Local worktree delivery verification is unavailable.");
+            }
+            localDelivery.verifyFrozen(tenant, session, binding.targetWorkspaceId(), stack, worktree);
+        }
     }
 
     static void recordCreationIfDelegated(JdbcTemplate jdbc, String tenant, DelegationOrigin origin,
             String actor, Admission admitted) {
         if (origin != null) {
+            if (origin.localStack() != null
+                    && origin.localStack().dependsOnSessionIds().contains(admitted.sessionId())) {
+                throw new ManagedAgentException(409, "delegation_base_unavailable",
+                        "The new Session cannot reference itself.");
+            }
             requireTarget(jdbc, tenant, origin, admitted);
             if (origin.localProject() != null) {
                 var tree = JdbcSessionWorktreeStore.find(jdbc, tenant, admitted.sessionId());
@@ -320,6 +352,77 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
                             row.getString("failure_code"), result.path("message").textValue(),
                             row.getInt("attempt_count"), row.getLong("claim_generation"));
                 }, (Object) ref(tenantId, sessionId, childRunId)).stream().findFirst().orElse(null);
+    }
+
+    @Override
+    public FrozenStack findLocalStack(String tenantId, String sessionId, String childRunId) {
+        return jdbc.query("SELECT actor_id, result_json FROM ma_operation WHERE operation_ref = ?"
+                        + " AND target_kind = '" + TARGETED + "' AND failure_code IS NULL AND result_json IS NOT NULL",
+                (row, index) -> readFrozenStack(row.getString("actor_id"), row.getString("result_json")),
+                (Object) ref(tenantId, sessionId, childRunId))
+                .stream().filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    private static FrozenStack readFrozenStack(String actorId, String resultJson) {
+        JsonNode result = JdbcManagedToolResultStore.parse(resultJson);
+        JsonNode local = result.path("local");
+        if (!local.has("stack")) {
+            return null;
+        }
+        JsonNode stack = local.get("stack");
+        if (stack == null || !stack.isObject()) {
+            throw new ManagedAgentException(409, "delegation_base_unavailable",
+                    "The frozen local worktree stack record is invalid.");
+        }
+        String prompt = local.path("prompt").textValue();
+        String baseCommit = stack.path("baseCommit").textValue();
+        String baseSessionId = stack.has("baseSessionId") ? stack.path("baseSessionId").textValue() : null;
+        List<String> others = readTextArray(local.path("others"));
+        List<String> requested = stack.has("requestedDependsOn")
+                ? readTextArray(stack.path("requestedDependsOn")) : null;
+        List<String> dependsOn = readTextArray(stack.path("dependsOnSessionIds"));
+        JsonNode receiptArray = stack.path("receipts");
+        if (StringUtils.isAnyBlank(actorId, prompt, baseCommit)
+                || (stack.has("baseSessionId") && StringUtils.isBlank(baseSessionId))
+                || (stack.has("requestedDependsOn") && requested == null)
+                || others == null || dependsOn == null || dependsOn.isEmpty()
+                || !receiptArray.isArray() || receiptArray.size() != dependsOn.size()) {
+            throw new ManagedAgentException(409, "delegation_base_unavailable",
+                    "The frozen local worktree stack record is invalid.");
+        }
+        List<DelegationOrigin.LocalReceipt> receipts = new ArrayList<>(receiptArray.size());
+        for (JsonNode entry : receiptArray) {
+            String targetSessionId = entry.path("targetSessionId").textValue();
+            String childRun = entry.path("childRunId").textValue();
+            String targetTurnId = entry.path("targetTurnId").textValue();
+            String head = entry.path("head").textValue();
+            String worktreeId = entry.path("worktreeId").textValue();
+            String commonDir = entry.path("commonDirectory").textValue();
+            String commonId = entry.path("commonIdentity").textValue();
+            if (StringUtils.isAnyBlank(targetSessionId, childRun, targetTurnId, head, worktreeId, commonDir, commonId)
+                    || !entry.path("workspaceGeneration").isIntegralNumber()) {
+                throw new ManagedAgentException(409, "delegation_base_unavailable",
+                        "The frozen local worktree receipt is invalid.");
+            }
+            receipts.add(new DelegationOrigin.LocalReceipt(targetSessionId, childRun, targetTurnId, head, worktreeId,
+                    entry.path("workspaceGeneration").asLong(), commonDir, commonId, null));
+        }
+        return new FrozenStack(actorId, others, prompt, new DelegationOrigin.LocalStack(
+                baseSessionId, requested, dependsOn, receipts, baseCommit));
+    }
+
+    private static List<String> readTextArray(JsonNode node) {
+        if (!node.isArray()) {
+            return null;
+        }
+        List<String> values = new ArrayList<>(node.size());
+        for (JsonNode item : node) {
+            if (!item.isTextual()) {
+                return null;
+            }
+            values.add(item.textValue());
+        }
+        return values;
     }
 
     @Override
