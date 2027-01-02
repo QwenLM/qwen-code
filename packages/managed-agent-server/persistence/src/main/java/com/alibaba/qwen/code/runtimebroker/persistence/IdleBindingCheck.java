@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -53,7 +54,7 @@ final class IdleBindingCheck {
               AND w.state = 'ACTIVE' AND s.status = 'ACTIVE' AND s.session_kind = 'PUBLIC'
               AND s.parent_session_id IS NULL AND s.deleted_at IS NULL AND s.retired_at IS NULL
               AND s.retirement_operation_id IS NULL AND s.is_recovery_protected = 0
-              AND (s.owner_only = 0 OR s.owner_actor_key = 'local-user')
+              AND (s.owner_only = 0 OR s.owner_actor_key = ?)
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_binding other WHERE other.binding_id <> b.binding_id
                   AND other.provisioner_kind = b.provisioner_kind AND other.binding_state <> 'RELEASED'
                   AND other.runtime_instance_id = b.runtime_instance_id)
@@ -76,12 +77,12 @@ final class IdleBindingCheck {
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
             """.formatted(OPEN_OPERATION, CANCELLED_WAIT);
 
-    static boolean preview(DataSource dataSource, RuntimeBindingRecord binding) {
+    static boolean preview(DataSource dataSource, RuntimeBindingRecord binding, String actorId) {
         return RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(binding.getRequest().getProvisionerKind())
                 ? JdbcRepositorySupport.transaction(dataSource, connection ->
                         !binding.hasLiveOperationAt(JdbcRepositorySupport.databaseNowPrecise(connection))
-                                && allowed(connection, binding))
-                : JdbcRepositorySupport.read(dataSource, connection -> allowed(connection, binding));
+                                && allowed(connection, binding, actorId))
+                : JdbcRepositorySupport.read(dataSource, connection -> allowed(connection, binding, actorId));
     }
 
     static boolean stoppedExternalSessionBinding(RuntimeBindingRecord binding) {
@@ -92,7 +93,8 @@ final class IdleBindingCheck {
 
     private static boolean personalStorage(JdbcExternalWorkspaceOwnership.Owner owner) {
         return !owner.fenced() && owner.registration().ownerSelfRecovery()
-                && "local-user".equals(owner.registration().privateOwnerActorId()) && !owner.registration().ephemeral();
+                && ManagedAgentSettings.LOCAL_OPERATOR_ACTOR_ID.equals(owner.registration().privateOwnerActorId())
+                && !owner.registration().ephemeral();
     }
 
     // The binding and physical owner are locked by the stop transaction. A cancelled
@@ -153,8 +155,8 @@ final class IdleBindingCheck {
         }
     }
 
-    static boolean beginDrain(Connection connection, RuntimeBindingRecord binding) throws SQLException {
-        if (!allowed(connection, binding)) {
+    static boolean beginDrain(Connection connection, RuntimeBindingRecord binding, String actorId) throws SQLException {
+        if (!allowed(connection, binding, actorId)) {
             return false;
         }
         // Retire the wait only inside the drain transaction, with the binding and holder locked.
@@ -178,7 +180,7 @@ final class IdleBindingCheck {
         return true;
     }
 
-    private static boolean allowed(Connection connection, RuntimeBindingRecord binding) throws SQLException {
+    private static boolean allowed(Connection connection, RuntimeBindingRecord binding, String actorId) throws SQLException {
         var request = binding.getRequest();
         boolean external = WorkspaceExecutionProfile.supportsIndividualExternalRelease(request);
         boolean resume = external && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested();
@@ -200,8 +202,9 @@ final class IdleBindingCheck {
             statement.setLong(4, binding.getVersion());
             statement.setString(5, resume ? "DRAINING" : "READY");
             statement.setBoolean(6, resume);
-            statement.setInt(7, !resume && WorkspaceExecutionProfile.isExternalShellRequest(request) ? 1 : 0);
-            JdbcRepositorySupport.setIdentity(statement, 8, binding.getBindingId());
+            statement.setString(7, actorId);
+            statement.setInt(8, !resume && WorkspaceExecutionProfile.isExternalShellRequest(request) ? 1 : 0);
+            JdbcRepositorySupport.setIdentity(statement, 9, binding.getBindingId());
             try (var rows = statement.executeQuery()) {
                 return rows.next() && request.getScope().getWorkspaceGeneration().equals(rows.getString(1));
             }
