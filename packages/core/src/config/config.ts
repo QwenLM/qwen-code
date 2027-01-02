@@ -1966,10 +1966,23 @@ export function bareEnabledGrantWarnings(
   }
   const warnings: string[] = [];
   for (const [authored, registryNames] of registryNamesByAuthored) {
-    // A bare entry that IS some registry identity enables that skill; the
-    // shadowing is a separate, pre-existing concern, not a stale grant.
-    if (registry.has(authored)) continue;
     if (!lists.enabled.has(authored)) continue;
+    if (registry.has(authored)) {
+      // Replacing the bare grant would take it away from its own skill.
+      if (!lists.defaultDisabled.has(authored)) continue;
+      const missing = registryNames
+        .filter((name) => defaultOffNames.has(name) && !lists.enabled.has(name))
+        .map((name) => `'${name}'`);
+      if (missing.length) {
+        warnings.push(
+          `Warning: '${authored}' in skills.enabled cancels the matching ` +
+            'skills.defaultDisabled entry. It names a registered skill and ' +
+            `does not enable ${missing.join(', ')}, which ` +
+            `${missing.length === 1 ? 'defaults' : 'default'} off.`,
+        );
+      }
+      continue;
+    }
     const plural = registryNames.length > 1;
     const names = registryNames.map((name) => `'${name}'`).join(', ');
     const skillWord = plural ? 'skills' : 'skill';
