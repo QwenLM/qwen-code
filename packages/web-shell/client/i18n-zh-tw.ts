@@ -7612,7 +7612,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '開啟後，提示詞中提到 `workflow` 一詞不再會把本輪軟引導向 Workflow 工具（頁尾的 `workflow active` 指示也會被抑制）。僅在啟用 workflow 功能時生效。',
   'settings.label.ui.showStatusInTitle': '在標題欄顯示狀態',
   'settings.description.ui.showStatusInTitle':
-    '在終端視窗標題中顯示 Qwen Code 會話名稱和狀態。',
+    '在終端視窗標題與 Web Shell 瀏覽器分頁標題中顯示 Qwen Code 會話名稱。終端標題也會顯示會話狀態。',
   'settings.label.ui.showResponseTokensPerSecond': '顯示回覆 Tokens/秒',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式輸出時，在回覆 token 計數旁顯示實時的 tokens/秒估值。下個會話生效。',

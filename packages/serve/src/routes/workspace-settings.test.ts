@@ -2253,6 +2253,23 @@ describe('Web Shell approval mode allowlist settings', () => {
   });
 });
 
+describe('Web Shell title settings', () => {
+  it('serves ui.showStatusInTitle as a boolean toggle', async () => {
+    expect(getAllowedKeys().has('ui.showStatusInTitle')).toBe(true);
+    const { app } = makeApp();
+    const response = await request(app).get('/workspace/settings');
+    expect(response.status).toBe(200);
+    expect(response.body.settings).toContainEqual(
+      expect.objectContaining({
+        key: 'ui.showStatusInTitle',
+        type: 'boolean',
+        default: true,
+        values: expect.objectContaining({ effective: true }),
+      }),
+    );
+  });
+});
+
 describe('Web Shell worktree default setting', () => {
   it('is served to Web Shell clients with its default', async () => {
     expect(getAllowedKeys().has('worktree.defaultForNewSessions')).toBe(true);

@@ -1120,7 +1120,7 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.description.ui.showResponseTokensPerSecond':
     'モデルのストリーミング中、返信 token 数の横にリアルタイムの tokens/秒の見積もりを表示します。次のセッションから有効です。',
   'settings.description.ui.showStatusInTitle':
-    '端末ウィンドウのタイトルに Qwen Code のセッション名と状態を表示します。',
+    '端末ウィンドウのタイトルと Web Shell のブラウザタブのタイトルに Qwen Code のセッション名を表示します。端末のタイトルには状態も表示されます。',
   'settings.description.ui.showToolCallDetails':
     'ツールの引数と結果をインライン表示します。オフにすると通常のツール呼び出しは 1 行の要約になります。仮想化された履歴では要約をクリックするか Ctrl+O で詳細を展開できます。承認プロンプト、ユーザーが始めた shell コマンド、フォーカス中の対話型 shell は展開されたままです。',
   'settings.description.ui.sidebar.showArtifacts':
@@ -1801,7 +1801,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '开启后，提示词中提到 `workflow` 一词不再会把本轮软引导向 Workflow 工具（页脚的 `workflow active` 指示也会被抑制）。仅在启用 workflow 功能时生效。',
   'settings.label.ui.showStatusInTitle': '在标题栏显示状态',
   'settings.description.ui.showStatusInTitle':
-    '在终端窗口标题中显示 Qwen Code 会话名称和状态。',
+    '在终端窗口标题和 Web Shell 浏览器标签页标题中显示 Qwen Code 会话名称。终端标题还会显示会话状态。',
   'settings.label.ui.showResponseTokensPerSecond': '显示回复 Tokens/秒',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式输出时，在回复 token 计数旁显示实时的 tokens/秒估值。下个会话生效。',
@@ -2602,7 +2602,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Если настройка включена, запросы от человека с ключевыми словами `workflow` или `ultracode` больше не подсказывают модели использовать инструмент Workflow в текущем ходе. При включённой поддержке Workflow это действует в терминале, IDE, веб-интерфейсе и для сообщений SDK, явно помеченных как отправленные человеком. Обычные запросы в неинтерактивном режиме и автоматические сообщения не вызывают эту подсказку.',
   'settings.label.ui.showStatusInTitle': 'Статус в заголовке окна',
   'settings.description.ui.showStatusInTitle':
-    'Показывать имя и статус сессии Qwen Code в заголовке окна терминала.',
+    'Показывать имя сессии Qwen Code в заголовке окна терминала и на вкладке браузера Web Shell. В заголовке терминала также отображается статус сессии.',
   'settings.label.ui.showResponseTokensPerSecond':
     'Показывать токены/сек ответа',
   'settings.description.ui.showResponseTokensPerSecond':
@@ -3379,7 +3379,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'عند التفعيل، لن يوجّه ذكر كلمة workflow في الموجه هذه الجولة تلقائياً نحو أداة Workflow.',
   'settings.label.ui.showStatusInTitle': 'إظهار الحالة في شريط العنوان',
   'settings.description.ui.showStatusInTitle':
-    'عرض اسم جلسة Qwen Code وحالتها في عنوان نافذة الطرفية.',
+    'عرض اسم جلسة Qwen Code في عنوان نافذة الطرفية وفي عنوان علامة تبويب متصفح Web Shell. ويعرض عنوان الطرفية حالة الجلسة أيضاً.',
   'settings.label.ui.showResponseTokensPerSecond':
     'إظهار الرموز/ثانية في الاستجابة',
   'settings.label.ui.accessibility.enableLoadingPhrases':

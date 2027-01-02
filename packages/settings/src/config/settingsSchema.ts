@@ -1348,7 +1348,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: false,
         default: true,
         description:
-          'Show Qwen Code session name and status in the terminal window title',
+          'Show the Qwen Code session name in the terminal window title and the Web Shell browser tab title. The terminal title also shows session status.',
         showInDialog: true,
       },
       hideTips: {

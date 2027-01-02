@@ -1291,7 +1291,7 @@
           "default": false
         },
         "showStatusInTitle": {
-          "description": "Show Qwen Code session name and status in the terminal window title",
+          "description": "Show the Qwen Code session name in the terminal window title and the Web Shell browser tab title. The terminal title also shows session status.",
           "type": "boolean",
           "default": true
         },

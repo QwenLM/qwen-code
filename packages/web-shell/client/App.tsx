@@ -1220,6 +1220,7 @@ interface PaneArtifactSnapshot {
 const BOUND_RUN_SWITCH_TIMEOUT_MS = 30_000;
 
 const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
+const SHOW_STATUS_IN_TITLE_SETTING_KEY = 'ui.showStatusInTitle';
 const NOOP = () => {};
 
 interface OptimisticUserMessage {
@@ -1529,6 +1530,12 @@ export interface WebShellProps extends ThemePresetOptions {
   onSessionInfoChange?: (session: {
     sessionId?: string;
     sessionName?: string;
+    /**
+     * Whether the session name may surface in the window/tab title
+     * (`ui.showStatusInTitle`, default true). A host that owns the document
+     * title should leave the session name out when this is false.
+     */
+    showStatusInTitle?: boolean;
   }) => void;
   /** Called when the active model connection changes. */
   onModelChange?: (
@@ -14049,12 +14056,24 @@ export function App({
       loadingLabel: t('session.resolving'),
     });
   sessionDisplayNameRef.current = sessionDisplayName;
+  // Only an explicit `false` hides the session name from the title surfaces,
+  // matching the terminal's `ui.showStatusInTitle` handling.
+  const showStatusInTitle =
+    workspaceSettings.find(
+      (setting) => setting.key === SHOW_STATUS_IN_TITLE_SETTING_KEY,
+    )?.values.effective !== false;
   useEffect(() => {
     onSessionInfoChange?.({
       sessionId: connection.sessionId,
       sessionName: sessionDisplayName,
+      showStatusInTitle,
     });
-  }, [connection.sessionId, onSessionInfoChange, sessionDisplayName]);
+  }, [
+    connection.sessionId,
+    onSessionInfoChange,
+    sessionDisplayName,
+    showStatusInTitle,
+  ]);
   const currentModelAuthType = connection.context?.state._meta?.['authType'];
   useEffect(() => {
     onModelChange?.(

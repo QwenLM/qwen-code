@@ -25,7 +25,7 @@ import { isKnownDaemonTarget } from './config/daemon';
 import { isRemoteConnectionKnown } from './config/remote-connections';
 import { exchangePairingCode } from './config/pairing';
 import ReactDOM from 'react-dom/client';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DaemonWorkspaceProvider } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   DaemonTargetProvider,
@@ -121,6 +121,20 @@ function webShellDocumentTitle(name?: string): string {
   return `${name || DEFAULT_BRAND_NAME} Web chat`;
 }
 
+/**
+ * Compose the browser tab title: the active session name leads when there is
+ * one, followed by the brand title; an untitled or absent session keeps the
+ * brand title alone.
+ */
+function webShellTabTitle(
+  brandName: string | undefined,
+  sessionName: string | undefined,
+): string {
+  const brandTitle = webShellDocumentTitle(brandName);
+  const session = sessionName?.replace(/\s+/g, ' ').trim();
+  return session ? `${session} — ${brandTitle}` : brandTitle;
+}
+
 const DEFAULT_DOCUMENT_TITLE = webShellDocumentTitle(undefined);
 
 function storeBrand(brand: WebShellResolvedBrand): void {
@@ -139,7 +153,9 @@ function storeBrand(brand: WebShellResolvedBrand): void {
 }
 
 /**
- * Apply the resolved brand to the browser tab.
+ * Apply the resolved brand's logo to the favicon and cache the brand for the
+ * pre-paint script. The document title is composed by `updateDocumentTitle`
+ * from the brand name and the active session name.
  *
  * Only the standalone entry does this: an embedded shell must not hijack its
  * host page's title or favicon. A removed logo cannot be undone here, because
@@ -147,7 +163,6 @@ function storeBrand(brand: WebShellResolvedBrand): void {
  * overwritten — clearing the cache instead lets the next load restore it.
  */
 function applyBrandToDocument(brand: WebShellResolvedBrand): void {
-  document.title = webShellDocumentTitle(brand.name);
   if (brand.logoDataUri) {
     const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (link) link.href = brand.logoDataUri;
@@ -349,9 +364,41 @@ export function StandaloneApp({
     },
     [],
   );
-  const handleBrandResolved = useCallback((brand: WebShellResolvedBrand) => {
-    applyBrandToDocument(brand);
+  // The tab title has two live inputs: the daemon-resolved brand name and the
+  // active session name, the latter gated by the `ui.showStatusInTitle`
+  // setting. Refs keep the latest values so either callback can recompose the
+  // title without re-creating handlers or reading stale state.
+  const documentTitleRef = useRef<{
+    brandName?: string;
+    sessionName?: string;
+    showStatusInTitle: boolean;
+  }>({ showStatusInTitle: true });
+  const updateDocumentTitle = useCallback(() => {
+    const { brandName, sessionName, showStatusInTitle } =
+      documentTitleRef.current;
+    document.title = webShellTabTitle(
+      brandName,
+      showStatusInTitle ? sessionName : undefined,
+    );
   }, []);
+  const handleBrandResolved = useCallback(
+    (brand: WebShellResolvedBrand) => {
+      documentTitleRef.current.brandName = brand.name;
+      applyBrandToDocument(brand);
+      updateDocumentTitle();
+    },
+    [updateDocumentTitle],
+  );
+  const handleSessionInfoChange = useCallback(
+    (session: { sessionName?: string; showStatusInTitle?: boolean }) => {
+      documentTitleRef.current.sessionName = session.sessionName;
+      if (session.showStatusInTitle !== undefined) {
+        documentTitleRef.current.showStatusInTitle = session.showStatusInTitle;
+      }
+      updateDocumentTitle();
+    },
+    [updateDocumentTitle],
+  );
 
   return (
     <ErrorBoundary
@@ -423,6 +470,7 @@ export function StandaloneApp({
                     onLanguageChange: handleLanguageChange,
                     onLanguageResolved: handleLanguageResolved,
                     onBrandResolved: handleBrandResolved,
+                    onSessionInfoChange: handleSessionInfoChange,
                     managedAgentProvider,
                     enableDeploymentUpgrade,
                     canForkLocalToManaged,
