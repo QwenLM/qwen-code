@@ -246,13 +246,6 @@ export function parsePreviewBridgeMessage(
   return parseBridgePayload(type, payload);
 }
 
-export function appendPreviewDiagnostic(
-  list: readonly PreviewDiagnosticEvent[],
-  next: PreviewDiagnosticEvent,
-): PreviewDiagnosticEvent[] {
-  return [...list.slice(1 - MAX_PREVIEW_DIAGNOSTICS), next];
-}
-
 export function formatPickedElementForComposer(
   el: PickedElementPayload,
   displayUrl?: string,
@@ -291,31 +284,6 @@ export function formatPickedElementForComposer(
     lines.push(`${fence}html`);
     lines.push(el.outerHtmlSnippet);
     lines.push(fence);
-  }
-  return `${lines.join('\n')}\n`;
-}
-
-export function formatDiagnosticsForComposer(
-  events: readonly PreviewDiagnosticEvent[],
-  displayUrl: string,
-): string {
-  const recent = events.slice(-15);
-  const count =
-    recent.length === events.length
-      ? recent.length
-      : `latest ${recent.length} of ${events.length}`;
-  const lines: string[] = [
-    `[Web Preview Console Diagnostics (${count})]`,
-    `- URL: ${displayUrl}`,
-  ];
-  for (const event of recent) {
-    lines.push(`- [${event.kind}] ${event.message}`);
-    if (event.stack) {
-      const firstLines = event.stack.split('\n').slice(0, 4).join('\n');
-      lines.push('```');
-      lines.push(firstLines);
-      lines.push('```');
-    }
   }
   return `${lines.join('\n')}\n`;
 }

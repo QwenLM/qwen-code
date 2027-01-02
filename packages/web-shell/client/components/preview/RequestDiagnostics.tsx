@@ -88,7 +88,10 @@ export function RequestDiagnostics({
     const { port1, port2 } = new MessageChannel();
     let ready = false;
     let count = 0;
+    let closed = false;
     const close = () => {
+      if (closed) return;
+      closed = true;
       port1.onmessage = null;
       port1.postMessage('stop');
       port1.close();

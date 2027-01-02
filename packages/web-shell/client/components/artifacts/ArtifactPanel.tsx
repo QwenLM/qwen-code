@@ -1633,7 +1633,8 @@ export function ArtifactPanel({
                   tab.id === activeTab?.id ? previewSources : undefined
                 }
                 onChange={(state) => onWebPreviewChange?.(tab.id, state)}
-                onInsertContext={
+                onInsertContext={onInsertPreviewContext}
+                onInsertDraftContext={
                   onInsertPreviewContext &&
                   ((text) => onInsertPreviewContext(text, 'web'))
                 }

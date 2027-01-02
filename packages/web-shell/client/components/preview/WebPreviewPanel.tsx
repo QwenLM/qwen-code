@@ -132,6 +132,7 @@ export function WebPreviewPanel({
   previewSources,
   onChange,
   onInsertContext,
+  onInsertDraftContext,
   onAddSelection,
   selectionScope,
 }: {
@@ -140,6 +141,7 @@ export function WebPreviewPanel({
   previewSources?: PreviewSources;
   onChange: (state: WebPreviewState) => void;
   onInsertContext?: (text: string) => void;
+  onInsertDraftContext?: (text: string) => void;
   selectionScope?: string;
 }) {
   const { t, language } = useI18n();
@@ -753,7 +755,7 @@ export function WebPreviewPanel({
             setDiagnosticRound('current');
             setDiagnosticFilter('all');
           }}
-          onInsertContext={onInsertContext}
+          onInsertContext={onInsertDraftContext ?? onInsertContext}
         />
       ) : null}
       {url ? (

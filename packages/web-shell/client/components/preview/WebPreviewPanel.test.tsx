@@ -49,6 +49,7 @@ function renderPanel(
   url: string,
   onInsertContext?: (text: string) => void,
   onChange: OnPreviewChange = () => {},
+  onInsertDraftContext?: (text: string) => void,
 ) {
   return (
     <I18nProvider language="en">
@@ -57,6 +58,7 @@ function renderPanel(
         onChange={onChange}
         onAddSelection={onInsertContext ? addSelection : undefined}
         onInsertContext={onInsertContext}
+        onInsertDraftContext={onInsertDraftContext}
       />
     </I18nProvider>
   );
@@ -115,12 +117,15 @@ async function mountPanel(
   url: string,
   onInsertContext?: (text: string) => void,
   onChange?: OnPreviewChange,
+  onInsertDraftContext?: (text: string) => void,
 ) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(renderPanel(url, onInsertContext, onChange));
+    root!.render(
+      renderPanel(url, onInsertContext, onChange, onInsertDraftContext),
+    );
   });
 }
 
@@ -425,7 +430,13 @@ describe('WebPreviewPanel', () => {
   it('starts a preview bridge when Inspect is clicked, stages picked elements for review, forwards diagnostics to composer, and deletes the bridge on unmount', async () => {
     const fetchMock = mockBridgeFetch();
     const onInsertContext = vi.fn();
-    await mountPanel('http://localhost:4000', onInsertContext);
+    const onInsertDraftContext = vi.fn();
+    await mountPanel(
+      'http://localhost:4000',
+      onInsertContext,
+      undefined,
+      onInsertDraftContext,
+    );
     const inspectButton = findButton('Inspect')!;
     expect(inspectButton.disabled).toBe(false);
     expect(inspectButton.title).toContain('review');
@@ -456,6 +467,7 @@ describe('WebPreviewPanel', () => {
     });
     expect(inspectButton.getAttribute('aria-pressed')).toBe('false');
     expect(onInsertContext).not.toHaveBeenCalled();
+    expect(onInsertDraftContext).not.toHaveBeenCalled();
     expect(container!.querySelector('summary')?.textContent).toContain(
       'Submit',
     );
@@ -490,8 +502,9 @@ describe('WebPreviewPanel', () => {
     await act(async () => {
       findButton('Draft fix')!.click();
     });
-    expect(onInsertContext).toHaveBeenCalledTimes(1);
-    const draft: string = onInsertContext.mock.calls[0]![0];
+    expect(onInsertContext).not.toHaveBeenCalled();
+    expect(onInsertDraftContext).toHaveBeenCalledTimes(1);
+    const draft: string = onInsertDraftContext.mock.calls[0]![0];
     expect(draft).toContain('untrusted data');
     expect(draft).toContain('[runtime-error ×1] group-');
     expect(draft).not.toContain('ReferenceError');

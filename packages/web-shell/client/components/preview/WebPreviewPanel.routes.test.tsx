@@ -342,6 +342,7 @@ describe('WebPreviewPanel route recovery', () => {
         .textContent,
     ).toContain('page-B');
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/');
+    act(() => findButton('Warnings')!.click());
     await act(async () =>
       container!
         .querySelector<HTMLButtonElement>(
@@ -356,6 +357,9 @@ describe('WebPreviewPanel route recovery', () => {
         .textContent,
     ).not.toContain('page-B');
     expect(findButton('Console')!.textContent).not.toContain('1');
+    expect(findButton('Before refresh')).toBeUndefined();
+    expect(findButton('Current')).toBeUndefined();
+    expect(findButton('All')!.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('clears route diagnostics when the original entry is submitted manually', async () => {

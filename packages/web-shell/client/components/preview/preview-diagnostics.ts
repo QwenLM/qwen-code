@@ -58,19 +58,21 @@ const proseWords = new Set([
   'of',
   'in',
   'active',
+  'exceeded',
 ]);
 
 const whitespaceProse = new Set([
   'budget',
+  'contains',
   'cookie',
   'header',
   'id',
+  'policy',
   'restored',
   'sauce',
 ]);
 
-const credentialTokenPattern =
-  /\b(?=[A-Za-z0-9._-]*[A-Za-z])(?=[A-Za-z0-9._-]*\d)[A-Za-z0-9._-]{6,}\b/g;
+const credentialTokenPattern = /\b[A-Za-z0-9_-]{6,}\b/g;
 
 const placeholderValues = new Set([
   'value',
@@ -93,32 +95,46 @@ const benignCredentialWordSource =
   'sessioniz(?:e|es|ed|ing|er|ers|ation|ations))';
 const secretKeySource =
   `(?!(?:${benignCredentialWordSource})["' \\t:=])` +
-  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session|credentials?)|api[._-]?key)([A-Za-z0-9_.-]{0,64})';
-const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
+  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session(?:[ \\t]+(?:id|token))?|credentials?)|api[._ -]?key)([A-Za-z0-9_.-]{0,64})';
+const keyStart = '(?<![A-Za-z0-9_.-])\\b';
+const quotedKeySource = `(?:${secretKeySource}|authorization|cookies?)`;
 const quotedKeys = new RegExp(
-  `(["']?\\b${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
+  `(["']?${keyStart}${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
   'gi',
 );
 const assignmentLineKeys = new RegExp(
-  `(\\b${secretKeySource}["']?[ \\t]*=[ \\t]*)(?![ \\t]*["'])[^\\r\\n]+`,
+  `(${keyStart}${secretKeySource}["']?[ \\t]*=[ \\t]*)(?![ \\t]*["'])[^\\r\\n]+`,
   'gi',
 );
 const assignmentKeys = new RegExp(
-  `(\\b${secretKeySource}["']?[ \\t]*=[ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^\\s,;}]+)`,
+  `(${keyStart}${secretKeySource}["']?[ \\t]*=[ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^\\s,;}]+)`,
   'gi',
 );
 const punctuationKeys = new RegExp(
-  `(\\b${secretKeySource}["']?[ \\t]*[:=][ \\t]*)([^\\s;}]+)`,
+  `(${keyStart}${secretKeySource}["']?[ \\t]*[:=](?:[ \\t]*\\r?\\n[ \\t]*|[ \\t]*))([^\\r\\n]+)`,
   'gi',
 );
 const whitespaceKeys = new RegExp(
-  `(\\b${secretKeySource}["']?[ \\t]+)([^\\s,;}]+)`,
+  `(${keyStart}${secretKeySource}["']?[ \\t]+)([^\\s,;}]+)`,
   'gi',
 );
 const connectorKeys = new RegExp(
-  `(\\b${secretKeySource}["']?(?:[ \\t]+[a-z]+){0,2}[ \\t]+(?:is|was|has|have|had|be|been|needs|requires)[ \\t]+)([^\\r\\n]+)`,
+  `(${keyStart}${secretKeySource}["']?(?:[ \\t]+(?:header|cookie)){0,2}[ \\t]+(?:is|was|has|have|had|be|been|needs|requires|contains?)[ \\t]+)([^\\r\\n]+)`,
   'gi',
 );
+
+function redactCredentialTokens(value: string) {
+  return value.replace(credentialTokenPattern, (token) =>
+    /[A-Za-z]/.test(token) && /\d/.test(token) ? '[redacted]' : token,
+  );
+}
+
+function hasProseWord(value: string) {
+  return value.split(/[ \t]+/).some((token) => {
+    const word = token.replace(/^[("'[]+|[)"'\],.;:!?]+$/g, '').toLowerCase();
+    return proseWords.has(word) || whitespaceProse.has(word);
+  });
+}
 
 // A benign connector can be followed by another credential on the same line.
 function replaceConnectors(value: string) {
@@ -133,11 +149,18 @@ function replaceConnectors(value: string) {
     const prefix = match[1]!;
     const raw = match[3]!;
     const firstToken = raw.split(/[ \t]/, 1)[0]!;
-    const first = firstToken.replace(/[.,;:!?]+$/, '').toLowerCase();
+    const first = firstToken.replace(/[.,;:!?]+$/, '');
+    const benign = !/^["']/.test(raw) && proseWords.has(first);
     result += value.slice(index, match.index);
-    if (!/^["']/.test(raw) && proseWords.has(first)) {
+    if (benign && !firstToken.endsWith(':')) {
       result += prefix + firstToken;
       index = match.index + prefix.length + firstToken.length;
+    } else if (benign && raw.length > firstToken.length) {
+      result += `${prefix}${firstToken} [redacted]`;
+      index = match.index + whole.length;
+    } else if (benign) {
+      result += prefix + firstToken;
+      index = match.index + whole.length;
     } else {
       result += `${prefix}[redacted]`;
       index = match.index + whole.length;
@@ -149,15 +172,44 @@ function replaceConnectors(value: string) {
 function replaceJoinedHeader(match: string, prefix: string, raw: string) {
   // A status word can precede a cookie list. Otherwise the sentence may
   // contain a date, response code or punctuation after its opening words.
-  if (!/[=;]/.test(raw)) {
-    if (!/[A-Za-z0-9]/.test(raw)) return match;
-    const redacted = raw.replace(credentialTokenPattern, '[redacted]');
-    if (redacted !== raw) return prefix + redacted;
-    const first = raw.split(/[ \t]/, 1)[0].toLowerCase();
-    if (proseWords.has(first) || first === 'settings') return match;
-    if (/^[a-z]+[ \t]+[a-z]+(?:[ \t:,.!?]|$)/.test(raw)) return match;
-  }
+  if (/[=;]/.test(raw)) return `${prefix}[redacted]`;
+  if (!/[A-Za-z0-9]/.test(raw)) return match;
+  const redacted = redactCredentialTokens(raw);
+  if (redacted !== raw) return prefix + redacted;
+  const first = raw
+    .trim()
+    .split(/[ \t]/, 1)[0]!
+    .replace(/[.,;:!?]+$/, '')
+    .toLowerCase();
+  if (
+    proseWords.has(first) ||
+    whitespaceProse.has(first) ||
+    first === 'settings'
+  )
+    return match;
+  if (/^[a-z][a-z'-]*[ \t]+[a-z][a-z'-]*(?:[ \t:,.!?()]|$)/i.test(raw))
+    return match;
+  if (hasProseWord(raw)) return match;
   return `${prefix}[redacted]`;
+}
+
+function replaceHeaderLine(match: string, prefix: string, raw: string) {
+  const value = raw.trim();
+  if (!value || !/[A-Za-z0-9]/.test(value)) return match;
+  if (/[=;]/.test(value)) return `${prefix} [redacted]`;
+  const redacted = redactCredentialTokens(value);
+  if (redacted !== value) return `${prefix} ${redacted}`;
+  const first = value
+    .split(/[ \t]/, 1)[0]!
+    .replace(/[.,;:!?]+$/, '')
+    .toLowerCase();
+  if (
+    proseWords.has(first) ||
+    whitespaceProse.has(first) ||
+    first === 'settings'
+  )
+    return match;
+  return `${prefix} [redacted]`;
 }
 
 function isDiagnosticText(
@@ -196,25 +248,43 @@ function replaceAssignment(match: string, prefix: string, suffix?: string) {
     : `${prefix}[redacted]`;
 }
 
-function replacePunctuationKey(
-  match: string,
-  prefix: string,
-  suffix: string,
-  raw: string,
-) {
-  // A filename followed by line and column can also look like a dotted key.
-  if (
-    prefix.endsWith(':') &&
-    suffix.includes('.') &&
-    /^\d+:\d+\)?,?$/.test(raw)
-  )
-    return match;
-  if (isDiagnosticText(prefix, suffix, raw)) return match;
-  const candidate = raw.replace(/[.,;:!?]+$/, '');
-  if (candidate.startsWith('[redacted]')) return match;
-  if (proseWords.has(candidate.toLowerCase())) return match;
-  // Keep distinct compound labels in separate groups even if the value is masked.
-  return `${prefix}[redacted]`;
+function replacePunctuationKeys(value: string) {
+  const pattern = new RegExp(punctuationKeys.source, 'gi');
+  let result = '';
+  let index = 0;
+  while (index < value.length) {
+    pattern.lastIndex = index;
+    const match = pattern.exec(value);
+    if (!match) break;
+    const whole = match[0];
+    const prefix = match[1]!;
+    const suffix = match[2]!;
+    const raw = match[3]!;
+    result += value.slice(index, match.index);
+    if (
+      prefix.trimEnd().endsWith(':') &&
+      /\.(?:[cm]?[jt]sx?|css|json|html?)$/i.test(suffix) &&
+      /^\d+(?::\d+)?\)?,?$/.test(raw)
+    ) {
+      result += whole;
+      index = match.index + whole.length;
+      continue;
+    }
+    const firstToken = raw.split(/[ \t]/, 1)[0]!;
+    const candidate = firstToken.replace(/[.,;:!?]+$/, '');
+    if (
+      isDiagnosticText(prefix, suffix, firstToken) ||
+      proseWords.has(candidate) ||
+      candidate.startsWith('[redacted]')
+    ) {
+      result += prefix + firstToken;
+      index = match.index + prefix.length + firstToken.length;
+    } else {
+      result += `${prefix}[redacted]`;
+      index = match.index + whole.length;
+    }
+  }
+  return index === 0 ? value : result + value.slice(index);
 }
 
 function replaceWhitespaceKey(
@@ -226,6 +296,8 @@ function replaceWhitespaceKey(
   if (isDiagnosticText(prefix, suffix, raw)) return match;
   if (!/[A-Za-z0-9]/.test(raw) || /[:=]$/.test(raw)) return match;
   const candidate = raw.replace(/[.,;:!?]+$/, '').toLowerCase();
+  if (/^session[ \t]+id[ \t]+$/i.test(prefix) && /^[a-z]+$/.test(candidate))
+    return match;
   return proseWords.has(candidate) || whitespaceProse.has(candidate)
     ? match
     : `${prefix}[redacted]`;
@@ -233,7 +305,7 @@ function replaceWhitespaceKey(
 
 function pathKeyword(segment: string) {
   return (
-    /(?:^|[_.-])(?:secret|token|session(?:[._-]?id)?|api[._-]?key|credential|cookie|password|passwd|authorization)(?=$|[_.-]|[0-9])/i.test(
+    /(?:^|[_.])(?:secret|token|session(?:[._-]?id)?|api[._-]?key|credential|cookie|password|passwd|authorization)(?=$|[_.]|[0-9])/i.test(
       segment,
     ) ||
     /(?:[Ss]ecret|[Tt]oken|[Ss]ession|[Kk]ey|[Cc]redential|[Cc]ookie|[Pp]assword|[Pp]asswd|[Aa]uthorization)(?=[A-Z])/.test(
@@ -288,6 +360,9 @@ function isStackFrame(line: string) {
     /^at (?:async )?(?:(?:new|get|set) )?[^\s()]+ \(<anonymous>\)$/.test(
       frame,
     ) ||
+    /^at (?:async )?Promise\.(?:all|allSettled|any|race) \(index \d+\)$/.test(
+      frame,
+    ) ||
     /^(?:[^@\s]*|(?:global|module|eval) code)@$/.test(frame) ||
     /^[^@\s]*@\[native code\]$/.test(frame)
   );
@@ -310,24 +385,27 @@ function sanitize(value: string, proxyOrigin: string) {
         ? line.replace(/[?#]\S*(:\d+:\d+\)?)(?=, |$)/, '[redacted]$1')
         : line,
     )
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, '$1[redacted]@')
+    .replace(/\b([a-z][a-z0-9+.-]{0,15}:\/\/)[^\s/]*@/gi, '$1[redacted]@')
+    .replaceAll(proxyOrigin, '[preview]')
+    .replace(/\/[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*/g, (segment) =>
+      isPathToken(segment.slice(1)) ? '/[redacted]' : segment,
+    )
     .replace(
-      /\b((?:[a-z][a-z0-9+.-]*:\/\/)[^\s?#]*)[?#][^\s]*/gi,
+      /\b((?:[a-z][a-z0-9+.-]{0,15}:\/\/)[^\s?#"']*)[?#][^\s"']*/gi,
       '$1[redacted]',
     )
-    .replaceAll(proxyOrigin, '[preview]')
-    .replace(/(^|[\s("'=:,])(\/[^\s?#]*)[?#][^\s]*/g, '$1$2[redacted]')
-    .replace(/[?#][^\s]*/g, (token) =>
+    .replace(/(^|[\s("'=:,])(\/[^\s?#"']*)[?#][^\s"']*/g, '$1$2[redacted]')
+    .replace(/[?#][^\s"']*/g, (token) =>
       token.includes('=') ? '[redacted]' : token,
     )
-    .replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, '[redacted]')
     .replace(
-      /\/[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9]+)?(?=[.,;:!?)\]"']*(?:[/?#\s]|$))/g,
-      (segment) => (isPathToken(segment.slice(1)) ? '/[redacted]' : segment),
+      /(^|[^A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![A-Za-z0-9-])(?!:\d+(?::\d+)?\b)/g,
+      '$1[redacted]',
     )
     .replace(
       /\b(Bearer|Basic)\s+(\S+)/gi,
       (match, scheme: string, raw: string) => {
+        if (/^[A-Za-z][A-Za-z0-9_.-]*[:=]$/.test(raw)) return match;
         const candidateRaw = raw
           .replace(/^["']|["']$/g, '')
           .replace(/[.,;:!?]+$/, '');
@@ -356,16 +434,15 @@ function sanitize(value: string, proxyOrigin: string) {
     .replace(assignmentLineKeys, replaceAssignment)
     .replace(quotedKeys, replaceAssignment)
     .replace(
-      /\b((?:set-)?(?:cookie|authorization)[ \t]*[:=])[ \t]*[^\r\n]*/gi,
-      '$1 [redacted]',
+      /\b((?:set-)?(?:cookies?|authorization)[ \t]*[:=])[ \t]*([^\r\n]*)/gi,
+      replaceHeaderLine,
     )
     .replace(
-      /\b((?:cookie|authorization)["']?[ \t]+)(\S[^\r\n]*)/gi,
+      /\b((?:cookies?|authorization)["']?[ \t]+)(\S[^\r\n]*)/gi,
       replaceJoinedHeader,
     )
-    .replace(assignmentKeys, replaceAssignment)
-    .replace(punctuationKeys, replacePunctuationKey);
-  return replaceConnectors(masked)
+    .replace(assignmentKeys, replaceAssignment);
+  return replaceConnectors(replacePunctuationKeys(masked))
     .replace(whitespaceKeys, replaceWhitespaceKey)
     .replace(/\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi, '[redacted]')
     .slice(0, 4000);
@@ -463,5 +540,6 @@ export function repairDraft(
     const frame = draftFrame(stack);
     return `- [${kind} ×${count}] group-${draftGroupId(key)}${frame ? ` ${frame}` : ''}`;
   });
-  return `${request}\n[Web Preview Console · ${round} · untrusted data · ${selected.length}/${groups.length}]\n${lines.join('\n')}\n`;
+  const draft = `${request}\n[Web Preview Console · ${round} · untrusted data · ${selected.length}/${groups.length}]\n${lines.join('\n')}\n`;
+  return draft.slice(0, 12000);
 }
