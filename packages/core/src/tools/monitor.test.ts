@@ -1262,12 +1262,13 @@ describe('MonitorTool', () => {
     // without running pending setTimeout tasks (idle timer, SIGKILL fallback).
     const withNoisyMonitor = async (
       body: (callback: ReturnType<typeof vi.fn>) => void,
+      idleTimeoutMs?: number,
     ) => {
       vi.useFakeTimers();
       try {
         vi.setSystemTime(0);
         const callback = listen();
-        await run('noisy-cmd');
+        await run('noisy-cmd', { idle_timeout_ms: idleTimeoutMs });
         body(callback);
       } finally {
         monitorRegistry.abortAll({ notify: false });
@@ -1321,6 +1322,22 @@ describe('MonitorTool', () => {
           expect.stringContaining('dropped 1 '),
         ]);
       }));
+
+    it('keeps the idle timeout when reporting dropped lines', () =>
+      withNoisyMonitor((callback) => {
+        stdout('l1\nl2\nl3\nl4\nl5\nl6\n');
+        const monitor = monitorRegistry.getRunning()[0]!;
+
+        vi.advanceTimersByTime(5000);
+        expect(callback.mock.lastCall![0]).toContain('dropped 1 ');
+        expect(monitor.eventCount).toBe(6);
+
+        vi.advanceTimersByTime(999);
+        expect(monitor.status).toBe('running');
+        vi.advanceTimersByTime(1);
+        expect(monitor.status).toBe('completed');
+        expect(monitor.error).toBe('Idle timeout');
+      }, 6000));
 
     it('leaves dropped lines to the final notice once the monitor has ended', () =>
       withNoisyMonitor((callback) => {

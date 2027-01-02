@@ -463,6 +463,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
       registry.emitNotice(
         monitorId,
         `Monitor "${truncateNotificationLabel(description)}" dropped ${unreportedDrops} output line(s), which you have not seen: it passes on ${THROTTLE_BURST_SIZE} lines at once, then 1 per second. What you wait for may be among them and may not be printed again. Check the source directly, for example the log file, or monitor a command that prints only the lines you need.`,
+        { recordActivity: false },
       );
       unreportedDrops = 0;
     };
