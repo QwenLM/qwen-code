@@ -41,6 +41,7 @@ import {
   normalizeDerivedBranchTitle,
   getResumePromptTokenCount,
   getResumeTokenCounts,
+  replayUiTelemetryFromConversation,
   type ArchiveSessionsOptions,
   type ConversationRecord,
   type SessionLocation,
@@ -58,6 +59,7 @@ import { SessionOrganizationService } from './session-organization-service.js';
 import * as reportStorage from './session-report-storage.js';
 import { SessionTranscriptChangedError } from './session-writer-lease.js';
 import { CompressionStatus } from '../core/turn.js';
+import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import { moveSessionPrSidecar } from './session-pr-service.js';
@@ -3861,6 +3863,33 @@ describe('SessionService', () => {
         outputTokenCount: 0,
         isEstimated,
       });
+    });
+  });
+
+  describe('replayUiTelemetryFromConversation', () => {
+    it('clears the cached-content mirror when the resumed transcript has no usage (#12047)', () => {
+      // resetSession (the entry replay runs with a sessionId) is the only
+      // writer that fires when the transcript yields no ResumeTokenCounts,
+      // so the previous session's process-global cached figure must not
+      // survive the resume into the next session's /context no-chat
+      // fallback.
+      uiTelemetryService.setLastCachedContentTokenCount(64_653);
+      const counts = replayUiTelemetryFromConversation(
+        conversationOf([
+          {
+            uuid: 'replay-u1',
+            parentUuid: null,
+            sessionId: sessionIdA,
+            timestamp: '2024-01-01T00:00:00Z',
+            type: 'user',
+            cwd: '/test/project/root',
+            version: '1.0.0',
+          },
+        ]),
+        sessionIdA,
+      );
+      expect(counts).toBeUndefined();
+      expect(uiTelemetryService.getLastCachedContentTokenCount()).toBe(0);
     });
   });
 
