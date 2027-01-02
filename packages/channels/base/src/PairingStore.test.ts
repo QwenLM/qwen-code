@@ -678,3 +678,83 @@ describe('getWorkspaceScopeDirName', () => {
     expect(scope).toMatch(/^[a-zA-Z0-9._-]+$/);
   });
 });
+
+describe('user allowlist durability', () => {
+  let qwenHome: string;
+  let workspace: string;
+  let prevQwenHome: string | undefined;
+
+  beforeEach(() => {
+    qwenHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pairing-home-'));
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pairing-ws-'));
+    prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+  });
+
+  afterEach(() => {
+    if (prevQwenHome === undefined) {
+      delete process.env['QWEN_HOME'];
+    } else {
+      process.env['QWEN_HOME'] = prevQwenHome;
+    }
+    for (const dir of [qwenHome, workspace]) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const usersPath = () =>
+    path.join(
+      qwenHome,
+      'channels',
+      getWorkspaceScopeDirName(workspace),
+      'support-bot-allowlist.json',
+    );
+
+  it('refuses to rebuild an unreadable user allowlist on approve', () => {
+    const store = new PairingStore('support-bot', workspace);
+    const code = codeOf(store.createRequest('sender-1', 'Sender One'));
+    fs.mkdirSync(path.dirname(usersPath()), { recursive: true });
+    fs.writeFileSync(usersPath(), '["user-b", "user-c"'); // torn JSON
+
+    expect(() => store.approve(code)).toThrow(/unreadable user allowlist/);
+
+    expect(store.listPending()).toHaveLength(1);
+    expect(fs.readFileSync(usersPath(), 'utf-8')).toBe('["user-b", "user-c"');
+  });
+
+  it('fails closed and logs when the user allowlist is unreadable', () => {
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    try {
+      const store = new PairingStore('support-bot', workspace);
+      fs.mkdirSync(path.dirname(usersPath()), { recursive: true });
+      fs.writeFileSync(usersPath(), 'not json');
+
+      expect(store.isApproved('user-b')).toBe(false);
+      expect(store.getAllowlist()).toEqual([]);
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining('user allowlist'),
+      );
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it('keeps stored approvals when approving into an existing user allowlist', () => {
+    const store = new PairingStore('support-bot', workspace);
+    fs.mkdirSync(path.dirname(usersPath()), { recursive: true });
+    fs.writeFileSync(usersPath(), JSON.stringify(['user-b'], null, 2));
+    const code = codeOf(store.createRequest('sender-1', 'Sender One'));
+
+    const approved = store.approve(code);
+
+    expect(approved?.senderId).toBe('sender-1');
+    expect(store.getAllowlist()).toEqual(['user-b', 'sender-1']);
+    expect(
+      fs
+        .readdirSync(path.dirname(usersPath()))
+        .filter((name) => name.includes('.tmp')),
+    ).toEqual([]);
+  });
+});
