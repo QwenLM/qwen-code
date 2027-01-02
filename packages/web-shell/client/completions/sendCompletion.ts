@@ -70,7 +70,7 @@ export function resolveSendCompletionCwd(
   lockedCwd?: string,
 ): string | undefined {
   if (!/^\/send\s/.test(text)) return undefined;
-  const named = getSendWorkspace(text.slice('/send'.length));
+  const named = getSendWorkspace(text.slice('/send'.length), 'complete');
   if (named === null) return undefined;
   const cwd = named ? resolveSendWorkspace(workspaces, named) : callerCwd;
   if (!cwd || (lockedCwd && cwd !== lockedCwd)) return undefined;

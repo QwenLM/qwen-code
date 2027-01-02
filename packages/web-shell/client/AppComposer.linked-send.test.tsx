@@ -12,6 +12,11 @@ import {
   sessionCatalogController,
   testState,
 } from './test/app-fixture';
+import {
+  mountReplyQuoteHarness,
+  restoreComposerPointerDevice,
+  unmountComposerMount,
+} from './test/composerHarness';
 import { act } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebShellComposerTag } from './customization';
@@ -299,11 +304,12 @@ describe('App /send --daemon', () => {
   );
 
   it.each([
-    ['@reviewer look', 1],
-    ['/send --daemon peer --workspace shared @reviewer look', 0],
+    ['@reviewer look', 1, false],
+    ['/send --daemon peer --workspace shared @reviewer look', 0, false],
+    ['/send --workspace managed:docs @reviewer look', 0, true],
   ] as const)(
     'routes mentions in %s with a legacy daemon',
-    async (prompt, calls) => {
+    async (prompt, calls, tagged) => {
       mentionApiSpy.mockClear();
       mockConnection.capabilities.features = [];
       Object.assign(mockWorkspace.capabilities, {
@@ -327,15 +333,32 @@ describe('App /send --daemon', () => {
         ),
       );
       try {
-        const { container } = renderApp();
+        renderApp();
         await flush();
-        testState.prompt = prompt;
-        await clickSubmit(container);
+        const composer = await mountReplyQuoteHarness({
+          sessionId: 'session-1',
+          composerInput: {
+            text: prompt,
+            tags: tagged
+              ? [{ id: 'g1', serialized: '<generated-ui-context />' }]
+              : [],
+            tagPlacement: 'top',
+          },
+          onSubmit: (...args) =>
+            testState.latestChatEditorProps!.onSubmit(...args),
+        });
+        await act(async () => {
+          composer.getLatest().submit();
+        });
         await flush();
         expect(mentionApiSpy).toHaveBeenCalledTimes(calls);
+        expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
         expect(mockWorkspace.client.sendToSubSession).not.toHaveBeenCalled();
         expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+        expect(composer.getLatest().getText()).toBe(calls ? '' : prompt);
       } finally {
+        unmountComposerMount();
+        restoreComposerPointerDevice();
         vi.unstubAllGlobals();
       }
     },

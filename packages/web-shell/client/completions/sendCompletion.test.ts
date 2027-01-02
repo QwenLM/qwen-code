@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { parseSendCommand } from '../utils/sendCommand';
-import { createSendArgumentCompleter } from './sendCompletion';
+import {
+  createSendArgumentCompleter,
+  resolveSendCompletionCwd,
+} from './sendCompletion';
 import { getSlashCommandCompletionResult } from './slashCompletion';
 
 const complete = createSendArgumentCompleter({
@@ -32,6 +35,25 @@ const applies = (line: string) =>
   complete(line)?.items.map((item) => item.apply) ?? null;
 
 describe('send argument completion', () => {
+  it.each([
+    ['/send --session-id ', '/work/web'],
+    ['/send --workspace backend --session-id ', '/work/backend'],
+    ['/send --workspace managed:docs --session-id ', undefined],
+    ['/send --daemon peer --workspace backend --session-id ', undefined],
+  ])('selects the local session catalog while typing %s', (line, expected) => {
+    const workspaces = [
+      { id: 'backend', cwd: '/work/backend', primary: false, trusted: true },
+    ];
+    expect(resolveSendCompletionCwd(line, workspaces, '/work/web')).toBe(
+      expected,
+    );
+    expect(parseSendCommand(line.slice('/send'.length))).toMatchObject({
+      ok: false,
+      error: 'missing-value',
+      option: '--session-id',
+    });
+  });
+
   it('never replaces a typed Managed target with a colliding local label', () => {
     const managedComplete = createSendArgumentCompleter({
       workspaces: [

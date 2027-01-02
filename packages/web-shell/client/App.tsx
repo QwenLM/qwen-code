@@ -23910,10 +23910,6 @@ export function App({
           clearComposerOnPromptStart || onSync !== undefined;
         return clearComposerOnPromptStart ? false : true;
       };
-      if (shouldRefuseManagedDraft(text, metadata?.draftText, hiddenCommands)) {
-        pushToast('error', t('managed.unavailable'));
-        return false;
-      }
       if (text.startsWith('/')) {
         const match = text.match(SLASH_COMMAND_PATTERN);
         if (match) {
@@ -27687,6 +27683,10 @@ export function App({
       if (refuseStaleLocalFile(metadata?.inputAnnotations)) return false;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
+      if (shouldRefuseManagedDraft(text, metadata, hiddenCommands)) {
+        pushToast('error', t('managed.unavailable'));
+        return false;
+      }
       const shellSubmission =
         metadata?.shellMode === true ||
         (command ? startsWithShellBang(command.text) : false);
@@ -27705,9 +27705,12 @@ export function App({
     [
       collaborationAvailable,
       handleEditorSubmit,
+      hiddenCommands,
+      pushToast,
       refuseStaleLocalFile,
       sendCommandAvailable,
       submitAgentChat,
+      t,
     ],
   );
   restoredSubmitRef.current = submitComposerInput;

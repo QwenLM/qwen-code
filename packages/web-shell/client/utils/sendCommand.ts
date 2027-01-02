@@ -1,4 +1,5 @@
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import type { ComposerSubmitMetadata } from '../hooks/composer-submission';
 import { workspaceLabel } from './workspace';
 
 /**
@@ -137,34 +138,34 @@ export function isReservedSendOptions(args: string): boolean {
   return readSendOptions(args).error !== undefined || isManagedSend(args);
 }
 
-export function isManagedSendDraft(text: string | undefined): boolean {
-  if (text === undefined) return false;
-  const source = text.trim();
-  const match = /^\/([^\s/]+)(?=\s|$)/.exec(source);
-  return (
-    match?.[1]?.toLowerCase() === 'send' &&
-    isReservedSendOptions(source.slice(match[0].length))
-  );
-}
-
 export function shouldRefuseManagedDraft(
   text: string,
-  draftText: string | undefined,
+  metadata: ComposerSubmitMetadata | undefined,
   hiddenCommands: ReadonlySet<string>,
 ): boolean {
-  const source = (draftText ?? text).trim();
+  const draft = (metadata?.draftText ?? text).trim();
   return (
-    isManagedSendDraft(source) &&
-    (source !== text.trim() ||
+    /^\/send(?:\s|$)/i.test(draft) &&
+    isReservedSendOptions(draft.slice('/send'.length)) &&
+    (draft !== text.trim() ||
       text !== text.trimStart() ||
+      metadata?.codexTags !== undefined ||
       hiddenCommands.has('send'))
   );
 }
 
 /** Linked and Managed sends have no local workspace to complete. */
-export function getSendWorkspace(args: string): string | undefined | null {
-  const { values, error } = readSendOptions(args);
-  if (values['--daemon'] || error !== undefined || isManagedSend(args))
+export function getSendWorkspace(
+  args: string,
+  mode: 'submit' | 'complete' = 'submit',
+): string | undefined | null {
+  const { values, error, pos } = readSendOptions(args);
+  const pendingSessionId =
+    mode === 'complete' &&
+    error?.error === 'missing-value' &&
+    error.option === '--session-id' &&
+    pos === args.length;
+  if (values['--daemon'] || (error && !pendingSessionId) || isManagedSend(args))
     return null;
   return values['--workspace'];
 }

@@ -4,7 +4,23 @@ import {
   isManagedSend,
   parseSendCommand,
   resolveSendWorkspace,
+  shouldRefuseManagedDraft,
 } from './sendCommand';
+
+it('refuses a Managed send with an inline Codex chip but allows literal @codex text', () => {
+  const draftText = '/send --workspace managed:docs ask @codex';
+  const hidden = new Set<string>();
+  expect(shouldRefuseManagedDraft(draftText, { draftText }, hidden)).toBe(
+    false,
+  );
+  expect(
+    shouldRefuseManagedDraft(
+      draftText,
+      { draftText, codexTags: [{ id: 'builtin:codex', serialized: '@codex' }] },
+      hidden,
+    ),
+  ).toBe(true);
+});
 
 describe('parseSendCommand', () => {
   it.each([
