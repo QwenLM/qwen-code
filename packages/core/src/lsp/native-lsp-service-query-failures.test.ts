@@ -16,7 +16,10 @@ import type { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { LspTool, type LspToolParams } from '../tools/lsp.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
-import { LspJsonRpcError } from './LspConnectionFactory.js';
+import {
+  LspJsonRpcError,
+  LspRequestTimeoutError,
+} from './LspConnectionFactory.js';
 import { LspServerManager } from './lsp-server-manager.js';
 import { NativeLspClient } from './NativeLspClient.js';
 import { NativeLspService } from './native-lsp-service.js';
@@ -118,12 +121,24 @@ describe('NativeLspService query failures', () => {
     'reports every failed $method server',
     async ({ run, method }) => {
       server('first').mockRejectedValue(new Error('LSP connection closed'));
-      server('second').mockRejectedValue(
-        new Error(`LSP request timeout: ${method}`),
+      const timeout = new LspRequestTimeoutError(method);
+      timeout.message = 'Request took too long';
+      server('second').mockRejectedValue(timeout);
+      await expect(run()).rejects.toThrow(
+        /\(first: connection closed; second: request timeout\)/,
       );
-      await expect(run()).rejects.toThrow(/first: .*closed.*second: .*timeout/);
     },
   );
+
+  it('requires a typed timeout for the queried method', async () => {
+    server('plain').mockRejectedValue(
+      new Error('LSP request timeout: workspace/symbol'),
+    );
+    server('other').mockRejectedValue(new LspRequestTimeoutError('initialize'));
+    await expect(service.workspaceSymbols('fn')).rejects.toThrow(
+      /\(plain: request failed; other: request failed\)/,
+    );
+  });
 
   it.each(queries)(
     'keeps an empty $method answer alongside failures',

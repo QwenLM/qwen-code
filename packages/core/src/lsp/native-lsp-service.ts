@@ -33,7 +33,10 @@ import {
   DEFAULT_LSP_WORKSPACE_SYMBOL_WARMUP_DELAY_MS,
 } from './constants.js';
 import { LspConfigLoader } from './LspConfigLoader.js';
-import { LspJsonRpcError } from './LspConnectionFactory.js';
+import {
+  LspJsonRpcError,
+  LspRequestTimeoutError,
+} from './LspConnectionFactory.js';
 import { LspResponseNormalizer } from './LspResponseNormalizer.js';
 import { LspAllRequestsFailedError } from './lsp-query-failure.js';
 import { LspServerManager } from './lsp-server-manager.js';
@@ -203,10 +206,13 @@ class LspQueryAttempts {
     let reason = 'request failed';
     if (error instanceof LspJsonRpcError && Number.isInteger(error.code)) {
       reason = `JSON-RPC ${error.code}`;
+    } else if (
+      error instanceof LspRequestTimeoutError &&
+      error.method === this.method
+    ) {
+      reason = 'request timeout';
     } else if (error instanceof Error) {
-      if (error.message === `LSP request timeout: ${this.method}`) {
-        reason = 'request timeout';
-      } else if (error.message === 'LSP connection closed') {
+      if (error.message === 'LSP connection closed') {
         reason = 'connection closed';
       } else if (error.message === 'No Project') {
         reason = 'No Project';

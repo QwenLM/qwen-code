@@ -40,6 +40,13 @@ export class LspJsonRpcError extends Error {
   }
 }
 
+export class LspRequestTimeoutError extends Error {
+  constructor(readonly method: string) {
+    super(`LSP request timeout: ${method}`);
+    this.name = 'LspRequestTimeoutError';
+  }
+}
+
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (reason?: unknown) => void;
@@ -130,7 +137,7 @@ class JsonRpcConnection {
     const requestPromise = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(id);
-        reject(new Error(`LSP request timeout: ${method}`));
+        reject(new LspRequestTimeoutError(method));
       }, DEFAULT_LSP_REQUEST_TIMEOUT_MS);
 
       this.pendingRequests.set(id, { resolve, reject, timer });
