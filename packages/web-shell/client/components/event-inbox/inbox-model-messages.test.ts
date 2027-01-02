@@ -14,6 +14,7 @@ import {
 import { inboxModelPickerMessages } from './inbox-model-picker-messages';
 import { inboxModelPoolMessages } from './inbox-model-pool-messages';
 import { inboxModelSummaryMessages } from './inbox-model-summary-messages';
+import { inboxSettingsMessages } from './inbox-settings-messages';
 import { inboxSettingsNavigationMessages } from './inbox-settings-navigation-messages';
 
 const catalogs = {
@@ -85,4 +86,24 @@ describe('Event Inbox model messages', () => {
       }
     },
   );
+  it('uses runtime wording and consistent maintenance terminology in Russian pool guidance', () => {
+    const ru = (key: string) =>
+      inboxSettingsMessages.ru[`eventInbox.schedulerSettings.${key}`];
+    expect(ru('maintenance')).toBe('Сопровождение');
+    expect(ru('draftOrder')).toContain('во время выполнения');
+    expect(ru('draftOrder')).not.toContain('при запуске');
+    expect(ru('poolStatus')).toContain('задач сопровождения');
+    expect(ru('maintenancePreference')).toContain('категорию стоимости');
+    expect(ru('samePoolOnly')).toContain('категории');
+    for (const key of [
+      'routingConflict',
+      'poolStatus',
+      'maintenancePreference',
+      'highDefault',
+    ] as const) {
+      expect(ru(key)).toContain('сопровождения');
+      expect(ru(key)).not.toContain('обслуживан');
+      expect(ru(key)).not.toContain('уровен');
+    }
+  });
 });

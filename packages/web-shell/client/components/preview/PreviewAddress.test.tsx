@@ -6,7 +6,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { PreviewAddress, PreviewHistory } from './PreviewAddress';
@@ -80,6 +80,7 @@ describe('PreviewAddress', () => {
     for (const [address, expected] of [
       ['127.0.0.1:4000/app', 'http://127.0.0.1:4000/app'],
       ['localhost:4000/test?q=1#x', 'http://localhost:4000/test?q=1#x'],
+      ['localhost:80/app', 'http://localhost/app'],
     ] as const) {
       await typeAddress(input, address);
       expect(onOpen).not.toHaveBeenCalledWith(expected);
@@ -92,7 +93,14 @@ describe('PreviewAddress', () => {
       expect(onOpen).toHaveBeenLastCalledWith(expected);
     }
     const callsBefore = onOpen.mock.calls.length;
-    for (const address of ['example.org:4000', 'localhost:49152']) {
+    for (const address of [
+      'example.org:4000',
+      'localhost:49152',
+      'localhost/app',
+      'localhost:',
+      '127.0.0.1/abc',
+      'localhost/path:4000',
+    ]) {
       await typeAddress(input, address);
       await act(async () => {
         Array.from(container!.querySelectorAll('button'))
@@ -212,14 +220,19 @@ describe('PreviewAddress', () => {
     expect(status.textContent).toBe('');
   });
 
-  it('mirrors history direction icons and enforces route bounds', async () => {
+  it('keeps focus on the enabled arrow when two routes swap directions', async () => {
+    function TwoRoutes() {
+      const [index, setIndex] = useState(0);
+      return <PreviewHistory index={index} count={2} onGo={setIndex} />;
+    }
+
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
       root!.render(
         <I18nProvider language="en">
-          <PreviewHistory index={0} count={2} onGo={vi.fn()} />
+          <TwoRoutes />
         </I18nProvider>,
       );
     });
@@ -234,5 +247,13 @@ describe('PreviewAddress', () => {
     for (const icon of container.querySelectorAll('svg')) {
       expect(icon.getAttribute('class')).toContain('rtl:-scale-x-100');
     }
+
+    next.focus();
+    await act(async () => next.click());
+    expect(next.disabled).toBe(true);
+    expect(previous.disabled).toBe(false);
+    expect(document.activeElement).toBe(previous);
+    await act(async () => previous.click());
+    expect(document.activeElement).toBe(next);
   });
 });

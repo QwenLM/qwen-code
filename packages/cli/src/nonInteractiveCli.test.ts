@@ -7529,7 +7529,7 @@ describe('runNonInteractive', () => {
       approvalRequired: true as const,
       reason:
         'Tool "run_shell_command" was not run: it needs the user\'s confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.',
-      expected: 'use the -y flag (YOLO mode)',
+      expected: 'allow it with a rule',
       unexpected: 'was not run',
     },
     {

@@ -113,6 +113,10 @@ function isOptionalText(value: unknown): value is string | undefined {
   return value === undefined || isText(value);
 }
 
+function isTagName(value: string): boolean {
+  return /^[a-zA-Z][\w:.-]*$/.test(value);
+}
+
 function isNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
@@ -175,6 +179,7 @@ function parseBridgePayload(
         !isText(url) ||
         !isText(selector) ||
         !isText(tagName) ||
+        !isTagName(tagName) ||
         !isText(textPreview) ||
         !isText(outerHtmlSnippet) ||
         !isOptionalText(role) ||
@@ -241,22 +246,24 @@ export function parsePreviewBridgeMessage(
   return parseBridgePayload(type, payload);
 }
 
-export function appendPreviewDiagnostic(
-  list: readonly PreviewDiagnosticEvent[],
-  next: PreviewDiagnosticEvent,
-): PreviewDiagnosticEvent[] {
-  return [...list.slice(1 - MAX_PREVIEW_DIAGNOSTICS), next];
-}
-
 export function formatPickedElementForComposer(
   el: PickedElementPayload,
   displayUrl?: string,
 ): string {
   const lines: string[] = ['[Web Preview Element]'];
-  lines.push(`- URL: ${displayUrl || el.url}`);
+  const url = (displayUrl || el.url)
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+  lines.push(`- URL: ${url}`);
   const selector = el.selector.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
-  lines.push(`- Selector: \`${selector}\``);
-  const meta: string[] = [`<${el.tagName}>`];
+  const longestSelectorRun = Math.max(
+    0,
+    ...Array.from(selector.matchAll(/`+/g), (match) => match[0].length),
+  );
+  const selectorDelimiter = '`'.repeat(Math.max(1, longestSelectorRun + 1));
+  lines.push(`- Selector: ${selectorDelimiter}${selector}${selectorDelimiter}`);
+  const tagName = isTagName(el.tagName) ? el.tagName : 'element';
+  const meta: string[] = [`<${tagName}>`];
   if (el.role) meta.push(`role=${JSON.stringify(el.role)}`);
   if (el.accessibleName) {
     meta.push(`name=${JSON.stringify(el.accessibleName)}`);
@@ -277,31 +284,6 @@ export function formatPickedElementForComposer(
     lines.push(`${fence}html`);
     lines.push(el.outerHtmlSnippet);
     lines.push(fence);
-  }
-  return `${lines.join('\n')}\n`;
-}
-
-export function formatDiagnosticsForComposer(
-  events: readonly PreviewDiagnosticEvent[],
-  displayUrl: string,
-): string {
-  const recent = events.slice(-15);
-  const count =
-    recent.length === events.length
-      ? recent.length
-      : `latest ${recent.length} of ${events.length}`;
-  const lines: string[] = [
-    `[Web Preview Console Diagnostics (${count})]`,
-    `- URL: ${displayUrl}`,
-  ];
-  for (const event of recent) {
-    lines.push(`- [${event.kind}] ${event.message}`);
-    if (event.stack) {
-      const firstLines = event.stack.split('\n').slice(0, 4).join('\n');
-      lines.push('```');
-      lines.push(firstLines);
-      lines.push('```');
-    }
   }
   return `${lines.join('\n')}\n`;
 }

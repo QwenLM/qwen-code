@@ -722,19 +722,37 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     @Test
+    void idleExternalReleasePreservesSessionAndAllowsReacquisition() {
+        verifyExternalRelease(newDataSource(), false, false, true);
+    }
+
+    @Test
     void deniedAcquisitionReleasesOnlyItsOwnSession() {
         verifyDeniedAcquisitionRelease(newDataSource());
     }
 
     static void verifyDeniedAcquisitionRelease(DataSource source) {
-        verifyExternalRelease(source, false, false);
+        verifyExternalRelease(source, false, false, false);
     }
 
     static void verifySharedExternalRetirementWithDeletedSession(DataSource source, boolean extensionProfile) {
-        verifyExternalRelease(source, extensionProfile, true);
+        verifyExternalRelease(source, extensionProfile, true, false);
     }
 
-    private static void verifyExternalRelease(DataSource source, boolean extensionProfile, boolean shared) {
+    static void verifyExternalRelease(DataSource source, boolean extensionProfile, boolean shared, boolean idleRelease) {
+        verifyExternalRelease(source, extensionProfile, shared, idleRelease, "normal");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"expired", "empty", "successor", "receipt"})
+    void interruptedIdleRelease(String fault) {
+        verifyExternalRelease(newDataSource(), false, false, true, fault);
+    }
+
+    static void verifyExternalRelease(DataSource source, boolean extensionProfile, boolean shared,
+            boolean idleRelease, String fault) {
+        var stopAttempts = new java.util.concurrent.atomic.AtomicInteger();
+        var confirmed = new AtomicReference<RuntimeDrainReceipt>();
         String digest = extensionProfile
                 ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                 : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
@@ -745,7 +763,18 @@ class RuntimeExternalWorkspaceDrainTest {
         ManagedSchema.initialize(source);
         DataSource clocked = fakeClockDataSource(source, clock);
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace", digest, shared ? "workspace" : "session");
-        var bindings = new JdbcRuntimeBindingRepository(clocked, new AesGcmSecretProtector("test", new byte[32]));
+        var bindings = spy(new JdbcRuntimeBindingRepository(clocked, new AesGcmSecretProtector("test", new byte[32])));
+        var failOnce = new java.util.concurrent.atomic.AtomicBoolean(!fault.equals("normal") && !fault.equals("expired"));
+        doAnswer(invocation -> {
+            RuntimeBindingRecord replacement = invocation.getArgument(1);
+            if (fault.equals("receipt") && replacement.getDrainReceipt() != null && failOnce.compareAndSet(true, false)) {
+                throw new IllegalStateException("interrupted before JDBC receipt commit");
+            }
+            if (replacement.getState() == RuntimeBindingRecord.State.RELEASED && failOnce.compareAndSet(true, false)) {
+                throw new IllegalStateException("interrupted after handback");
+            }
+            return invocation.callRealMethod();
+        }).when(bindings).compareAndSet(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         var sessions = new JdbcRuntimeSessionRepository(clocked);
         var executions = new JdbcToolExecutionRepository(clocked);
         var jdbc = new ManagedSchemaJdbcTemplate(clocked);
@@ -759,10 +788,12 @@ class RuntimeExternalWorkspaceDrainTest {
         var registrations = new ExternalStorageRegistrationStore(jdbc, manager);
         registrations.registerExternalStorage("tenant", "register", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
-                new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
-        byte[] actorKey = com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", "owner");
+                idleRelease ? new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace",
+                        "session", "local-user", true, null)
+                        : new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
+        byte[] actorKey = com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", idleRelease ? "local-user" : "owner");
         new ExternalWorkspaceMaterializationStore(jdbc, manager)
-                .materialize("tenant", "workspace", "Name", "owner", "materialize", null);
+                .materialize("tenant", "workspace", "Name", idleRelease ? "local-user" : "owner", "materialize", null);
         for (String id : List.of("s1", "s2")) {
             jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                     + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
@@ -821,6 +852,9 @@ class RuntimeExternalWorkspaceDrainTest {
             Map<?, ?> ref = invocation.getArgument(2);
             ackAuthorities.add(rs.getScope().getLifecycleAuthority());
             acknowledged.add("v2:" + rs.getHarnessSessionId() + ":" + ref.get("callId"));
+            if (confirmed.get() != null) {
+                return CompletableFuture.failedFuture(new RuntimeBrokerException(403, "lease_fenced", "Stopped", false));
+            }
             return CompletableFuture.completedFuture(null);
         });
         org.mockito.Mockito.when(physical.acknowledgeV4(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
@@ -880,7 +914,14 @@ class RuntimeExternalWorkspaceDrainTest {
                     return CompletableFuture.completedFuture(RuntimeObservation.ready(handle, previous.getEndpoint(),
                             previous.getRuntimeInstanceId(), previous.getLeaseId(), previous.getEpoch()));
                 }
+                @Override
+                public CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+                    return CompletableFuture.completedFuture(confirmed.get());
+                }
                 public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
+                    if (idleRelease && stopAttempts.incrementAndGet() == 1 && !fault.equals("receipt")) {
+                        return CompletableFuture.failedFuture(new IllegalStateException("stop not confirmed"));
+                    }
                     var receipt = extensionProfile
                             ? new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
                                     binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(),
@@ -888,6 +929,9 @@ class RuntimeExternalWorkspaceDrainTest {
                             : new RuntimeDrainReceipt(binding.getBindingId(), binding.getGeneration(),
                                     binding.getProvisionSeed().getProvisionRequestId(), binding.getResourceHandle(),
                                     clock.instant());
+                    if (fault.equals("receipt")) {
+                        confirmed.set(receipt);
+                    }
                     return CompletableFuture.completedFuture(receipt);
                 }
             };
@@ -901,6 +945,88 @@ class RuntimeExternalWorkspaceDrainTest {
                 // 1. S1 attaches and records settled persisted tool executions (v2, plus v4 on extension profile).
                 var rs1 = service.acquire("s1", "rs-1", "bootstrap").toCompletableFuture().join();
                 var binding = bindings.findById(rs1.getBindingId());
+                if (idleRelease) {
+                    String id = binding.getBindingId();
+                    long generation = binding.getGeneration();
+                    assertFalse(service.isIdleBinding("tenant", id, generation));
+                    String argsDigest = "sha256:" + DigestUtils.sha256Hex("write_file");
+                    var execution = bindings.admitExecution(sessions, executions, ToolExecutionRecord.prepared(
+                            "exec-write", "key-write", id, generation, "s1", "rs-1", "turn-1", "call-write", argsDigest,
+                            Map.of("sessionId", "rs-1", "promptId", "turn-1", "callId", "call-write",
+                                    "argsDigest", argsDigest, "dispatchMode", "deferred")));
+                    var claim = executions.claimDispatch(execution.getExecutionCallId(), "broker", Duration.ofMinutes(1));
+                    assertNotNull(executions.compareAndSet(claim, claim.withResult(
+                            Map.of("executionStatus", "success", "responseParts", List.of()), 1, clock.instant()),
+                            "broker", claim.getDispatchGeneration()));
+                    assertTrue(service.release("s1", "rs-1").toCompletableFuture().join());
+                    if (fault.equals("successor")) {
+                        assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-next", "bootstrap")));
+                    }
+                    assertTrue(ownership.hasHolder(binding));
+                    assertFalse(service.isIdleBinding("other", id, generation));
+                    assertFalse(service.isIdleBinding("tenant", id, generation + 1));
+                    jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key='other' WHERE session_id='s1'");
+                    assertFalse(service.isIdleBinding("tenant", id, generation));
+                    jdbc.update("UPDATE ma_session SET owner_only=0, owner_actor_key=NULL WHERE session_id='s1'");
+                    jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending=TRUE WHERE runtime_session_id='rs-1'");
+                    assertFalse(service.isIdleBinding("tenant", id, generation));
+                    jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending=FALSE WHERE runtime_session_id='rs-1'");
+                    assertEquals(0, stopAttempts.get());
+                    assertTrue(service.isIdleBinding("tenant", id, generation));
+                    assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().join());
+                    assertThrows(java.util.concurrent.CompletionException.class, () ->
+                            service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                    var interrupted = bindings.findById(id);
+                    assertEquals(RuntimeBindingRecord.State.DRAINING, interrupted.getState());
+                    assertNull(interrupted.getDrainReceipt());
+                    assertTrue(ownership.hasHolder(interrupted));
+                    if (fault.equals("receipt")) {
+                        assertTrue(confirmed.get().matches(interrupted));
+                        assertFalse(failOnce.get());
+                    }
+                    if (fault.equals("expired")) {
+                        assertNotNull(bindings.claimOperation(id, "other-broker", Duration.ofSeconds(10)));
+                        assertFalse(service.isIdleBinding("tenant", id, generation));
+                        clock.now = clock.instant().plusSeconds(12);
+                    }
+                    if (failOnce.get()) {
+                        assertThrows(java.util.concurrent.CompletionException.class, () ->
+                                service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                        assertFalse(failOnce.get());
+                        var saved = bindings.findById(id);
+                        assertEquals(RuntimeBindingRecord.State.DRAINING, saved.getState());
+                        assertTrue(saved.getDrainReceipt().matches(saved));
+                        assertFalse(ownership.hasHolder(saved));
+                        if (fault.equals("successor")) {
+                            service.acquire("s2", "rs-next", "bootstrap").toCompletableFuture().join();
+                        }
+                        var after = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+                        assertTrue(service.isIdleBinding("tenant", id, generation));
+                        assertTrue(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                        assertEquals(after, jdbc.queryForMap("SELECT * FROM ma_storage_owner"));
+                        assertEquals(2, stopAttempts.get());
+                        assertEquals(RuntimeBindingRecord.State.RELEASED, bindings.findById(id).getState());
+                        return;
+                    }
+                    assertTrue(service.isIdleBinding("tenant", id, generation));
+                    assertTrue(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                    assertNotNull(bindings.findById(id).getDrainReceipt());
+                    assertFalse(ownership.hasHolder(binding));
+                    assertEquals("ACTIVE", jdbc.queryForObject("SELECT status FROM ma_session WHERE session_id = 's1'", String.class));
+                    int expected = fault.equals("receipt") ? 1 : 2;
+                    assertEquals(expected, stopAttempts.get());
+                    assertEquals(expected, acknowledged.size());
+                    assertFalse(bindings.isHarnessDraining("tenant", "s1"));
+                    var other = service.acquire("s2", "rs-2", "bootstrap").toCompletableFuture().join();
+                    assertFalse(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                    assertTrue(service.release("s2", "rs-2").toCompletableFuture().join());
+                    assertTrue(service.releaseIdleBinding("tenant", "external/" + other.getBindingId(), other.getRuntimeGeneration())
+                            .toCompletableFuture().join());
+                    var next = service.acquire("s1", "rs-new", "bootstrap").toCompletableFuture().join();
+                    assertFalse(id.equals(next.getBindingId()));
+                    assertTrue(next.getRuntimeGeneration() > generation);
+                    return;
+                }
                 if (!shared) {
                     assertTrue(service.release("s1", "rs-1").toCompletableFuture().join());
                     assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-1").getState());

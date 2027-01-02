@@ -6331,6 +6331,35 @@ export const ZH: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          '服务器已达会话或进程上限。请等待资源释放后再查看。',
+        'worktreeRestore.untrusted':
+          '工作区未受信任。请核对原目录并检查信任设置。',
+        'worktreeRestore.runtime': '工作区尚未就绪。请先检查工作区状态再重试。',
+        'worktreeRestore.unavailable':
+          '当前无法恢复快照。请刷新会话列表，在原工作区确认快照是否可用。',
+        'worktreeRestore.busy':
+          '会话正忙。请等待当前操作结束，再刷新会话列表。',
+        'worktreeRestore.overloaded': '服务器负载过高。请稍后再查看会话状态。',
+        'worktreeRestore.unsupported':
+          '此处不支持恢复快照。请在原工作区查看会话。',
+        'worktreeRestore.workspace': '工作区不匹配。请核对原工作区和会话目录。',
+        'worktreeRestore.session':
+          '无法在活跃列表中唯一定位会话。请刷新列表并检查已归档会话。',
+        'worktreeRestore.superseded':
+          '该工作树会话已被较新会话替代。请刷新会话列表并打开替代会话。',
+        'worktreeRestore.checkout':
+          '工作树不存在或无法访问。请检查原目录及其访问权限。',
+        'worktreeRestore.integrity':
+          '无法验证工作树。请先核对工作树归属和元数据，再进行修改。',
+        'worktreeRestore.unknown':
+          '无法确认快照是否已恢复。请检查连接并刷新会话列表，再决定是否重试。',
+        'worktreeRestore.openFailed':
+          '快照已恢复，但未能打开会话。请刷新会话列表后重新打开。',
+      }),
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH,
   ...LIVE_COMMAND_MESSAGES['zh-CN'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH,

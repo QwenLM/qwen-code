@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
+import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.SQLException;
 
@@ -19,7 +20,7 @@ final class IdleBindingCheck {
             JOIN ma_session s ON s.tenant_id = b.tenant_id AND s.session_id = b.isolation_key
             JOIN ma_workspace w ON w.tenant_id = s.tenant_id AND w.workspace_id = ?
             WHERE b.binding_id = ? AND b.runtime_generation = ? AND b.record_version = ?
-              AND b.binding_state = 'READY' AND b.is_drain_requested = 0 AND b.observation_owner IS NULL
+              AND b.binding_state = ? AND b.is_drain_requested = ? AND b.observation_owner IS NULL
               AND s.workspace_id = b.workspace_id AND s.workspace_storage_id = b.storage_id
               AND s.workspace_generation = w.workspace_generation AND w.storage_id = b.storage_id
               AND w.state = 'ACTIVE' AND s.status = 'ACTIVE' AND s.session_kind = 'PUBLIC'
@@ -48,12 +49,32 @@ final class IdleBindingCheck {
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
             """;
 
+    static boolean preview(DataSource dataSource, RuntimeBindingRecord binding) {
+        return RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(binding.getRequest().getProvisionerKind())
+                ? JdbcRepositorySupport.transaction(dataSource, connection ->
+                        !binding.hasLiveOperationAt(JdbcRepositorySupport.databaseNowPrecise(connection))
+                                && allowed(connection, binding))
+                : JdbcRepositorySupport.read(dataSource, connection -> allowed(connection, binding));
+    }
+
+    static boolean stoppedExternalFileBinding(RuntimeBindingRecord binding) {
+        return WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())
+                && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested()
+                && binding.getDrainReceipt() != null && binding.getDrainReceipt().matches(binding);
+    }
+
     private static boolean personalHolder(Connection connection, RuntimeBindingRecord binding) throws SQLException {
         try {
             var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, binding);
             if (owner.fenced() || !owner.registration().ownerSelfRecovery()
                     || !"local-user".equals(owner.registration().privateOwnerActorId())
-                    || !binding.getBindingId().equals(owner.bindingId())) {
+                    || owner.registration().ephemeral()) {
+                return false;
+            }
+            if (!binding.getBindingId().equals(owner.bindingId())) {
+                return stoppedExternalFileBinding(binding);
+            }
+            if (!JdbcExternalWorkspaceOwnership.hasHolder(connection, owner, binding)) {
                 return false;
             }
             JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, binding);
@@ -68,16 +89,17 @@ final class IdleBindingCheck {
 
     static boolean allowed(Connection connection, RuntimeBindingRecord binding) throws SQLException {
         var request = binding.getRequest();
+        boolean resume = WorkspaceExecutionProfile.isSessionFilesRequest(request)
+                && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested();
         if (connection.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED
                 || !"session".equals(request.getScope().getIsolationClass()) || !request.isManagedContext()
                 || binding.getLease() == null || binding.getProvisionSeed() == null
-                || binding.getResourceHandle() == null || binding.getDrainReceipt() != null
+                || binding.getResourceHandle() == null || binding.getDrainReceipt() != null && !stoppedExternalFileBinding(binding)
                 || !request.getProvisionerKind().equals(binding.getResourceHandle().getKind())) {
             return false;
         }
         if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind())
-                && (!WorkspaceExecutionProfile.isSessionFilesRequest(request) || connection.getAutoCommit()
-                        || !personalHolder(connection, binding))) {
+                && (!WorkspaceExecutionProfile.isSessionFilesRequest(request) || connection.getAutoCommit())) {
             return false;
         }
         try (var statement = connection.prepareStatement(IDLE)) {
@@ -85,9 +107,12 @@ final class IdleBindingCheck {
             statement.setString(2, binding.getBindingId());
             statement.setLong(3, binding.getGeneration());
             statement.setLong(4, binding.getVersion());
-            JdbcRepositorySupport.setIdentity(statement, 5, binding.getBindingId());
+            statement.setString(5, resume ? "DRAINING" : "READY");
+            statement.setBoolean(6, resume);
+            JdbcRepositorySupport.setIdentity(statement, 7, binding.getBindingId());
             try (var rows = statement.executeQuery()) {
-                return rows.next() && request.getScope().getWorkspaceGeneration().equals(rows.getString(1));
+                return rows.next() && request.getScope().getWorkspaceGeneration().equals(rows.getString(1))
+                        && (RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind()) || personalHolder(connection, binding));
             }
         }
     }

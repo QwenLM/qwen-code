@@ -1021,3 +1021,19 @@ export function getArtifactPanelTabStops(
       : true,
   );
 }
+
+export function mergePersistedArtifactPanelTabs<T extends { id: string }>(
+  tabs: readonly T[],
+  retainedTabs: readonly T[],
+  previousOrder: readonly T[] = retainedTabs,
+): T[] {
+  const byId = new Map(retainedTabs.map((tab) => [tab.id, tab]));
+  for (const tab of tabs) byId.set(tab.id, tab);
+  const merged = previousOrder.flatMap((tab) => {
+    const current = byId.get(tab.id);
+    if (!current) return [];
+    byId.delete(tab.id);
+    return [current];
+  });
+  return [...merged, ...byId.values()];
+}

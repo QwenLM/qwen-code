@@ -218,8 +218,8 @@ export function handleToolError(
     if (options.approvalRequired) {
       process.stderr.write(
         `Warning: Tool "${displayName}" requires user approval but cannot execute in non-interactive mode.\n` +
-          `To enable automatic tool execution, use the -y flag (YOLO mode):\n` +
-          `Example: qwen -p 'your prompt' -y\n\n`,
+          `To run it, allow it with a rule, for example --allowed-tools 'Shell(npm test)', or choose another mode with --approval-mode.\n` +
+          `The -y flag (YOLO mode) approves every call.\n\n`,
       );
     } else {
       const reason = sanitizeForStderr(

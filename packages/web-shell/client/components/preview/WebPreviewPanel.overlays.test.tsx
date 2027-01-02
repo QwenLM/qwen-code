@@ -375,6 +375,15 @@ function OverlayLayerHost({ onEscape }: { onEscape: () => void }) {
   );
 }
 
+function LockedModalHost() {
+  useOverlayLayer({ band: 'modal', dismissOnEscape: false });
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Locked dialog">
+      <button type="button">Locked dialog action</button>
+    </div>
+  );
+}
+
 const tooltipFixtures: Array<[string, (node: HTMLElement) => void]> = [
   [
     'tooltip content',
@@ -497,6 +506,25 @@ describe('WebPreviewPanel overlay Escape ordering', () => {
     await mountInspecting();
     container!.hidden = true;
     const event = await pressEscape(document.body);
+    expect(event.defaultPrevented).toBe(false);
+    expect(inspectPressed()).toBe('true');
+  });
+
+  it('unregisters the panel overlay layer when the panel becomes hidden', async () => {
+    await mountInspecting();
+    expect(overlayStack.getSnapshot().counts.drawer).toBeGreaterThan(0);
+    container!.hidden = true;
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    await vi.waitFor(() => {
+      expect(overlayStack.getSnapshot().counts.drawer).toBe(0);
+    });
+  });
+
+  it('keeps inspection armed beneath a locked modal overlay layer', async () => {
+    await mountInspecting({ extra: <LockedModalHost /> });
+    const event = await pressEscape(findButton('Locked dialog action')!);
     expect(event.defaultPrevented).toBe(false);
     expect(inspectPressed()).toBe('true');
   });

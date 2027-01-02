@@ -80,7 +80,7 @@ async function mountPanel() {
     root!.render(
       <I18nProvider language="en">
         <WebPreviewPanel
-          state={{ url: 'http://localhost:4000', viewport: 'desktop' }}
+          state={{ url: 'http://localhost:4000/', viewport: 'desktop' }}
           onChange={() => {}}
           onAddSelection={() => true}
           onInsertContext={vi.fn()}
@@ -521,6 +521,7 @@ describe('WebPreviewPanel route recovery', () => {
         .textContent,
     ).toContain('page-B');
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/');
+    act(() => findButton('Warnings')!.click());
     await act(async () =>
       container!
         .querySelector<HTMLButtonElement>(
@@ -535,6 +536,50 @@ describe('WebPreviewPanel route recovery', () => {
         .textContent,
     ).not.toContain('page-B');
     expect(findButton('Console')!.textContent).not.toContain('1');
+    expect(findButton('Before refresh')).toBeUndefined();
+    expect(findButton('Current')).toBeUndefined();
+    expect(findButton('All')!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('clears route diagnostics when the original entry is submitted manually', async () => {
+    const fetchMock = mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    const frame = fakeBridgeWindow();
+    const input = container!.querySelector('input')!;
+    const entry = input.value;
+    await finishReplay(frame, entry);
+    input.focus();
+    await dispatchBridgeMessage(frame, 'navigation-changed', {
+      href: 'http://localhost:55101/settings',
+    });
+    expect(input.value).toBe(`${entry}settings`);
+    expect(document.activeElement).toBe(input);
+    await dispatchBridgeMessage(frame, 'diagnostic-event', {
+      id: 'settings',
+      kind: 'console-error',
+      message: 'settings-only-error',
+    });
+    expect(container!.textContent).toContain('settings-only-error');
+    expect(findButton('Draft fix')).toBeDefined();
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, entry);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => findButton('Open')!.click());
+    expect(sessions).toBe(2);
+    expect(lastTargetUrl(fetchMock)).toBe(entry);
+    await finishReplay(fakeBridgeWindow(), entry);
+    expect(container!.textContent).toContain(
+      'No console warnings or runtime errors',
+    );
+    expect(findButton('Before refresh')).toBeUndefined();
+    expect(container!.textContent).not.toContain('settings-only-error');
+    expect(findButton('Draft fix')).toBeUndefined();
   });
 
   it('truncates forward routes after going back and reporting a new route', async () => {
@@ -560,6 +605,10 @@ describe('WebPreviewPanel route recovery', () => {
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/b');
     contentWindow = fakeBridgeWindow();
     await finishReplay(contentWindow, 'http://localhost:4000/b');
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Reload next preview address"]',
+    )!;
+    next.focus();
     const session = sessionFor(sessions);
     await dispatchBridgeMessage(
       contentWindow,
@@ -567,26 +616,18 @@ describe('WebPreviewPanel route recovery', () => {
       { href: `${session.origin}/d` },
       session,
     );
-    expect(
-      container!.querySelector<HTMLButtonElement>(
-        '[aria-label="Reload next preview address"]',
-      )!.disabled,
-    ).toBe(true);
-    await act(async () =>
-      container!
-        .querySelector<HTMLButtonElement>(
-          '[aria-label="Reload previous preview address"]',
-        )!
-        .click(),
-    );
+    expect(next.disabled).toBe(true);
+    expect(document.activeElement).toBe(previous);
+    await act(async () => previous.click());
     contentWindow = fakeBridgeWindow();
     await finishReplay(contentWindow, 'http://localhost:4000/b');
-    const next = container!.querySelector<HTMLButtonElement>(
-      '[aria-label="Reload next preview address"]',
-    )!;
     expect(next.disabled).toBe(false);
+    next.focus();
+    const input = container!.querySelector('input')!;
+    input.focus();
     await act(async () => next.click());
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/d');
+    expect(document.activeElement).toBe(input);
   });
 
   it('steps through routes and keeps arrow focus while a replay is loading', async () => {
@@ -618,8 +659,13 @@ describe('WebPreviewPanel route recovery', () => {
       '[aria-label="Reload next preview address"]',
     )!;
     expect(next.disabled).toBe(false);
+    expect(document.activeElement).toBe(next);
     await act(async () => next.click());
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/a');
+    expect(document.activeElement).toBe(next);
+    await act(async () => next.click());
+    expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/b');
+    expect(document.activeElement).toBe(previous);
   });
 
   it('ignores route reports that arrive before bridge-ready', async () => {
@@ -651,19 +697,23 @@ describe('WebPreviewPanel route recovery', () => {
 
   it('keeps inspection armed when a closer document-capture handler consumes Escape', async () => {
     mockBridgeFetch();
-    await mountPanel();
-    await act(async () => findButton('Console')!.click());
-    const contentWindow = fakeBridgeWindow();
-    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
-      href: 'http://localhost:55101/',
-    });
-    await act(async () => findButton('Inspect')!.click());
-    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
-    const consumeEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') event.preventDefault();
+    let preventedBeforeDocumentHandler = false;
+    const observeEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        preventedBeforeDocumentHandler = event.defaultPrevented;
+        event.preventDefault();
+      }
     };
-    document.addEventListener('keydown', consumeEscape, true);
+    document.addEventListener('keydown', observeEscape, true);
     try {
+      await mountPanel();
+      await act(async () => findButton('Console')!.click());
+      const contentWindow = fakeBridgeWindow();
+      await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+        href: 'http://localhost:55101/',
+      });
+      await act(async () => findButton('Inspect')!.click());
+      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
       const event = new KeyboardEvent('keydown', {
         key: 'Escape',
         bubbles: true,
@@ -672,10 +722,40 @@ describe('WebPreviewPanel route recovery', () => {
       await act(async () => {
         document.body.dispatchEvent(event);
       });
+      expect(preventedBeforeDocumentHandler).toBe(false);
       expect(event.defaultPrevented).toBe(true);
       expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
     } finally {
-      document.removeEventListener('keydown', consumeEscape, true);
+      document.removeEventListener('keydown', observeEscape, true);
+    }
+  });
+
+  it('ignores composing IME Escape in the host listener without a draft', async () => {
+    mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    const contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
+    await act(async () => findButton('Inspect')!.click());
+    const input = container!.querySelector('input')!;
+    expect(input.dataset.webPreviewDraft).toBe('false');
+    for (const keyCode of [undefined, 229]) {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        isComposing: keyCode === undefined,
+        bubbles: true,
+        cancelable: true,
+      });
+      if (keyCode !== undefined) {
+        Object.defineProperty(event, 'keyCode', { value: keyCode });
+      }
+      await act(async () => {
+        input.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
     }
   });
 
@@ -685,7 +765,6 @@ describe('WebPreviewPanel route recovery', () => {
       mockBridgeFetch();
       await mountPanel();
       await act(async () => findButton('Console')!.click());
-      fakeBridgeWindow();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
@@ -693,11 +772,14 @@ describe('WebPreviewPanel route recovery', () => {
         'Could not start',
       );
       expect(findButton('Retry capture')).toBeDefined();
+      const frameBefore = container!.querySelector('iframe');
+      expect(frameBefore).not.toBeNull();
       await act(async () => {
         container!
           .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
           .click();
       });
+      expect(container!.querySelector('iframe')).not.toBe(frameBefore);
       expect(container!.querySelector('[role="alert"]')).toBeNull();
       expect(findButton('Retry capture')).toBeUndefined();
     } finally {

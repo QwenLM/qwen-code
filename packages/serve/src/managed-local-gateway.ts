@@ -46,6 +46,7 @@ import {
 } from './loopback-binds.js';
 import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
 import { mountManagedLocalTelemetry } from './managed-local-telemetry.js';
+import type { TeamAuth } from './managed-team-auth.js';
 import { registerDaemonAuditRoute } from './routes/daemon-audit.js';
 import {
   classifyUpgradeAuditRoute,
@@ -83,6 +84,7 @@ export interface ManagedLocalGatewayOptions {
   port: number;
   hostname: string;
   token: string;
+  teamAuth?: TeamAuth;
   dataDirectory: string;
   managedOnlyWorkspaces?: string[];
   team?: boolean;
@@ -282,8 +284,10 @@ export async function startManagedLocalGateway(
     throw new Error('The Managed distribution requires built WebShell assets.');
   }
   const listenHostname = normalizeServeListenHostname(options.hostname);
-  const allowedOrigins = parseAllowOriginPatterns(options.allowOrigins ?? []);
-  const webShellFrameAncestors = (options.allowOrigins ?? []).filter(
+  const { teamAuth } = options;
+  const origins = teamAuth ? [] : (options.allowOrigins ?? []);
+  const allowedOrigins = parseAllowOriginPatterns(origins);
+  const webShellFrameAncestors = origins.filter(
     (origin) =>
       origin.startsWith('chrome-extension://') ||
       origin.startsWith('moz-extension://'),
@@ -313,14 +317,55 @@ export async function startManagedLocalGateway(
   let actualPort = options.port;
   const getPort = () => actualPort;
 
-  installSelfOriginStripMiddleware(app, getPort, options.hostname);
+  const verifyAdmin = (credential: string): boolean => {
+    if (!credential || credential === token) return false;
+    try {
+      const user = teamAuth?.resolve(credential);
+      return (
+        user?.enabled === true &&
+        user.role === 'ADMIN' &&
+        user.actorId === managedWebOptions.actorId
+      );
+    } catch {
+      return false;
+    }
+  };
+  const bindIsLoopback = isLoopbackBind(canonicalHost(options.hostname));
+  const allowOrigin = (origin: string, host: string) =>
+    isAllowedUpgradeOrigin({
+      origin,
+      host,
+      scheme: tlsFiles ? 'https' : 'http',
+      bindIsLoopback: !teamAuth && bindIsLoopback,
+      port: actualPort,
+      allowedOrigins,
+    });
   app.use(hostAllowlist(options.hostname, getPort));
-  installRemoteSelfOriginMiddleware(app, options.hostname, token);
-  app.use(allowOriginCors(allowedOrigins, { includeAcpHeaders: true }));
+  if (teamAuth) {
+    app.use((req, res, next) => {
+      const { origin, host } = req.headers;
+      if (origin !== undefined && !allowOrigin(origin, host ?? '')) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      next();
+    });
+    app.use('/team', teamAuth.router);
+  } else {
+    installSelfOriginStripMiddleware(app, getPort, options.hostname);
+    installRemoteSelfOriginMiddleware(app, options.hostname, token);
+    app.use(allowOriginCors(allowedOrigins, { includeAcpHeaders: true }));
+  }
 
   const assets = express();
   assets.disable('x-powered-by');
-  mountWebShellAssets(assets, webShellDir, webShellFrameAncestors, false, true);
+  mountWebShellAssets(
+    assets,
+    webShellDir,
+    webShellFrameAncestors,
+    false,
+    teamAuth ? 'team' : true,
+  );
   app.use((req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD') {
       assets(req, res, next);
@@ -329,7 +374,7 @@ export async function startManagedLocalGateway(
     next();
   });
 
-  // process-global: pre-auth MCP App iframe sandbox proxy (matches createServeApp)
+  // process-global: the inert, origin-bound sandbox shell is pre-auth in both modes.
   const mcpAppSandboxHandle = mountLazyRoutes(app, {
     match: (req) => /^\/mcp-app-sandbox\/?$/i.test(req.path),
     register: async (router) =>
@@ -352,7 +397,32 @@ export async function startManagedLocalGateway(
       ),
   });
 
-  app.use(bearerAuth(token));
+  if (teamAuth) {
+    if ((options.allowOrigins?.length ?? 0) > 0) {
+      writeStderrLine(
+        'qwen serve: --allow-origin has no effect with --team; team mode accepts same-origin requests only.',
+      );
+    }
+    app.use(bearerAuth({ isOpen: () => false, verify: verifyAdmin }));
+    const teamAuthorized = (req: express.Request) =>
+      verifyAdmin(
+        /^Bearer +([^\s]+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '',
+      );
+    if (managedWebOptions.personalWorker) {
+      managedWebOptions.personalWorker = {
+        ...managedWebOptions.personalWorker,
+        authorized: teamAuthorized,
+      };
+    }
+    if (managedWebOptions.workerManagement) {
+      managedWebOptions.workerManagement = {
+        ...managedWebOptions.workerManagement,
+        authorized: teamAuthorized,
+      };
+    }
+  } else {
+    app.use(bearerAuth(token));
+  }
   registerDaemonAuditRoute(app, accessAudit, false);
 
   const startedAtMs = Date.now();
@@ -419,7 +489,8 @@ export async function startManagedLocalGateway(
   // process-global: self-update status, prepare, and restart routes
   registerDaemonUpdateRoutes(app, {
     currentVersion: qwenCodeVersion,
-    runtimeToken: token,
+    // Team requests already passed the owner gate; the runtime token is not a team credential.
+    runtimeToken: teamAuth ? undefined : token,
     restartForUpdate: options.restartForUpdate,
     managedUpdate: options.managedUpdate,
     manualOnlyInstructions: options.daemonUpdateManualOnlyInstructions,
@@ -465,7 +536,6 @@ export async function startManagedLocalGateway(
   tagListener(server, { kind: 'primary' });
 
   const upgradedSockets = new Set<Duplex>();
-  const bindIsLoopback = isLoopbackBind(canonicalHost(options.hostname));
 
   server.on('upgrade', (request, socket, head) => {
     const rawPath = (request.url ?? '').split('?', 1)[0] ?? '';
@@ -495,24 +565,18 @@ export async function startManagedLocalGateway(
     }
 
     const origin = request.headers.origin;
-    if (origin !== undefined) {
-      const scheme =
-        socket instanceof TLSSocket && socket.encrypted ? 'https' : 'http';
-      if (
-        !isAllowedUpgradeOrigin({
-          origin,
-          host,
-          scheme,
-          bindIsLoopback,
-          port: actualPort,
-          allowedOrigins,
-        })
-      ) {
-        audit?.reject(403);
-        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-        socket.destroy();
-        return;
-      }
+    if (origin !== undefined && !allowOrigin(origin, host)) {
+      audit?.reject(403);
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (teamAuth) {
+      // Browser WebSocket handshakes cannot prove the current team session.
+      audit?.reject(401);
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
     }
 
     if (isTerminal) {
@@ -638,16 +702,17 @@ export async function startManagedLocalGateway(
   if (tokenQrNoEffect) {
     writeStderrLine(tokenQrNoEffect);
   }
-  await printRemoteQuickstart({
-    bind: options.hostname,
-    boundAddress: bound.boundAddress,
-    port: actualPort,
-    tls: Boolean(tlsFiles),
-    token,
-    generated: false,
-    web: true,
-    tokenQrMode,
-  });
+  if (!teamAuth)
+    await printRemoteQuickstart({
+      bind: options.hostname,
+      boundAddress: bound.boundAddress,
+      port: actualPort,
+      tls: Boolean(tlsFiles),
+      token,
+      generated: false,
+      web: true,
+      tokenQrMode,
+    });
 
   let closePromise: Promise<void> | undefined;
   return {

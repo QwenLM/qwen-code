@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
+import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -65,6 +66,23 @@ class WorkspaceRuntimeResolverTest {
         assertThat(resolved.scope().getIsolationClass()).isEqualTo("session");
         verify(authority).authorizeExternal(session, null);
         verify(authority, never()).authorize(session);
+    }
+
+    @Test
+    void capabilitiesAnswerTheProjectDirectoryOfAWorktree() {
+        String worktree = ".qwen-managed-worktrees/id/queries";
+        var saved = new ContextBinding("tenant", "workspace", 7, "workspace", worktree,
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 3);
+        when(session.workspace()).thenReturn(saved);
+        when(authority.isExternal(saved)).thenReturn(true);
+        when(sessions.projectRelative("tenant", worktree)).thenReturn("queries");
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getRuntimeBroker().setProvisioner("external-workspace");
+
+        var capabilities = ManagedRuntimeCoordinator.resolver(sessions, resolver(), properties, "", "/", null)
+                .resolveCapabilities("session", null).toCompletableFuture().join();
+        assertThat(capabilities.workspaceContext())
+                .isEqualTo(new HarnessSessionResolver.WorkspaceContext(worktree, "3", "queries"));
     }
 
     @Test

@@ -8,6 +8,7 @@ import type { Messages, WebShellLanguage } from '../../i18n.js';
 
 export const LIVE_COMMAND_MESSAGES = {
   en: {
+    'runningCommands.live.packages': 'Packages built',
     'runningCommands.live.running': 'Running',
     'runningCommands.live.waiting': 'Waiting',
     'runningCommands.live.remaining': (v) => `${v?.time} left in wait`,
@@ -15,6 +16,7 @@ export const LIVE_COMMAND_MESSAGES = {
     'runningCommands.live.outputAge': (v) => `Last output ${v?.time} ago`,
   },
   'zh-CN': {
+    'runningCommands.live.packages': '已构建包数',
     'runningCommands.live.running': '正在执行',
     'runningCommands.live.waiting': '定时等待',
     'runningCommands.live.remaining': (v) => `本轮等待剩余 ${v?.time}`,
@@ -22,6 +24,7 @@ export const LIVE_COMMAND_MESSAGES = {
     'runningCommands.live.outputAge': (v) => `最近输出 ${v?.time}前`,
   },
   'zh-TW': {
+    'runningCommands.live.packages': '已建置套件數',
     'runningCommands.live.running': '正在執行',
     'runningCommands.live.waiting': '定時等待',
     'runningCommands.live.remaining': (v) => `本輪等待剩餘 ${v?.time}`,
@@ -29,6 +32,7 @@ export const LIVE_COMMAND_MESSAGES = {
     'runningCommands.live.outputAge': (v) => `最近輸出 ${v?.time}前`,
   },
   ru: {
+    'runningCommands.live.packages': 'Собрано пакетов',
     'runningCommands.live.running': 'Выполняется',
     'runningCommands.live.waiting': 'Ожидание',
     'runningCommands.live.remaining': (v) => `Осталось ${v?.time} ожидания`,
@@ -36,6 +40,7 @@ export const LIVE_COMMAND_MESSAGES = {
     'runningCommands.live.outputAge': (v) => `Вывод ${v?.time} назад`,
   },
   ar: {
+    'runningCommands.live.packages': 'الحزم المبنية',
     'runningCommands.live.running': 'قيد التنفيذ',
     'runningCommands.live.waiting': 'قيد الانتظار',
     'runningCommands.live.remaining': (v) => `المتبقي ${v?.time} للانتظار`,
@@ -43,6 +48,7 @@ export const LIVE_COMMAND_MESSAGES = {
     'runningCommands.live.outputAge': (v) => `آخر إخراج منذ ${v?.time}`,
   },
   ja: {
+    'runningCommands.live.packages': 'ビルド済みパッケージ',
     'runningCommands.live.running': '実行中',
     'runningCommands.live.waiting': '待機中',
     'runningCommands.live.remaining': (v) => `待機残り ${v?.time}`,

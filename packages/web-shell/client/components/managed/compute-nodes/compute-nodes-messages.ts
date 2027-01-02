@@ -320,10 +320,10 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   workspacesTitle: (count) => `Bound external workspaces (${count})`,
   workspaceIsolationSession: 'session',
   workspaceIsolationWorkspace: 'workspace',
-  effectiveModeFilesAndShell: 'Files + Shell (approval required)',
+  effectiveModeFilesAndShell: 'Files + Shell',
   effectiveModeFilesOnly: 'Files only',
   effectiveModeFilesAndShellHint:
-    'Bound external workspaces can edit files and run foreground Shell commands on this node. Every remote Shell command requires approval (default or auto-edit; never yolo).',
+    'Bound external workspaces can edit files and run foreground Shell commands on this node using the session’s approval policy.',
   effectiveModeServerDisabledHint:
     'This node supports Shell (fg-shell/1), but External Workspace Shell is off on this server. Bound workspaces run in Files only mode until QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true is enabled.',
   effectiveModeServerDisabledInline:
@@ -337,7 +337,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     'This external workspace session runs in Files only mode (remote Shell is not enabled).',
   sessionModeExternalShell: 'External · Files + Shell',
   sessionModeExternalShellTooltip:
-    'This external workspace session supports files and foreground Shell commands (approval required).',
+    'This external workspace session supports files and foreground Shell commands.',
   sessionModeExternalShellDisabled: 'External · Shell unavailable',
   sessionModeExternalShellDisabledReason:
     'This session cannot start a new turn while Shell is unavailable. Check the worker’s Shell capability and the server policy.',
@@ -416,7 +416,7 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: 'Isolation class',
   workspaceIsolationSessionHint:
-    'Session isolation allows file operations. Foreground Shell requires worker support, server enablement and approval.',
+    'Session isolation allows file operations. Foreground Shell requires worker support and server enablement, then follows the session approval policy.',
   workspaceIsolationWorkspaceHint:
     'Workspace isolation supports file operations only, without foreground Shell.',
   workspaceCreateSummary: (nodeName, path, isolationLabel) =>
@@ -598,10 +598,10 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   workspacesTitle: (count) => `已绑定外部工作区（${count}）`,
   workspaceIsolationSession: '会话隔离',
   workspaceIsolationWorkspace: '工作区隔离',
-  effectiveModeFilesAndShell: '文件 + Shell（需审批）',
+  effectiveModeFilesAndShell: '文件 + Shell',
   effectiveModeFilesOnly: '仅文件',
   effectiveModeFilesAndShellHint:
-    '绑定后的外部工作区可在此节点编辑文件并运行前台 Shell 命令。每条远程 Shell 命令均需审批（default 或 auto-edit，不支持 yolo）。',
+    '绑定后的外部工作区可在此节点编辑文件并按会话审批策略运行前台 Shell 命令。',
   effectiveModeServerDisabledHint:
     '该节点支持 Shell（fg-shell/1），但当前服务端未开启外部工作区 Shell。绑定工作区将以「仅文件」模式运行，需设置 QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true 后才可启用。',
   effectiveModeServerDisabledInline:
@@ -615,7 +615,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
     '此外部工作区会话运行于仅文件模式（未启用远程 Shell）。',
   sessionModeExternalShell: '外部工作区 · 文件 + Shell',
   sessionModeExternalShellTooltip:
-    '此外部工作区会话支持文件操作与前台 Shell 命令（需审批）。',
+    '此外部工作区会话支持文件操作与前台 Shell 命令。',
   sessionModeExternalShellDisabled: '外部工作区 · Shell 不可用',
   sessionModeExternalShellDisabledReason:
     '当前会话无法使用 Shell，暂时无法提交新回合。请检查节点的 Shell 能力和服务端策略。',
@@ -689,7 +689,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: '隔离级别',
   workspaceIsolationSessionHint:
-    '会话隔离支持文件操作。前台 Shell 需节点支持、服务端开启，并逐条审批命令。',
+    '会话隔离支持文件操作。前台 Shell 需节点支持、服务端开启，并按会话审批策略执行命令。',
   workspaceIsolationWorkspaceHint:
     '工作区隔离仅支持文件操作，不支持前台 Shell。',
   workspaceCreateSummary: (nodeName, path, isolationLabel) =>
@@ -866,10 +866,10 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   workspacesTitle: (count) => `已繫結外部工作區（${count}）`,
   workspaceIsolationSession: '會話隔離',
   workspaceIsolationWorkspace: '工作區隔離',
-  effectiveModeFilesAndShell: '檔案 + Shell（需審批）',
+  effectiveModeFilesAndShell: '檔案 + Shell',
   effectiveModeFilesOnly: '僅檔案',
   effectiveModeFilesAndShellHint:
-    '繫結後的外部工作區可在此節點編輯檔案並執行前臺 Shell 命令。每條遠端 Shell 命令均需審批（default 或 auto-edit，不支援 yolo）。',
+    '繫結後的外部工作區可在此節點編輯檔案並依會話審批策略執行前臺 Shell 命令。',
   effectiveModeServerDisabledHint:
     '該節點支援 Shell（fg-shell/1），但當前服務端未開啟外部工作區 Shell。繫結工作區將以「僅檔案」模式執行，需設定 QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true 後才可啟用。',
   effectiveModeServerDisabledInline:
@@ -883,7 +883,7 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
     '此外部工作區會話運行於僅檔案模式（未啟用遠端 Shell）。',
   sessionModeExternalShell: '外部工作區 · 檔案 + Shell',
   sessionModeExternalShellTooltip:
-    '此外部工作區會話支援檔案操作與前臺 Shell 命令（需審批）。',
+    '此外部工作區會話支援檔案操作與前臺 Shell 命令。',
   sessionModeExternalShellDisabled: '外部工作區 · Shell 不可用',
   sessionModeExternalShellDisabledReason:
     '當前會話無法使用 Shell，暫時無法提交新回合。請檢查節點的 Shell 能力和服務端策略。',
@@ -957,7 +957,7 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   workspaceDisplayNamePlaceholder: 'my-project',
   workspaceIsolationLabel: '隔離級別',
   workspaceIsolationSessionHint:
-    '會話隔離支援檔案操作。前臺 Shell 需節點支援、服務端開啟，並逐條審批命令。',
+    '會話隔離支援檔案操作。前臺 Shell 需節點支援、服務端開啟，並依會話審批策略執行命令。',
   workspaceIsolationWorkspaceHint:
     '工作區隔離僅支援檔案操作，不支援前臺 Shell。',
   workspaceCreateSummary: (nodeName, path, isolationLabel) =>

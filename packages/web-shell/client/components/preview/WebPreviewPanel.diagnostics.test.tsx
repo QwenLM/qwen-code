@@ -234,6 +234,9 @@ describe('WebPreviewPanel diagnostics state', () => {
     expect(container!.textContent).toContain('boom');
     expect(container!.textContent).not.toContain('502 GET');
     expect(toggle().checked).toBe(false);
+    act(() => findButton('Current')!.click());
+    expect(container!.textContent).toContain('second');
+    expect(container!.textContent).not.toContain('boom');
   });
 
   it('does not fabricate a previous round on refresh and clears both rounds', async () => {
@@ -251,7 +254,13 @@ describe('WebPreviewPanel diagnostics state', () => {
       { id: '1', kind: 'console-error', message: 'boom' },
       2,
     );
-    await refreshPreview(3);
+    const thirdWindow = await refreshPreview(3);
+    await dispatchBridgeMessage(
+      thirdWindow,
+      'diagnostic-event',
+      { id: '3', kind: 'console-error', message: 'fresh' },
+      3,
+    );
     const previousButton = findButton('Before refresh');
     expect(previousButton).toBeDefined();
     expect(previousButton!.textContent).toContain('1');
@@ -266,6 +275,7 @@ describe('WebPreviewPanel diagnostics state', () => {
         .click();
     });
     expect(findButton('Before refresh')).toBeUndefined();
+    expect(container!.textContent).not.toContain('fresh');
     expect(
       container!.querySelectorAll('[data-web-shell-preview-diagnostics] li'),
     ).toHaveLength(0);
@@ -315,6 +325,14 @@ describe('WebPreviewPanel diagnostics state', () => {
       { id: '1', kind: 'console-error', message: 'boom' },
       1,
     );
+    const secondWindow = await refreshPreview(2);
+    await dispatchBridgeMessage(
+      secondWindow,
+      'diagnostic-event',
+      { id: 'current', kind: 'console-error', message: 'before-stop' },
+      2,
+    );
+    expect(findButton('Before refresh')).toBeDefined();
     expect(findButton('Console')!.textContent).toContain('1');
     act(() => findButton('Errors')!.click());
     expect(findButton('Errors')!.getAttribute('aria-pressed')).toBe('true');
@@ -327,27 +345,29 @@ describe('WebPreviewPanel diagnostics state', () => {
     await act(async () => {
       findButton('Console')!.click();
     });
-    expect(mountedIframe().getAttribute('src')).toBe('http://localhost:55102/');
-    const secondWindow = fakeBridgeWindow();
+    expect(mountedIframe().getAttribute('src')).toBe('http://localhost:55103/');
+    const thirdWindow = fakeBridgeWindow();
     await dispatchBridgeMessage(
-      secondWindow,
+      thirdWindow,
       'bridge-ready',
-      { href: 'http://localhost:55102/' },
-      2,
+      { href: 'http://localhost:55103/' },
+      3,
     );
     expect(
       container!.querySelector('[data-web-shell-preview-diagnostics]'),
     ).not.toBeNull();
+    expect(findButton('Before refresh')).toBeUndefined();
     expect(findButton('All')!.getAttribute('aria-pressed')).toBe('true');
     expect(container!.textContent).not.toContain('boom');
+    expect(container!.textContent).not.toContain('before-stop');
     expect(
       container!.querySelectorAll('[data-web-shell-preview-diagnostics] li'),
     ).toHaveLength(0);
     await dispatchBridgeMessage(
-      secondWindow,
+      thirdWindow,
       'diagnostic-event',
       { id: '2', kind: 'console-warn', message: 'after-stop-warn' },
-      2,
+      3,
     );
     expect(container!.textContent).toContain('after-stop-warn');
   });

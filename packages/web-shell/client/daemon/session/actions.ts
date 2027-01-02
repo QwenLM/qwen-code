@@ -9,6 +9,7 @@ import {
   beginPendingEffortTimelineChange,
   beginPendingModelTimelineChange,
 } from './pending-timeline-change.js';
+import { hasPreviewSelectionText } from '../../utils/preview-selection-tag.js';
 import { hasPossibleTablePreview } from '../../utils/table-preview.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
@@ -651,6 +652,8 @@ export function createDaemonSessionActions({
       options?.suppressInputHistory ||
       hasPossibleTablePreview(text) ||
       hasPossibleTablePreview(options?.submittedPrompt ?? '') ||
+      hasPreviewSelectionText(text) ||
+      hasPreviewSelectionText(options?.submittedPrompt ?? '') ||
       options?.inputAnnotations?.some((annotation) => {
         const kind = annotation?.reference?.kind;
         return kind === 'table-selection' || kind === 'preview-selection';
@@ -3334,23 +3337,7 @@ export function createDaemonSessionActions({
     },
 
     async restoreWorktreeSession(sessionId, options) {
-      try {
-        return await restoreDetachedWorktreeSession(
-          sessionId,
-          options.workspaceCwd,
-        );
-      } catch (error) {
-        if (isSystemOverloadedError(error)) {
-          dispatchActionError(
-            addNotice,
-            'Restore worktree session failed',
-            error,
-            'load_session',
-            { code: 'system_overloaded' },
-          );
-        }
-        throw error;
-      }
+      return restoreDetachedWorktreeSession(sessionId, options.workspaceCwd);
     },
 
     async reloadSession(signal, options) {

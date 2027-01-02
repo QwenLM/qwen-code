@@ -36,6 +36,7 @@ import {
   mcpGatingEqual,
 } from './hot-reload.js';
 import {
+  LoadedMcpApprovals,
   loadMcpApprovals,
   resetMcpApprovalsForTesting,
 } from './mcpApprovals.js';
@@ -117,6 +118,7 @@ interface FakeConfigState {
   approvalMode?: ApprovalMode;
   bareMode?: boolean;
   safeMode?: boolean;
+  unattended?: boolean;
 }
 
 function makeFakeConfig(cwd: string, state: FakeConfigState) {
@@ -133,6 +135,7 @@ function makeFakeConfig(cwd: string, state: FakeConfigState) {
   });
   const config = {
     getApprovalMode: () => state.approvalMode ?? ApprovalMode.DEFAULT,
+    isInteractive: () => !state.unattended,
     getBareMode: () => state.bareMode ?? false,
     isSafeMode: () => state.safeMode ?? false,
     getTargetDir: () => cwd,
@@ -192,6 +195,7 @@ describe('registerMcpHotReload', () => {
 
   afterEach(() => {
     delete process.env['QWEN_CODE_MCP_APPROVALS_PATH'];
+    vi.unstubAllEnvs();
     resetMcpApprovalsForTesting();
     fs.rmSync(cwd, { recursive: true, force: true });
   });
@@ -637,6 +641,64 @@ describe('registerMcpHotReload', () => {
     } finally {
       appEvents.off(AppEvent.McpPendingApprovalChanged, spy);
     }
+  });
+
+  it('unattended: reads new rejections from the worktree and main checkout', async () => {
+    const fc = makeFakeConfig(cwd, {
+      settingsMcp: {},
+      gating: {},
+      unattended: true,
+    });
+    const mainCheckoutRoot = path.join(cwd, 'main');
+    Object.assign(settings, {
+      workspace: {
+        path: path.join(
+          mainCheckoutRoot,
+          'subdirectory',
+          '.qwen',
+          'settings.json',
+        ),
+      },
+    });
+    const { file } = loadMcpApprovals();
+    registerMcpHotReload(
+      watcher,
+      settings,
+      fc.config,
+      undefined,
+      mainCheckoutRoot,
+    );
+    const otherProcess = new LoadedMcpApprovals({ ...file, config: {} }, []);
+    const old = { command: 'v1' };
+    await otherProcess.setState(cwd, 'old', old, 'rejected');
+    await otherProcess.setState(mainCheckoutRoot, 'main', old, 'rejected');
+
+    merged.mcpServers = {
+      new: { command: 'new', scope: 'workspace' },
+      old: { command: 'v2', scope: 'workspace' },
+      main: { command: 'v2', scope: 'workspace' },
+    };
+    await listener([]);
+
+    expect(fc.setPendingMcpServers).toHaveBeenCalledWith(['old', 'main']);
+  });
+
+  it('keeps a newly added project MCP server pending in a container sandbox', async () => {
+    vi.stubEnv('SANDBOX', 'qwen-code-sandbox-test');
+    const fc = makeFakeConfig(cwd, {
+      settingsMcp: {},
+      gating: {},
+      unattended: true,
+    });
+    Object.assign(settings, {
+      workspace: { path: path.join(cwd, '.qwen', 'settings.json') },
+    });
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = { ws: { command: 'fixture', scope: 'workspace' } };
+    await listener([]);
+
+    expect(fc.setPendingMcpServers).toHaveBeenCalledWith(['ws']);
   });
 
   it('YOLO: does not compute pending or emit McpPendingApprovalChanged for gated servers', async () => {

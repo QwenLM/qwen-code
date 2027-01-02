@@ -212,6 +212,31 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     }
   });
 
+  it('reports logical bytes using only OSS metadata GETs', async () => {
+    const objects = mockOss();
+    await run('init', '--to', uri, ...flags());
+    await run('create', '--to', uri, ...flags());
+    const stats = () => run('list', '--stats', '--from', uri, ...flags());
+    vi.mocked(fetch).mockClear();
+    expect(await stats()).toMatchObject({
+      snapshotCount: 1,
+      totalLogicalBytes: 14,
+      dataBlocksVerified: false,
+      snapshots: [{ logicalBytes: 14, growthBytes: null }],
+    });
+    for (const [url, init] of vi.mocked(fetch).mock.calls) {
+      expect(init?.method ?? 'GET').toBe('GET');
+      expect(String(url)).not.toContain('/objects/');
+    }
+    const manifest = [...objects.keys()].find((k) =>
+      k.includes('/snapshots/'),
+    )!;
+    objects.set(manifest, Buffer.alloc(0));
+    await expect(stats()).rejects.toThrow(
+      'Backup failed to compute logical bytes from all listed manifests.',
+    );
+  });
+
   it('checks OSS with GET only and discards a failed listing', async () => {
     mockOss();
     await run('init', '--to', uri, ...flags());

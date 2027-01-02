@@ -486,7 +486,7 @@ export function WorkspaceBindingCreator({
   const [supportsApprovalModeSelection, setSupportsApprovalModeSelection] =
     useState(false);
   const [sessionOptions, setSessionOptions] = useState<
-    ManagedSessionOptions & { agentId: string }
+    ManagedSessionOptions & { agentId: string; workspaceId: string }
   >();
   const [catalogModels, setCatalogModels] = useState<
     readonly ManagedModelOption[] | null
@@ -1320,6 +1320,7 @@ export function WorkspaceBindingCreator({
           throw new Error(t('managed.approvalOptionsInvalid'));
         const options = await binding.getSessionOptions(agentId, {
           clientId,
+          workspaceId: selected || undefined,
           signal: abort.signal,
         });
         if (abort.signal.aborted) return;
@@ -1357,6 +1358,7 @@ export function WorkspaceBindingCreator({
         setSessionOptions((current) => ({
           ...options,
           agentId,
+          workspaceId: selected,
           approvalMode:
             current?.agentId === agentId &&
             options.availableApprovalModes.includes(current.approvalMode)
@@ -1378,6 +1380,7 @@ export function WorkspaceBindingCreator({
     binding,
     clientId,
     agentId,
+    selected,
     supportsApprovalModeSelection,
     optionsRevision,
     t,
@@ -1436,7 +1439,10 @@ export function WorkspaceBindingCreator({
   ]);
 
   const currentOptions =
-    sessionOptions?.agentId === agentId ? sessionOptions : undefined;
+    sessionOptions?.agentId === agentId &&
+    sessionOptions.workspaceId === selected
+      ? sessionOptions
+      : undefined;
   const reasoningEffortSupported =
     currentOptions?.reasoningEffortSupported === true;
   const selectedCatalogModel =

@@ -19,7 +19,7 @@ Qwen Code offers five distinct permission modes that allow you to flexibly contr
 ### Quick Reference Guide
 
 - **Start in Plan Mode**: Great for understanding before making changes
-- **Auto Mode (default)**: The default out-of-the-box experience — an LLM classifier auto-approves safe actions and blocks risky ones, minimizing interruptions while keeping a safety net
+- **Auto Mode (default in interactive sessions)**: The default out-of-the-box experience — an LLM classifier auto-approves safe actions and blocks risky ones, minimizing interruptions while keeping a safety net
 - **Switch to Ask Permissions**: When you want manual approval for every file edit and shell command
 - **Switch to Auto-Edit**: When you're making lots of safe code changes
 - **Use YOLO sparingly**: Only for trusted automation in controlled environments
@@ -81,7 +81,7 @@ To start a new session in Plan Mode, use the `/approval-mode` then select `plan`
 You can also run a query in Plan Mode directly with `-p` or `prompt`:
 
 ```bash
-qwen --prompt "What is machine learning?"
+qwen --approval-mode plan --prompt "How is authentication implemented here?"
 ```
 
 ### Example: Planning a complex refactor
@@ -130,7 +130,7 @@ You can switch into Ask Permissions Mode during a session using **Shift+Tab**�
 
 **Start a new session in Ask Permissions Mode**
 
-Standard sessions in trusted folders default to Auto Mode. The built-in default is Ask Permissions Mode in untrusted folders and when using `--bare` or `--safe-mode`.
+Interactive sessions in trusted folders default to Auto Mode. The built-in default is Ask Permissions Mode in one-shot runs (`qwen -p`, a positional prompt or piped input), in untrusted folders and when using `--bare` or `--safe-mode`.
 
 To [set Ask Permissions Mode as the default](#configure-ask-permissions-mode-as-default), set `tools.approvalMode` to `"default"` in `~/.qwen/settings.json` for your user account or in `.qwen/settings.json` for the current project. To select it for a single launch, pass `--approval-mode default`. To switch the current session, use:
 
@@ -140,13 +140,11 @@ To [set Ask Permissions Mode as the default](#configure-ask-permissions-mode-as-
 
 **Run "headless" queries in Ask Permissions Mode**
 
-Headless runs with text input use the same startup defaults as interactive sessions. In these runs, Auto and Ask Permissions exclude the shell and monitor tools by default. File edits are refused when the model attempts them, because nobody can approve them. In Ask Permissions, a [`PermissionRequest` hook](./hooks.md#permissionrequest) can approve them. Qwen Code can still save to its own managed memory.
-
-An explicit allow rule in `permissions.allow` or `--allowed-tools` can keep a tool available. The selected approval mode and permission rules then determine which calls can run. For example, a path-scoped allow rule can keep `edit` available, and Auto Mode can still approve ordinary workspace edits outside that rule.
+Headless runs with text input start in Ask Permissions unless a mode was chosen with `--approval-mode` or `tools.approvalMode`. Nobody can approve a call there, so a call that would ask is declined and the run goes on. Shell commands that only read inside the workspace, such as `git status`, run without a rule. Other commands and file edits need an allow rule or a [`PermissionRequest` hook](./hooks.md#permissionrequest) that approves them. Qwen Code can still save to its own managed memory. See [Tool approval in one-shot runs](./headless.md#tool-approval-in-one-shot-runs).
 
 With both `--input-format stream-json` and `--output-format stream-json`, the host can respond to approval requests through the protocol. Updated TypeScript and Python SDKs request Ask Permissions as their session default on supported CLI versions. An explicit approval mode from the SDK options, a CLI flag, or `tools.approvalMode` takes precedence.
 
-To run in Ask Permissions Mode explicitly:
+To run in Ask Permissions Mode when a settings file chooses another mode:
 
 ```
 qwen --approval-mode default --prompt "Analyze this code for potential bugs"

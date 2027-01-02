@@ -12,7 +12,7 @@ import {
   turnCompleteEvent,
 } from './utils/mockDaemon';
 
-test('opens a session publication only after explicit selection', async ({
+test('@smoke opens a session publication only after explicit selection', async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -48,7 +48,7 @@ test('opens a session publication only after explicit selection', async ({
         eventCount: 1,
         lastEventTime: 2,
         droppedLines: 0,
-        recentEvents: [{ at: 2, line: 'Local: http://localhost:5173/' }],
+        recentEvents: [{ at: 2, line: ' ┃ Local http://localhost:5173/' }],
       },
     ],
     events: [
@@ -56,6 +56,11 @@ test('opens a session publication only after explicit selection', async ({
       turnCompleteEvent('build', { id: 2 }),
     ],
     artifacts: [
+      {
+        ...artifact,
+        id: 'first',
+        url: 'https://preview.example.test/private-first/',
+      },
       artifact,
       {
         ...artifact,
@@ -89,8 +94,11 @@ test('opens a session publication only after explicit selection', async ({
     panel.getByRole('textbox', { name: 'Development URL' }),
   ).toHaveValue('');
   const candidate = panel.getByRole('button', {
-    name: /preview\.example\.test/,
+    name: /preview\.example\.test.*Published #2/,
   });
+  await expect(
+    panel.getByRole('button', { name: /Published #1/ }),
+  ).toBeVisible();
   await expect(candidate).toBeVisible();
   await expect(
     panel.getByRole('button', { name: /localhost:5173/ }),

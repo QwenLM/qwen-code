@@ -111,7 +111,8 @@ final class ManagedStoreAssembly {
         this.turnSettings = new JdbcTurnSettingsStore(
                 new JdbcShellEnvironmentStore(jdbc, objectMapper, clock, workspaces, properties),
                 new JdbcHostInstructionsStore(jdbc, objectMapper, clock, workspaces, properties),
-                new JdbcDisabledSkillsStore(jdbc, objectMapper, clock, workspaces, properties));
+                new JdbcDisabledSkillsStore(jdbc, objectMapper, clock, workspaces, properties),
+                new JdbcWakeModelStore(jdbc, clock, modelCatalog));
         boolean phaseTimingsPersistenceEnabled = properties.getDiagnostics() == null
                 || properties.getDiagnostics().isPhaseTimingsPersistenceEnabled();
         this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc, phaseTimingsPersistenceEnabled);

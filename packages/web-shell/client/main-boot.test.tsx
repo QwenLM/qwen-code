@@ -51,23 +51,30 @@ vi.mock('./components/WorkspaceSessionProvider', () => ({
 vi.mock('./ManagedAgentWebShell', () => ({
   ManagedAgentWebShell: () => null,
 }));
-vi.mock('./config/daemon', () => ({
-  getDaemonBaseUrl: () => '',
-  getAllowedDaemonOrigin: (value: string) => value,
-  confirmDaemonTarget: vi.fn(),
-  isKnownDaemonTarget: () => false,
-  isDaemonMixedContent: () => false,
-  // No token in the URL, so boot blocks on the postMessage handshake — the
-  // window in which the watchdog's grace period can expire.
-  getDaemonToken: () => testState.storedToken,
-  navigateToDaemon: vi.fn(),
-  persistDaemonToken: vi.fn(),
-  removeDaemonTokenFromUrl: testState.removeToken,
-  waitForDaemonTokenMessage: () =>
-    new Promise<string>((resolve) => {
-      testState.resolveToken = resolve;
-    }),
-}));
+vi.mock('./config/daemon', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./config/daemon')>();
+  return {
+    getDaemonBaseUrl: () => '',
+    getAllowedDaemonOrigin: (value: string) => value,
+    confirmDaemonTarget: vi.fn(),
+    isKnownDaemonTarget: () => false,
+    isDaemonMixedContent: () => false,
+    // No token in the URL, so boot blocks on the postMessage handshake — the
+    // window in which the watchdog's grace period can expire.
+    getDaemonToken: () => testState.storedToken,
+    navigateToDaemon: vi.fn(),
+    persistDaemonToken: vi.fn(),
+    removeDaemonTokenFromUrl: testState.removeToken,
+    waitForDaemonTokenMessage: () =>
+      new Promise<string>((resolve) => {
+        testState.resolveToken = resolve;
+      }),
+    getTeamSetupToken: actual.getTeamSetupToken,
+    persistTeamSetupToken: actual.persistTeamSetupToken,
+    clearTeamSetupToken: actual.clearTeamSetupToken,
+    readTokenFromLocation: actual.readTokenFromLocation,
+  };
+});
 
 describe('web shell boot', () => {
   beforeEach(() => {
@@ -85,10 +92,53 @@ describe('web shell boot', () => {
       'data-web-shell-unsupported-browser',
     );
     document.querySelector('meta[name="qwen-managed-app"]')?.remove();
+    document.querySelector('meta[name="qwen-local-team"]')?.remove();
     window.localStorage.removeItem('qwen-code-web-shell-language');
+    window.sessionStorage.removeItem('qwen-team-setup-token');
     window.history.replaceState(null, '', '/');
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('passes only the fragment to team setup without waiting for daemon credentials', async () => {
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      '<meta name="qwen-managed-app" content="true"><meta name="qwen-local-team" content="true">',
+    );
+    window.history.replaceState(null, '', '/?daemon=invalid#token=setup-only');
+    document.body.innerHTML = '<div id="root"></div>';
+    testState.storedToken = 'personal';
+    await import('./main');
+    await vi.dynamicImportSettled();
+    expect(testState.rendered[0]).toMatchObject({
+      props: { bootstrapToken: 'setup-only' },
+    });
+    expect(testState.removeToken).toHaveBeenCalledOnce();
+    expect(testState.resolveToken).toBeUndefined();
+  });
+
+  it('keeps the team setup token across a refresh after the fragment is scrubbed', async () => {
+    document.head.insertAdjacentHTML(
+      'beforeend',
+      '<meta name="qwen-managed-app" content="true"><meta name="qwen-local-team" content="true">',
+    );
+    window.history.replaceState(null, '', '/#token=setup-only');
+    document.body.innerHTML = '<div id="root"></div>';
+    await import('./main');
+    await vi.dynamicImportSettled();
+    expect(testState.rendered[0]).toMatchObject({
+      props: { bootstrapToken: 'setup-only' },
+    });
+    expect(testState.removeToken).toHaveBeenCalledOnce();
+
+    testState.rendered = [];
+    vi.resetModules();
+    window.history.replaceState(null, '', '/');
+    await import('./main');
+    await vi.dynamicImportSettled();
+    expect(testState.rendered[0]).toMatchObject({
+      props: { bootstrapToken: 'setup-only' },
+    });
   });
 
   it('keeps the native HTML update message on unsupported browsers', async () => {

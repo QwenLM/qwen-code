@@ -119,61 +119,97 @@ export function hasPreviewSource(
   return hasPreviewEvidence(tags, annotations) || hasPreviewSelectionText(text);
 }
 
-export function stripPreviewSelectionBlocks(text: string): string {
-  if (!hasPreviewSelectionText(text)) return text;
+function isOneEditAway(left: string, right: string): boolean {
+  if (left === right) return true;
+  if (Math.abs(left.length - right.length) > 1) return false;
+  let leftIndex = 0;
+  let rightIndex = 0;
+  let edits = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    if (left[leftIndex] === right[rightIndex]) {
+      leftIndex += 1;
+      rightIndex += 1;
+      continue;
+    }
+    edits += 1;
+    if (edits > 1) return false;
+    if (left.length > right.length) {
+      leftIndex += 1;
+    } else if (left.length < right.length) {
+      rightIndex += 1;
+    } else {
+      leftIndex += 1;
+      rightIndex += 1;
+    }
+  }
+  if (leftIndex < left.length || rightIndex < right.length) edits += 1;
+  return edits <= 1;
+}
+
+function matchPreviewSelectionBlock(
+  lines: string[],
+  index: number,
+  blocks: readonly string[][],
+): number | null {
+  for (const block of blocks) {
+    if (index + block.length > lines.length) continue;
+    let exact = 0;
+    let edited = 0;
+    let matches = true;
+    for (let offset = 0; offset < block.length; offset += 1) {
+      const line = lines[index + offset]!;
+      const expected = block[offset]!;
+      if (line === expected) {
+        exact += 1;
+        continue;
+      }
+      if (!isOneEditAway(line, expected)) {
+        matches = false;
+        break;
+      }
+      edited += 1;
+      if (edited > 1) {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches) continue;
+    if (exact === block.length) return block.length;
+    if (block.length > 1 && exact === block.length - 1) return block.length;
+  }
+  return null;
+}
+
+export function stripPreviewSelectionBlocks(
+  text: string,
+  known: readonly string[] = [],
+): string {
+  const blocks = known
+    .filter((value) => value.startsWith(PREVIEW_SELECTION_MARKER))
+    .map((value) =>
+      value.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n'),
+    );
+  if (blocks.length === 0) return text;
   const lines = text.split('\n');
   const out: string[] = [];
   let removedAny = false;
   let index = 0;
   while (index < lines.length) {
-    const line = lines[index]!;
-    const trimmed = line.trim();
-    let blockStart = -1;
-    let metadataEnd: number | null = null;
-    if (trimmed === PREVIEW_SELECTION_MARKER) {
-      metadataEnd = parsePreviewMetadata(lines, index + 1);
-      if (metadataEnd !== null) blockStart = index;
-    } else if (isPreviewMetadataLine(line)) {
-      metadataEnd = parsePreviewMetadata(lines, index);
-      if (metadataEnd !== null) {
-        const previousTrim = index > 0 ? lines[index - 1]!.trim() : '';
-        if (
-          index > 0 &&
-          (/^\[.*\]$/.test(previousTrim) ||
-            previousTrim.includes('Web Preview'))
-        ) {
-          blockStart = index - 1;
-          if (out.length > 0 && out[out.length - 1] === lines[index - 1]) {
-            out.pop();
-          }
-        } else {
-          blockStart = index;
-        }
-      }
-    }
-    if (blockStart === -1 || metadataEnd === null) {
-      out.push(line);
+    const matchedLength = matchPreviewSelectionBlock(lines, index, blocks);
+    if (matchedLength === null) {
+      out.push(lines[index]!);
       index += 1;
       continue;
     }
-    let end = metadataEnd;
-    if (end < lines.length) {
-      const fenceMatch = /^(`{3,})html$/.exec(lines[end]!.trim());
-      if (fenceMatch) {
-        const fence = fenceMatch[1]!;
-        let close = end + 1;
-        while (close < lines.length && lines[close]!.trim() !== fence) {
-          close += 1;
-        }
-        if (close < lines.length) end = close + 1;
-      }
-    }
     removedAny = true;
-    index = end;
-    while (index < lines.length && lines[index]!.trim() === '') index += 1;
-    while (out.length > 0 && out[out.length - 1]!.trim() === '') out.pop();
+    index += matchedLength;
+    while (index < lines.length && lines[index] === '') index += 1;
+    if (out.length > 0 && out[out.length - 1] === '') out.pop();
   }
-  return removedAny ? out.join('\n').trim() : text;
+  if (!removedAny) return text;
+  while (out.length > 0 && out[0] === '') out.shift();
+  while (out.length > 0 && out[out.length - 1] === '') out.pop();
+  return out.join('\n');
 }
 
 export function withoutPreviewTags(

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { XIcon } from 'lucide-react';
 import type { WebShellComposerTag } from '../../customization';
 import { useI18n } from '../../i18n';
@@ -64,6 +64,7 @@ export function WebPreviewSelection({
 }) {
   const { language } = useI18n();
   const text = selectionLabels[language];
+  const errorId = useId();
   const removeButtonsRef = useRef<Array<HTMLButtonElement | null>>([]);
   const pendingFocusIndexRef = useRef<number | null>(null);
   useEffect(() => {
@@ -127,7 +128,12 @@ export function WebPreviewSelection({
         onChange={(event) => onRequestChange(event.target.value)}
       />
       {error && (
-        <p key={errorKey} role="alert" className="text-destructive">
+        <p
+          key={errorKey}
+          id={errorId}
+          role="alert"
+          className="text-destructive"
+        >
           {error}
         </p>
       )}
@@ -136,6 +142,7 @@ export function WebPreviewSelection({
           type="button"
           size="sm"
           disabled={!onAdd}
+          aria-describedby={error ? errorId : undefined}
           onClick={() => onAdd?.(request.trim())}
         >
           {text.add}

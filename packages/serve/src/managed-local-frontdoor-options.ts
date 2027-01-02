@@ -524,6 +524,16 @@ export function validateManagedLocalFrontDoorConfig(
     options.tlsCert,
     options.tlsKey,
   );
+  if (options.team && tlsCert) {
+    throw new Error(
+      '--team supports loopback HTTP only; do not combine it with --tls-cert/--tls-key.',
+    );
+  }
+  if (options.team && (options.allowOrigins?.length ?? 0) > 0) {
+    throw new Error(
+      '--allow-origin is not supported with --team; team mode accepts same-origin requests only.',
+    );
+  }
   const explicitToken = validateExplicitManagedLocalToken(options.token);
   if (options.managedOnly) {
     const entries =

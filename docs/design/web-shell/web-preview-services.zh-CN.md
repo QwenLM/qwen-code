@@ -8,7 +8,7 @@
 
 ## 设计
 
-`App.tsx` 通过 `ArtifactPanel` 传递归属当前会话的任务，并沿用已有会话产物。只有活动的空白 `WebPreviewPanel` 展示 `WebPreviewServices`，不缓存候选。`web-preview-services.ts` 先从运行中的会话 monitor 启动行（排除 MCP 和代理任务）选取带明确端口的 localhost 或 127.0.0.1 根地址，再选取 Artifact 发布的可用 HTML/link 结果，排除快照。不使用标题，拒绝用户信息、查询串和片段。复用 `parseWebPreviewUrl` 校验协议及受保护源。最多显示五个不同目标，仅标明来源和源地址。
+`App.tsx` 通过 `ArtifactPanel` 传递归属当前会话的任务，并沿用已有会话产物。只有活动的空白 `WebPreviewPanel` 展示 `WebPreviewServices`，不缓存候选。`web-preview-services.ts` 先从运行中的会话 monitor 启动行（排除 MCP 和代理任务）选取带明确端口的 localhost 或 127.0.0.1 根地址，再选取 Artifact 发布的可用 HTML/link 结果，排除快照。不使用标题，拒绝用户信息、查询串和片段。复用 `parseWebPreviewUrl` 校验协议及受保护源。按规范化后的完整地址去重，最多显示五个目标。同源发布页按列表顺序编号，便于分别选择，同时隐藏路径和标题。其他候选仅标明来源和源地址。
 
 按钮仅在用户激活时调用现有变更回调。说明 localhost 指浏览器设备而非远程工作区。地址可能失效。标签打开、导航、视口及沙箱均不变。
 

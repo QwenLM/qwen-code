@@ -109,9 +109,11 @@ export function isAuditUnavailableStatus(status: number): boolean {
 }
 
 const cachedDaemonTokens = new Map<string, string>();
+const memoryDaemonTokens = new Map<string, string>();
 const DAEMON_AUTH_MESSAGE_TYPE = 'qwen-daemon-auth';
 const DEFAULT_TOKEN_MESSAGE_TIMEOUT_MS = 2500;
 const DAEMON_TOKEN_STORAGE_KEY = 'qwen-daemon-token';
+const TEAM_SETUP_TOKEN_STORAGE_KEY = 'qwen-team-setup-token';
 
 function daemonTokenStorageKey(baseUrl?: string): string {
   // Total by contract: callers include the boot path, and the module must
@@ -147,6 +149,7 @@ function readStoredDaemonToken(key: string): string | undefined {
 
 export function persistDaemonToken(token: string, baseUrl?: string): void {
   const key = daemonTokenStorageKey(baseUrl);
+  memoryDaemonTokens.delete(key);
   if (!token) {
     cachedDaemonTokens.delete(key);
     try {
@@ -165,6 +168,44 @@ export function persistDaemonToken(token: string, baseUrl?: string): void {
   }
 }
 
+export function setMemoryDaemonToken(
+  token: string | undefined,
+  baseUrl?: string,
+): void {
+  const key = daemonTokenStorageKey(baseUrl);
+  if (token) memoryDaemonTokens.set(key, token);
+  else memoryDaemonTokens.delete(key);
+}
+
+export function getTeamSetupToken(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    return (
+      window.sessionStorage.getItem(TEAM_SETUP_TOKEN_STORAGE_KEY) || undefined
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+export function persistTeamSetupToken(token: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(TEAM_SETUP_TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Storage unavailable; the URL token still reaches this boot.
+  }
+}
+
+export function clearTeamSetupToken(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(TEAM_SETUP_TOKEN_STORAGE_KEY);
+  } catch {
+    // Storage unavailable; there is no persisted copy to clear.
+  }
+}
+
 /**
  * The one parse of the URL token grammar: `#token=` (preferred — unlike a
  * query param it is never sent to the server, so it stays out of access logs
@@ -174,7 +215,7 @@ export function persistDaemonToken(token: string, baseUrl?: string): void {
  * `hasReloadSurvivableDaemonToken()` (which must not touch the cache), so the
  * accepted spellings can never drift apart.
  */
-function readTokenFromLocation(): string | undefined {
+export function readTokenFromLocation(): string | undefined {
   if (typeof window === 'undefined') return undefined;
   const fromHash = new URLSearchParams(
     window.location.hash.replace(/^#/, ''),
@@ -207,6 +248,8 @@ export function getDaemonToken(baseUrl?: string): string | undefined {
     return undefined;
   }
   const key = daemonTokenStorageKey(baseUrl);
+  const memory = memoryDaemonTokens.get(key);
+  if (memory) return memory;
   const cached = cachedDaemonTokens.get(key);
   if (cached) return cached;
   const fromUrl =

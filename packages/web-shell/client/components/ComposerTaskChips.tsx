@@ -1170,7 +1170,6 @@ export const ComposerTaskChips = forwardRef<
                 type="button"
                 className={styles.fleetPanelButton}
                 data-testid="composer-fleet-open-overview"
-                aria-haspopup="dialog"
                 onClick={() => {
                   const trigger = chipRefs.current.get('session');
                   if (!trigger) return;
@@ -1702,7 +1701,6 @@ export const ComposerTaskChips = forwardRef<
               className={styles.chip}
               data-kind="session-overview"
               data-testid="composer-fleet-open-overview"
-              aria-haspopup="dialog"
               title={t('sessionsOverview.title')}
               onKeyDown={(event) =>
                 handleChipKeyDown(

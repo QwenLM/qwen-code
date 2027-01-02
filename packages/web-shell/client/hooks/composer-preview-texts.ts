@@ -60,19 +60,39 @@ export function rememberPreviewTexts(
   }
 }
 
+export function rememberPreviewSelectionTexts(
+  target: Set<string>,
+  annotations: readonly DaemonInputAnnotation[] | undefined,
+): void {
+  for (const annotation of annotations ?? []) {
+    if (
+      annotation?.reference?.kind === 'preview-selection' &&
+      annotation.text
+    ) {
+      target.add(annotation.text);
+    }
+  }
+  while (target.size > MAX_KNOWN_PREVIEW_TEXTS) {
+    const oldest = target.values().next().value;
+    if (oldest === undefined) break;
+    target.delete(oldest);
+  }
+}
+
 export function collectPreviewTexts(
   restored: ReadonlySet<string>,
   tags: readonly WebShellComposerTag[],
   inlineTags: readonly InlineTagPlacement[],
+  restoredSelections: ReadonlySet<string> = new Set(),
 ): string[] {
-  const texts = new Set(restored);
+  const texts = new Set([...restored, ...restoredSelections]);
   for (const tag of tags) {
-    if (tag.kind === 'table-selection') {
+    if (tag.kind === 'table-selection' || tag.kind === 'preview-selection') {
       texts.add(getComposerTagSerialized(tag));
     }
   }
   for (const { tag } of inlineTags) {
-    if (tag.kind === 'table-selection') {
+    if (tag.kind === 'table-selection' || tag.kind === 'preview-selection') {
       texts.add(getComposerTagSerialized(tag));
     }
   }

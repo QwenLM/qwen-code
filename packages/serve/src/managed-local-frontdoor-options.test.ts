@@ -533,6 +533,19 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         'reset-local-storage': true,
       }),
     ).toThrow(/--team/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv({
+        ...argv,
+        'tls-cert': '/cert.pem',
+        'tls-key': '/key.pem',
+      }),
+    ).toThrow(/--team supports loopback HTTP only/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv({
+        ...argv,
+        'allow-origin': ['https://app.example'],
+      }),
+    ).toThrow(/--allow-origin is not supported with --team/u);
   });
 
   it('allows pure Managed flags under --managed-only and rejects legacy Local Daemon flags fail-closed', () => {

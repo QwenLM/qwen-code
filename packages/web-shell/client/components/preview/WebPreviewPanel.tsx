@@ -134,6 +134,7 @@ export function WebPreviewPanel({
   previewSources,
   onChange,
   onInsertContext,
+  onInsertDraftContext,
   onAddSelection,
   selectionScope,
 }: {
@@ -143,6 +144,7 @@ export function WebPreviewPanel({
   previewSources?: PreviewSources;
   onChange: (state: WebPreviewState) => void;
   onInsertContext?: (text: string) => void;
+  onInsertDraftContext?: (text: string) => void;
   selectionScope?: string;
 }) {
   const { t, language } = useI18n();
@@ -582,6 +584,15 @@ export function WebPreviewPanel({
     0,
   );
   const activeDisplayUrl = (bridgeEnabled && currentRouteHref) || urlHref || '';
+  const selectionError = addBlock
+    ? addBlock.reason === 'draft-full'
+      ? t('webPreview.draftFull')
+      : addBlock.reason === 'command'
+        ? t('webPreview.commandBlocked')
+        : t('webPreview.addBlocked')
+    : !onAddSelection
+      ? t('webPreview.addBlocked')
+      : undefined;
 
   return (
     <section
@@ -601,6 +612,7 @@ export function WebPreviewPanel({
           }
           setDirectLoaded(false);
           setBridgeFailed(false);
+          setDiagnostics({ current: [] });
           setHistory(emptyHistory);
           setReplayHref(undefined);
           setBridgeSession(undefined);
@@ -760,13 +772,13 @@ export function WebPreviewPanel({
             setDiagnosticRound('current');
             setDiagnosticFilter('all');
           }}
-          onInsertContext={onInsertContext}
+          onInsertContext={onInsertDraftContext ?? onInsertContext}
         />
       ) : null}
       {url ? (
         <div
           ref={layout.ref}
-          className="min-h-0 min-w-0 flex-1 overflow-auto rounded-lg border border-border bg-muted"
+          className="min-h-60 min-w-0 flex-1 overflow-auto rounded-lg border border-border bg-muted"
           dir="ltr"
         >
           <div
@@ -837,15 +849,7 @@ export function WebPreviewPanel({
             }
             setSelection(next);
           }}
-          error={
-            !addBlock
-              ? undefined
-              : addBlock.reason === 'draft-full'
-                ? t('webPreview.draftFull')
-                : addBlock.reason === 'command'
-                  ? t('webPreview.commandBlocked')
-                  : t('webPreview.addBlocked')
-          }
+          error={selectionError}
           errorKey={addBlock?.attempt}
           onAdd={
             onAddSelection &&

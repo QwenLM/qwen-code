@@ -2472,22 +2472,19 @@ describe('ChatEditor composer tag icons', () => {
           value: '#cta-btn',
           serialized: '[Web Preview Element]\n#cta-btn',
         },
-        {
-          id: 'file:src/utils/foo.ts',
-          kind: 'file',
-          value: 'src/utils/foo.ts',
-          serialized: '@src/utils/foo.ts',
-        },
+        { id: 'file:a.ts', kind: 'file', value: 'a.ts', serialized: '@a.ts' },
       ],
     });
+    const tags = container.querySelectorAll('[data-web-shell-composer-tag]');
     const values = Array.from(
       container.querySelectorAll(
         '[data-web-shell-composer-tag] span[dir="ltr"]',
       ),
     );
     expect(values.map((span) => span.textContent)).toEqual(
-      expect.arrayContaining(['#cta-btn', 'src/utils/foo.ts']),
+      expect.arrayContaining(['#cta-btn', 'a.ts']),
     );
+    expect(tags[0]!.textContent).toContain('<button> Save changes');
   });
 
   it('rejects unsafe custom icon URLs for top composer tags', () => {
