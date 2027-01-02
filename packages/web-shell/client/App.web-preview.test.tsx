@@ -1,17 +1,130 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 import {
+  editorRestoreImages,
   mockConnection,
   mockSessionActions,
+  mockWorkspace,
   testState,
   renderApp,
   flush,
 } from './test/app-fixture';
 import { describe, expect, it } from 'vitest';
-import { act } from 'react';
+import { act, type ContextType } from 'react';
+import { PreviewDraftContext } from './components/preview/WebPreviewCapture';
 
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 
 describe('web preview', () => {
+  it('rejects a staged capture after the editor switches to shell mode', async () => {
+    let draft: ContextType<typeof PreviewDraftContext>;
+    renderApp({
+      renderChatHeader: () => (
+        <PreviewDraftContext.Consumer>
+          {(value) => {
+            draft = value;
+            return null;
+          }}
+        </PreviewDraftContext.Consumer>
+      ),
+    });
+    await flush();
+    testState.chatEditorShellMode = true;
+    const image = { data: 'YQ==', media_type: 'image/png' };
+    expect(draft!.attach(image)).toBe(false);
+    expect(editorRestoreImages).not.toHaveBeenCalled();
+    testState.chatEditorShellMode = false;
+    act(() => expect(draft!.attach(image)).toBe(true));
+    expect(editorRestoreImages).toHaveBeenCalledWith([image]);
+  });
+
+  it('reactivates one live preview when opening a saved version twice', async () => {
+    mockConnection.capabilities.features = ['session_artifacts'];
+    mockWorkspace.baseUrl = 'http://127.0.0.1:4170';
+    const publishedUrl = 'https://preview.example/report?token=private#details';
+    const artifact: DaemonSessionArtifact = {
+      id: 'saved-page',
+      kind: 'html',
+      storage: 'published',
+      source: 'tool',
+      toolName: 'Artifact',
+      status: 'available',
+      title: 'Saved report',
+      metadata: { artifactType: 'web_preview_snapshot', publishedUrl },
+      retention: 'restorable',
+      clientRetained: false,
+      createdAt: '2026-09-07T00:00:00.000Z',
+      updatedAt: '2026-09-07T00:00:00.000Z',
+    };
+    mockSessionActions.loadArtifacts.mockResolvedValue({
+      artifacts: [artifact],
+    });
+    const { container } = renderApp({ rightPanel: { items: ['webPreview'] } });
+    await flush();
+    await act(async () => {
+      testState.latestMessageListProps!.onTurnOutputOpen!({
+        kind: 'artifact',
+        id: 'artifact:saved-page',
+        artifactId: artifact.id,
+        title: artifact.title,
+        artifact,
+        sourceSessionId: 'session-1',
+        turnId: 'turn-1',
+      });
+    });
+    await flush();
+    const open = () =>
+      act(async () => {
+        Array.from(container.querySelectorAll('button'))
+          .find((button) => button.textContent === 'Open live page')!
+          .click();
+      });
+    const tabs = () => container.querySelectorAll<HTMLElement>('[role="tab"]');
+    const frames = () =>
+      container.querySelectorAll('iframe[title="Web preview frame"]');
+    await open();
+    const original = frames()[0];
+    await act(async () => tabs()[0]!.click());
+    await open();
+    expect(tabs()).toHaveLength(2);
+    expect(tabs()[1]!.getAttribute('aria-selected')).toBe('true');
+    expect(tabs()[1]!.textContent).toBe('preview.example/report');
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]).toBe(original);
+    expect(
+      container.querySelector<HTMLInputElement>(
+        'input[aria-label="Development URL"]',
+      )?.value,
+    ).toBe(publishedUrl);
+    for (const sourceSessionId of ['session-2', 'session-1']) {
+      await act(async () => {
+        testState.latestMessageListProps!.onTurnOutputOpen!({
+          kind: 'artifact',
+          id: 'artifact:live',
+          artifactId: 'live',
+          title: 'Live report',
+          artifact: {
+            ...artifact,
+            id: 'live',
+            metadata: {},
+            url: publishedUrl,
+          },
+          sourceSessionId,
+          turnId: 'turn-2',
+        });
+      });
+      expect(frames()).toHaveLength(2);
+      expect(tabs()[1]!.getAttribute('aria-selected')).toBe(
+        String(sourceSessionId === 'session-1'),
+      );
+      expect(frames()[0]).toBe(original);
+    }
+  });
+
   it.each(['workspace', 'standalone', 'live'] as const)(
     'uses a restorable panel kind for published webpages in %s sessions',
     async (kind) => {

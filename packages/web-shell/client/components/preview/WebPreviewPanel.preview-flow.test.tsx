@@ -275,6 +275,7 @@ describe('WebPreviewPanel preview flow', () => {
     await mountPanel('http://localhost:4000', vi.fn());
     await act(async () => findButton('Inspect')!.click());
     expect(mountedIframe().getAttribute('src')).toBe('http://localhost:55101/');
+    const contentWindow = fakeBridgeWindow();
     await act(async () =>
       container!
         .querySelector<HTMLButtonElement>(
@@ -287,6 +288,17 @@ describe('WebPreviewPanel preview flow', () => {
       expect.objectContaining({ method: 'DELETE' }),
     );
     expect(mountedIframe().getAttribute('src')).toBe('http://localhost:55102/');
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55102/',
+    });
+    expect(mountedIframe().contentWindow).toBe(contentWindow);
+    await dispatchBridgeMessage(contentWindow, 'element-picked', {
+      ...PICKED_ELEMENT,
+      url: 'http://localhost:55102/home',
+    });
+    expect(container!.querySelector(selectionSummary)?.textContent).toContain(
+      'Submit',
+    );
   });
 
   it('forwards a picked element only while inspection is active', async () => {

@@ -729,7 +729,6 @@ export const RU_PART3: Record<
   'webPreview.external': 'Открыть снаружи',
   'webPreview.frame': 'Кадр веб-превью',
   'webPreview.versionLive': 'Живая страница',
-  'webPreview.versionSaved': 'Снимок',
   'webPreview.versionTurn': 'ID хода:',
   'webPreview.openLivePage': 'Открыть живую страницу',
   'webPreview.saved': 'Сохранённая версия',

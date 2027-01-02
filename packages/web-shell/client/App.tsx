@@ -6466,16 +6466,16 @@ export function App({
     pushToast('error', t('sideTask.createFailed'));
   }, [createSideTask, pushToast, t]);
   const openWebPreviewTab = useCallback(
-    (mode?: 'new', url = '') => {
-      const tab = blankPreviewTab(
-        mode === 'new' ? [] : artifactPanelTabsRef.current,
-        activeArtifactPanelTabIdRef.current,
-        t('webPreview.title'),
-      );
+    (mode?: 'new', live?: ReturnType<typeof livePreviewTab>) => {
+      const tab =
+        live ??
+        blankPreviewTab(
+          mode === 'new' ? [] : artifactPanelTabsRef.current,
+          activeArtifactPanelTabIdRef.current,
+          t('webPreview.title'),
+        );
       setArtifactPanelTabs((tabs) =>
-        tabs.some((item) => item.id === tab.id)
-          ? tabs
-          : [...tabs, { ...tab, url }],
+        tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
       );
       setActiveArtifactPanelTabId(tab.id);
       setArtifactPanelOpen(true);
@@ -28323,6 +28323,13 @@ export function App({
     deviceLabel: t('localFiles.device'),
     baseProviders: composerAtProviders,
   });
+  const canInsertWebPreview =
+    workspaceContextActive &&
+    !dialogOpen &&
+    !composerShellMode &&
+    mainView === 'chat' &&
+    !showMissingSessionState &&
+    artifactPanelRestoredSessionKeyRef.current === panelStateKey;
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -28391,39 +28398,45 @@ export function App({
         : undefined,
     onOpenWebPreview: workspaceContextActive ? openWebPreviewTab : undefined,
     onOpenLivePage: webPreviewAvailable
-      ? (url: string) => openWebPreviewTab('new', url)
+      ? (
+          url: string,
+          source: Extract<ArtifactPanelTab, { kind: 'artifact' }>,
+        ) => {
+          const page = new URL(url);
+          openWebPreviewTab(
+            'new',
+            livePreviewTab(
+              artifactPanelTabsRef.current,
+              page,
+              page.host + page.pathname,
+              source.sourceSessionId ?? connection.sessionId,
+              source.workspaceId,
+              source.workspaceCwd ?? connection.workspaceCwd,
+            ),
+          );
+        }
       : undefined,
     onWebPreviewChange: updateWebPreviewTab,
-    onAddPreviewSelection:
-      workspaceContextActive &&
-      !dialogOpen &&
-      !composerShellMode &&
-      !showMissingSessionState &&
-      mainView === 'chat' &&
-      artifactPanelRestoredSessionKeyRef.current === panelStateKey
-        ? (tags: WebShellComposerTag[], request: string) => {
-            const editor = editorRef.current;
-            if (!editor || editor.isShellMode()) return false;
-            editor.addTags(tags, { placement: 'top' });
-            if (request) appendPreviewText(editor, request);
-            revealPanelComposer();
-            requestAnimationFrame(() => editor.focus());
-            return true;
-          }
-        : undefined,
-    onInsertWebDiagnostics:
-      workspaceContextActive &&
-      !dialogOpen &&
-      !composerShellMode &&
-      mainView === 'chat'
-        ? (text: string) => {
-            const editor = editorRef.current;
-            if (!editor || editor.isShellMode()) return;
-            revealPanelComposer();
-            appendPreviewText(editor, text);
-            requestAnimationFrame(() => editor.focus());
-          }
-        : undefined,
+    onAddPreviewSelection: canInsertWebPreview
+      ? (tags: WebShellComposerTag[], request: string) => {
+          const editor = editorRef.current;
+          if (!editor || editor.isShellMode()) return false;
+          editor.addTags(tags, { placement: 'top' });
+          if (request) appendPreviewText(editor, request);
+          revealPanelComposer();
+          requestAnimationFrame(() => editor.focus());
+          return true;
+        }
+      : undefined,
+    onInsertWebDiagnostics: canInsertWebPreview
+      ? (text: string) => {
+          const editor = editorRef.current;
+          if (!editor || editor.isShellMode()) return;
+          revealPanelComposer();
+          appendPreviewText(editor, text);
+          requestAnimationFrame(() => editor.focus());
+        }
+      : undefined,
     onInsertPreviewContext:
       workspaceContextActive && !dialogOpen && mainView === 'chat'
         ? (text: string) => {

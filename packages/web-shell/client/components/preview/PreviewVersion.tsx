@@ -22,7 +22,7 @@ export function PreviewVersion({
   const { t } = useI18n();
   const label = (
     <span className="w-fit shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground">
-      {t(artifact ? 'webPreview.versionSaved' : 'webPreview.versionLive')}
+      {t(artifact ? 'webPreview.saved' : 'webPreview.versionLive')}
     </span>
   );
   if (!artifact) return label;

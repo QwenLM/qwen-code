@@ -1695,8 +1695,7 @@ describe('artifact panel fullscreen', () => {
   it('keeps the elevated toast host out of the fullscreen aria-hidden sweep', async () => {
     const { container } = renderApp();
     await flush();
-    // Elevation portals the toast host into the same portal root the
-    // fullscreen slot parks in; plant one before the surface goes up.
+    // Without moveBefore the surface stays in the app, beside the portal.
     const portalRoot = document.querySelector('[data-web-shell-portal-root]');
     expect(portalRoot).not.toBeNull();
     const toastHost = document.createElement('div');
@@ -1724,7 +1723,7 @@ describe('artifact panel fullscreen', () => {
       ).not.toBeNull();
       // Toasts carry functional messages (connection lost, side-task
       // failures) — the sweep must hide the app without silencing them.
-      expect(toastHost.getAttribute('aria-hidden')).toBeNull();
+      expect(toastHost.closest('[aria-hidden="true"]')).toBeNull();
       // R3-7: the always-mounted portaled overload status live region also
       // stays outside any aria-hidden="true" subtree during fullscreen.
       const overloadStatus = document.querySelector(
@@ -1732,8 +1731,19 @@ describe('artifact panel fullscreen', () => {
       );
       expect(overloadStatus).not.toBeNull();
       expect(overloadStatus!.closest('[aria-hidden="true"]')).toBeNull();
-      // Control: the sweep still hides the app container.
-      expect(container.getAttribute('aria-hidden')).toBe('true');
+      const surface = container.querySelector(
+        '[class*="artifactPanelFullscreen"]',
+      );
+      expect(surface?.closest('[aria-hidden="true"]')).toBeNull();
+      for (const selector of [
+        '[data-testid="messages"]',
+        '[data-sidebar-shell]',
+        '[class*="contextShell"]',
+      ]) {
+        expect(
+          container.querySelector(selector)?.closest('[aria-hidden="true"]'),
+        ).toBeTruthy();
+      }
     } finally {
       toastHost.remove();
     }
@@ -2224,7 +2234,19 @@ describe('artifact panel fullscreen', () => {
     trailing.remove();
   });
 
-  it('keeps the docked fullscreen surface keyboard-operable in shadow-DOM portal mode', async () => {
+  it('keeps the docked fullscreen surface keyboard-operable in shadow-DOM portal mode', async ({
+    onTestFinished,
+  }) => {
+    // jsdom has no atomic move; this case exercises focus across shadow roots.
+    if (!('moveBefore' in Element.prototype)) {
+      Object.defineProperty(Element.prototype, 'moveBefore', {
+        configurable: true,
+        value: Node.prototype.insertBefore,
+      });
+      onTestFinished(() => {
+        Reflect.deleteProperty(Element.prototype, 'moveBefore');
+      });
+    }
     const { container } = renderApp({ shadowDom: { portals: true } });
     await flush();
     await act(async () => {

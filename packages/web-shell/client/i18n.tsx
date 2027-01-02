@@ -2953,7 +2953,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'webPreview.services.local':
           'Localhost and 127.0.0.1 refer to this browser’s device, not a remote workspace.',
         'webPreview.versionLive': 'Live page',
-        'webPreview.versionSaved': 'Saved version',
         'webPreview.versionTurn': 'Turn ID:',
         'webPreview.openLivePage': 'Open live page',
         'webPreview.inspect': 'Inspect',

@@ -2222,6 +2222,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.mobile': 'عرض الجوال (390 px)',
   'webPreview.external': 'فتح خارجيًا',
   'webPreview.frame': 'إطار معاينة الويب',
+  'webPreview.versionLive': 'صفحة مباشرة',
+  'webPreview.versionTurn': 'معرّف الجولة:',
+  'webPreview.openLivePage': 'فتح الصفحة المباشرة',
   'webPreview.savedFrame': 'نسخة صفحة ويب محفوظة',
   'webPreview.savedUnavailable':
     'هذه النسخة المحفوظة مفقودة أو تغيّرت. لا يمكن فتحها.',

@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { WebPreviewPanel } from './WebPreviewPanel';
 import type { AddPreviewSelection } from './WebPreviewSelection';
 import type { PreviewSources } from './web-preview-services';

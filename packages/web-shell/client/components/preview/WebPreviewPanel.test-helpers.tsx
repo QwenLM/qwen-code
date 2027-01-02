@@ -92,6 +92,16 @@ export function cleanupPanel() {
 
 export let sessions = 0;
 
+function bridgeSession(id: number) {
+  const proxyOrigin = `http://localhost:${55100 + id}`;
+  return {
+    bridgeId: `bridge-${id}`,
+    proxyUrl: `${proxyOrigin}/`,
+    proxyOrigin,
+    nonce: `nonce-${id}`,
+  };
+}
+
 export function mockBridgeFetch() {
   sessions = 0;
   const fetchMock = vi
@@ -103,17 +113,11 @@ export function mockBridgeFetch() {
         init?.method === 'POST'
       ) {
         sessions += 1;
-        const id = sessions;
-        const port = 55100 + id;
+        const session = bridgeSession(sessions);
         return Promise.resolve({
           ok: true,
           status: 201,
-          json: async () => ({
-            bridgeId: `bridge-${id}`,
-            proxyUrl: `http://localhost:${port}/`,
-            proxyOrigin: `http://localhost:${port}`,
-            nonce: `nonce-${id}`,
-          }),
+          json: async () => session,
         });
       }
       return Promise.resolve({ ok: true, status: 204 });
@@ -154,8 +158,7 @@ export function mountedIframe() {
   return container!.querySelector('iframe')!;
 }
 
-export function fakeBridgeWindow() {
-  const contentWindow = { postMessage: vi.fn() };
+export function fakeBridgeWindow(contentWindow = { postMessage: vi.fn() }) {
   Object.defineProperty(mountedIframe(), 'contentWindow', {
     value: contentWindow,
     configurable: true,
@@ -178,18 +181,20 @@ export async function openBridge(button: 'Inspect' | 'Console') {
 }
 
 export async function dispatchBridgeMessage(
-  contentWindow: unknown,
+  contentWindow: ReturnType<typeof fakeBridgeWindow>,
   type: string,
   payload: unknown,
 ) {
+  const { proxyOrigin, nonce } = bridgeSession(sessions);
+  fakeBridgeWindow(contentWindow);
   await act(async () => {
     window.dispatchEvent(
       new MessageEvent('message', {
-        origin: 'http://localhost:55101',
-        source: contentWindow as MessageEventSource,
+        origin: proxyOrigin,
+        source: mountedIframe().contentWindow,
         data: {
           channel: PREVIEW_BRIDGE_CHANNEL,
-          nonce: 'nonce-1',
+          nonce,
           type,
           payload,
         },

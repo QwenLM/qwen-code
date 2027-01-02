@@ -614,7 +614,10 @@ interface ArtifactPanelProps extends WebPreviewPanelAdapterCallbacks {
   onReferenceFile?: (path: string) => void;
   tableComposer?: TableComposer;
   onOpenWebPreview?: (mode?: 'new') => void;
-  onOpenLivePage?: (url: string) => void;
+  onOpenLivePage?: (
+    url: string,
+    source: Extract<ArtifactPanelTab, { kind: 'artifact' }>,
+  ) => void;
   onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
@@ -1874,7 +1877,9 @@ export function ArtifactPanel({
               key={activeTab.id}
               artifacts={artifacts}
               artifactId={activeTab.artifactId}
-              onOpenLivePage={onOpenLivePage}
+              onOpenLivePage={
+                onOpenLivePage && ((url) => onOpenLivePage(url, activeTab))
+              }
               sourceSessionId={activeTab.sourceSessionId}
               workspaceActions={activeWorkspaceActions}
               previewContent={activeTab.previewContent}

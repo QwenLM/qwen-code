@@ -2,6 +2,10 @@ import { useLayoutEffect, type RefObject } from 'react';
 import { getShadowAwareActiveElement } from '../utils/dom';
 import styles from '../App.module.css';
 
+type MoveHost = HTMLElement & {
+  moveBefore?: (node: Node, before: Node | null) => void;
+};
+
 export function useDockedFullscreen(
   dockedFullscreenActive: boolean,
   portalRoot: HTMLElement | null,
@@ -17,15 +21,16 @@ export function useDockedFullscreen(
   useLayoutEffect(() => {
     const slot = artifactPanelSlotEl;
     if (!slot || !dockedFullscreenActive) return;
-    const host = slot.parentElement;
+    const host: MoveHost | null = slot.parentElement;
     if (!host) return;
+    const restore = host.moveBefore;
     const next = slot.nextSibling;
-    const target = portalRoot ?? document.body;
+    const target: MoveHost = portalRoot ?? document.body;
     // A preview can open during fullscreen. Keep the fixed surface in place
     // unless both moves can preserve iframe state, even for an empty panel.
     if (
-      !target.moveBefore ||
-      !host.moveBefore ||
+      typeof target.moveBefore !== 'function' ||
+      typeof restore !== 'function' ||
       !target.isConnected ||
       !slot.isConnected
     ) {
@@ -34,7 +39,7 @@ export function useDockedFullscreen(
     target.moveBefore(slot, null);
     return () => {
       if (host.isConnected && slot.isConnected) {
-        host.moveBefore(slot, next);
+        restore.call(host, slot, next);
       } else {
         host.insertBefore(slot, next);
       }

@@ -2889,7 +2889,6 @@ ${v.url}`
   'webPreview.external': '外部で開く',
   'webPreview.frame': 'Web プレビューフレーム',
   'webPreview.versionLive': 'ライブページ',
-  'webPreview.versionSaved': '保存版',
   'webPreview.versionTurn': 'ターン ID：',
   'webPreview.openLivePage': 'ライブページを開く',
   'webPreview.saved': '保存されたバージョン',

@@ -58,14 +58,18 @@ describe('SavedWebPreview', () => {
     root = createRoot(container);
     readContent.mockResolvedValue('<p>Offline</p>');
     const open = vi.fn();
-    const render = (publishedUrl?: string, toolName = 'Artifact') =>
+    const render = (
+      publishedUrl?: string,
+      overrides: Partial<DaemonSessionArtifact> = {},
+    ) =>
       act(async () => {
         root.render(
           <I18nProvider language="en">
             <SavedWebPreview
               artifact={{
                 ...artifact('same'),
-                toolName,
+                toolName: 'Artifact',
+                ...overrides,
                 url: 'https://example.test/unrelated',
                 createdAt: 'invalid',
                 metadata: {
@@ -100,8 +104,15 @@ describe('SavedWebPreview', () => {
       await render(url);
       expect(button()).toBeUndefined();
     }
-    await render(target, 'Other');
-    expect(button()).toBeUndefined();
+    for (const override of [
+      { toolName: 'Other' },
+      { storage: 'workspace' },
+      { kind: 'markdown' },
+      { source: 'hook' },
+    ] as const) {
+      await render(target, override);
+      expect(button()).toBeUndefined();
+    }
   });
 
   it('shows only an unambiguous creation turn when attribution is recorded', async () => {
@@ -109,7 +120,7 @@ describe('SavedWebPreview', () => {
     root = createRoot(container);
     readContent.mockResolvedValue('');
     const item = artifact('history');
-    const render = (ids: string[]) =>
+    const render = (turns: Array<[string, 'created' | 'updated']>) =>
       act(async () => {
         root.render(
           <I18nProvider language="en">
@@ -117,10 +128,10 @@ describe('SavedWebPreview', () => {
               artifact={{
                 ...item,
                 turnId: 'later',
-                turnAttributions: ids.map((turnId) => ({
+                turnAttributions: turns.map(([turnId, action], index) => ({
                   turnId,
-                  action: 'created',
-                  revision: 1,
+                  action,
+                  revision: index + 1,
                   updatedAt: item.createdAt,
                 })),
               }}
@@ -128,9 +139,17 @@ describe('SavedWebPreview', () => {
           </I18nProvider>,
         );
       });
-    await render(['first']);
+    await render([['first', 'created']]);
     expect(container.textContent).toContain('Turn ID: first');
-    await render(['first', 'second']);
+    await render([
+      ['first', 'created'],
+      ['later', 'updated'],
+    ]);
+    expect(container.textContent).toContain('Turn ID: first');
+    await render([
+      ['first', 'created'],
+      ['second', 'created'],
+    ]);
     expect(container.textContent).not.toContain('Turn ID');
   });
 

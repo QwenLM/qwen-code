@@ -612,9 +612,13 @@ for (const [cwd, absolutePath] of [
   });
 }
 
-test('offers file context actions, previews images and HTML, and references a file in the composer', async ({
-  page,
-}, testInfo) => {
+// Playwright's service worker blocker reads navigator.serviceWorker in every
+// frame, which throws in opaque sandboxed previews before any page script runs.
+const sandboxPreviewTest = test.extend({ serviceWorkers: 'allow' });
+
+const contextActions =
+  'offers file context actions, previews images and HTML, and references a file in the composer';
+sandboxPreviewTest(contextActions, async ({ page }, testInfo) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.addInitScript(() => {

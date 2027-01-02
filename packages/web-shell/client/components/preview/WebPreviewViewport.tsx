@@ -18,9 +18,9 @@ import {
   type WebPreviewState,
 } from './web-preview';
 
+const mobile = { width: 390, height: 844, zoom: 'fit' } as const;
 const presets = [
   [375, 667],
-  [390, 844],
   [430, 932],
   [768, 1024],
   [1280, 720],
@@ -48,7 +48,7 @@ export function useWebPreviewViewport(
     viewport === 'desktop'
       ? undefined
       : viewport === 'mobile'
-        ? { width: 390, height: 844, zoom: 'fit' }
+        ? mobile
         : viewport;
   const { width, height } = fixed ?? bounds;
   const scale = !fixed
@@ -84,8 +84,9 @@ export function WebPreviewViewport({
   const { language, t } = useI18n();
   const text = viewportLabels[language];
   const zoom = fixed?.zoom ?? 'fit';
+  const [open, setOpen] = useState(false);
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
           type="button"
@@ -111,9 +112,8 @@ export function WebPreviewViewport({
             const selected =
               mode === 'desktop'
                 ? !fixed
-                : fixed?.width === 390 &&
-                  fixed.height === 844 &&
-                  zoom === 'fit';
+                : fixed?.width === mobile.width &&
+                  fixed.height === mobile.height;
             return (
               <Button
                 key={mode}
@@ -122,7 +122,14 @@ export function WebPreviewViewport({
                 size="sm"
                 aria-pressed={selected}
                 className="max-w-full h-auto whitespace-normal py-1.5"
-                onClick={() => onChange(mode)}
+                onClick={() => {
+                  if (!selected) {
+                    onChange(
+                      mode === 'mobile' && fixed ? { ...mobile, zoom } : mode,
+                    );
+                  }
+                  setOpen(false);
+                }}
               >
                 {mode === 'desktop' ? <MonitorIcon /> : <SmartphoneIcon />}
                 {t(`webPreview.${mode}`)}

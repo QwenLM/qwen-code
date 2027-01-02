@@ -262,9 +262,13 @@ test('keeps a live preview and its viewport across turns', async ({ page }) => {
   const second = transcript.locator('[title="Updated webpage"] > button');
   const frames = page.locator('iframe[title="Web preview frame"]');
   await first.click();
-  await page.getByRole('button', { name: 'Viewport', exact: true }).click();
-  await page.getByRole('button', { name: 'Mobile width (390 px)' }).click();
-  await page.keyboard.press('Escape');
+  const viewport = page.getByRole('button', { name: 'Viewport', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Viewport' });
+  const mobile = dialog.getByRole('button', { name: 'Mobile width (390 px)' });
+  await viewport.click();
+  await mobile.click();
+  await expect(dialog).toBeHidden();
+  await expect(viewport).toHaveText(/390 × 844 · \d+%/);
   const input = appFrame(page).getByRole('textbox');
   await input.fill('still mounted');
   await second.click();
@@ -277,12 +281,19 @@ test('keeps a live preview and its viewport across turns', async ({ page }) => {
   await expect(frames).toHaveCount(1);
   await expect(frames).toHaveCSS('width', '390px');
 
-  const viewport = page.getByRole('button', { name: 'Viewport', exact: true });
+  await viewport.click();
+  await dialog.getByRole('button', { name: '50%', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: /390 px/ })).toHaveCount(1);
+  await expect(mobile).toHaveAttribute('aria-pressed', 'true');
+  await dialog.getByRole('button', { name: '1280 px' }).click();
+  await expect(mobile).toHaveAttribute('aria-pressed', 'false');
+  await mobile.click();
+  await expect(dialog).toBeHidden();
+  await expect(viewport).toHaveText('390 × 844 · 50%');
   await viewport.click();
   const width = page.getByRole('spinbutton', { name: 'Custom width' });
   await width.fill('960');
   await width.press('Enter');
-  await page.getByRole('button', { name: '50%', exact: true }).click();
   await page.keyboard.press('Escape');
   await input.fill('custom viewport');
   await second.click();
@@ -333,7 +344,7 @@ test('runs modules, storage and HMR, preserves tabs, and restores settings', asy
   await page
     .getByRole('button', { name: 'Mobile width (390 px)', exact: true })
     .click();
-  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Viewport' })).toBeHidden();
   expect(await app.locator('html').evaluate(() => window.innerWidth)).toBe(390);
   await expect(app.getByRole('textbox')).toHaveValue('Keep this state');
 
@@ -451,8 +462,9 @@ test('keeps the external fallback available for frame-blocked applications', asy
       violations.some((message) => message.includes('frame-ancestors')),
     )
     .toBe(true);
-  await page.getByText('Live preview details').click();
-  await expect(page.getByText('Blank page?', { exact: false })).toBeVisible();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Blank page?' }),
+  ).toBeVisible();
   await expect(
     page.getByRole('link', { name: 'Open externally' }),
   ).toHaveAttribute('href', `${fixtureUrl}/unframeable`);

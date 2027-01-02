@@ -202,17 +202,25 @@ describe('WebPreviewPanel', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
-      expect(container!.textContent).toContain('Blank page?');
+      expect(
+        container!.querySelector('[role="status"]')!.textContent,
+      ).toContain('Blank page?');
+      expect(container!.textContent!.match(/Blank page\?/g)).toHaveLength(1);
       expect(container!.querySelector('[role="alert"]')).toBeNull();
       await act(async () =>
         container!
           .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
           .click(),
       );
-      expect(container!.textContent).toContain('Loading preview');
+      const status = container!.querySelector('[role="status"]')!;
+      expect(status.textContent).toContain('Loading preview');
       document.removeEventListener('load', holdLoad, true);
       await act(async () => mountedIframe().dispatchEvent(new Event('load')));
-      expect(container!.textContent).toContain('Blank page?');
+      expect(container!.querySelector('[role="status"]')).toBe(status);
+      expect(status.textContent).toContain('Blank page?');
+      const details = container!.querySelector('details')!;
+      expect(details.open).toBe(false);
+      expect(details.textContent).not.toContain('Blank page?');
       expect(container!.querySelector('[role="alert"]')).toBeNull();
     } finally {
       document.removeEventListener('load', holdLoad, true);

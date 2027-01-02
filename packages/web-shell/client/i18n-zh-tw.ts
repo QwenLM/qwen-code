@@ -2652,7 +2652,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'webPreview.external': '外部開啟',
   'webPreview.frame': '網頁預覽容器',
   'webPreview.versionLive': '即時頁面',
-  'webPreview.versionSaved': '歷史快照',
   'webPreview.versionTurn': '輪次 ID：',
   'webPreview.openLivePage': '開啟即時頁面',
   'webPreview.saved': '當時儲存的版本',

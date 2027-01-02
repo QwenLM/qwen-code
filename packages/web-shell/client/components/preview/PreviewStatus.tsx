@@ -50,17 +50,15 @@ export function PreviewStatus({
           </Button>
         </div>
       )}
-      {(loading || (capturing && !ready)) && (
-        <p role="status">
-          {t(
-            capturing
-              ? 'webPreview.waitingBridge'
-              : slow
-                ? 'webPreview.checkFrame'
-                : 'webPreview.loadingFrame',
-          )}
-        </p>
-      )}
+      <p role="status">
+        {t(
+          capturing && !ready
+            ? 'webPreview.waitingBridge'
+            : loading && !slow
+              ? 'webPreview.loadingFrame'
+              : 'webPreview.checkFrame',
+        )}
+      </p>
       {local && (
         <p>
           {t(capturing ? 'webPreview.stopReload' : 'webPreview.startReload')}
@@ -75,7 +73,6 @@ export function PreviewStatus({
           {t(ready ? 'webPreview.currentAddress' : 'webPreview.entryAddress')}
         </p>
         {!local && <p>{t('webPreview.remoteCapture')}</p>}
-        {!loading && !capturing && <p>{t('webPreview.checkFrame')}</p>}
       </details>
     </div>
   );
