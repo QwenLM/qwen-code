@@ -287,7 +287,7 @@ export function serializeRowsAsTsv(
 }
 
 const NUMERIC_PREFIX_SUFFIX_RE =
-  /^\s*[+-]?[$€£¥₹]?[+-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?\s*$/;
+  /^\s*[+-]?[$€£¥₹]?[+-]?\s*(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d*)?|\.\d+)%?\s*$/;
 
 /**
  * Parses a display value into a comparable finite number when it looks like a

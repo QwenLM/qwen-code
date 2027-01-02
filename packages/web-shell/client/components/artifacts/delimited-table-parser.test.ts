@@ -158,6 +158,10 @@ describe('delimited-table-parser', () => {
     expect(parseSortableNumber('2026-10-08')).toBeUndefined();
     expect(parseSortableNumber('1,2')).toBeUndefined();
     expect(parseSortableNumber('PX-01')).toBeUndefined();
+    expect(parseSortableNumber('.5')).toBe(0.5);
+    expect(parseSortableNumber('-.5')).toBe(-0.5);
+    expect(parseSortableNumber('$.5')).toBe(0.5);
+    expect(parseSortableNumber('5.')).toBe(5);
 
     expect(compareDelimitedCells('$51,900', '$128,400')).toBeLessThan(0);
     expect(compareDelimitedCells('100%', '20%')).toBeGreaterThan(0);
