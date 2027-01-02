@@ -22,6 +22,9 @@ import { NativeLspClient } from './NativeLspClient.js';
 import { NativeLspService } from './native-lsp-service.js';
 import type { LspConnectionInterface, LspServerHandle } from './types.js';
 
+const logger = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }));
+vi.mock('../utils/debugLogger.js', () => ({ createDebugLogger: () => logger }));
+
 const range = {
   start: { line: 0, character: 0 },
   end: { line: 0, character: 2 },
@@ -35,6 +38,7 @@ describe('NativeLspService query failures', () => {
   const handles = new Map<string, LspServerHandle>();
 
   beforeEach(() => {
+    logger.warn.mockClear();
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-query-'));
     file = path.join(directory, 'main.ts');
     uri = pathToFileURL(file).toString();
@@ -145,10 +149,48 @@ describe('NativeLspService query failures', () => {
     },
   );
 
+  it.each(queries)(
+    'ignores unsupported $method servers without hiding a failure',
+    async ({ run }) => {
+      server('unsupported').mockRejectedValue(
+        new LspJsonRpcError('Method not found', -32601),
+      );
+      await expect(run()).resolves.toEqual([]);
+      server('offline').mockRejectedValue(new Error('LSP connection closed'));
+      await expect(run()).rejects.toThrow(/\(offline: connection closed\)/);
+      server('empty').mockResolvedValue([]);
+      await expect(run()).resolves.toEqual([]);
+    },
+  );
+
+  it.each([
+    new LspJsonRpcError('Invalid request', -32600),
+    new LspJsonRpcError('Invalid params', -32602),
+    Object.assign(new Error('Method not found'), { code: -32601 }),
+  ])('requires a typed method-not-found refusal for %s', async (error) => {
+    server('one').mockRejectedValue(error);
+    await expect(service.documentSymbols(uri)).rejects.toThrow(
+      /All textDocument\/documentSymbol requests failed/,
+    );
+  });
+
+  it('logs a missing response without request data or an assumed cause', async () => {
+    server('silent').mockResolvedValue(undefined);
+    await expect(service.documentSymbols(uri)).rejects.toThrow(
+      /silent: no response/,
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      'LSP textDocument/documentSymbol: silent returned no response',
+    );
+  });
+
   it('retains workspace hits if a later server fails', async () => {
     server('first').mockResolvedValue([
       { name: 'fn', kind: 12, location: { uri, range } },
     ]);
+    server('unsupported').mockRejectedValue(
+      new LspJsonRpcError('Method not found', -32601),
+    );
     server('second').mockRejectedValue(new Error('gone'));
     await expect(service.workspaceSymbols('fn')).resolves.toMatchObject([
       { name: 'fn', serverName: 'first' },
@@ -165,24 +207,36 @@ describe('NativeLspService query failures', () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps a valid empty reply if an optional didOpen retry fails', async () => {
-    vi.useFakeTimers();
-    try {
-      const request = server('other')
-        .mockResolvedValueOnce([])
-        .mockRejectedValueOnce(new Error('LSP connection closed'));
-      const handle = handles.get('other')!;
-      handle.config.command = 'other';
-      handle.textDocumentSync = 1;
-      await Promise.all([
-        expect(service.documentSymbols(uri)).resolves.toEqual([]),
-        vi.runAllTimersAsync(),
-      ]);
-      expect(request).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    { first: [], retry: new Error('LSP connection closed') },
+    {
+      first: undefined,
+      retry: new LspJsonRpcError('Method not found', -32601),
+    },
+  ])(
+    'keeps the first reply ($first) when a didOpen retry fails',
+    async ({ first, retry }) => {
+      vi.useFakeTimers();
+      try {
+        const request = server('other')
+          .mockResolvedValueOnce(first)
+          .mockRejectedValueOnce(retry);
+        const handle = handles.get('other')!;
+        handle.config.command = 'other';
+        handle.textDocumentSync = 1;
+        const result = expect(service.documentSymbols(uri));
+        await Promise.all([
+          first === undefined
+            ? result.rejects.toThrow(/other: no response/)
+            : result.resolves.toEqual([]),
+          vi.runAllTimersAsync(),
+        ]);
+        expect(request).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('does not count a server stopped during warmup as queried', async () => {
     const request = server('ts');
@@ -231,6 +285,25 @@ describe('NativeLspService query failures', () => {
     await expect(service.workspaceSymbols('fn')).resolves.toEqual([]);
     expect(request).toHaveBeenCalledTimes(2);
   });
+
+  it.each(['incomingCalls', 'outgoingCalls'] as const)(
+    'returns no calls and no tool error for unsupported %s',
+    async (method) => {
+      server('clangd')
+        .mockResolvedValueOnce([
+          { name: 'fn', kind: 12, uri, range, selectionRange: range },
+        ])
+        .mockRejectedValue(new LspJsonRpcError('Method not found', -32601));
+      const [item] = await service.prepareCallHierarchy({ uri, range });
+      await expect(service[method](item!)).resolves.toEqual([]);
+      const result = await runTool({
+        operation: method,
+        callHierarchyItem: item!,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.llmContent).toMatch(/No (incoming|outgoing) calls found/);
+    },
+  );
 
   it.each(['incomingCalls', 'outgoingCalls'] as const)(
     'surfaces a failed %s RPC but preserves stale item errors',

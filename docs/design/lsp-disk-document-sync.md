@@ -170,12 +170,17 @@ retryable stale error. Ordinary non-file requests pass through unchanged.
   query that no queried server answered rejects even when every recorded
   failure belongs to a server the queried file excludes.
 - Definition, implementation, document and workspace symbol, and incoming and
-  outgoing call queries report a tool error when every server queried fails.
-  A valid `null` or `[]` reply survives a failed indexing retry. A disposed
-  connection's `undefined` does not count as an answer. Workspace symbol
-  searches also exclude TypeScript's `No Project` response. A server skipped
-  before dispatch cannot mask a sibling failure. Empty results from these
-  queries **do not establish clean diagnostics**.
+  outgoing call queries report a tool error if a request fails and no server
+  answers successfully. A JSON-RPC `-32601` refusal means the server does not
+  implement the method. If all servers refuse, the query returns `[]`. A
+  refusal or a server skipped before dispatch cannot mask a sibling failure.
+  A valid `null` or `[]` reply survives a failed indexing retry. A missing
+  response (`undefined`) does not count as an answer. Workspace symbol
+  searches also exclude TypeScript's `No Project` response. Empty results
+  from these queries **do not establish clean diagnostics**.
+- `references`, `hover`, `codeActions` and `prepareCallHierarchy` can still
+  return `[]` or `null` when every server fails. An empty result alone cannot
+  confirm that any server answered successfully.
 - Notification delivery is not acknowledged by the transport. This change does
   not redesign asynchronous writes/closed connections.
 
@@ -252,7 +257,8 @@ in-flight response races. Workspace diagnostic ordering, result-limit scoping,
 and symbol retries are pinned. Actual-client/tool tests reject deleted tracked
 files, thrown sends, and unsupported workspace changes, including after an
 earlier server returned results. Query failure tests cover partial answers,
-retries, disposed connections, stale hierarchy items, and tool errors.
+retries, unsupported methods, missing responses and their debug warnings,
+stale hierarchy items, and tool errors.
 The two diagnostics pulls reject a failed or unusable pull, pinned by
 `rejects a failed diagnostics pull instead of reporting
 clean` and its workspace twin. Initialization tests exercise capability

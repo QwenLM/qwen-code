@@ -166,7 +166,7 @@ class LspQueryAttempts {
     this.requested.add(name);
     const response = await connection.request(this.method, params);
     if (response === undefined) {
-      // Disposed connections resolve without a JSON-RPC result.
+      debugLogger.warn(`LSP ${this.method}: ${name} returned no response`);
       this.failures.set(name, `${name}: no response`);
     } else {
       this.failures.delete(name);
@@ -182,6 +182,15 @@ class LspQueryAttempts {
   }
 
   failed(name: string, error: unknown): void {
+    if (this.requested.has(name) && isMethodNotFound(error)) {
+      // A refusal neither fails the query nor masks a peer's failure. Keep
+      // any earlier no-response failure if this was an indexing retry.
+      if (!this.failures.has(name)) this.requested.delete(name);
+      debugLogger.warn(
+        `LSP ${this.method}: ${name} does not implement this method`,
+      );
+      return;
+    }
     debugLogger.warn(`LSP ${this.method} failed for ${name}:`, error);
     if (!this.requested.has(name)) return;
 
@@ -218,8 +227,8 @@ class LspQueryAttempts {
 const JSON_RPC_METHOD_NOT_FOUND = -32601;
 
 /**
- * Whether a diagnostics pull failed because the server does not implement
- * pull diagnostics at all. The reply code is the only signal that works:
+ * Only the typed method-not-found reply signals an unsupported method.
+ * For diagnostics, capabilities alone cannot establish support:
  * real servers that serve `textDocument/diagnostic` (pyright, gopls) do not
  * advertise `diagnosticProvider` for it, while servers that do not serve it
  * (typescript-language-server, clangd) answer `-32601` every time. Such a
@@ -228,7 +237,7 @@ const JSON_RPC_METHOD_NOT_FOUND = -32601;
  * else answered, with wording that says what it actually did. Every other
  * failure (a crash, a timeout, a malformed report, `-32600`) keeps vetoing.
  */
-function pullUnsupported(error: unknown): boolean {
+function isMethodNotFound(error: unknown): boolean {
   return (
     error instanceof LspJsonRpcError && error.code === JSON_RPC_METHOD_NOT_FOUND
   );
@@ -2448,7 +2457,7 @@ export class NativeLspService {
           `LSP textDocument/diagnostic failed for ${name}:`,
           error,
         );
-        if (pullUnsupported(error)) {
+        if (isMethodNotFound(error)) {
           unsupported.push({
             name,
             handle,
@@ -2693,7 +2702,7 @@ export class NativeLspService {
         // its refusal cannot veto a sibling's report — the document leg's
         // bucket, on a query with no extension to attribute it to.
         debugLogger.warn(`LSP workspace/diagnostic failed for ${name}:`, error);
-        if (pullUnsupported(error)) {
+        if (isMethodNotFound(error)) {
           unsupported.push({ name, error: new Error(PULL_UNSUPPORTED_REASON) });
         } else {
           failures.push({ name, error });
