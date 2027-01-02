@@ -19,12 +19,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
-import java.util.stream.Stream;
 
 final class WorkspaceGitService implements WorkspaceGitCommands, WorkspaceGitCapabilities {
-    static final List<String> OPERATIONS = Stream.concat(
-            Stream.of("preview", "stage", "unstage", "commit", "refs"),
-            WorkspaceGitLocalRunner.REF_WRITES.stream()).filter(WorkspaceGitCapabilities.ALLOWED_OPERATIONS::contains).toList();
+    static final List<String> OPERATIONS = WorkspaceGitCapabilities.ALLOWED_OPERATION_ORDER;
     private final JobCommands jobs;
     private final Function<BiPredicate<ContextBinding, String>, WorkspaceGitAccess> access;
     private final WorkspaceGitFence fence;
@@ -63,7 +60,11 @@ final class WorkspaceGitService implements WorkspaceGitCommands, WorkspaceGitCap
     }
 
     private boolean authorized(ContextBinding binding, String physical, String actor, Locator locator, String operation) {
-        boolean write = WorkspaceGitLocalRunner.REF_WRITES.contains(operation);
+        // Only created LOCAL roots are eligible, and their default cwd is the storage root.
+        if ("switchBranch".equals(operation) && !".".equals(binding.getCwdRelative())) {
+            return false;
+        }
+        boolean write = WorkspaceGitLocalRunner.usesRefs(operation);
         if (write || "refs".equals(operation)) {
             if (locator.sessionId() != null || supervisor.authorizedIndexVersion(binding, physical, actor, locator, "refs") != 1) {
                 return false;

@@ -1,8 +1,11 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -25,7 +28,9 @@ public final class WorkspaceGitFence {
     private final TransactionTemplate transaction;
     private final WorkspaceStorageGuard guard;
     private final WorktreeFiles worktrees;
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     public WorkspaceGitFence(JdbcTemplate jdbc, PlatformTransactionManager manager,
             WorkspaceStorageGuard guard, WorktreeFiles worktrees) {
@@ -34,6 +39,14 @@ public final class WorkspaceGitFence {
         this.transaction = new TransactionTemplate(manager);
         transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.guard = guard;
+    }
+
+    public void checkIdle(ContextBinding binding, String physicalId) {
+        if (binding == null || physicalId == null || physicalId.isBlank()) {
+            throw busy();
+        }
+        requireOwnerIdle(binding, physicalId);
+        requireIdle(binding, physicalId);
     }
 
     public String acquire(ContextBinding binding, String physicalId, String commonId, String worktreeId,
@@ -114,8 +127,41 @@ public final class WorkspaceGitFence {
                 tenant, storage, binding.getWorkspaceId());
         refuse("SELECT 1 FROM ma_operation_work WHERE physical_id = ? AND work_kind = 'RUNTIME_BINDING'"
                 + " AND state = 'CONTROL_DISPATCH'", identity(physical));
+        refuse("SELECT 1 FROM ma_session WHERE tenant_id = ? AND workspace_storage_id = ? AND status = 'IMPORTING'",
+                tenant, storage);
         refuse("SELECT 1 FROM ma_turn t JOIN ma_session s ON t.tenant_id = s.tenant_id AND t.session_id = s.session_id"
-                + " WHERE s.tenant_id = ? AND s.workspace_storage_id = ? AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')",
+                + " WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
+                + " AND s.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')"
+                + " AND t.status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')",
+                tenant, storage);
+        refuse("SELECT 1 FROM ma_user_message m JOIN ma_session s ON m.tenant_id = s.tenant_id"
+                + " AND m.session_id = s.session_id WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
+                + " AND s.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')"
+                + " AND m.state IN ('queued', 'claimed', 'recovery_blocked')",
+                tenant, storage);
+        var pendingActions = jdbc.queryForList("SELECT r.options_json FROM ma_session_record r"
+                + " JOIN ma_session s ON r.tenant_id = s.tenant_id AND r.session_id = s.session_id"
+                + " WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
+                + " AND s.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')"
+                + " AND r.record_kind = 'ACTION' AND r.state = 'requested'",
+                String.class, tenant, storage);
+        if (!pendingActions.isEmpty()) {
+            Long dbNow = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+            long now = dbNow == null ? Long.MIN_VALUE : dbNow;
+            for (String options : pendingActions) {
+                if (unexpiredAction(options, now)) {
+                    throw busy();
+                }
+            }
+        }
+        refuse("SELECT 1 FROM ma_operation o JOIN ma_session s ON o.tenant_id = s.tenant_id"
+                + " AND o.session_id = s.session_id WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
+                + " AND o.scope_kind = 'SESSION' AND o.operation_kind IN " + AgentStoreRows.SESSION_OPERATION_KINDS
+                + " AND o.state NOT IN ('COMPLETED', 'FAILED')", tenant, storage);
+        refuse("SELECT 1 FROM ma_request_receipt c JOIN ma_session s ON c.tenant_id = s.tenant_id"
+                + " AND c.session_id = s.session_id WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
+                + " AND s.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')"
+                + " AND c.namespace = 'SESSION_COMMAND' AND c.state = 'PENDING'",
                 tenant, storage);
         refuse("SELECT 1 FROM ma_runtime_session r LEFT JOIN ma_runtime_binding b ON b.binding_id = r.binding_id"
                 + " WHERE r.execution_storage_id = ? OR ((r.session_state NOT IN ('RELEASED', 'FAILED') OR r.mount_operation_id IS NOT NULL)"
@@ -124,6 +170,34 @@ public final class WorkspaceGitFence {
         refuse("SELECT 1 FROM ma_runtime_binding b JOIN ma_tool_execution e ON b.binding_id = e.binding_id"
                 + " WHERE b.tenant_id = ? AND (b.storage_id = ? OR (b.storage_id IS NULL AND b.workspace_id = ?))"
                 + " AND e.execution_state NOT IN ('SETTLED', 'ABANDONED')", tenant, storage, binding.getWorkspaceId());
+    }
+
+    private void requireOwnerIdle(ContextBinding binding, String physical) {
+        Integer taken = jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner WHERE physical_id = ?"
+                + " AND tenant_id = ? AND storage_id = ? AND storage_kind = 'LOCAL'"
+                + " AND (mount_state <> 'READY' OR mount_operation_id IS NOT NULL OR member_count <> 0"
+                + " OR holder_id IS NOT NULL OR maintenance_id IS NOT NULL OR maintenance_generation IS NOT NULL"
+                + " OR binding_id IS NOT NULL OR runtime_generation IS NOT NULL OR runtime_session_id IS NOT NULL)",
+                Integer.class, identity(physical), binding.getTenantId(), binding.getStorageId());
+        if (taken == null || taken != 0) {
+            throw busy();
+        }
+    }
+
+    private static boolean unexpiredAction(String options, long now) {
+        if (options == null) {
+            return true;
+        }
+        try {
+            var tree = JSON.readTree(options);
+            if (tree == null) {
+                return true;
+            }
+            var expiresAt = tree.path("expiresAt");
+            return !expiresAt.isIntegralNumber() || !expiresAt.canConvertToLong() || expiresAt.longValue() > now;
+        } catch (IOException error) {
+            return true;
+        }
     }
 
     private void refuse(String sql, Object... args) {

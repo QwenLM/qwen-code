@@ -79,8 +79,9 @@ class WorkspaceGitProjectionTest {
         when(capabilities.workspace("tenant", "actor", "ws", "src")).thenReturn(null);
         assertThat(json.valueToTree(controller.webShellGet(tenant, request).getBody()).has("gitOperations")).isFalse();
         when(capabilities.workspace("tenant", "actor", "ws", "src"))
-                .thenReturn(Arrays.asList("switchBranch", "preview", "preview", null, "commit"));
-        assertThat(controller.webShellGet(tenant, request).getBody().gitOperations()).containsExactly("preview", "commit");
+                .thenReturn(Arrays.asList("fetch", "switchBranch", "preview", "preview", null, "commit"));
+        assertThat(controller.webShellGet(tenant, request).getBody().gitOperations())
+                .containsExactly("switchBranch", "preview", "commit");
 
         var session = mock(SessionRecord.class);
         when(session.tenantId()).thenReturn("tenant");

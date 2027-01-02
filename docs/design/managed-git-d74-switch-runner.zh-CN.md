@@ -23,7 +23,7 @@ D74 具体完成四项工作：
 - `WorkspaceGitLocalRunner.REF_WRITES`（保持为 `["createBranch", "addRemote", "setRemote", "removeRemote"]`）。
 - `packages/serve` 或 `packages/web-shell`。
 
-因此在生产装配下，`ManagedLocalGitConfiguration.Scope.from` 与 `WorkspaceGitService.handle` 仍会以 `409 workspace_git_unsupported` 拒绝 `switchBranch`。
+因此在生产装配下，`ManagedLocalGitConfiguration.Scope.from` 与 `WorkspaceGitService.handle` **在 [D76](managed-git-d76-switch-wiring.zh-CN.md) 接入工作区级显式 opt-in 之前**仍会以 `409 workspace_git_unsupported` 拒绝 `switchBranch`；D76 取代本段结论。
 
 ## 设计决策
 
@@ -77,8 +77,8 @@ D74 将 `checkPlan` 收紧为：
 
 | 层级                                           | 保护行为                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WorkspaceGitAccess.checkout`（第 225 行）     | 只要 `scope.sessionFileScope() != null`，对 `"switchBranch".equals(operation)` 一律抛出 `409 workspace_git_scope_invalid`，同时覆盖 `resolve`、`recheck` 与 `recheckHeld`。                                                                                                                                                                                         |
-| `WorkspaceGitAccess.checkout`（第 241 行）     | 若直接传工作区定位器指向 `.qwen-managed-*` 目录，`WorkspaceGitProtocol.path(cwd)` 拒绝并抛出 `409 workspace_git_scope_invalid`。                                                                                                                                                                                                                                    |
+| `WorkspaceGitAccess.checkout`（第 213 行）     | 只要 `locator.sessionId() != null`（无论是否存在 `ma_session_worktree` 行），对 `"switchBranch"` 一律抛出 `409 workspace_git_scope_invalid`，同时覆盖 `resolve`、`recheck` 与 `recheckHeld`。                                                                                                                                                                       |
+| `WorkspaceGitAccess.checkout`（第 244 行）     | 若直接传工作区定位器指向 `.qwen-managed-*` 目录，`WorkspaceGitProtocol.path(cwd)` 拒绝并抛出 `409 workspace_git_scope_invalid`。                                                                                                                                                                                                                                    |
 | `WorkspaceGitMutations.handle`（第 82、87 行） | 先执行 `access.resolve(..., "switchBranch")`（在写入 journal 和调用 runner 前即抛 `409 workspace_git_scope_invalid`）；第 87 行亦对 `.qwen-managed-worktrees/` 统一返回 `409 workspace_git_unsupported`。                                                                                                                                                           |
 | `WorkspaceGitLocalRunner`（D74 纵深防御）      | `inspect` 只允许 `preview`/`refs`（传入 `switchBranch` 抛 `503`）；`inspect` 与 `begin` 同时新增 `ordinaryCheckout(target)` 校验（`target.binding() != null` 时要求 `cwd` 为 `"."` 或通过 `WorkspaceGitProtocol.path(cwd)`），在接触 supervisor 前即 fail-closed 抛 `503`；此外 `request(...)` 仍独立校验 `root.resolve(".git")` 物理标识等于 `target.commonId()`。 |
 
@@ -104,6 +104,8 @@ D74 将 `checkPlan` 收紧为：
 ### 面向 `switchBranch` 仍存在的缺口（S3 强制前置门控）
 
 与不改写工作区文件的 `stage` / `unstage` / `commit` / `createBranch` / `*Remote` 不同，**`switchBranch` 会原地改写工作区默认检出的工作树文件与 `HEAD`**。S3 开放装配前必须关闭以下五类缺口或完成显式决策：
+
+**D76 已取代下列装配项**：它落地了准入前空闲检查、扩大的未结算态围栏、仅工作区级 opt-in 与 Worker 能力门控；本清单保留为 D76 之前的审计记录。
 
 1. **缺口 1 — 准入前 `workspace_busy` 快速拒绝与避免残留 `pending` journal 行（`WorkspaceGitAccess` / `WorkspaceGitMutations`）**：
    - 当前 `WorkspaceGitAccess` 不检查在跑回合；`WorkspaceGitMutations.handle`（`WorkspaceGitMutations.java:97-116`）会先将 `beforeAdmission` 置为 `false` 并执行 `journal.admit(...)` 写入 `pending` 行，**之后**才在 `fence.acquire(...)` 中触发 `requireIdle(...)`。
@@ -145,5 +147,5 @@ D74 将 `checkPlan` 收紧为：
 2. `WorkspaceGitLocalRunner.REF_WRITES` 保持 `createBranch`/`addRemote`/`setRemote`/`removeRemote` 不变。
 3. `WorkspaceGitLocalRunner` 将 `switchBranch` 路由至 `gitPlan`（`prepare`/`actual`）与 `gitRefs`（`run`），在 `gitPlan` `prepare` 之前及 `reserve` 之前强制校验 `workspaceGitSwitchPlan: 1`（连同既有四项能力位），旧 Worker 缺位时在 runner 层 fail-closed 抛 `503 workspace_git_unavailable`（经编排器收敛为 `409 workspace_git_conflict`），且绝不触发 `gitPlan` 读取或隔离域预留。
 4. 链接会话工作区在 `WorkspaceGitAccess`（`resolve`/`recheck`/`recheckHeld`）、`WorkspaceGitMutations` 与 `WorkspaceGitLocalRunner`（`inspect`/`begin`）上均拒绝 `switchBranch`，无任何 supervisor 调用与 journal 写入。
-5. `ManagedLocalGitConfigurationTest` 与 `ManagedWorkspaceGitConfigurationTest` 断言不受影响，生产配置默认仍拒绝 `switchBranch`。
+5. D76 已改写 `ManagedLocalGitConfigurationTest` 与 `ManagedWorkspaceGitConfigurationTest` 以覆盖显式 opt-in；`switchBranch` 默认仍关闭，仅在 `preview`、`refs` 与 `switchBranch` 同时配置且 Worker 宣告 `workspaceGitSwitchPlan: 1` 时可达。
 6. 在 `WorkspaceGitMutationsTest`、`WorkspaceGitLocalRunnerTest` 与 `WorkspaceGitAccessTest` 中补齐上述全部场景的聚焦回归测试。

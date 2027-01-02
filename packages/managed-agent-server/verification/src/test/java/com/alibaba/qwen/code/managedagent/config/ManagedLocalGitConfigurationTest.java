@@ -10,8 +10,10 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitAccess.Target;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitJournal.Entry;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitLocalRunner;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitWitness;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 
@@ -130,13 +132,59 @@ class ManagedLocalGitConfigurationTest {
         var refs = new HashMap<>(options);
         refs.put("git-index-operations", "preview,refs,createBranch");
         assertThat(Scope.from(refs).authorizedIndexVersion(binding, "physical", "actor", locator, "createBranch")).isOne();
+        assertThat(Scope.from(refs).authorizedIndexVersion(binding, "physical", "actor", locator, "switchBranch")).isZero();
         assertThat(Scope.from(refs).authorizedIndexVersion(binding, "physical", "actor", locator, "setRemote")).isZero();
+        var switchOptIn = new HashMap<>(options);
+        switchOptIn.put("git-index-operations", "preview,refs,switchBranch");
+        var switchScope = Scope.from(switchOptIn);
+        assertThat(switchScope).isNotNull();
+        assertThat(switchScope.authorizedIndexVersion(binding, "physical", "actor", locator, "switchBranch")).isOne();
+        assertThat(switchScope.authorizedIndexVersion(binding, "physical", "actor", locator, "createBranch")).isZero();
+        assertThat(switchScope.authorizedIndexVersion(binding, "physical", "actor",
+                new Locator("session", null, null), "switchBranch")).isZero();
         for (String invalid : new String[]{"stage", "preview,clone", "preview,*", "preview,preview", "preview,createBranch",
-                "preview,refs,switchBranch", "preview,refs,fetch", "preview,refs,pull", "preview,refs,switchLocalBranch",
-                "preview,refs,setUpstream", "preview,refs,push", "preview,refs,createPr"}) {
+                "switchBranch", "preview,switchBranch", "refs,switchBranch", "preview,refs,fetch", "preview,refs,pull",
+                "preview,refs,switchLocalBranch", "preview,refs,setUpstream", "preview,refs,push", "preview,refs,createPr"}) {
             var unsupported = new HashMap<>(options);
             unsupported.put("git-index-operations", invalid);
             assertThat(Scope.from(unsupported)).isNull();
         }
+        assertThat(WorkspaceGitService.OPERATIONS).containsExactly("preview", "stage", "unstage", "commit", "refs",
+                "createBranch", "switchBranch", "addRemote", "setRemote", "removeRemote");
+        assertThat(WorkspaceGitService.OPERATIONS).containsAll(WorkspaceGitLocalRunner.REF_WRITES);
+        assertThat(WorkspaceGitService.OPERATIONS).contains("switchBranch");
+    }
+
+    @Test
+    void requiresSwitchPlanCapabilityOnlyWhenSwitchBranchIsOptedIn() throws Exception {
+        var json = new ObjectMapper();
+        var config = new ManagedLocalGitConfiguration();
+        var binding = new ContextBinding("tenant", "workspace", 1, "storage", "src", "config", 1);
+        var base = Map.of("git-index-context", binding.getContextDigest(),
+                "git-index-physical", DigestUtils.sha256Hex("physical"), "git-index-actor", "actor");
+        var refsOnlyOptions = new HashMap<>(base);
+        refsOnlyOptions.put("git-index-operations", "preview,refs,createBranch");
+        var switchOptions = new HashMap<>(base);
+        switchOptions.put("git-index-operations", "preview,refs,switchBranch");
+
+        byte[] withoutSwitchPlan = json.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", Map.of(
+                "workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1)));
+        byte[] withSwitchPlan = json.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", Map.of(
+                "workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1,
+                "workspaceGitSwitchPlan", 1)));
+        byte[] badSwitchPlan = json.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", Map.of(
+                "workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1,
+                "workspaceGitSwitchPlan", 2)));
+
+        var supervisor = mock(LocalGitSupervisor.class);
+        when(supervisor.capabilities()).thenReturn(withoutSwitchPlan);
+        assertThat(config.createWitness(Scope.from(refsOnlyOptions), supervisor)).isNotNull();
+        assertThat(config.createWitness(Scope.from(switchOptions), supervisor)).isNull();
+
+        when(supervisor.capabilities()).thenReturn(badSwitchPlan);
+        assertThat(config.createWitness(Scope.from(switchOptions), supervisor)).isNull();
+
+        when(supervisor.capabilities()).thenReturn(withSwitchPlan);
+        assertThat(config.createWitness(Scope.from(switchOptions), supervisor)).isNotNull();
     }
 }

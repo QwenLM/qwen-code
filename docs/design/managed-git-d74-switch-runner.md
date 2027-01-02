@@ -23,7 +23,7 @@ D74 intentionally does **not** modify:
 - `WorkspaceGitLocalRunner.REF_WRITES` (remains `["createBranch", "addRemote", "setRemote", "removeRemote"]`).
 - `packages/serve` or `packages/web-shell`.
 
-Production deployments therefore continue to reject `switchBranch` in `ManagedLocalGitConfiguration.Scope.from` and `WorkspaceGitService.handle` with `409 workspace_git_unsupported`.
+Production deployments therefore continue to reject `switchBranch` in `ManagedLocalGitConfiguration.Scope.from` and `WorkspaceGitService.handle` with `409 workspace_git_unsupported` **until [D76](managed-git-d76-switch-wiring.md) wires the explicit workspace-only opt-in**, which supersedes this paragraph.
 
 ## Design Decisions
 
@@ -76,8 +76,8 @@ Audit of all paths where a linked session worktree (`.qwen-managed-worktrees/<wo
 
 | Layer                                            | Behavior                                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WorkspaceGitAccess.checkout` (line 225)         | Rejects `"switchBranch".equals(operation)` whenever `scope.sessionFileScope() != null` with `409 workspace_git_scope_invalid`. Covers `resolve`, `recheck`, and `recheckHeld`.                                                                                                                                                                                                                    |
-| `WorkspaceGitAccess.checkout` (line 241)         | Rejects direct workspace locators whose `cwdRelative` contains `.qwen-managed-*` via `WorkspaceGitProtocol.path(cwd)` with `409 workspace_git_scope_invalid`.                                                                                                                                                                                                                                     |
+| `WorkspaceGitAccess.checkout` (line 213)         | Rejects `"switchBranch"` whenever `locator.sessionId() != null`, with or without a `ma_session_worktree` row, with `409 workspace_git_scope_invalid`. Covers `resolve`, `recheck`, and `recheckHeld`.                                                                                                                                                                                             |
+| `WorkspaceGitAccess.checkout` (line 244)         | Rejects direct workspace locators whose `cwdRelative` contains `.qwen-managed-*` via `WorkspaceGitProtocol.path(cwd)` with `409 workspace_git_scope_invalid`.                                                                                                                                                                                                                                     |
 | `WorkspaceGitMutations.handle` (lines 82, 87)    | Calls `access.resolve(..., "switchBranch")` first (`409 workspace_git_scope_invalid` before journal admission or runner calls), and also rejects `.qwen-managed-worktrees/` on line 87 (`409 workspace_git_unsupported`).                                                                                                                                                                         |
 | `WorkspaceGitLocalRunner` (D74 defense-in-depth) | `inspect` only accepts `preview`/`refs` (rejects `switchBranch` with `503`). Both `inspect` and `begin` now also enforce `ordinaryCheckout(target)` (`"."` or `WorkspaceGitProtocol.path(cwd)` when `target.binding() != null`), failing closed with `503` before touching the supervisor. In addition, `request(...)` independently verifies `root.resolve(".git")` matches `target.commonId()`. |
 
@@ -103,6 +103,8 @@ Before **S3** enables production wiring for `switchBranch` in `ManagedLocalGitCo
 ### Remaining Gaps Specific to `switchBranch` (Mandatory S3 Pre-Gates)
 
 Unlike `stage` / `unstage` / `commit` / `createBranch` / `*Remote`, **`switchBranch` rewrites working-tree files and `HEAD` in place** on the workspace's default checkout. Five concrete gaps must be addressed or explicitly decided in S3:
+
+**D76 supersedes the wiring items below**: it lands the pre-admission idle check, the expanded unsettled-state fence, the workspace-only opt-in, and the worker capability gate. The list is kept as the pre-D76 audit record.
 
 1. **Gap 1 — Pre-Admission `workspace_busy` Reporting & Avoiding `pending` Journal Rows (`WorkspaceGitAccess` / `WorkspaceGitMutations`)**:
    - `WorkspaceGitAccess` currently does **not** check active turns. In `WorkspaceGitMutations.handle` (`WorkspaceGitMutations.java:97-116`), `beforeAdmission` becomes `false` and `journal.admit(...)` inserts a `pending` journal row **before** `fence.acquire(...)` runs `requireIdle(...)`.
@@ -144,5 +146,5 @@ Unlike `stage` / `unstage` / `commit` / `createBranch` / `*Remote`, **`switchBra
 2. `WorkspaceGitLocalRunner.REF_WRITES` remains unchanged (`createBranch`, `addRemote`, `setRemote`, `removeRemote`).
 3. `WorkspaceGitLocalRunner` routes `switchBranch` through `gitPlan` (`prepare`/`actual`) and `gitRefs` (`run`), requires `workspaceGitSwitchPlan: 1` in addition to the four existing refs/index/plan capabilities before `gitPlan` `prepare` and again before `reserve`, and fails closed at the runner (`503 workspace_git_unavailable`, surfaced as `409 workspace_git_conflict` by the orchestrator) without calling `supervisor.read` (`gitPlan`) or `supervisor.reserve` on older workers.
 4. Linked session worktrees are rejected for `switchBranch` across `WorkspaceGitAccess` (`resolve`/`recheck`/`recheckHeld`), `WorkspaceGitMutations`, and `WorkspaceGitLocalRunner` (`inspect`/`begin`), with zero supervisor calls and zero journal rows.
-5. `ManagedLocalGitConfigurationTest` and `ManagedWorkspaceGitConfigurationTest` remain unaffected; `switchBranch` remains unreachable in production configuration.
+5. D76 updates `ManagedLocalGitConfigurationTest` and `ManagedWorkspaceGitConfigurationTest` to cover the explicit opt-in; `switchBranch` remains disabled by default and is reachable only when `preview`, `refs` and `switchBranch` are configured together on a worker advertising `workspaceGitSwitchPlan: 1`.
 6. Focused unit/persistence regression tests cover all scenarios above in `WorkspaceGitMutationsTest`, `WorkspaceGitLocalRunnerTest`, and `WorkspaceGitAccessTest`.

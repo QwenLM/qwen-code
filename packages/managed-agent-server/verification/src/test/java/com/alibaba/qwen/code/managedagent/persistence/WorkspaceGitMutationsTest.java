@@ -1,14 +1,19 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Completion;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Execution;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Host;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceGitMutations.Plan;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,8 +25,13 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -34,6 +44,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -137,6 +148,10 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         return jdbc.queryForObject("SELECT maintenance_id FROM ma_storage_owner", String.class);
     }
 
+    private String holderId() {
+        return jdbc.queryForObject("SELECT holder_id FROM ma_storage_owner", String.class);
+    }
+
     @Override
     public Host host() {
         return new Host("local", "boot");
@@ -227,6 +242,9 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         assertThat(checks).isOne();
         assertThat(claim.isolationId()).isNull();
         assertThat(root).isEqualTo(repo);
+        if (fault.equals("prepareRejectsSymlink")) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
         if (fault.equals("revoke")) {
             revoke();
         }
@@ -259,6 +277,13 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         assertThat(facts.get("before")).isEqualTo(snapshot(input.get("operation"), VERSION));
         assertThat(facts.get("intended")).isEqualTo(snapshot(input.get("operation"), OTHER));
         assertThat(input).doesNotContainKeys("workspaceId", "cwdRelative", "sessionId", "requestId", "target");
+        if (fault.equals("runLeavesSymlink")) {
+            try {
+                Files.createSymbolicLink(repo.resolve("escape"), Path.of(".."));
+            } catch (IOException error) {
+                throw new IllegalStateException(error);
+            }
+        }
         if (fault.equals("timeout")) {
             throw new IllegalStateException("secret");
         }
@@ -590,7 +615,7 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
                 new WorkspaceGitLocalRunner(witness, identities()));
         when(supervisor.hostId()).thenReturn("local");
         when(supervisor.bootId()).thenReturn("boot");
-        when(supervisor.reserve(repo)).thenReturn(domain);
+        when(supervisor.reserveSwitchBranch(repo)).thenReturn(domain);
         when(domain.id()).thenReturn("domain");
         when(domain.sealed()).thenReturn(true);
         var json = new ObjectMapper();
@@ -660,7 +685,8 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         boolean lost = mode.equals("lostSwitchCapability");
         verify(supervisor, times(missing ? 2 : 3)).capabilities();
         verify(supervisor, times(succeeds ? 3 : missing ? 1 : 2)).read(eq(repo), any());
-        verify(supervisor, times(missing || lost ? 0 : 1)).reserve(any());
+        verify(supervisor, times(missing || lost ? 0 : 1)).reserveSwitchBranch(any());
+        verify(supervisor, never()).reserve(any());
         verify(domain, times(succeeds ? 1 : 0)).dispatch(any());
         verify(domain, times(missing || lost ? 0 : 1)).close();
         witness.begin("next", 1, "local", "boot").end();
@@ -968,5 +994,111 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal", Integer.class)).isZero();
         assertThat(runs).isZero();
+    }
+
+    @Test
+    void rejectsUnsettledSessionBeforeJournalAdmissionAndAllowsIdleActiveSession() {
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        var store = VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(), ignored -> {},
+                registry, properties, new SdkHarnessRules());
+        String session = tx.execute(status -> store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                .tenantId("tenant").actorId("actor").idempotencyKey("sess-git-idle").requestDigest("digest")
+                .agentId("qwen-code").selection(new WorkspaceSelection(workspace, ".")).build()).sessionId());
+        var write = request("switchBranch");
+        Runnable assertBusyNoPending = () -> {
+            assertThatThrownBy(() -> handle(write)).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                assertThat(error.getCode()).isEqualTo("workspace_busy");
+                assertThat(error.isRetryable()).isTrue();
+            });
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal", Integer.class)).isZero();
+            assertThat(begins).isZero();
+            assertThat(runs).isZero();
+        };
+
+        tx.executeWithoutResult(status -> store.insertTurnCommand("tenant", "SUBMIT_TURN", "prompt-1", "digest",
+                session, List.of(), "payload", "actor"));
+        assertBusyNoPending.run();
+        jdbc.update("UPDATE ma_turn SET status = 'RECOVERY_BLOCKED'");
+        assertBusyNoPending.run();
+        assertThat(handle(Map.of("operation", "preview", "workspaceId", workspace, "cwdRelative", "src")))
+                .containsEntry("operation", "preview");
+        assertThat(handle(Map.of("operation", "refs", "workspaceId", workspace, "cwdRelative", "src")))
+                .containsEntry("operation", "refs");
+        jdbc.update("UPDATE ma_turn SET status = 'COMPLETED'");
+
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                + " actor_id, input_json, state) VALUES ('tenant', ?, 'msg-1', 1, 1, 'actor', '[]', 'queued')",
+                session);
+        assertBusyNoPending.run();
+        assertThat(handle(Map.of("operation", "preview", "workspaceId", workspace, "cwdRelative", "src")))
+                .containsEntry("operation", "preview");
+        assertThat(handle(Map.of("operation", "refs", "workspaceId", workspace, "cwdRelative", "src")))
+                .containsEntry("operation", "refs");
+        var commit = request("commit");
+        assertThatThrownBy(() -> handle(commit)).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+            assertThat(error.getCode()).isEqualTo("workspace_busy");
+            assertThat(error.isRetryable()).isTrue();
+        });
+        jdbc.update("UPDATE ma_user_message SET state = 'consumed' WHERE message_id = 'msg-1'");
+
+        Long dbNow = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+        assertThat(dbNow).isNotNull();
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, session_id, domain, record_id, revision, gmt_create,"
+                + " record_kind, state, action_id, action_version, options_json)"
+                + " VALUES ('tenant', ?, 'action', 'act-1', 1, 1, 'ACTION', 'requested', 'act-1', 1, ?)",
+                session, "{\"expiresAt\":" + (dbNow + 60_000L) + "}");
+        assertBusyNoPending.run();
+        jdbc.update("UPDATE ma_session_record SET options_json = ? WHERE record_id = 'act-1'",
+                "{\"expiresAt\":" + (dbNow - 60_000L) + "}");
+
+        jdbc.update("UPDATE ma_session SET status = 'IMPORTING' WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        assertBusyNoPending.run();
+        jdbc.update("UPDATE ma_session SET status = 'ACTIVE' WHERE tenant_id = 'tenant' AND session_id = ?", session);
+
+        jdbc.update("INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind, scope_ref,"
+                + " scope_id, idempotency_key, idempotency_digest, request_digest, state, session_id, gmt_create,"
+                + " gmt_modified) VALUES (?, 'SESSION_COMMAND', 'tenant', 'SESSION', ?, ?, 'cmd-pending', ?, ?,"
+                + " 'PENDING', ?, 1, 1)",
+                "r".repeat(64), ("tenant:" + session).getBytes(StandardCharsets.UTF_8),
+                session.getBytes(StandardCharsets.UTF_8), "d".repeat(64), "sha256:" + "e".repeat(64), session);
+        assertBusyNoPending.run();
+        jdbc.update("UPDATE ma_request_receipt SET state = 'COMPLETED' WHERE receipt_key = ?", "r".repeat(64));
+
+        // Idle ACTIVE session allows switchBranch cleanly between turns.
+        assertThat(handle(write)).isEqualTo(Map.of("operation", "switchBranch", "data", Map.of("v", 1, "head", NEXT)));
+        assertThat(runs).isEqualTo(1);
+
+        // An already-admitted request replays its cached result even while a new turn runs.
+        tx.executeWithoutResult(status -> store.insertTurnCommand("tenant", "SUBMIT_TURN", "prompt-2", "digest",
+                session, List.of(), "payload", "actor"));
+        assertThat(handle(write)).isEqualTo(Map.of("operation", "switchBranch", "data", Map.of("v", 1, "head", NEXT)));
+        assertThat(runs).isEqualTo(1);
+    }
+
+    @Test
+    void prepareRejectionFailsClosedWithoutBlockingJournalOrOwner() {
+        var write = request("switchBranch");
+        fault = "prepareRejectsSymlink";
+        assertThatThrownBy(() -> handle(write)).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getStatus()).isEqualTo(409);
+            assertThat(error.getCode()).isEqualTo("workspace_git_conflict");
+        });
+        assertThat(journal.get("tenant", "actor", operationId).state()).isEqualTo("failed");
+        assertThat(holderId()).isNull();
+        assertThat(cancels).isOne();
+        assertThat(runs).isZero();
+    }
+
+    @Test
+    void runLeftSymlinkBlocksJournalAndKeepsOwnerHeld() {
+        var write = request("switchBranch");
+        fault = "runLeavesSymlink";
+        assertThatThrownBy(() -> handle(write)).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getStatus()).isEqualTo(409);
+            assertThat(error.getCode()).isEqualTo("workspace_git_conflict");
+        });
+        assertThat(journal.get("tenant", "actor", operationId).state()).isEqualTo("blocked");
+        assertThat(holderId()).isNotNull();
+        assertThat(runs).isOne();
     }
 }

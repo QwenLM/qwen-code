@@ -14,7 +14,7 @@ D30b-1 在 D30a（`WorkspaceGitCapabilities`）、D28（`WorkspaceGitMutations`�
 
 - Linux `local-process` 为 Broker 配置 `cgroup-root`，为 Git 监督器单独委派专用的 `git-cgroup-root`。两个目录都必须使用规范绝对路径，且不能相同或互相嵌套。缺少 Git 专用目录或目录重叠时，检出命令和提示保持关闭，Broker 继续使用原有目录。
 - 整文件系统只读 `private-rootfs`（含非符号链接 `/checkout` 挂载点）、已验证恢复、`session` 隔离、与镜像分离的独占创建根，且未启用物理进程池、外部伴随、本地目录导入、额外挂载或 SSH。
-- 精确配置 `git-index-context`（完整绑定摘要）、`git-index-physical`（物理键小写 SHA-256 十六进制）、`git-index-actor` 以及逗号分隔且无重复的 `git-index-operations` 允许列表，必须包含 `preview`（引用写入还须包含 `refs`，永不含 `switchBranch` 或 `clone`）。
+- 精确配置 `git-index-context`（完整绑定摘要）、`git-index-physical`（物理键小写 SHA-256 十六进制）、`git-index-actor` 以及逗号分隔且无重复的 `git-index-operations` 允许列表，必须包含 `preview`（引用写入还须包含 `refs`；`switchBranch` 仅在工作区级显式 opt-in 时可用，见 D76（`managed-git-d76-switch-wiring`），永不含 `clone`）。
 - 执行器与日志停止验证共用同一 `WorkspaceGitWitness`，拒绝自证执行器（`runner == verifier`），并核验各启用操作族的 Worker v1 能力。
 
 配置、提示与检出命令均取执行器操作和 `WorkspaceGitCapabilities.ALLOWED_OPERATIONS` 的交集。各工作区独立保存不可变提示快照，不能用作授权凭证。执行时用户、目录、绑定摘要和物理身份仍须匹配。

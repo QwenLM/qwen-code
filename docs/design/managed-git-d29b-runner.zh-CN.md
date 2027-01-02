@@ -4,7 +4,7 @@
 
 ## 范围
 
-`WorkspaceGitLocalRunner` 将 D28 写操作日志与 D29 见证器、#22925 Worker 对接。不新增路由、提供方注册、克隆、分支切换或自动恢复。执行器和日志验证器必须在调用线程上共享同一见证器。
+`WorkspaceGitLocalRunner` 将 D28 写操作日志与 D29 见证器、#22925 Worker 对接。不新增路由、提供方注册、克隆或自动恢复；`switchBranch` 仅经 D76 opt-in 路径派发（`reserveSwitchBranch`，由 `workspaceGitSwitchPlan: 1` 门控）。执行器和日志验证器必须在调用线程上共享同一见证器。
 
 LOCAL 监督器要求普通检出拥有自己的 `.git` 目录。服务完成授权和目标校验后，对会话链接工作树返回 `409 workspace_git_unsupported`，不调用 Worker，不写入操作日志，也不把请求转到主检出。使用普通检出的会话仍可正常使用。
 

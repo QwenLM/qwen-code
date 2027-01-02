@@ -35,7 +35,7 @@ public class ManagedLocalGitConfiguration {
             var operations = Set.copyOf(List.of(requested));
             if (operations.size() != requested.length || !context.matches("sha256:[0-9a-f]{64}") || !physical.matches("[0-9a-f]{64}") || actor.isBlank()
                     || !operations.contains("preview") || !WorkspaceGitService.OPERATIONS.containsAll(operations)
-                    || !operations.contains("refs") && operations.stream().anyMatch(WorkspaceGitLocalRunner.REF_WRITES::contains)) {
+                    || !operations.contains("refs") && operations.stream().anyMatch(WorkspaceGitLocalRunner::usesRefs)) {
                 return null;
             }
             return new Scope(context, physical, actor, operations);
@@ -76,10 +76,20 @@ public class ManagedLocalGitConfiguration {
             if (!(selected instanceof LocalGitSupervisor.Factory factory)) {
                 return null;
             }
-            LocalGitSupervisor supervisor = factory.createGitSupervisor(settings);
-            WorkspaceGitLocalRunner.requireCapabilities(supervisor.capabilities(), scope.operations().contains("refs"));
-            return new WorkspaceGitWitness(supervisor);
+            return createWitness(scope, factory.createGitSupervisor(settings));
         } catch (IOException | RuntimeException unavailable) {
+            LOG.warn("LOCAL Git witness disabled by configuration or isolation validation");
+            return null;
+        }
+    }
+
+    @Nullable
+    WorkspaceGitWitness createWitness(Scope scope, LocalGitSupervisor supervisor) {
+        try {
+            WorkspaceGitLocalRunner.requireCapabilities(supervisor.capabilities(),
+                    scope.operations().contains("refs"), scope.operations().contains("switchBranch"));
+            return new WorkspaceGitWitness(supervisor);
+        } catch (RuntimeException unavailable) {
             LOG.warn("LOCAL Git witness disabled by configuration or isolation validation");
             return null;
         }

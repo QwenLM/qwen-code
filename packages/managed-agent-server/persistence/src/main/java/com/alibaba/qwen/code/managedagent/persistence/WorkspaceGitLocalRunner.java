@@ -143,7 +143,7 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
         var intended = snapshot(data.get("intended"));
         // Once isolationId is journaled, notDispatched can no longer release the fence.
         requireCapabilities(supervisor.capabilities(), usesRefs(operation), switchBranch);
-        claim.isolationId = claim.attempt.reserve(root);
+        claim.isolationId = switchBranch ? claim.attempt.reserveSwitchBranch(root) : claim.attempt.reserve(root);
         return new Plan(before, intended, claim.isolationId);
     }
 
@@ -277,7 +277,7 @@ public final class WorkspaceGitLocalRunner implements WorkspaceGitMutations.Runn
         return Map.copyOf(snapshot);
     }
 
-    private static boolean usesRefs(String operation) {
+    public static boolean usesRefs(String operation) {
         return REF_WRITES.contains(operation) || SWITCH_BRANCH.equals(operation);
     }
 

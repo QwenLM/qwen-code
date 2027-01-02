@@ -4229,8 +4229,56 @@ class ManagedAgentApiContractTest {
 
     @Test
     void webShellGitOperationsEnumMatchesProviderAllowlist() {
+        assertThat(WorkspaceGitCapabilities.ALLOWED_OPERATIONS).contains("switchBranch");
         assertThat(CONTRACT.node("/components/schemas/WebShellGitOperations/items/enum"))
-                .extracting(JsonNode::asText).containsExactlyInAnyOrderElementsOf(WorkspaceGitCapabilities.ALLOWED_OPERATIONS);
+                .extracting(JsonNode::asText)
+                .containsExactly("preview", "stage", "unstage", "commit", "refs", "createBranch", "switchBranch",
+                        "addRemote", "setRemote", "removeRemote")
+                .containsExactlyInAnyOrderElementsOf(WorkspaceGitCapabilities.ALLOWED_OPERATIONS);
+    }
+
+    @Test
+    void webShellMutateVariantsKeepSwitchBranchWorkspaceOnly() {
+        JsonNode session = null;
+        JsonNode workspace = null;
+        int switched = 0;
+        for (JsonNode branch : CONTRACT.node("/components/schemas/WebShellWorkspaceGitMutateRequest/oneOf")) {
+            boolean createBranch = false;
+            boolean switchBranch = false;
+            for (JsonNode operation : branch.path("properties").path("operation").path("enum")) {
+                createBranch |= "createBranch".equals(operation.asText());
+                switchBranch |= "switchBranch".equals(operation.asText());
+            }
+            boolean sessionScope = false;
+            boolean workspaceScope = false;
+            boolean cwdScope = false;
+            for (JsonNode field : branch.path("required")) {
+                sessionScope |= "sessionId".equals(field.asText());
+                workspaceScope |= "workspaceId".equals(field.asText());
+                cwdScope |= "cwdRelative".equals(field.asText());
+            }
+            if (switchBranch) {
+                switched++;
+                assertThat(workspaceScope).isTrue();
+                assertThat(cwdScope).isTrue();
+                assertThat(sessionScope).isFalse();
+            }
+            if (!createBranch) {
+                continue;
+            }
+            if (sessionScope) {
+                session = branch;
+            } else if (workspaceScope) {
+                workspace = branch;
+            }
+        }
+        assertThat(switched).isOne();
+        assertThat(session).isNotNull();
+        assertThat(workspace).isNotNull();
+        assertThat(session.path("properties").path("operation").path("enum"))
+                .extracting(JsonNode::asText).containsExactly("createBranch");
+        assertThat(workspace.path("properties").path("operation").path("enum"))
+                .extracting(JsonNode::asText).containsExactly("createBranch", "switchBranch");
     }
 
     @Test

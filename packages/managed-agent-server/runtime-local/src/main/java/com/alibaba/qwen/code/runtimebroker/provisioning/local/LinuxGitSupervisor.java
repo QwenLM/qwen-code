@@ -1,6 +1,10 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 
 import java.io.IOException;
@@ -11,6 +15,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -20,6 +25,21 @@ import java.util.concurrent.TimeoutException;
 /** Requires a private, immutable worker image without host mounts and an exclusively delegated cgroup root. */
 public final class LinuxGitSupervisor implements LocalGitSupervisor {
     private static final Path BWRAP = Path.of("/usr/bin/bwrap");
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final Set<String> SWITCH_ENVELOPE_KEYS = Set.of("protocolVersion", "operation", "nodeId",
+            "stateDirectory", "root", "allowedRoots", "cwdRelative", "localRootIdentity", "gitRefs");
+    private static final Set<String> SWITCH_REFS_KEYS = Set.of("protocolVersion", "operation", "name",
+            "expectedHead", "refsVersion");
+
+    private enum AccessMode {
+        CAPABILITIES,
+        READ_ONLY,
+        GIT_DIR_WRITE,
+        SWITCH_BRANCH_CHECKOUT
+    }
+
     private final LocalRuntimeStore.HostIdentity host;
     private final Path groups;
     private final Path image;
@@ -77,37 +97,44 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
 
     @Override
     public byte[] capabilities() {
-        try (var unit = new Unit(null, false)) {
+        try (var unit = new Unit(null, AccessMode.CAPABILITIES)) {
             return unit.dispatch(new byte[0]);
         }
     }
 
     @Override
     public byte[] read(Path checkout, byte[] request) {
-        try (var unit = checkoutUnit(checkout, false)) {
+        try (var unit = checkoutUnit(checkout, AccessMode.READ_ONLY)) {
             return unit.dispatch(request);
         }
     }
 
     @Override
     public Domain reserve(Path checkout) {
-        return checkoutUnit(checkout, true);
+        return checkoutUnit(checkout, AccessMode.GIT_DIR_WRITE);
     }
 
-    private Unit checkoutUnit(Path checkout, boolean write) {
+    @Override
+    public Domain reserveSwitchBranch(Path checkout) {
+        return checkoutUnit(checkout, AccessMode.SWITCH_BRANCH_CHECKOUT);
+    }
+
+    private Unit checkoutUnit(Path checkout, AccessMode mode) {
         if (checkout == null) {
             throw unavailable();
         }
-        return new Unit(checkout, write);
+        return new Unit(checkout, mode);
     }
 
     private final class Unit implements Domain {
         private final LinuxRuntimeCgroup group;
         private final List<String> command;
+        private final AccessMode mode;
         private boolean consumed;
         private boolean sealed;
 
-        Unit(Path checkout, boolean write) {
+        Unit(Path checkout, AccessMode mode) {
+            this.mode = mode;
             try {
                 var args = new ArrayList<>(List.of(BWRAP.toString(), "--unshare-user", "--disable-userns", "--unshare-pid",
                         "--unshare-net", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup",
@@ -119,9 +146,13 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
                             || checkout.startsWith(image) || image.startsWith(checkout)) {
                         throw unavailable();
                     }
-                    args.addAll(List.of("--ro-bind", checkout.toString(), "/checkout"));
-                    if (write) {
-                        args.addAll(List.of("--bind", git.toString(), "/checkout/.git"));
+                    if (mode == AccessMode.SWITCH_BRANCH_CHECKOUT) {
+                        args.addAll(List.of("--bind", checkout.toString(), "/checkout"));
+                    } else {
+                        args.addAll(List.of("--ro-bind", checkout.toString(), "/checkout"));
+                        if (mode == AccessMode.GIT_DIR_WRITE) {
+                            args.addAll(List.of("--bind", git.toString(), "/checkout/.git"));
+                        }
                     }
                 }
                 args.addAll(List.of("/usr/bin/node", "/opt/qwen/cli.js", "managed-runtime-bootstrap"));
@@ -148,6 +179,9 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
             consumed = true;
             if (request == null || request.length > 65536 || !host.equals(LocalRuntimeStore.HostIdentity.linux())) {
                 throw unavailable();
+            }
+            if (mode == AccessMode.SWITCH_BRANCH_CHECKOUT) {
+                requireOfflineSwitchBranchRequest(request);
             }
             Process process = null;
             try {
@@ -240,6 +274,57 @@ public final class LinuxGitSupervisor implements LocalGitSupervisor {
             throw unavailable();
         }
         return bytes;
+    }
+
+    private static void requireOfflineSwitchBranchRequest(byte[] request) {
+        if (request == null || request.length == 0) {
+            throw unavailable();
+        }
+        JsonNode root;
+        try {
+            root = JSON.readTree(request);
+        } catch (IOException error) {
+            throw unavailable();
+        }
+        if (root == null || !root.isObject()) {
+            throw unavailable();
+        }
+        var envelopeFields = root.fieldNames();
+        while (envelopeFields.hasNext()) {
+            if (!SWITCH_ENVELOPE_KEYS.contains(envelopeFields.next())) {
+                throw unavailable();
+            }
+        }
+        if (root.has("operation") && !"probe".equals(root.get("operation").textValue())) {
+            throw unavailable();
+        }
+        if (root.has("root") && !"/checkout".equals(root.get("root").textValue())) {
+            throw unavailable();
+        }
+        if (root.has("cwdRelative") && !".".equals(root.get("cwdRelative").textValue())) {
+            throw unavailable();
+        }
+        if (root.has("allowedRoots")) {
+            JsonNode allowedRoots = root.get("allowedRoots");
+            if (!allowedRoots.isArray() || allowedRoots.size() != 1
+                    || !"/checkout".equals(allowedRoots.get(0).textValue())) {
+                throw unavailable();
+            }
+        }
+        JsonNode refs = root.get("gitRefs");
+        if (refs == null || !refs.isObject()) {
+            throw unavailable();
+        }
+        JsonNode operation = refs.get("operation");
+        if (operation == null || !"switchBranch".equals(operation.textValue())) {
+            throw unavailable();
+        }
+        var refsFields = refs.fieldNames();
+        while (refsFields.hasNext()) {
+            if (!SWITCH_REFS_KEYS.contains(refsFields.next())) {
+                throw unavailable();
+            }
+        }
     }
 
     private static IllegalStateException unavailable() {

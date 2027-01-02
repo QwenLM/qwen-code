@@ -20,7 +20,9 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -340,5 +342,21 @@ class WorkspaceGitWitnessTest {
         });
         Thread.ofVirtual().name("git-witness-foreign").start(foreign);
         assertThat(foreign.get(10, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void reservesSwitchBranchIsolationSeparatelyAndFailsClosedWhenUnavailable() {
+        when(supervisor.reserveSwitchBranch(ROOT)).thenReturn(domain);
+        var attempt = witness.begin("op-switch", 1, "host", "boot");
+        assertThat(attempt.reserveSwitchBranch(ROOT)).isEqualTo("unit");
+        verify(supervisor).reserveSwitchBranch(ROOT);
+        verify(supervisor, never()).reserve(any());
+        attempt.end();
+
+        when(supervisor.reserveSwitchBranch(ROOT)).thenReturn(null);
+        var missing = witness.begin("op-switch-missing", 1, "host", "boot");
+        assertThatThrownBy(() -> missing.reserveSwitchBranch(ROOT))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
+        missing.end();
     }
 }

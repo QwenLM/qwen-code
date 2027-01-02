@@ -130,6 +130,8 @@ class WorkspaceGitLocalRunnerTest {
         runner.run(write, ROOT, input);
         assertThatThrownBy(() -> runner.cancel(write)).isInstanceOf(ManagedAgentException.class);
         runner.end(start);
+        verify(supervisor, times(2)).reserve(ROOT);
+        verify(supervisor, never()).reserveSwitchBranch(any());
         verify(domain, times(2)).close();
     }
 
@@ -460,6 +462,7 @@ class WorkspaceGitLocalRunnerTest {
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
         verify(supervisor, never()).read(any(), any());
         verify(supervisor, never()).reserve(any());
+        verify(supervisor, never()).reserveSwitchBranch(any());
         runner.cancel(start);
         var proof = runner.proof(start);
         assertThat(proof.get("kind")).isEqualTo("notDispatched");
@@ -477,6 +480,7 @@ class WorkspaceGitLocalRunnerTest {
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(503));
         verify(supervisor, times(1)).read(eq(ROOT), any());
         verify(supervisor, never()).reserve(any());
+        verify(supervisor, never()).reserveSwitchBranch(any());
         runner.cancel(start);
         assertThat(witness.verify(entry(false, "switchBranch"), runner.proof(start))).isTrue();
         runner.end(start);
@@ -485,6 +489,7 @@ class WorkspaceGitLocalRunnerTest {
     @ParameterizedTest
     @ValueSource(strings = {"sameCommit", "differentCommitAndTree", "cancelBeforeDispatch"})
     void switchBranchUsesSharedPlanDispatchesThroughGitRefsAndSupportsCancel(String mode) throws Exception {
+        when(supervisor.reserveSwitchBranch(ROOT)).thenReturn(domain);
         when(supervisor.capabilities()).thenReturn(JSON.writeValueAsBytes(Map.of("protocolVersion", 1, "capabilities", Map.of(
                 "workspaceGitIndex", 1, "workspaceGitPlan", 1, "workspaceGitRefs", 1, "workspaceGitRefsPlan", 1,
                 "workspaceGitSwitchPlan", 1))));
@@ -525,6 +530,8 @@ class WorkspaceGitLocalRunnerTest {
         });
         begin();
         var plan = runner.prepare(start, ROOT, input);
+        verify(supervisor).reserveSwitchBranch(ROOT);
+        verify(supervisor, never()).reserve(any());
         if (mode.equals("cancelBeforeDispatch")) {
             runner.cancel(start);
             var proof = runner.proof(start);
@@ -561,6 +568,7 @@ class WorkspaceGitLocalRunnerTest {
         verify(supervisor, never()).capabilities();
         verify(supervisor, never()).read(any(), any());
         verify(supervisor, never()).reserve(any());
+        verify(supervisor, never()).reserveSwitchBranch(any());
     }
 
     private byte[] reply(String key, String operation, Map<String, Object> data) throws Exception {
