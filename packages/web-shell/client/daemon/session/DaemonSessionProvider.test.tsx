@@ -2562,12 +2562,119 @@ describe('DaemonSessionProvider', () => {
     });
 
     expect(connection?.models).toBeUndefined();
+    expect(connection?.standaloneSession).toEqual({
+      optionsError: 'options unavailable',
+    });
     expect(sdkMocks.getStandaloneSessionOptions).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('standalone session options failed'),
       expect.any(Error),
     );
     warn.mockRestore();
+  });
+
+  it('records standalone options errors returned in a degraded response and clears them on retry', async () => {
+    sdkMocks.capabilities.mockResolvedValue({
+      workspaceCwd: '/primary',
+      features: ['standalone_sessions_v1', 'standalone_session_options_v1'],
+    });
+    sdkMocks.getStandaloneSessionOptions
+      .mockResolvedValueOnce({
+        v: 1,
+        initialized: true,
+        approvalMode: 'auto-edit',
+        current: { modelId: 'default-model' },
+        errors: [
+          {
+            kind: 'model_provider',
+            status: 'error',
+            error: 'catalog request timed out',
+          },
+        ],
+        providers: [
+          {
+            kind: 'model_provider',
+            status: 'error',
+            error: 'catalog request timed out',
+            authType: 'openai',
+            current: true,
+            models: [
+              {
+                modelId: 'default-model',
+                name: 'Default model',
+                baseModelId: 'default-model',
+                isCurrent: true,
+              },
+            ],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        v: 1,
+        initialized: true,
+        approvalMode: 'auto-edit',
+        current: { modelId: 'qwen3-max' },
+        providers: [
+          {
+            kind: 'model_provider',
+            status: 'ok',
+            authType: 'openai',
+            current: true,
+            models: [
+              {
+                modelId: 'default-model',
+                name: 'Default model',
+                baseModelId: 'default-model',
+                isCurrent: false,
+              },
+              {
+                modelId: 'qwen3-max',
+                name: 'Qwen 3 Max',
+                baseModelId: 'qwen3-max',
+                isCurrent: true,
+                contextLimit: 131_072,
+              },
+            ],
+          },
+        ],
+      });
+    let actions: DaemonSessionActions | undefined;
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      actions = useDaemonActions();
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      sessionId: undefined,
+      sessionContext: { kind: 'standalone' },
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(connection?.status).toBe('connected'));
+    });
+
+    expect(connection?.standaloneSession).toEqual({
+      optionsError: 'catalog request timed out',
+    });
+    expect(connection?.currentMode).toBe('auto-edit');
+    expect(connection?.currentModel).toBe('default-model');
+    expect(connection?.models).toHaveLength(1);
+
+    await act(async () => {
+      await actions?.refreshModels();
+    });
+
+    expect(connection?.standaloneSession).toBeUndefined();
+    expect(connection?.models?.map((model) => model.id)).toEqual([
+      'default-model',
+      'qwen3-max',
+    ]);
+    expect(connection?.currentModel).toBe('default-model');
+    expect(connection?.currentMode).toBe('auto-edit');
+    expect(sdkMocks.getStandaloneSessionOptions).toHaveBeenCalledTimes(2);
   });
 
   it('does not publish stale standalone options after switching contexts', async () => {

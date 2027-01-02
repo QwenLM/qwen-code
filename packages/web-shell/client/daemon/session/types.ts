@@ -115,6 +115,7 @@ export interface DaemonStandaloneConnectionState {
   workingDirectory?: DaemonStandaloneWorkingDirectory;
   creationRecovery?: DaemonStandaloneCreationRecovery;
   errorCode?: string;
+  optionsError?: string;
 }
 
 export interface DaemonWorkflowMode {
