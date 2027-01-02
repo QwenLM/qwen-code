@@ -1343,7 +1343,7 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   worktreeCommandCopied: 'تم نسخ الأمر',
   worktreeInvalidBranchName: 'أدخل اسم فرع Git صالحًا.',
   worktreeInvalidBaseRef: 'أدخل مرجع Git أساسيًا صالحًا.',
-  worktreeNoExistingBranches: 'لم يُعثر على فروع محلية قابلة للسحب.',
+  worktreeNoExistingBranches: 'لم يُعثر على فروع محلية أخرى للاختيار.',
   worktreeCreateSubmit: 'إنشاء worktree',
   worktreeCreating: 'جارٍ إنشاء worktree…',
   worktreeCreateFailed: 'فشل إنشاء worktree.',
@@ -1435,7 +1435,7 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
       case 'worktree_submodule_unsupported':
         return 'يحتوي هذا الـ worktree على وحدات فرعية لـ Git ولا يمكن حذفه تلقائيًا.';
       case 'workspace_git_unavailable':
-        return 'تعذّر فحص فهرس Git بالكامل، لذلك لا يمكن حذف شجرة العمل هذه تلقائيًا.';
+        return 'تعذّر فحص فهرس Git بالكامل، لذلك لا يمكن حذف worktree هذا تلقائيًا.';
       case 'worktree_dirty':
         return 'تحقّق من التغييرات المحلية والملفات غير المتتبعة أو المتجاهلة قبل الحذف.';
       case 'worktree_unpushed_commits':
