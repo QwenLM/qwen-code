@@ -22,7 +22,15 @@ import type OpenAI from 'openai';
 import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js';
-import { createOpenAIReasoningThoughtPart } from '../../utils/thoughtUtils.js';
+import {
+  GEMINI_HISTORY_TRANSFER_SIGNATURE,
+  isGemini3OrLater,
+} from '../gemini-reasoning.js';
+import {
+  createOpenAIReasoningThoughtPart,
+  isThoughtSignatureCompatibleWithWire,
+  withThoughtSignatureOrigin,
+} from '../../utils/thoughtUtils.js';
 import {
   normalizeMediaMimeType,
   resolveAudioMimeAndFormat,
@@ -612,6 +620,29 @@ export function convertLlmRequestToOpenAI(
     messages = normalizeAssistantMessages(messages);
   }
 
+  if (isGemini3OrLater(requestContext.model)) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]!;
+      if (message.role === 'user') break;
+      if (message.role !== 'assistant') continue;
+      if (!message.tool_calls?.length) break;
+      if (messages[i + 1]?.role !== 'tool') continue;
+      const first = message.tool_calls[0] as
+        | OpenAIToolCallWithThoughtSignature
+        | undefined;
+      if (
+        first &&
+        !first.thoughtSignature &&
+        !first.extra_content?.google?.thought_signature
+      ) {
+        delete first.thoughtSignature;
+        first.extra_content = {
+          google: { thought_signature: GEMINI_HISTORY_TRANSFER_SIGNATURE },
+        };
+      }
+    }
+  }
+
   // Bound the number of images in the assembled request below the backing
   // API's hard per-request image cap (256 on qwen-omni). Omni keyframes
   // accumulate across turns; without this a long look-closer trajectory
@@ -866,7 +897,11 @@ function processContent(
         emittedFunctionCallIds.add(callId);
       }
 
-      const thoughtSignature = part.thoughtSignature;
+      const thoughtSignature =
+        typeof part.thoughtSignature === 'string' &&
+        isThoughtSignatureCompatibleWithWire(part, 'openai')
+          ? part.thoughtSignature
+          : undefined;
       toolCalls.push({
         id: callId || `call_${toolCallIndex}`,
         type: 'function' as const,
@@ -874,7 +909,7 @@ function processContent(
           name: normalizeMcpToolName(part.functionCall.name || ''),
           arguments: JSON.stringify(part.functionCall.args || {}),
         },
-        ...(typeof thoughtSignature === 'string'
+        ...(thoughtSignature !== undefined
           ? {
               thoughtSignature,
               extra_content: {
@@ -1726,14 +1761,19 @@ export function convertOpenAIResponseToLlm(
           }
           const thoughtSignature = readThoughtSignature(toolCall);
 
-          parts.push({
-            functionCall: {
-              id: toolCall.id,
-              name: toolCall.function.name,
-              args,
-            },
-            ...(thoughtSignature !== undefined ? { thoughtSignature } : {}),
-          });
+          parts.push(
+            withThoughtSignatureOrigin(
+              {
+                functionCall: {
+                  id: toolCall.id,
+                  name: toolCall.function.name,
+                  args,
+                },
+                ...(thoughtSignature !== undefined ? { thoughtSignature } : {}),
+              },
+              'openai',
+            ),
+          );
         }
       }
     }
@@ -2315,18 +2355,23 @@ export function convertOpenAIChunkToLlm(
     if (choice.finish_reason) {
       for (const toolCall of completedToolCalls) {
         if (toolCall.name) {
-          parts.push({
-            functionCall: {
-              id:
-                toolCall.id ||
-                `call_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-              name: toolCall.name,
-              args: toolCall.args,
-            },
-            ...(toolCall.thoughtSignature !== undefined
-              ? { thoughtSignature: toolCall.thoughtSignature }
-              : {}),
-          });
+          parts.push(
+            withThoughtSignatureOrigin(
+              {
+                functionCall: {
+                  id:
+                    toolCall.id ||
+                    `call_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
+                  name: toolCall.name,
+                  args: toolCall.args,
+                },
+                ...(toolCall.thoughtSignature !== undefined
+                  ? { thoughtSignature: toolCall.thoughtSignature }
+                  : {}),
+              },
+              'openai',
+            ),
+          );
         }
       }
     }

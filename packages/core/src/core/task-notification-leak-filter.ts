@@ -11,6 +11,7 @@ import type {
   Part,
 } from '@google/genai';
 import { sameResponsesMessage } from '../utils/responses-message.js';
+import { THOUGHT_SIGNATURE_ORIGIN_METADATA } from '../utils/thoughtUtils.js';
 
 // Covers all in-tree producers (create-sub-session 32 KiB, hosted-child-agent-session 48 KiB).
 const MAX_HOLD_CHARS = 48 * 1024;
@@ -638,6 +639,20 @@ export class TaskNotificationPartFilter {
           if (text && part.thoughtSignature !== undefined) {
             const copy = { ...part };
             delete copy.thoughtSignature;
+            if (
+              copy.partMetadata &&
+              THOUGHT_SIGNATURE_ORIGIN_METADATA in copy.partMetadata
+            ) {
+              const {
+                [THOUGHT_SIGNATURE_ORIGIN_METADATA]: _origin,
+                ...remainingMeta
+              } = copy.partMetadata;
+              if (Object.keys(remainingMeta).length > 0) {
+                copy.partMetadata = remainingMeta;
+              } else {
+                delete copy.partMetadata;
+              }
+            }
             this.heldTemplate = copy;
           } else {
             this.heldTemplate = part;

@@ -8,10 +8,18 @@ import { describe, it, expect } from 'vitest';
 import type { GenerateContentResponse, Part } from '@google/genai';
 import {
   createOpenAIReasoningThoughtPart,
+  getExplicitThoughtSignatureOrigin,
+  getThoughtSignatureOrigin,
   getThoughtSummary,
+  isOpenAIReasoningThoughtPart,
   isResponsesReasoningSignature,
+  isThoughtSignatureCompatibleWithWire,
+  isThoughtSignatureOrigin,
   parseResponsesReasoningSignature,
   parseThought,
+  THOUGHT_SIGNATURE_ORIGIN_METADATA,
+  withThoughtSignatureOrigin,
+  type ThoughtSignatureOrigin,
 } from './thoughtUtils.js';
 
 function responseWithParts(parts: Part[]): GenerateContentResponse {
@@ -198,5 +206,154 @@ describe('isResponsesReasoningSignature', () => {
     expect(
       isResponsesReasoningSignature(JSON.stringify({ encrypted_content: 'x' })),
     ).toBe(false);
+  });
+});
+
+describe('thoughtSignature origin tagging and wire compatibility', () => {
+  const allWires: ThoughtSignatureOrigin[] = [
+    'gemini',
+    'anthropic',
+    'openai',
+    'openai-responses',
+  ];
+  const responsesPayload = JSON.stringify({
+    id: 'rs_1',
+    encrypted_content: 'gAAAAABenc',
+  });
+
+  it('validates recognized wire origins', () => {
+    for (const wire of allWires) {
+      expect(isThoughtSignatureOrigin(wire)).toBe(true);
+    }
+    expect(isThoughtSignatureOrigin('bedrock')).toBe(false);
+    expect(isThoughtSignatureOrigin('')).toBe(false);
+    expect(isThoughtSignatureOrigin(undefined)).toBe(false);
+    expect(isThoughtSignatureOrigin(42)).toBe(false);
+  });
+
+  it('tags non-empty signatures without mutating the input and preserves other metadata', () => {
+    const original: Part = {
+      text: '',
+      thought: true,
+      thoughtSignature: 'anthropic-sig',
+      partMetadata: { custom: true },
+    };
+    const tagged = withThoughtSignatureOrigin(original, 'anthropic');
+    expect(tagged).not.toBe(original);
+    expect(original.partMetadata).toEqual({ custom: true });
+    expect(tagged.partMetadata).toEqual({
+      custom: true,
+      [THOUGHT_SIGNATURE_ORIGIN_METADATA]: 'anthropic',
+    });
+    expect(getExplicitThoughtSignatureOrigin(tagged)).toBe('anthropic');
+    expect(getThoughtSignatureOrigin(tagged)).toBe('anthropic');
+    expect(withThoughtSignatureOrigin(tagged, 'anthropic')).toBe(tagged);
+  });
+
+  it('is a no-op when thoughtSignature is missing or empty', () => {
+    const unsigned: Part = { text: 'plan', thought: true };
+    const emptySig: Part = {
+      text: 'plan',
+      thought: true,
+      thoughtSignature: '',
+    };
+    expect(withThoughtSignatureOrigin(unsigned, 'anthropic')).toBe(unsigned);
+    expect(withThoughtSignatureOrigin(emptySig, 'anthropic')).toBe(emptySig);
+  });
+
+  it('identifies untagged Responses JSON payloads via fallback while leaving legacy opaque signatures undefined', () => {
+    expect(
+      getThoughtSignatureOrigin({
+        thoughtSignature: responsesPayload,
+      }),
+    ).toBe('openai-responses');
+    expect(
+      getExplicitThoughtSignatureOrigin({
+        partMetadata: undefined,
+      }),
+    ).toBeUndefined();
+    expect(
+      getThoughtSignatureOrigin({
+        thoughtSignature: 'legacy-opaque-token',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('enforces strict same-wire compatibility for tagged signatures', () => {
+    for (const origin of allWires) {
+      const part: Part = withThoughtSignatureOrigin(
+        {
+          thought: true,
+          thoughtSignature:
+            origin === 'openai-responses' ? responsesPayload : `sig-${origin}`,
+        },
+        origin,
+      );
+      for (const target of allWires) {
+        expect(isThoughtSignatureCompatibleWithWire(part, target)).toBe(
+          origin === target,
+        );
+      }
+    }
+  });
+
+  it('keeps legacy untagged opaque signatures backward-compatible on non-Responses wires', () => {
+    const legacyPart: Part = {
+      text: 'thinking',
+      thought: true,
+      thoughtSignature: 'EqQBC_legacy_opaque',
+    };
+    expect(isThoughtSignatureCompatibleWithWire(legacyPart, 'gemini')).toBe(
+      true,
+    );
+    expect(isThoughtSignatureCompatibleWithWire(legacyPart, 'anthropic')).toBe(
+      true,
+    );
+    expect(isThoughtSignatureCompatibleWithWire(legacyPart, 'openai')).toBe(
+      true,
+    );
+    expect(
+      isThoughtSignatureCompatibleWithWire(legacyPart, 'openai-responses'),
+    ).toBe(false);
+  });
+
+  it('rejects Responses JSON payloads on foreign wires even if mistagged', () => {
+    const mistagged: Part = {
+      thought: true,
+      thoughtSignature: responsesPayload,
+      partMetadata: { [THOUGHT_SIGNATURE_ORIGIN_METADATA]: 'gemini' },
+    };
+    expect(isThoughtSignatureCompatibleWithWire(mistagged, 'gemini')).toBe(
+      false,
+    );
+    expect(isThoughtSignatureCompatibleWithWire(mistagged, 'anthropic')).toBe(
+      false,
+    );
+    expect(isThoughtSignatureCompatibleWithWire(mistagged, 'openai')).toBe(
+      false,
+    );
+    expect(
+      isThoughtSignatureCompatibleWithWire(mistagged, 'openai-responses'),
+    ).toBe(false);
+  });
+
+  it('returns false when thoughtSignature is absent', () => {
+    const plainPart: Part = { text: 'plain', thought: true };
+    expect(isThoughtSignatureCompatibleWithWire(plainPart, 'gemini')).toBe(
+      false,
+    );
+  });
+
+  it('preserves the OpenAI reasoning thought marker when tagging origin', () => {
+    const reasoning = Object.assign(
+      createOpenAIReasoningThoughtPart('step 1'),
+      { thoughtSignature: responsesPayload },
+    );
+    const tagged = withThoughtSignatureOrigin(reasoning, 'openai-responses');
+    expect(tagged).not.toBe(reasoning);
+    expect(tagged.partMetadata).toEqual({
+      [THOUGHT_SIGNATURE_ORIGIN_METADATA]: 'openai-responses',
+    });
+    expect(isOpenAIReasoningThoughtPart(tagged)).toBe(true);
   });
 });

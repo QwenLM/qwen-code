@@ -22,7 +22,7 @@ import {
 } from '../utils/transcript-records.js';
 import { parseImageDimensions } from '../utils/image-dimensions.js';
 import { AuthType } from '../utils/auth-type.js';
-import { isResponsesReasoningSignature } from '../utils/thoughtUtils.js';
+import { isThoughtSignatureCompatibleWithWire } from '../utils/thoughtUtils.js';
 import {
   resolveResponsesReasoningReplay,
   resolveResponsesWireDialect,
@@ -237,14 +237,17 @@ function resolveBoolean(
  * cross-route token estimation and cold-compaction slimming never bill or
  * preserve opaque signatures that the target wire format drops.
  */
-function isOpenAiWireSilentThought(part: Part, authType?: AuthType): boolean {
+function isWireSilentEmptyThought(part: Part, authType?: AuthType): boolean {
   switch (authType) {
     case AuthType.USE_OPENAI:
     case AuthType.QWEN_OAUTH:
     case AuthType.QWEN_SUBSCRIPTION:
     case AuthType.USE_OPENAI_RESPONSES:
-      // These converters emit nothing for a thought part without non-empty
-      // text once its unsent signature is removed.
+    case AuthType.USE_GEMINI:
+    case AuthType.USE_VERTEX_AI:
+    case AuthType.USE_ANTHROPIC:
+      // All outbound converters emit nothing for a pure thought part without
+      // non-empty text once its unsent/foreign signature is removed.
       return typeof part.text !== 'string' || part.text.length === 0;
     default:
       return false;
@@ -270,7 +273,10 @@ export function isThoughtSignatureSentOnWire(
     case AuthType.QWEN_SUBSCRIPTION:
       // OpenAI Chat Completions only forwards thoughtSignature on functionCall
       // parts (Gemini-via-OpenAI replay, #16270); thought parts drop it.
-      return Boolean(part.functionCall);
+      return (
+        Boolean(part.functionCall) &&
+        isThoughtSignatureCompatibleWithWire(part, 'openai')
+      );
     case AuthType.USE_OPENAI_RESPONSES:
       return (
         resolveResponsesReasoningReplay(
@@ -282,11 +288,11 @@ export function isThoughtSignatureSentOnWire(
       return Boolean(
         'text' in part &&
           part.thought &&
-          !isResponsesReasoningSignature(part.thoughtSignature),
+          isThoughtSignatureCompatibleWithWire(part, 'anthropic'),
       );
     case AuthType.USE_GEMINI:
     case AuthType.USE_VERTEX_AI:
-      return !isResponsesReasoningSignature(part.thoughtSignature);
+      return isThoughtSignatureCompatibleWithWire(part, 'gemini');
     default:
       return true;
   }
@@ -362,18 +368,14 @@ export function estimatePartChars(
     // pure media-only response isn't reported as just the image budget.
     return total + 64 + sigChars;
   }
-  if (
-    typeof part.thoughtSignature === 'string' &&
-    part.thoughtSignature.length > 0 &&
-    !isThoughtSignatureSentOnWire(part, authType, baseUrl)
-  ) {
+  const { partMetadata: _metadata, ...wirePart } = part;
+  if (part.thoughtSignature && !sigChars) {
     if (part.thought === true && !part.functionCall) {
       return 0;
     }
-    const { thoughtSignature: _omitted, ...withoutSignature } = part;
-    return JSON.stringify(withoutSignature).length;
+    delete wirePart.thoughtSignature;
   }
-  return JSON.stringify(part ?? {}).length;
+  return JSON.stringify(wirePart).length;
 }
 
 /**
@@ -690,7 +692,7 @@ export function slimCompactionInput(
       ) {
         if (
           strippedUnsentSignature &&
-          isOpenAiWireSilentThought(part, options?.targetAuthType)
+          isWireSilentEmptyThought(part, options?.targetAuthType)
         ) {
           wireSilentThoughtDrops += 1;
         } else {

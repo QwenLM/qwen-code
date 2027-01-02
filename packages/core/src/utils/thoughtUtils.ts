@@ -94,6 +94,129 @@ export function isResponsesReasoningSignature(signature: unknown): boolean {
 }
 
 /**
+ * `partMetadata` key recording the outbound wire family that produced a
+ * `Part.thoughtSignature`, so cross-provider model switches strip foreign
+ * opaque signatures on the wire while keeping shared history intact.
+ */
+export const THOUGHT_SIGNATURE_ORIGIN_METADATA =
+  'qwen-code:thought-signature-origin';
+
+export type ThoughtSignatureOrigin =
+  | 'gemini'
+  | 'anthropic'
+  | 'openai'
+  | 'openai-responses';
+
+const VALID_THOUGHT_SIGNATURE_ORIGINS: ReadonlySet<string> =
+  new Set<ThoughtSignatureOrigin>([
+    'gemini',
+    'anthropic',
+    'openai',
+    'openai-responses',
+  ]);
+
+export function isThoughtSignatureOrigin(
+  value: unknown,
+): value is ThoughtSignatureOrigin {
+  return (
+    typeof value === 'string' && VALID_THOUGHT_SIGNATURE_ORIGINS.has(value)
+  );
+}
+
+/**
+ * Read the explicit `partMetadata` origin marker if present and valid.
+ */
+export function getExplicitThoughtSignatureOrigin(
+  part: Pick<Part, 'partMetadata'>,
+): ThoughtSignatureOrigin | undefined {
+  const tagged = part.partMetadata?.[THOUGHT_SIGNATURE_ORIGIN_METADATA];
+  return isThoughtSignatureOrigin(tagged) ? tagged : undefined;
+}
+
+/**
+ * Resolve the wire-family origin of a `Part`'s `thoughtSignature`.
+ *
+ * Uses the explicit `partMetadata` tag when present; for legacy untagged
+ * history records, still identifies self-describing OpenAI Responses payloads.
+ * Returns `undefined` for legacy untagged opaque signatures.
+ */
+export function getThoughtSignatureOrigin(
+  part: Pick<Part, 'partMetadata' | 'thoughtSignature'>,
+): ThoughtSignatureOrigin | undefined {
+  const explicit = getExplicitThoughtSignatureOrigin(part);
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  if (isResponsesReasoningSignature(part.thoughtSignature)) {
+    return 'openai-responses';
+  }
+  return undefined;
+}
+
+/**
+ * Return a shallow copy of `part` tagged with `origin` in `partMetadata`.
+ * No-op when `thoughtSignature` is absent or empty.
+ */
+export function withThoughtSignatureOrigin<T extends Part>(
+  part: T,
+  origin: ThoughtSignatureOrigin,
+): T {
+  if (
+    typeof part.thoughtSignature !== 'string' ||
+    part.thoughtSignature.length === 0
+  ) {
+    return part;
+  }
+  if (part.partMetadata?.[THOUGHT_SIGNATURE_ORIGIN_METADATA] === origin) {
+    return part;
+  }
+  const next: T = {
+    ...part,
+    partMetadata: {
+      ...part.partMetadata,
+      [THOUGHT_SIGNATURE_ORIGIN_METADATA]: origin,
+    },
+  };
+  if (isOpenAIReasoningThoughtPart(part)) {
+    Object.defineProperty(next, OPENAI_REASONING_THOUGHT_MARKER, {
+      value: true,
+    });
+  }
+  return next;
+}
+
+/**
+ * Whether `part.thoughtSignature` may be forwarded on `targetWire`.
+ *
+ * Tagged signatures and self-describing Responses JSON payloads are only
+ * compatible with their own wire family. Legacy untagged opaque signatures
+ * remain compatible with `'gemini'`, `'anthropic'`, and `'openai'` so
+ * pre-upgrade single-provider sessions keep replaying cleanly.
+ */
+export function isThoughtSignatureCompatibleWithWire(
+  part: Pick<Part, 'partMetadata' | 'thoughtSignature'>,
+  targetWire: ThoughtSignatureOrigin,
+): boolean {
+  if (part.thoughtSignature === undefined) {
+    return false;
+  }
+  const explicit = getExplicitThoughtSignatureOrigin(part);
+  if (isResponsesReasoningSignature(part.thoughtSignature)) {
+    return (
+      targetWire === 'openai-responses' &&
+      (explicit === undefined || explicit === 'openai-responses')
+    );
+  }
+  if (targetWire === 'openai-responses') {
+    return false;
+  }
+  if (explicit !== undefined) {
+    return explicit === targetWire;
+  }
+  return true;
+}
+
+/**
  * Parses a raw thought string into a structured ThoughtSummary object.
  *
  * Thoughts are expected to have a bold "subject" part enclosed in double

@@ -167,6 +167,25 @@ describe('AdvisorTool', () => {
     expect(() => tool.build({ extra: true } as never)).toThrow();
   });
 
+  it('keeps tool evidence without exposing internal signature metadata', async () => {
+    mockRunForkedAgent.mockResolvedValueOnce(forked('ok', undefined));
+    await run(
+      makeConfig([
+        content('model', {
+          ...fnCall('read_file', { path: 'a.ts' }, 'c1'),
+          thoughtSignature: 'opaque',
+          partMetadata: { 'qwen-code:thought-signature-origin': 'gemini' },
+        }),
+        content('user', fnResponse('read_file', { output: 'ok' }, 'c1')),
+        content('model', fnCall(ToolNames.ADVISOR, {})),
+      ]),
+    );
+    expect(forkedInput()['transcript']).toEqual([
+      content('model', fnCall('read_file', { path: 'a.ts' }, 'c1')),
+      content('user', fnResponse('read_file', { output: 'ok' }, 'c1')),
+    ]);
+  });
+
   it('uses the configured model with full sanitized evidence and no tools', async () => {
     let source: string | undefined;
     mockRunForkedAgent.mockImplementationOnce(async () => {

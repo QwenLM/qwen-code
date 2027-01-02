@@ -3066,7 +3066,11 @@ describe('AnthropicContentGenerator', () => {
         chunks[i]?.candidates?.[0]?.content?.parts?.[0];
       expect(firstPart(0)).toEqual({ text: 'Hello' }); // text
       expect(firstPart(1)).toEqual({ text: 'Think', thought: true }); // thinking
-      expect(firstPart(2)).toEqual({ thought: true, thoughtSignature: 'abc' }); // signature
+      expect(firstPart(2)).toEqual({
+        thought: true,
+        thoughtSignature: 'abc',
+        partMetadata: { 'qwen-code:thought-signature-origin': 'anthropic' },
+      }); // signature
 
       // The preparation-only chunk precedes the complete tool call chunk.
       expect(chunks[3]?.functionCalls).toBeUndefined();

@@ -405,6 +405,9 @@ describe('convertResponsesEventToGemini', () => {
       {
         thought: true,
         thoughtSignature: JSON.stringify({ id: 'rs_raw', plaintext: true }),
+        partMetadata: {
+          'qwen-code:thought-signature-origin': 'openai-responses',
+        },
       },
     ]);
   });
@@ -438,6 +441,9 @@ describe('convertResponsesEventToGemini', () => {
                     id: 'rs_openai_no_enc',
                     plaintext: true,
                   }),
+                  partMetadata: {
+                    'qwen-code:thought-signature-origin': 'openai-responses',
+                  },
                 },
               ],
             }),
@@ -912,6 +918,9 @@ describe('convertGeminiContentsToResponsesInput', () => {
           id: 'rs_plain_42',
           plaintext: true,
         }),
+        partMetadata: {
+          'qwen-code:thought-signature-origin': 'openai-responses',
+        },
       },
     ]);
 
@@ -951,6 +960,9 @@ describe('convertGeminiContentsToResponsesInput', () => {
       {
         thought: true,
         thoughtSignature: JSON.stringify({ id: 'rs_first', plaintext: true }),
+        partMetadata: {
+          'qwen-code:thought-signature-origin': 'openai-responses',
+        },
       },
     ]);
     expect(
@@ -969,6 +981,9 @@ describe('convertGeminiContentsToResponsesInput', () => {
         thought: true,
         text: 'second step',
         thoughtSignature: JSON.stringify({ id: 'rs_second', plaintext: true }),
+        partMetadata: {
+          'qwen-code:thought-signature-origin': 'openai-responses',
+        },
       },
     ]);
   });
@@ -1004,6 +1019,9 @@ describe('convertGeminiContentsToResponsesInput', () => {
       {
         thought: true,
         thoughtSignature: JSON.stringify({ id: 'rs_mixed', plaintext: true }),
+        partMetadata: {
+          'qwen-code:thought-signature-origin': 'openai-responses',
+        },
       },
     ]);
 
@@ -1018,6 +1036,9 @@ describe('convertGeminiContentsToResponsesInput', () => {
         thought: true,
         text: 'unstreamed item B',
         thoughtSignature: JSON.stringify({ id: 'rs_next', plaintext: true }),
+        partMetadata: {
+          'qwen-code:thought-signature-origin': 'openai-responses',
+        },
       },
     ]);
     expect(isOpenAIReasoningThoughtPart(partsOf(itemBDone)![0]!)).toBe(true);
@@ -1963,6 +1984,9 @@ describe('convertGeminiContentsToResponsesInput', () => {
             id: 'rs_sum_only',
             plaintext: true,
           }),
+          partMetadata: {
+            'qwen-code:thought-signature-origin': 'openai-responses',
+          },
         },
       ]);
       // The done part is intentionally unmarked: the visible thought was

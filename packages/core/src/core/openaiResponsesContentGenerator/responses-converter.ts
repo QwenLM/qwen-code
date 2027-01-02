@@ -34,6 +34,7 @@ import { safeJsonParse } from '../../utils/safeJsonParse.js';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import {
   createOpenAIReasoningThoughtPart,
+  withThoughtSignatureOrigin,
   type ResponsesReasoningSignaturePayload,
 } from '../../utils/thoughtUtils.js';
 import {
@@ -749,13 +750,16 @@ export function convertResponsesEventToGemini(
           // Responses signature, so the items' encrypted_content folds into the
           // surviving episode in emission order.
           return makeChunkResponse(model, state, [
-            {
-              thought: true,
-              thoughtSignature: encodeReasoningSignature({
-                id: reasoningItem.id,
-                encrypted_content: encryptedContent,
-              }),
-            },
+            withThoughtSignatureOrigin(
+              {
+                thought: true,
+                thoughtSignature: encodeReasoningSignature({
+                  id: reasoningItem.id,
+                  encrypted_content: encryptedContent,
+                }),
+              },
+              'openai-responses',
+            ),
           ]);
         }
         // Some OpenAI-compatible Responses endpoints return plaintext
@@ -788,12 +792,15 @@ export function convertResponsesEventToGemini(
             id: reasoningItem.id,
             plaintext: true,
           });
-          const part: Part = alreadyStreamed
-            ? { thought: true, thoughtSignature }
-            : Object.assign(
-                createOpenAIReasoningThoughtPart(plaintextChunks.join('')),
-                { thoughtSignature },
-              );
+          const part: Part = withThoughtSignatureOrigin(
+            alreadyStreamed
+              ? { thought: true, thoughtSignature }
+              : Object.assign(
+                  createOpenAIReasoningThoughtPart(plaintextChunks.join('')),
+                  { thoughtSignature },
+                ),
+            'openai-responses',
+          );
           return makeChunkResponse(model, state, [part]);
         }
         return null;

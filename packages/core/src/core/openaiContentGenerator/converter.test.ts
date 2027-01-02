@@ -418,6 +418,7 @@ describe('OpenAIContentConverter', () => {
               args: { path: 'a.ts' },
             },
             thoughtSignature: 'sig-a',
+            partMetadata: { 'qwen-code:thought-signature-origin': 'openai' },
           },
         ]);
       },
@@ -511,10 +512,12 @@ describe('OpenAIContentConverter', () => {
             args: { path: 'a.ts' },
           },
           thoughtSignature: 'sig-read',
+          partMetadata: { 'qwen-code:thought-signature-origin': 'openai' },
         },
         {
           functionCall: { id: 'call_glob', name: 'glob', args: {} },
           thoughtSignature: 'sig-glob',
+          partMetadata: { 'qwen-code:thought-signature-origin': 'openai' },
         },
       ]);
     });
@@ -544,6 +547,7 @@ describe('OpenAIContentConverter', () => {
         {
           functionCall: { id: 'call_read', name: 'read_file', args: {} },
           thoughtSignature: 'sig-late',
+          partMetadata: { 'qwen-code:thought-signature-origin': 'openai' },
         },
       ]);
     });

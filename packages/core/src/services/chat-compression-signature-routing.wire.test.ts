@@ -17,6 +17,7 @@ import {
   slimCompactionInput,
 } from './compactionInputSlimming.js';
 import { estimateContentTokens } from './tokenEstimation.js';
+import { withThoughtSignatureOrigin } from '../utils/thoughtUtils.js';
 import { markApiHistoryPrompt } from '../utils/api-history-metadata.js';
 import { convertGeminiContentsToResponsesInput } from '../core/openaiResponsesContentGenerator/responses-converter.js';
 import { resolveResponsesWireDialect } from '../core/openaiResponsesContentGenerator/responses-dialect.js';
@@ -385,6 +386,42 @@ describe('cold compression signature routing (wire-aware)', () => {
     });
     expect(slimmedOpenAI.stats.unsentThoughtSignaturesDropped).toBe(1);
     expect(slimmedOpenAI.stats.thoughtsStripped).toBe(1);
+  });
+
+  it.each([
+    AuthType.USE_GEMINI,
+    AuthType.USE_VERTEX_AI,
+    AuthType.USE_ANTHROPIC,
+  ])(
+    'does not count an empty foreign thought as a reduction on %s',
+    (targetAuthType) => {
+      const foreign = withThoughtSignatureOrigin(
+        { text: '', thought: true, thoughtSignature: 'sig' },
+        targetAuthType === AuthType.USE_ANTHROPIC ? 'gemini' : 'anthropic',
+      );
+      const slim = slimCompactionInput(
+        [content('model', foreign, { text: 'answer' })],
+        undefined,
+        { targetAuthType, stripUnsignedThoughts: true },
+      );
+      expect(slim.stats.unsentThoughtSignaturesDropped).toBe(1);
+      expect(slim.stats.thoughtsStripped).toBe(0);
+      expect(slim.slimmedHistory[0]?.parts).toEqual([{ text: 'answer' }]);
+    },
+  );
+
+  it('omits origin metadata from native and foreign tool call estimates', () => {
+    const call = fnCall('read_file', { path: 'a.ts' }, 'c1');
+    const signed = { ...call, thoughtSignature: 's'.repeat(256) };
+    const tagged = withThoughtSignatureOrigin(signed, 'gemini');
+    const chars = (part: typeof call, auth: AuthType) =>
+      estimatePartChars(part, DEFAULT_IMAGE_TOKEN_ESTIMATE, undefined, auth);
+    expect(chars(tagged, AuthType.USE_GEMINI)).toBe(
+      chars(signed, AuthType.USE_GEMINI),
+    );
+    expect(chars(tagged, AuthType.USE_OPENAI)).toBe(
+      chars(call, AuthType.USE_OPENAI),
+    );
   });
 
   it('does not mark cold input reduced when only target-unsent signatures were dropped', () => {
@@ -843,5 +880,59 @@ describe('cold compression signature routing (wire-aware)', () => {
     expect(result.newHistory?.at(-1)).toEqual(tail);
     expect(sent).toHaveLength(1);
     expect(signatureChars(sent[0]!.contents)).toBe(0);
+  });
+
+  it('aligns isThoughtSignatureSentOnWire with tagged wire origins across all provider routes', () => {
+    const anthropicThought = withThoughtSignatureOrigin(
+      { text: '', thought: true, thoughtSignature: 'ant-sig' },
+      'anthropic',
+    );
+    const geminiThought = withThoughtSignatureOrigin(
+      { text: '', thought: true, thoughtSignature: 'gem-sig' },
+      'gemini',
+    );
+    const geminiToolCall = withThoughtSignatureOrigin(
+      { ...fnCall('read_file', {}, 'c1'), thoughtSignature: 'gem-fn-sig' },
+      'gemini',
+    );
+    const openaiToolCall = withThoughtSignatureOrigin(
+      { ...fnCall('read_file', {}, 'c2'), thoughtSignature: 'openai-fn-sig' },
+      'openai',
+    );
+    const legacyToolCall = {
+      ...fnCall('read_file', {}, 'c3'),
+      thoughtSignature: 'legacy-fn-sig',
+    };
+
+    expect(
+      isThoughtSignatureSentOnWire(anthropicThought, AuthType.USE_GEMINI),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(anthropicThought, AuthType.USE_VERTEX_AI),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(anthropicThought, AuthType.USE_ANTHROPIC),
+    ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(geminiThought, AuthType.USE_ANTHROPIC),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(geminiThought, AuthType.USE_GEMINI),
+    ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(geminiThought, AuthType.USE_VERTEX_AI),
+    ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(geminiToolCall, AuthType.USE_OPENAI),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(openaiToolCall, AuthType.USE_OPENAI),
+    ).toBe(true);
+    expect(
+      isThoughtSignatureSentOnWire(openaiToolCall, AuthType.USE_GEMINI),
+    ).toBe(false);
+    expect(
+      isThoughtSignatureSentOnWire(legacyToolCall, AuthType.USE_OPENAI),
+    ).toBe(true);
   });
 });

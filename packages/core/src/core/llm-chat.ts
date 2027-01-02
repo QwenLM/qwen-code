@@ -18,7 +18,12 @@ import { logToolResultSize } from '../telemetry/loggers.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import { createHash } from 'node:crypto';
 import { AuthType } from '../utils/auth-type.js';
-import { isResponsesReasoningSignature } from '../utils/thoughtUtils.js';
+import {
+  getExplicitThoughtSignatureOrigin,
+  isResponsesReasoningSignature,
+  THOUGHT_SIGNATURE_ORIGIN_METADATA,
+  type ThoughtSignatureOrigin,
+} from '../utils/thoughtUtils.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '../qwen/subscription-errors.js';
 
@@ -490,14 +495,24 @@ export function redactStructuredOutputArgsForRecording(part: Part): {
       ? { ...part.functionCall, args: { ...STRUCTURED_OUTPUT_REDACTED_ARGS } }
       : part.functionCall;
   const providerId = part.partMetadata?.[PROVIDER_TOOL_CALL_ID_METADATA];
+  const signatureOrigin = getExplicitThoughtSignatureOrigin(part);
+  const partMetadata =
+    typeof providerId === 'string' || signatureOrigin !== undefined
+      ? {
+          ...(typeof providerId === 'string'
+            ? { [PROVIDER_TOOL_CALL_ID_METADATA]: providerId }
+            : {}),
+          ...(signatureOrigin !== undefined
+            ? { [THOUGHT_SIGNATURE_ORIGIN_METADATA]: signatureOrigin }
+            : {}),
+        }
+      : undefined;
   return {
     functionCall,
     ...(part.thoughtSignature !== undefined
       ? { thoughtSignature: part.thoughtSignature }
       : {}),
-    ...(typeof providerId === 'string'
-      ? { partMetadata: { [PROVIDER_TOOL_CALL_ID_METADATA]: providerId } }
-      : {}),
+    ...(partMetadata !== undefined ? { partMetadata } : {}),
   };
 }
 
@@ -539,6 +554,7 @@ function consolidateModelResponseParts(allModelParts: Part[]): Part[] {
   const consolidatedHistoryParts: Part[] = [];
   let openEpisodeText = '';
   let openEpisodeSignature = '';
+  let openEpisodeOrigin: ThoughtSignatureOrigin | undefined;
   let hasOpenEpisode = false;
 
   const flushThoughtEpisode = () => {
@@ -555,11 +571,17 @@ function consolidateModelResponseParts(allModelParts: Part[]): Part[] {
       const episodePart: Part = { text, thought: true };
       if (openEpisodeSignature) {
         episodePart.thoughtSignature = openEpisodeSignature;
+        if (openEpisodeOrigin) {
+          episodePart.partMetadata = {
+            [THOUGHT_SIGNATURE_ORIGIN_METADATA]: openEpisodeOrigin,
+          };
+        }
       }
       consolidatedHistoryParts.push(episodePart);
     }
     openEpisodeText = '';
     openEpisodeSignature = '';
+    openEpisodeOrigin = undefined;
     hasOpenEpisode = false;
   };
 
@@ -578,6 +600,10 @@ function consolidateModelResponseParts(allModelParts: Part[]): Part[] {
       openEpisodeText += partText;
       if (part.thoughtSignature) {
         openEpisodeSignature += part.thoughtSignature;
+        const explicitOrigin = getExplicitThoughtSignatureOrigin(part);
+        if (explicitOrigin) {
+          openEpisodeOrigin = explicitOrigin;
+        }
         if (isResponsesReasoningSignature(part.thoughtSignature)) {
           flushThoughtEpisode();
         }

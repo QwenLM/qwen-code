@@ -6,7 +6,10 @@
 
 import type { Part } from '@google/genai';
 import { AuthType } from '../../utils/auth-type.js';
-import { parseResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
+import {
+  isThoughtSignatureCompatibleWithWire,
+  parseResponsesReasoningSignature,
+} from '../../utils/thoughtUtils.js';
 import { resolveResponsesBaseUrl } from '../openaiContentGenerator/constants.js';
 import { isDashScopeProvider } from '../openaiContentGenerator/provider/dashscope-detection.js';
 
@@ -138,10 +141,13 @@ export type ResponsesReasoningReplay =
  * slimming call this so the replay rule and its wire cost cannot drift.
  */
 export function resolveResponsesReasoningReplay(
-  part: Pick<Part, 'thought' | 'text' | 'thoughtSignature'>,
+  part: Pick<Part, 'thought' | 'text' | 'thoughtSignature' | 'partMetadata'>,
   dialect: ResponsesWireDialect = OPENAI_RESPONSES_DIALECT,
 ): ResponsesReasoningReplay {
   if (!part.thought) return { mode: 'none' };
+  if (!isThoughtSignatureCompatibleWithWire(part, 'openai-responses')) {
+    return { mode: 'none' };
+  }
   const payload = parseResponsesReasoningSignature(part.thoughtSignature);
   if (!payload) return { mode: 'none' };
   if ('encrypted_content' in payload) {

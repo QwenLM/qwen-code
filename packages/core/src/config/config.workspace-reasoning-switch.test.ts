@@ -478,4 +478,74 @@ describe('Config workspace reasoning preference on model switch', () => {
 
     expect(config.getReasoningEffort()).toBe('high');
   });
+
+  it('resets reasoning cleanly when switching cross-provider from anthropic to gemini-4-neon-xhigh', async () => {
+    const anthropicUrl = 'https://anthropic.example.com';
+    const geminiUrl = 'https://gemini.example.com';
+    const config = new Config({
+      sessionId: 'cross-provider-gemini-switch',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'gpt-6.3-astra',
+      authType: AuthType.USE_ANTHROPIC,
+      workspaceModelPreferences: true,
+      modelPreferences: {},
+      initialModelRegistryBaseUrl: anthropicUrl,
+      modelProvidersConfig: {
+        [AuthType.USE_ANTHROPIC]: [
+          route('gpt-6.3-astra', anthropicUrl, 'ANTHROPIC_KEY', {
+            generationConfig: { reasoning: { effort: 'xhigh' } },
+          }),
+          route('claude-off', anthropicUrl, 'ANTHROPIC_KEY', {
+            generationConfig: { reasoning: false },
+          }),
+        ],
+        [AuthType.USE_GEMINI]: [
+          route('gemini-4-neon-xhigh', geminiUrl, 'GEMINI_KEY'),
+          route('gemini-4-neon-xhigh-preset', geminiUrl, 'GEMINI_KEY', {
+            generationConfig: { reasoning: { effort: 'xhigh' } },
+          }),
+        ],
+      },
+    });
+    vi.mocked(resolveContentGeneratorConfigWithSources).mockImplementation(
+      (_cfg, authType, generationConfig, sources) => ({
+        config: {
+          ...generationConfig,
+          authType,
+          model: generationConfig?.model ?? 'gpt-6.3-astra',
+          apiKey: 'test-key',
+          baseUrl: authType === AuthType.USE_GEMINI ? geminiUrl : anthropicUrl,
+        } as ContentGeneratorConfig,
+        sources: { ...sources },
+      }),
+    );
+
+    await config.refreshAuth(AuthType.USE_ANTHROPIC);
+    expect(config.getReasoningEffort()).toBe('xhigh');
+
+    // Switching to gemini-4-neon-xhigh without a model-level preset clears the
+    // prior Anthropic override so Gemini's built-in default (HIGH) applies.
+    await config.switchModel(AuthType.USE_GEMINI, 'gemini-4-neon-xhigh');
+    expect(config.getContentGeneratorConfig().authType).toBe(
+      AuthType.USE_GEMINI,
+    );
+    expect(config.getContentGeneratorConfig().model).toBe(
+      'gemini-4-neon-xhigh',
+    );
+    expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
+
+    // Switching from an Anthropic route with reasoning disabled to a Gemini
+    // route with explicit xhigh preset preserves the target xhigh preset and
+    // does not leak `reasoning: false`.
+    await config.switchModel(AuthType.USE_ANTHROPIC, 'claude-off');
+    expect(config.getContentGeneratorConfig().reasoning).toBe(false);
+
+    await config.switchModel(AuthType.USE_GEMINI, 'gemini-4-neon-xhigh-preset');
+    expect(config.getContentGeneratorConfig().reasoning).toEqual({
+      effort: 'xhigh',
+    });
+    expect(config.getReasoningEffort()).toBe('xhigh');
+  });
 });

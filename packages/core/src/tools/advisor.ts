@@ -113,7 +113,12 @@ function buildAdvisorInput(config: Config): string {
   return JSON.stringify({
     executorSystemInstruction: sanitize(generationConfig.systemInstruction),
     executorToolDeclarations: sanitize(generationConfig.tools),
-    transcript: sanitize(transcript),
+    transcript: sanitize(
+      transcript.map((message) => ({
+        ...message,
+        parts: message.parts?.map(({ partMetadata: _, ...part }) => part),
+      })),
+    ),
   });
 }
 

@@ -36,14 +36,21 @@ import {
   getEffectiveReasoning,
   resolveReasoningForModel,
 } from '../reasoning-overrides.js';
-import { supportsGeminiXhigh } from '../gemini-reasoning.js';
+import {
+  GEMINI_HISTORY_TRANSFER_SIGNATURE,
+  isGemini3OrLater,
+  supportsGeminiXhigh,
+} from '../gemini-reasoning.js';
 import { buildSessionIdHeaders } from '../outbound-session-id.js';
 import {
   expandDynamicHeaders,
   hasDynamicPlaceholder,
   warnIfDynamicHeadersDisabled,
 } from '../outbound-dynamic-headers.js';
-import { isResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
+import {
+  isThoughtSignatureCompatibleWithWire,
+  withThoughtSignatureOrigin,
+} from '../../utils/thoughtUtils.js';
 import { retryContext } from '../../utils/retryContext.js';
 import {
   buildRuntimeFetchOptions,
@@ -87,13 +94,7 @@ export function normalizeGeminiBaseUrl(
  * and earlier return HTTP 400 `INVALID_ARGUMENT` for nested audio/video tool
  * outputs and require them on a top-level `user` turn.
  */
-export function supportsGeminiFunctionResponseAudioVideo(
-  model: string | undefined,
-): boolean {
-  if (!model) return false;
-  const leaf = model.trim().split('/').pop()?.toLowerCase() ?? '';
-  return /^gemini-([3-9]|\d{2,})(?:[.-]|$)/.test(leaf);
-}
+export const supportsGeminiFunctionResponseAudioVideo = isGemini3OrLater;
 
 function getMediaModality(
   mimeType: string | undefined,
@@ -119,6 +120,51 @@ function isUnsignedEmptyTextPart(part: Part | string): boolean {
   return (
     definedKeys.length === 1 && definedKeys[0] === 'text' && part.text === ''
   );
+}
+
+function isUnsignedEmptyThoughtPart(part: Part | string): boolean {
+  if (typeof part !== 'object' || part === null || part.thought !== true) {
+    return false;
+  }
+  if (typeof part.text === 'string' && part.text.length > 0) {
+    return false;
+  }
+  const definedKeys = Object.keys(part).filter(
+    (key) => (part as Record<string, unknown>)[key] !== undefined,
+  );
+  return definedKeys.every((key) => key === 'thought' || key === 'text');
+}
+
+function tagGeminiResponseThoughtSignatures(
+  response: GenerateContentResponse,
+): GenerateContentResponse {
+  const candidates = response?.candidates;
+  if (!candidates) {
+    return response;
+  }
+  for (const candidate of candidates) {
+    const parts = candidate.content?.parts;
+    if (!parts) continue;
+    let changed = false;
+    const nextParts = parts.map((part) => {
+      if (
+        part &&
+        typeof part.thoughtSignature === 'string' &&
+        part.thoughtSignature.length > 0
+      ) {
+        const tagged = withThoughtSignatureOrigin(part, 'gemini');
+        if (tagged !== part) {
+          changed = true;
+          return tagged;
+        }
+      }
+      return part;
+    });
+    if (changed && candidate.content) {
+      candidate.content = { ...candidate.content, parts: nextParts };
+    }
+  }
+  return response;
 }
 
 function isReattachBoundaryPart(part: Part | string): boolean {
@@ -505,6 +551,7 @@ function observeLlmStream(
       }
       if (!result.done) {
         reportLlmChunk(telemetryAttempt, result.value);
+        tagGeminiResponseThoughtSignatures(result.value);
       } else {
         options.abortRequest();
       }
@@ -807,10 +854,9 @@ export class LlmContentGenerator implements ContentGenerator {
     requestThinking?: GenerateContentConfig['thinkingConfig'],
   ): GenerateContentConfig['thinkingConfig'] {
     const generation = this.contentGeneratorConfig;
-    const resolved =
-      generation && this.cliConfig
-        ? resolveReasoningForModel(this.cliConfig, generation, model)
-        : undefined;
+    const resolved = generation
+      ? resolveReasoningForModel(this.cliConfig, generation, model)
+      : undefined;
     if (
       requestThinking?.includeThoughts === false &&
       (resolved || retryContext.getStore()?.singleAttempt)
@@ -996,7 +1042,7 @@ export class LlmContentGenerator implements ContentGenerator {
         const telemetryAttempt = reportLlmRequest(finalRequest);
         const response = await this.models.generateContent(finalRequest);
         reportLlmResponse(telemetryAttempt, response);
-        return response;
+        return tagGeminiResponseThoughtSignatures(response);
       },
     );
   }
@@ -1060,17 +1106,8 @@ export class LlmContentGenerator implements ContentGenerator {
       supportsGeminiFunctionResponseAudioVideo(model);
 
     if (Array.isArray(contents)) {
-      const normalized = contents.flatMap((content) =>
-        this.stripContentFieldsList(content, allowNestedAudioVideo),
-      );
-      // `@google/genai`'s tContents picks the list kind from its FIRST entry
-      // and throws "Mixing Content and Parts is not supported" on any later
-      // entry of the other kind. What makes a list legal is therefore the
-      // presence of a Content, not of a bare entry: Parts and strings alone are
-      // PartUnion[], which the SDK folds into ONE user turn, and lifting a
-      // string beside a bare Part is precisely what created the mix that used
-      // to reach the SDK (R1-1). So lift every bare entry only once a Content
-      // is on the list, and never otherwise.
+      // The SDK rejects mixed Content/Part arrays. Fold each run of bare
+      // parts and strings into one user turn, keeping media with its prompt.
       // Mirrors the SDK's own `_isContent` (parts present and an array): role
       // is optional there, so an entry shaped `{ parts: [...] }` is a Content
       // to `tContents` and must not be folded in as a nested part here (R3-1).
@@ -1081,42 +1118,84 @@ export class LlmContentGenerator implements ContentGenerator {
         entry !== null &&
         'parts' in entry &&
         Array.isArray(entry.parts);
-      if (!normalized.some(isContentEntry)) {
-        // No turn of our own to preserve: hand the SDK the same single user
-        // turn it folds this bare run into, so the shape callers (and tests at
-        // the mocked boundary) see is the shape that reaches the wire. An empty
-        // list stays empty — tContents rejects it and callers assert on that.
-        if (normalized.length === 0) {
-          return normalized as GenerateContentParameters['contents'];
-        }
-        return [
-          {
-            role: 'user',
-            parts: normalized.map((entry) =>
-              typeof entry === 'string' ? { text: entry } : entry,
-            ),
-          } as Content,
-        ] as GenerateContentParameters['contents'];
-      }
-      // Contents are the turn boundaries; a maximal run of bare entries between
-      // them is ONE user turn — the same folding the Content-free branch above
-      // performs. Wrapping each entry separately would put an instruction and
-      // the media it describes in different turns whenever unrelated history
-      // happens to carry a Content (R4-1).
       const turns: Content[] = [];
       let bare: Part[] = [];
-      for (const entry of normalized) {
-        if (isContentEntry(entry)) {
-          if (bare.length > 0) {
-            turns.push({ role: 'user', parts: bare });
-            bare = [];
-          }
-          turns.push(entry);
-          continue;
+      let omittedModel = false;
+      const append = (turn: Content) => {
+        const last = turns.at(-1);
+        // Only join across a removed turn. Media promotion and reattachment
+        // deliberately create separate user turns.
+        if (
+          omittedModel &&
+          last &&
+          (last.role ?? 'user') === 'user' &&
+          (turn.role ?? 'user') === 'user'
+        ) {
+          const mergedParts = [...(last.parts ?? []), ...(turn.parts ?? [])];
+          const filteredParts = mergedParts.filter(
+            (part) => !isUnsignedEmptyTextPart(part),
+          );
+          const role = last.role ?? turn.role;
+          turns[turns.length - 1] = {
+            ...last,
+            ...(role !== undefined ? { role } : {}),
+            parts: filteredParts.length > 0 ? filteredParts : mergedParts,
+          };
+        } else {
+          turns.push(turn);
         }
-        bare.push(typeof entry === 'string' ? { text: entry } : entry);
+        omittedModel = false;
+      };
+      const flushBare = () => {
+        if (bare.length) {
+          append({ role: 'user', parts: bare });
+          bare = [];
+        }
+      };
+      for (const content of contents) {
+        const entries = this.stripContentFieldsList(
+          content,
+          allowNestedAudioVideo,
+        );
+        if (
+          !entries.length &&
+          isContentEntry(content) &&
+          content.role === 'model'
+        ) {
+          flushBare();
+          omittedModel = true;
+        }
+        for (const entry of entries) {
+          if (!isContentEntry(entry)) {
+            bare.push(typeof entry === 'string' ? { text: entry } : entry);
+            continue;
+          }
+          flushBare();
+          append(entry);
+        }
       }
-      if (bare.length > 0) turns.push({ role: 'user', parts: bare });
+      flushBare();
+      if (isGemini3OrLater(model)) {
+        for (let i = turns.length - 1; i >= 0; i--) {
+          const turn = turns[i]!;
+          if (
+            (turn.role ?? 'user') === 'user' &&
+            !turn.parts?.some((part) => part.functionResponse)
+          ) {
+            break;
+          }
+          if (turn.role !== 'model') continue;
+          const first = turn.parts?.find((part) => part.functionCall);
+          if (!first) break;
+          if (
+            turns[i + 1]?.role === 'user' &&
+            turns[i + 1]?.parts?.some((part) => part.functionResponse) &&
+            !first.thoughtSignature
+          ) {
+            first.thoughtSignature = GEMINI_HISTORY_TRANSFER_SIGNATURE;
+          }
+        }
+      }
       return turns as GenerateContentParameters['contents'];
     }
 
@@ -1155,7 +1234,8 @@ export class LlmContentGenerator implements ContentGenerator {
       }
       // A function-free bare Part is legal on the wire; the SDK folds such a
       // run into one turn of the surrounding role.
-      return [this.stripPartFields(part, allowNestedAudioVideo)];
+      const stripped = this.stripPartFields(part, allowNestedAudioVideo);
+      return stripped === undefined ? [] : [stripped];
     }
 
     // Handle Content object
@@ -1197,19 +1277,24 @@ export class LlmContentGenerator implements ContentGenerator {
         rawParts.slice(reattachIndex),
         allowNestedAudioVideo,
       );
-      return [
-        {
+      const result: Content[] = [];
+      if (headParts.length > 0) {
+        result.push({
           ...contentObj,
           parts: headParts,
-        },
-        {
+        });
+      }
+      const combinedTail =
+        promotedMediaParts.length > 0
+          ? [...promotedMediaParts, ...tailParts]
+          : tailParts;
+      if (combinedTail.length > 0) {
+        result.push({
           role: 'user',
-          parts:
-            promotedMediaParts.length > 0
-              ? [...promotedMediaParts, ...tailParts]
-              : tailParts,
-        },
-      ];
+          parts: combinedTail,
+        });
+      }
+      return result;
     }
 
     const sanitizedParts = this.sanitizeTurnParts(
@@ -1219,10 +1304,14 @@ export class LlmContentGenerator implements ContentGenerator {
     );
     if (promotedMediaParts.length > 0) {
       return [
-        {
-          ...contentObj,
-          parts: sanitizedParts,
-        },
+        ...(sanitizedParts.length > 0
+          ? [
+              {
+                ...contentObj,
+                parts: sanitizedParts,
+              },
+            ]
+          : []),
         {
           role: 'user',
           parts: [
@@ -1231,6 +1320,10 @@ export class LlmContentGenerator implements ContentGenerator {
           ],
         },
       ];
+    }
+
+    if (sanitizedParts.length === 0) {
+      return [];
     }
 
     return [
@@ -1246,11 +1339,13 @@ export class LlmContentGenerator implements ContentGenerator {
     allowNestedAudioVideo: boolean,
     promotedMediaParts?: Part[],
   ): Part[] {
-    const stripped = parts.map((part) =>
-      this.stripPartFields(part, allowNestedAudioVideo, promotedMediaParts),
-    );
-    const filtered = stripped.filter((part) => !isUnsignedEmptyTextPart(part));
-    return filtered.length > 0 ? filtered : stripped;
+    const remaining = parts
+      .map((part) =>
+        this.stripPartFields(part, allowNestedAudioVideo, promotedMediaParts),
+      )
+      .filter((part) => part !== undefined);
+    const filtered = remaining.filter((part) => !isUnsignedEmptyTextPart(part));
+    return filtered.length > 0 ? filtered : remaining;
   }
 
   private isMediaModalityDisabled(mimeType: string | undefined): boolean {
@@ -1338,7 +1433,7 @@ export class LlmContentGenerator implements ContentGenerator {
     part: Part,
     allowNestedAudioVideo: boolean,
     promotedMediaParts?: Part[],
-  ): Part {
+  ): Part | undefined {
     if (typeof part === 'string') {
       return part;
     }
@@ -1393,15 +1488,17 @@ export class LlmContentGenerator implements ContentGenerator {
         : joinedNotes;
     }
 
-    // `thoughtSignature` carries no origin marker, so a Responses-API
-    // reasoning replay payload (`{"id":…,"encrypted_content":…}`) reaches the
-    // Gemini wire unchanged after a provider switch. It is not a Gemini-native
-    // signature, so drop it — wire-only, since `result` is a copy and the
-    // caller's history keeps the payload for a later switch back. `thought`
-    // and `text` are untouched, so the visible reasoning summary survives.
-    // https://github.com/QwenLM/qwen-code/issues/9453
-    if (isResponsesReasoningSignature(result.thoughtSignature)) {
+    // Drop `thoughtSignature` values produced by other wire families
+    // (Anthropic thinking signatures, OpenAI Chat tool-call signatures, and
+    // OpenAI Responses reasoning replay payloads). Wire-only: `result` is a
+    // copy, so shared history keeps the original signature and origin marker
+    // for a later switch back. Visible `thought` text survives intact.
+    if (
+      result.thoughtSignature !== undefined &&
+      !isThoughtSignatureCompatibleWithWire(part, 'gemini')
+    ) {
       delete result.thoughtSignature;
+      if (isUnsignedEmptyThoughtPart(result)) return undefined;
     }
 
     // Gemini's FunctionResponsePart schema permits `inlineData` and `fileData`

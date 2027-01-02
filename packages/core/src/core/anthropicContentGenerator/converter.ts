@@ -28,7 +28,11 @@ import {
 } from '../../utils/schemaConverter.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { normalizeMcpToolName } from '../../utils/tool-name-utils.js';
-import { isResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
+import {
+  getThoughtSignatureOrigin,
+  isThoughtSignatureCompatibleWithWire,
+  withThoughtSignatureOrigin,
+} from '../../utils/thoughtUtils.js';
 import { trailingReattachPartCount } from '../../services/image-payload-references.js';
 
 type AnthropicMessageParam = Anthropic.MessageParam;
@@ -292,11 +296,7 @@ export class AnthropicContentConverter {
       request.config?.systemInstruction,
     );
 
-    this.processContents(
-      request.contents,
-      messages,
-      !!options.demoteForeignThoughtToText,
-    );
+    this.processContents(request.contents, messages, options);
 
     if (options.stripAssistantThinking) {
       this.stripThinkingFromAssistantMessages(messages);
@@ -562,11 +562,14 @@ export class AnthropicContentConverter {
             ? (block as { signature?: string }).signature
             : '';
         if (thinking || signature) {
-          const thoughtPart: Part = {
-            text: thinking,
-            thought: true,
-            thoughtSignature: signature,
-          };
+          const thoughtPart: Part = withThoughtSignatureOrigin(
+            {
+              text: thinking,
+              thought: true,
+              thoughtSignature: signature,
+            },
+            'anthropic',
+          );
           parts.push(thoughtPart);
         }
       } else if (blockType === 'redacted_thinking') {
@@ -626,21 +629,21 @@ export class AnthropicContentConverter {
   private processContents(
     contents: ContentListUnion,
     messages: AnthropicMessageParam[],
-    demoteForeignThoughtToText: boolean,
+    options: ConvertLlmRequestToAnthropicOptions,
   ): void {
     if (Array.isArray(contents)) {
       for (const content of contents) {
-        this.processContent(content, messages, demoteForeignThoughtToText);
+        this.processContent(content, messages, options);
       }
     } else if (contents) {
-      this.processContent(contents, messages, demoteForeignThoughtToText);
+      this.processContent(contents, messages, options);
     }
   }
 
   private processContent(
     content: ContentUnion | PartUnion,
     messages: AnthropicMessageParam[],
-    demoteForeignThoughtToText: boolean,
+    options: ConvertLlmRequestToAnthropicOptions,
   ): void {
     if (typeof content === 'string') {
       messages.push({
@@ -654,6 +657,15 @@ export class AnthropicContentConverter {
     const parts = content.parts || [];
     const role = content.role === 'model' ? 'assistant' : 'user';
     const contentBlocks: AnthropicContentBlockParam[] = [];
+    // Gemini can sign the tool call while leaving its summary unsigned.
+    const hasForeignCall =
+      role === 'assistant' &&
+      parts.some(
+        (part) =>
+          part.functionCall &&
+          part.thoughtSignature &&
+          !isThoughtSignatureCompatibleWithWire(part, 'anthropic'),
+      );
 
     for (const part of parts) {
       if (typeof part === 'string') {
@@ -661,50 +673,33 @@ export class AnthropicContentConverter {
         continue;
       }
 
-      if ('text' in part && 'thought' in part && part.thought) {
-        if (role === 'assistant') {
-          const thinkingBlock: unknown = {
+      if (role === 'assistant' && 'text' in part && part.thought) {
+        const signature =
+          typeof part.thoughtSignature === 'string'
+            ? part.thoughtSignature
+            : undefined;
+        const foreign = signature
+          ? !isThoughtSignatureCompatibleWithWire(part, 'anthropic')
+          : hasForeignCall;
+        if (foreign && signature) {
+          const origin = getThoughtSignatureOrigin(part);
+          debugLogger.debug(
+            `Dropping a foreign (${origin ?? 'unknown'}) thoughtSignature on the Anthropic wire`,
+          );
+        }
+        // Omit known foreign thoughts before the native validator checks
+        // active tool steps for missing native signatures.
+        if (foreign && part.text && options.demoteForeignThoughtToText) {
+          contentBlocks.push({ type: 'text', text: part.text });
+        } else if (
+          !foreign ||
+          (part.text && !options.dropUnsignedAssistantThinking)
+        ) {
+          contentBlocks.push({
             type: 'thinking',
             thinking: part.text || '',
-          };
-          let dropThinkingBlock = false;
-          if (
-            'thoughtSignature' in part &&
-            typeof part.thoughtSignature === 'string'
-          ) {
-            // `thoughtSignature` carries no origin marker, so a Responses-API
-            // reasoning replay payload (`{"id":…,"encrypted_content":…}`)
-            // reaches here unchanged after a provider switch. It is not an
-            // Anthropic signature — forwarding it puts a foreign opaque blob
-            // on the wire as `thinking.signature`. Drop the payload instead,
-            // mirroring the fallback `responses-converter.ts` already applies
-            // in the other direction for an unreplayable signature.
-            // https://github.com/QwenLM/qwen-code/issues/9453
-            if (isResponsesReasoningSignature(part.thoughtSignature)) {
-              debugLogger.debug(
-                'Dropping a Responses reasoning replay payload from thoughtSignature',
-              );
-              // Adaptive proxies preserve the foreign summary as plain text
-              // when `demoteForeignThoughtToText` is enabled. Otherwise leave
-              // the block unsigned, without the foreign payload as its
-              // signature, so `stripThinkingFromAssistantMessages` removes it under
-              // `stripAssistantThinking` and `fillMissingThinkingSignatures`
-              // fills `signature: ''` under DeepSeek normalization or on
-              // non-4.6 proxy-hosted Claude, while native cleanup drops it.
-              if (demoteForeignThoughtToText) {
-                dropThinkingBlock = true;
-                if (part.text) {
-                  contentBlocks.push({ type: 'text', text: part.text });
-                }
-              }
-            } else {
-              (thinkingBlock as { signature?: string }).signature =
-                part.thoughtSignature;
-            }
-          }
-          if (!dropThinkingBlock) {
-            contentBlocks.push(thinkingBlock as AnthropicContentBlockParam);
-          }
+            ...(!foreign && signature !== undefined && { signature }),
+          } as unknown as AnthropicContentBlockParam);
         }
       }
 
