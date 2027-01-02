@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import {
@@ -433,6 +433,10 @@ describe('runManagedLocalServe front-door parity', () => {
     vi.clearAllMocks();
   });
 
+  beforeEach(() => {
+    stubWorkerGatewayEnv({ QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false' });
+  });
+
   it.each(['', 'synthetic-secret', 'enterprise', 'untrusted-saas'])(
     'rejects unsupported profile %s before provisioning',
     async (profile) => {
@@ -486,12 +490,35 @@ describe('runManagedLocalServe front-door parity', () => {
     },
   );
 
+  it.each(['0.0.0.0', '192.0.2.1'])(
+    'keeps a persisted trusted-local posture when the environment omits the profile (%s)',
+    async (hostname) => {
+      const directory = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), 'managed-persisted-profile-')),
+      );
+      try {
+        const actualState = await vi.importActual<
+          typeof import('./managed-local-state.js')
+        >('./managed-local-state.js');
+        const seeded = await actualState.openManagedLocalState(directory, {
+          securityProfile: 'trusted-local',
+        });
+        await seeded.release();
+        await expect(
+          runManagedLocalServe({ port: 0, hostname, dataDirectory: directory }),
+        ).rejects.toThrow(/literal loopback/u);
+        expect(mocks.openState).not.toHaveBeenCalled();
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('rejects Worker Gateway under trusted-local before resetting or opening state', async () => {
     vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
-    vi.stubEnv(
-      'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL',
-      'http://127.0.0.1:8780',
-    );
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:8780',
+    });
     mocks.resolveRuntime.mockResolvedValue({
       java: '/package/java',
       serverJar: '/package/server.jar',
@@ -584,6 +611,7 @@ describe('runManagedLocalServe front-door parity', () => {
         'QWEN_MANAGED_AGENT_SECURITY_PROFILE',
         team ? undefined : 'trusted-local',
       );
+      stubWorkerGatewayEnv({});
       if (team) {
         vi.stubEnv('QWEN_TEAM_CHAT_PORT', '11434');
         vi.stubEnv('QWEN_TEAM_CHAT_MODEL', 'local-model');
@@ -771,11 +799,11 @@ describe('runManagedLocalServe front-door parity', () => {
   });
 
   it('rejects invalid opt-in worker-gateway config before resetting local storage or opening state', async () => {
-    vi.stubEnv('QWEN_MANAGED_LOCAL_WORKER_GATEWAY', 'true');
-    vi.stubEnv(
-      'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY',
-      '/definitely/missing/worker-gateway-cli.js',
-    );
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
+        '/definitely/missing/worker-gateway-cli.js',
+    });
     mocks.resolveRuntime.mockResolvedValue({
       java: '/package/jre/bin/java',
       serverJar: '/package/server.jar',
@@ -1497,6 +1525,7 @@ describe('runManagedLocalServe front-door parity', () => {
       telemetryEnabled: boolean,
     ): Promise<string[]> => {
       vi.unstubAllEnvs();
+      stubWorkerGatewayEnv({ QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false' });
       for (const key of Object.keys(process.env)) {
         const canonical = key.replace(/[._-]/g, '').toUpperCase();
         if (
@@ -1891,6 +1920,7 @@ describe('runManagedLocalServe front-door parity', () => {
     mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
     mocks.openState.mockResolvedValue({
       state: { ...sampleState(), internalPort: 5012 },
+      syncBundledGateway: vi.fn(),
       directory,
       release,
     });
@@ -2079,31 +2109,39 @@ describe('runManagedLocalServe front-door parity', () => {
   const spawnCases = [
     'official',
     'official-default',
+    'official-interrupted',
     'custom',
     'custom-no-token',
   ];
   it.each(spawnCases)('wires %s spawn worker-gateway', async (scenario) => {
     vi.stubEnv('NODE_OPTIONS', '--trace-warnings');
+    // The implicit default is decided by true absence of the profile key; an
+    // operator shell exporting trusted-local would otherwise disable it.
+    vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', undefined);
     const officialEntry = await realpath(
       path.resolve(import.meta.dirname, '../../worker-gateway/dist/cli.js'),
     );
-    const isOfficial =
-      scenario === 'official' || scenario === 'official-default';
+    const isOfficial = scenario.startsWith('official');
     const directory = await realpath(
       await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-spawn-')),
     );
     await mkdir(path.join(directory, 'logs'));
     stubWorkerGatewayEnv({
-      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY:
+        scenario === 'official-default' ? '' : 'true',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
         scenario === 'official-default'
           ? ''
           : isOfficial
             ? officialEntry
             : process.execPath,
-      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
-      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
-      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
+      ...(scenario === 'official-default'
+        ? {}
+        : {
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
+          }),
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
         'provider-token-valid-1234567890',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
@@ -2119,12 +2157,24 @@ describe('runManagedLocalServe front-door parity', () => {
       cliEntry: '/package/cli.js',
     });
     mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    const syncBundledGateway = vi.fn();
     mocks.openState.mockResolvedValue({
-      state: sampleState(),
+      syncBundledGateway,
+      state:
+        scenario === 'official-default'
+          ? {
+              ...sampleState(),
+              workerGatewayPorts: {
+                publicPort: 18780,
+                providerPort: 18781,
+                proxyPort: 18782,
+              },
+            }
+          : sampleState(),
       directory,
       release,
     });
-    const { getWorkerGatewayChild } = installServeSpawnMocks();
+    const { children, getWorkerGatewayChild } = installServeSpawnMocks();
     const { getHealthHits } = stubGatewayAwareFetch();
     mocks.startWeb.mockResolvedValue({
       url: 'http://127.0.0.1:9001',
@@ -2136,10 +2186,41 @@ describe('runManagedLocalServe front-door parity', () => {
       if (scenario === 'official') {
         vi.stubEnv('SYSTEMROOT', 'C:\\Windows-upper-probe');
       }
+      if (scenario === 'official-interrupted') {
+        const saved = vi.fn();
+        syncBundledGateway.mockImplementationOnce(async () => {
+          process.emit('SIGTERM');
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          saved();
+        });
+        await expect(
+          runManagedLocalServe({ port: 0, dataDirectory: directory }),
+        ).rejects.toThrow('Managed startup interrupted');
+        expect(saved).toHaveBeenCalledBefore(release);
+        expect(release).toHaveBeenCalledOnce();
+        expect(mocks.startWeb).not.toHaveBeenCalled();
+        // The ordering exists so no child outlives the state lock: the spawned
+        // gateway (three ports + sqlite) must be stopped before release.
+        const workerGatewayChild = getWorkerGatewayChild();
+        expect(workerGatewayChild).toBeDefined();
+        expect(workerGatewayChild!.kill).toHaveBeenCalledBefore(release);
+        for (const child of children) {
+          expect(child.kill).toHaveBeenCalledBefore(release);
+        }
+        return;
+      }
       const handle = await runManagedLocalServe({
         port: 0,
         dataDirectory: directory,
       });
+      if (scenario === 'official-default') {
+        expect(mocks.openState).toHaveBeenCalledWith(
+          directory,
+          expect.objectContaining({
+            gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+          }),
+        );
+      }
       const javaEnv = mocks.spawn.mock.calls.find(
         (call) =>
           (call[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env?.[
@@ -2200,6 +2281,12 @@ describe('runManagedLocalServe front-door parity', () => {
       const web = mocks.startWeb.mock.calls[0]![1].managedLocalWeb;
       const broker = web.personalWorker.controller['broker'];
       if (isOfficial) {
+        expect(syncBundledGateway).toHaveBeenCalledWith(
+          'http://127.0.0.1:18780',
+          web.personalWorker.controller,
+          expect.any(Function),
+        );
+        expect(syncBundledGateway).toHaveBeenCalledBefore(mocks.startWeb);
         expect(broker).toMatchObject({
           internalUrl: 'http://127.0.0.1:5011',
           harnessToken: sampleState().harnessToken,
@@ -2233,6 +2320,7 @@ describe('runManagedLocalServe front-door parity', () => {
         expect(web.workerManagement).toEqual({
           publicUrl: 'http://127.0.0.1:18780',
           managementToken: expectedManagementToken,
+          isAlive: expect.any(Function),
           tenantId: 'local-id',
           actorId: 'local-user',
           authorized: expect.any(Function),
@@ -2251,6 +2339,7 @@ describe('runManagedLocalServe front-door parity', () => {
           'same-origin Worker management is disabled',
         );
       } else {
+        expect(syncBundledGateway).not.toHaveBeenCalled();
         expect(broker).toBeUndefined();
         expect(
           gateway[2].env.WORKER_GATEWAY_JAVA_OPERATOR_TOKEN,

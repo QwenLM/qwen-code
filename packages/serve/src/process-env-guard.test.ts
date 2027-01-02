@@ -495,7 +495,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_TEAM_CHAT_MODEL': 1,
         'key:QWEN_TEAM_CHAT_MODELS': 1,
         'key:QWEN_TEAM_CHAT_PORT': 1,
-        whole: 7,
+        whole: 5,
       },
     },
   ],
@@ -1404,6 +1404,22 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_CODE_PROFILE_STARTUP_OUTER': 1,
         'key:SANDBOX': 1,
       },
+    },
+  ],
+  [
+    'packages/serve/src/inbox/github-pr-isolation.ts',
+    {
+      reason:
+        'The PR isolation reader resolves git through the daemon host PATH (localGitEnv) and, for fetch and diff, through the shared gitEnv(), which inherits the daemon environment minus every GIT_* key.',
+      accesses: { 'key:PATH': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/inbox/github-pr-docker.ts',
+    {
+      reason:
+        'The PR container client starts from the daemon environment after removing every file-sourced key by provenance, so a reviewed checkout cannot select the engine while the operator engine settings still reach Docker.',
+      accesses: { whole: 1 },
     },
   ],
 ]);
