@@ -157,13 +157,23 @@ An edge is accepted only when it cannot close a cycle: adding
 downstream. The traversal therefore always terminates, and a cyclic input
 degrades to a chain instead of hanging.
 
+Before indexing owners, a parent PR binding is treated as handed off when a
+descendant session in the same workspace also binds the exact same PR as a
+delivery: the parent stops being a stack owner for that PR (and for a
+handoff-only local head/base branch), while any other active PR stays. Duplicate
+bindings of the exact same PR from unrelated sessions collapse to one canonical
+owner (same workspace preferred, then lowest session id) to match lifecycle
+resolution; distinct PRs sharing a recycled branch name remain separate owners so
+the ambiguity stays visible.
+
 Sessions connected by accepted edges form a component. Each component of two or
 more members is ordered bottom → top by Kahn's algorithm, ties broken on the
 page's own order. The result maps session id to `upstreamSessionIds`,
-`downstreamSessionIds`, `stackPosition` (1-based), `stackSize` and
-`stackChain`. Each chain shares a `stackMembers` list in the same order so
-details links use the exact rows that formed the stack. Sessions outside a
-stack are absent from the map.
+`downstreamSessionIds`, `stackPosition` (1-based topological layer from the
+stack bottom; parallel branches share a layer), `stackSize` (total number of
+layers) and `stackChain` (ordered by layer, then page order). Each chain shares
+a `stackMembers` list in the same order so details links use the exact rows that
+formed the stack. Sessions outside a stack are absent from the map.
 
 `useSessionTree` derives the map once per session page and passes it to every
 group section, so a chain never breaks because a surface renders a subset.
@@ -222,6 +232,16 @@ New copy: `sidebar.sessionStackPosition`, `sidebar.sessionStackCurrent`,
 - **Collect all evidence, label with the strongest.** Fallback-only matching
   would hide a real second upstream. A diamond stays one component and one
   topological chain.
+- **Layer numbers, not flat positions.** A flat index cannot express fan-out
+  branches without inventing a serial order that flips with activity. Positions
+  are DAG layers so parallel siblings read the same layer and the denominator is
+  the number of layers; linear chains keep identical numbers.
+- **Parent-to-child PR handoff.** An orchestrator often opens a PR and then
+  spawns a child session to maintain it, leaving both sessions bound to the same
+  PR. A descendant claiming that PR supersedes the parent's stack ownership for
+  it without disturbing the parent's other PRs, and unrelated duplicate bindings
+  of one PR collapse to a deterministic owner. Distinct PRs reusing a branch
+  name stay separate so ambiguity remains visible to retarget prompts.
 - **Pin non-stack children to their index.** A lexicographically-smallest
   topological sort would move unrelated rows; pinning keeps the sidebar's
   activity order intact for everything the evidence does not relate.
@@ -330,7 +350,11 @@ measured document-runtime size.
 - Unit: `session-stack.test.ts` (repo scoping, trunk exclusion,
   self-edges, empty refs, latest-PR selection, all four branch pairings,
   explicit deps, malformed deps, two- and three-session cycles, diamond,
-  sibling ordering and array identity), `sessionTree.test.ts` stack ordering,
+  sibling ordering and array identity),
+  `session-stack.layers-and-handoff.test.ts` (fan-out/fan-in/diamond/asymmetric
+  layer numbering, parent→child PR handoff, duplicate-owner deduplication,
+  workspace isolation and retarget-context attribution),
+  `sessionTree.test.ts` stack ordering,
   `session-pr-service.test.ts` branch refs (projection, round-trip, per-entry
   drop, write refusal, omitted-ref preservation, retarget, cross-repo, re-bind),
   `github-prs.test.ts` / `github-prs.batch.test.ts` field sets and parsing,
@@ -348,11 +372,14 @@ measured document-runtime size.
 
 1. A bound PR's `headRefName` and `baseRefName` reach the client after a sweep,
    and a sidecar written before this change still reads.
-2. Stacked rows show `position/size` (root and child rows in the tree, plus
-   primary-workspace rows in Pinned). Roots keep activity order, stacked
-   children run bottom → top at depth 1, and unrelated children keep their index.
-   A pin with the same ID in another workspace cannot change a row's position
-   or redirect its details link.
+2. Stacked rows show `position/size` where position is the 1-based topological
+   layer and size is the total layer count (root and child rows in the tree,
+   plus primary-workspace rows in Pinned). Parallel branches share a layer,
+   roots keep activity order, stacked children run bottom → top at depth 1, and
+   unrelated children keep their index. A parent PR handed off to a descendant
+   session is not counted twice, and downstream resolution points to the child
+   owner. A pin with the same ID in another workspace cannot change a row's
+   position or redirect its details link.
 3. A phone row with no other secondary meta stays single-line.
 4. The header opens a single upstream directly, offers a chooser for multiple
    upstreams, and stays read-only with no upstreams or an untrusted workspace.

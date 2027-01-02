@@ -147,7 +147,10 @@ describe('qwen-issue-followup-bot workflow credential isolation (Batch 3)', () =
       (step) => step.id === 'install_qwen',
     );
     expect(String(installStep?.env?.QWEN_CLI_VERSION)).toMatch(
-      /^1\.\d+\.\d+-(?:beta|next|rc)\.\d+$/,
+      /^\$\{\{\s*vars\.QWEN_NEXT_CLI_VERSION\s*\|\|\s*'1\.\d+\.\d+-(?:beta|next|rc)\.\d+'\s*\}\}$/,
+    );
+    expect(installStep?.run).toContain(
+      '^1\\.[0-9]+\\.[0-9]+-(beta|next|rc)\\.[0-9]+$',
     );
 
     const runStep = planner.steps.find(

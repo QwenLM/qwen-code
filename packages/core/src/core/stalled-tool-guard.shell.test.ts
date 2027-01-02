@@ -308,6 +308,99 @@ it.each([
   },
 );
 
+it('starts a fresh cycle when an established command changes exit code', async () => {
+  const run = shellSequence();
+  const actions: Array<[number, string]> = [];
+  for (let round = 1; round <= 21; round++) {
+    const position = (round - 1) % 3;
+    const action = await run(`check ${['a', 'b', 'c'][position]}`, {
+      exitCode: round > 6 && position === 0 ? 2 : 5,
+    });
+    if (action) actions.push([round, action]);
+    if (action === 'stop') break;
+  }
+  expect(actions).toEqual([
+    [15, 'warn'],
+    [17, 'compact'],
+    [19, 'stop'],
+  ]);
+});
+
+it.each([
+  [
+    'a repeated eight-command cycle with a shorter same-command run',
+    'AAAAABAA'.repeat(3),
+    [
+      [14, 'warn'],
+      [16, 'compact'],
+      [18, 'stop'],
+    ],
+  ],
+  [
+    'a rotated five-command cycle',
+    `ABCDEABCDE${'BACDE'.repeat(4)}`,
+    [
+      [21, 'warn'],
+      [23, 'compact'],
+      [25, 'stop'],
+    ],
+  ],
+  [
+    'a different suffix after an eight-command cycle',
+    `${'CABCABCA'.repeat(2)}BCABC`,
+    [
+      [14, 'warn'],
+      [16, 'compact'],
+    ],
+  ],
+  [
+    'an alternating cycle that becomes one repeated command',
+    `ABABAB${'A'.repeat(12)}`,
+    [
+      [14, 'warn'],
+      [16, 'compact'],
+      [18, 'stop'],
+    ],
+  ],
+] as const)(
+  'preserves recovery order when failures switch to %s',
+  async (_name, commands, expectedActions) => {
+    const guard = new StalledToolGuard();
+    const run = shellSequence(true, guard);
+    const actions: Array<[number, string]> = [];
+    for (let position = 0; position < commands.length; position++) {
+      const action = await run(`check ${commands[position]}`);
+      if (action) actions.push([position + 1, action]);
+      if (action === 'compact') guard.resumeAfterCompaction();
+      if (action === 'stop') break;
+    }
+    expect(actions).toEqual(expectedActions);
+  },
+);
+
+it('keeps the newest failures before detecting an eight-command cycle', async () => {
+  const run = shellSequence();
+  const warmup = 24;
+  const actions: Array<[number, string]> = [];
+  for (let round = 1; round <= warmup + 18; round++) {
+    const isWarmup = round <= warmup;
+    const offset = round - warmup - 1;
+    const action = await run(
+      isWarmup
+        ? `warmup ${(round - 1) % 9}`
+        : `check ${'abcdefgh'[offset % 8]}`,
+      isWarmup ? {} : { exitCode: (offset % 8) + 1 },
+    );
+    if (action) actions.push([round, action]);
+    if (action === 'stop') break;
+  }
+  expect(actions).toEqual([
+    [38, 'warn'],
+    [40, 'compact'],
+    [42, 'stop'],
+  ]);
+});
+
 it('restarts a longer failure cycle when its sequence changes', async () => {
   const run = shellSequence();
   for (let i = 0; i < 6; i++) {

@@ -91,6 +91,24 @@ type ShellRead = {
   key: string;
   at: number;
 };
+type ShellFailureCandidate = {
+  matches: number;
+  boundary: number;
+};
+type ShellFailureRecovery = {
+  period: number;
+  stage: number;
+};
+type ShellFailureEntry = {
+  index: number;
+  failure: ShellFailure;
+};
+
+function sameShellFailure(left: ShellFailure, right: ShellFailure): boolean {
+  return (
+    left.commandKey === right.commandKey && left.exitCode === right.exitCode
+  );
+}
 
 function shellReadCommandKey(key: string): string {
   const separator = key.indexOf(':');
@@ -195,8 +213,14 @@ export class StalledToolGuard {
   private matchedBatch = 0;
   private batch = 0;
   private transcript?: string;
-  private readonly shellFailures: ShellFailure[] = [];
-  private shellFailureCycle?: number;
+  private readonly shellFailures: ShellFailureEntry[] = [];
+  private readonly shellFailureCandidates = Array.from(
+    { length: SHELL_FAILURE_CYCLE_LIMIT + 1 },
+    (): ShellFailureCandidate => ({ matches: 0, boundary: 0 }),
+  );
+  private shellFailureIndex = 0;
+  private shellFailureLead?: number;
+  private shellFailureRecovery?: ShellFailureRecovery;
   private lastShellRead?: ShellRead;
   private previousShellRead?: ShellRead;
   private lastShellUnknown?: { key: string; at: number };
@@ -250,7 +274,13 @@ export class StalledToolGuard {
     this.batch = 0;
     this.transcript = undefined;
     this.shellFailures.length = 0;
-    this.shellFailureCycle = undefined;
+    for (const candidate of this.shellFailureCandidates) {
+      candidate.matches = 0;
+      candidate.boundary = 0;
+    }
+    this.shellFailureIndex = 0;
+    this.shellFailureLead = undefined;
+    this.shellFailureRecovery = undefined;
     this.lastShellRead = undefined;
     this.previousShellRead = undefined;
     this.lastShellUnknown = undefined;
@@ -557,43 +587,147 @@ export class StalledToolGuard {
   }
 
   private observeShellFailure(failure: ShellFailure, pending: Content) {
+    if (this.shellFailureRecovery) {
+      return this.continueShellFailureRecovery(failure, pending);
+    }
     if (!this.shellFailures.length) this.reset();
-    const failures = this.shellFailures;
-    failures.push(failure);
-    if (failures.length > SHELL_FAILURE_HISTORY_LIMIT) failures.shift();
 
-    // Count consecutive matches one period apart. A longer exact cycle and a
-    // repeated command can both be measured against the same history.
-    let repeats = 0;
-    let cycle: number | undefined;
+    const index = this.shellFailureIndex++;
+    this.appendShellFailure(index, failure);
+    this.advanceShellFailureCandidates(index, failure);
+    const cycle = this.selectShellFailureCycle(index);
+    this.shellFailureLead = cycle?.period;
+    if (!cycle || cycle.matches < WARNING_ROUNDS) return;
+
+    // Candidate evidence can justify intervention, but recovery must still
+    // move through warning, compaction and stop in order.
+    this.shellFailureRecovery = {
+      period: cycle.period,
+      stage: WARNING_ROUNDS,
+    };
+    this.pattern = 'shell';
+    this.rounds = WARNING_ROUNDS - 1;
+    return this.escalate('shell', pending);
+  }
+
+  private continueShellFailureRecovery(
+    failure: ShellFailure,
+    pending: Content,
+  ): Decision | undefined {
+    const recovery = this.shellFailureRecovery!;
+    const earlier =
+      this.shellFailures[this.shellFailures.length - recovery.period];
+    if (!earlier || !sameShellFailure(failure, earlier.failure)) {
+      this.reset();
+      this.shellFailures.push({ index: 0, failure });
+      this.shellFailureIndex = 1;
+      return;
+    }
+
+    const index = this.shellFailureIndex++;
+    this.appendShellFailure(index, failure);
+    recovery.stage++;
+    this.pattern = 'shell';
+    this.rounds = recovery.stage - 1;
+    return this.escalate('shell', pending);
+  }
+
+  private appendShellFailure(index: number, failure: ShellFailure): void {
+    this.shellFailures.push({ index, failure });
+    if (this.shellFailures.length > SHELL_FAILURE_HISTORY_LIMIT) {
+      this.shellFailures.shift();
+    }
+  }
+
+  private advanceShellFailureCandidates(
+    index: number,
+    failure: ShellFailure,
+  ): void {
+    const previousLead = this.shellFailureLead;
+    const previousLeadMatches =
+      previousLead === undefined
+        ? 0
+        : this.shellFailureCandidates[previousLead]!.matches;
+
     for (let period = 1; period <= SHELL_FAILURE_CYCLE_LIMIT; period++) {
-      let matched = 0;
-      for (let index = failures.length - 1; index >= period; index--) {
-        const current = failures[index];
-        const earlier = failures[index - period];
-        if (
-          current.commandKey !== earlier.commandKey ||
-          current.exitCode !== earlier.exitCode
-        ) {
+      const candidate = this.shellFailureCandidates[period]!;
+      const earlier =
+        this.shellFailures[this.shellFailures.length - 1 - period];
+      if (index - period < candidate.boundary) {
+        candidate.matches = 0;
+      } else if (earlier && sameShellFailure(earlier.failure, failure)) {
+        candidate.matches++;
+      } else {
+        candidate.matches = 0;
+      }
+    }
+
+    // A candidate that has completed another full cycle is established enough
+    // to mark an interruption. Shorter candidates must not reuse entries from
+    // before that boundary, while a longer overlapping cycle keeps its own
+    // evidence and can still become the selected recovery period.
+    if (
+      previousLead !== undefined &&
+      previousLeadMatches >= previousLead &&
+      this.shellFailureCandidates[previousLead]!.matches === 0
+    ) {
+      for (let period = 1; period <= previousLead; period++) {
+        const candidate = this.shellFailureCandidates[period]!;
+        candidate.matches = 0;
+        candidate.boundary = index;
+      }
+    }
+  }
+
+  private selectShellFailureCycle(
+    index: number,
+  ): { period: number; matches: number } | undefined {
+    let selected: { period: number; matches: number } | undefined;
+    let selectedSpan = 0;
+    for (let period = 1; period <= SHELL_FAILURE_CYCLE_LIMIT; period++) {
+      const { matches } = this.shellFailureCandidates[period]!;
+      if (
+        matches === 0 ||
+        !this.isFundamentalShellFailureCycle(index, period, matches)
+      ) {
+        continue;
+      }
+      const span = period + matches;
+      if (
+        span > selectedSpan ||
+        (span === selectedSpan && period < (selected?.period ?? period))
+      ) {
+        selected = { period, matches };
+        selectedSpan = span;
+      }
+    }
+    return selected;
+  }
+
+  private isFundamentalShellFailureCycle(
+    index: number,
+    period: number,
+    matches: number,
+  ): boolean {
+    const start = index - period - matches + 1;
+    const offset = start - (this.shellFailures[0]?.index ?? start);
+    if (offset < 0 || offset + period > this.shellFailures.length) return true;
+
+    for (let smaller = 1; smaller < period; smaller++) {
+      if (period % smaller !== 0) continue;
+      let repeatsSmaller = true;
+      for (let position = smaller; position < period; position++) {
+        const current = this.shellFailures[offset + position]!.failure;
+        const earlier =
+          this.shellFailures[offset + (position % smaller)]!.failure;
+        if (!sameShellFailure(current, earlier)) {
+          repeatsSmaller = false;
           break;
         }
-        matched++;
       }
-      if (matched > 0 && matched >= repeats) {
-        repeats = matched;
-        cycle = period;
-      }
+      if (repeatsSmaller) return false;
     }
-    if (cycle !== this.shellFailureCycle) {
-      this.pattern = undefined;
-      this.rounds = 0;
-      this.shellFailureCycle = cycle;
-    }
-    if (!repeats) return;
-    if (this.pattern !== 'shell') return this.escalate('shell', pending);
-    this.pattern = 'shell';
-    this.rounds = repeats - 1;
-    return this.escalate('shell', pending);
+    return true;
   }
 
   private escalate(pattern: Pattern, pending: Content): Decision | undefined {

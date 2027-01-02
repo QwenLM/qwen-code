@@ -5,6 +5,7 @@ import type {
   DaemonSessionSubSessionTaskStatus,
 } from '@qwen-code/sdk/daemon';
 import { test, expect, type Page, type TestInfo } from './utils/test';
+import { installManagedSend } from './utils/managed-send-fixture';
 import {
   DEFAULT_DAEMON_CAPABILITIES_FEATURES,
   assistantTextEvent,
@@ -773,4 +774,296 @@ test('keeps the status icon with a very long task label on narrow viewports', as
   expect(geometry.label.width).toBeGreaterThanOrEqual(48);
   expect(geometry.labelScrollWidth).toBeGreaterThan(geometry.labelClientWidth);
   expect(geometry.open.right).toBeLessThanOrEqual(geometry.row.right + 1);
+});
+
+async function openManagedPicker(
+  page: Page,
+  info: TestInfo,
+  {
+    legacy,
+    holdCatalog,
+  }: { legacy?: boolean; holdCatalog?: Promise<void> } = {},
+) {
+  const { scenario, daemon } = await installManagedSend(
+    page,
+    info,
+    legacy ? 'legacy' : 'current',
+  );
+  if (holdCatalog) {
+    scenario.capabilities.workspaces = [
+      {
+        id: 'alpha',
+        cwd: scenario.workspaceCwd,
+        displayName: 'Alpha',
+        trusted: true,
+        primary: true,
+      },
+      {
+        id: 'beta',
+        cwd: '/tmp/beta',
+        displayName: 'Beta',
+        trusted: true,
+        primary: false,
+      },
+    ];
+  }
+  const target = {
+    workspaceId: 'docs-west',
+    displayName: 'Editorial Workspace for Quarterly Release Notes',
+    state: 'active',
+    canCreateSession: true,
+    defaultCwdRelative: '.',
+  };
+  const sibling = { ...target, workspaceId: 'docs-east' };
+  const child = launch({
+    id: 'ms-child:mt-1',
+    sessionId: 'ms-child',
+    managedWorkspaceId: target.workspaceId,
+    managedWorkspaceDisplayName: target.displayName,
+    managedTurnId: 'mt-1',
+    workspaceCwd: `managed:${target.workspaceId}`,
+    byPerson: true,
+    label: 'Review release notes',
+  });
+  const traffic = {
+    sends: [] as unknown[],
+    prompts: [] as string[],
+    westPages: 0,
+  };
+  await page.route('**/api/agent/web-shell/v1/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/workspaces/query')) {
+      await holdCatalog;
+      const west = request.postDataJSON().cursor === 'second';
+      if (west) traffic.westPages++;
+      return route.fulfill({
+        json: {
+          data: west ? [target] : [sibling],
+          defaultWorkspace: sibling,
+          hasMore: !west,
+          nextCursor: west ? undefined : 'second',
+          capabilities: { workspaceBinding: true },
+        },
+      });
+    }
+    if (path.endsWith('/sessions/get')) {
+      return route.fulfill({
+        json: {
+          sessionId: request.postDataJSON().sessionId,
+          title: 'West review session',
+          workspace: { workspaceId: target.workspaceId, cwdRelative: '.' },
+          status: 'active',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          lastSequence: 0,
+        },
+      });
+    }
+    return route.fulfill({
+      json: { data: [], items: [], events: [], hasMore: false },
+    });
+  });
+  page.on('request', (request) => {
+    if (request.method() !== 'POST') return;
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/prompt')) traffic.prompts.push(path);
+    if (path.endsWith('/sub-sessions'))
+      traffic.sends.push(request.postDataJSON());
+  });
+  const parent = `/session/${scenario.sessionId}`;
+  await page.route(`**${parent}/sub-sessions`, (route) =>
+    route.fulfill({
+      status: 202,
+      json: {
+        sessionId: child.sessionId,
+        managedWorkspaceId: target.workspaceId,
+      },
+    }),
+  );
+  await page.route(
+    (url) =>
+      url.pathname.endsWith(`${parent}/tasks`) &&
+      url.searchParams.get('includeSubSessions') === 'true' &&
+      url.searchParams.get('includeManagedSubSessions') === 'true',
+    (route) =>
+      route.fulfill({
+        json: {
+          v: 1,
+          sessionId: scenario.sessionId,
+          now: Date.now(),
+          tasks: [],
+          subSessions: traffic.sends.length ? [child] : [],
+        },
+      }),
+  );
+  await page.goto(
+    `${parent}?theme=${info.project.name === 'chromium' ? 'dark' : 'light'}`,
+  );
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({ sessionId: scenario.sessionId, replayedCount: 2 }),
+  );
+  const editor = page.locator(
+    '[data-web-shell-composer-editor] .cm-content:visible, textarea[data-web-shell-composer-editor]:visible',
+  );
+  await editor.click();
+  await page.keyboard.insertText('/send --workspace ');
+  const options = page
+    .locator('[data-web-shell-slash-menu] [role="option"]')
+    .filter({ hasText: 'Editorial' });
+  const expectNoSend = async () => {
+    await page.waitForTimeout(500);
+    expect(traffic.sends).toEqual([]);
+    expect(traffic.prompts).toEqual([]);
+  };
+  return { editor, options, traffic, target, parent, expectNoSend };
+}
+
+test('Managed results preserve the highlighted local workspace @smoke', async ({
+  page,
+}, info) => {
+  const gate = Promise.withResolvers<void>();
+  const { editor, options, expectNoSend } = await openManagedPicker(
+    page,
+    info,
+    {
+      holdCatalog: gate.promise,
+    },
+  );
+  const selected = page.locator(
+    '[data-web-shell-slash-menu] [aria-selected="true"]',
+  );
+  try {
+    await expect(
+      page.locator('[data-web-shell-slash-menu] :disabled'),
+    ).toHaveCount(1);
+    await editor.press('ArrowDown');
+    await expect(selected).toContainText('Beta');
+  } finally {
+    gate.resolve();
+  }
+  await expect(options).toHaveCount(2);
+  await expect(selected).toContainText('Beta');
+  await editor.press('Enter');
+  await expect(editor).toHaveText('/send --workspace Beta');
+  await expectNoSend();
+});
+
+test('Managed workspace selection sends once and opens the child from parent tasks @smoke', async ({
+  page,
+}, info) => {
+  const { editor, options, traffic, parent, expectNoSend } =
+    await openManagedPicker(page, info);
+  await expect(options).toHaveCount(2);
+  await expect(options.filter({ hasText: 'docs-east' })).toBeVisible();
+  await expect(options.filter({ hasText: 'docs-west' })).toBeVisible();
+  await page.screenshot({ path: info.outputPath('managed-picker.png') });
+  await page.keyboard.insertText('Edit');
+  await expect(options).toHaveCount(2);
+  await editor.press('Escape');
+  await expect(options).toHaveCount(0);
+  await expect(editor).toHaveText('/send --workspace Edit');
+  for (let i = 0; i < 4; i++) await editor.press('Backspace');
+  await page.keyboard.insertText('docs-west');
+  await expect(options).toHaveCount(1);
+  await expect(options).toContainText('docs-west');
+  await editor.press('Enter');
+  await expect(editor).toHaveText('/send --workspace managed:docs-west');
+  await expectNoSend();
+  await page.keyboard.insertText('Review release notes');
+  const before = traffic.westPages;
+  await editor.press('Enter');
+  await editor.press('Enter');
+  await expect(editor).not.toContainText('Review release notes');
+  await expect.poll(() => traffic.westPages).toBeGreaterThan(before);
+  expect(traffic.sends).toEqual([
+    {
+      workspace: 'managed:docs-west',
+      prompt: 'Review release notes',
+      managedSubSessionBinding: 'current',
+    },
+  ]);
+  expect(traffic.prompts).toEqual([]);
+  expect(new URL(page.url()).pathname).toBe(parent);
+  await expect(
+    page.getByTestId('chat-header-environment-activity'),
+  ).toBeVisible();
+  await page.locator('[data-web-shell-environment-toggle]').click();
+  const row = page
+    .getByTestId('environment-sub-session')
+    .filter({ hasText: 'Review release notes' });
+  const location = row.getByTestId('environment-sub-session-location');
+  await expect(location).toContainText('docs-west');
+  await expect(page.getByTestId('composer-fleet-open-overview')).toHaveCount(0);
+  await expect(
+    page.getByTestId('environment-sub-sessions-open-overview'),
+  ).toHaveCount(0);
+  expect(
+    await location.evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  await page.screenshot({ path: info.outputPath('managed-parent.png') });
+  const opened = page.waitForRequest(
+    (request) =>
+      request.url().endsWith('/sessions/get') &&
+      request.postDataJSON().sessionId === 'ms-child',
+  );
+  await row.click();
+  await opened;
+  await expect(page).toHaveURL(/managedSession=ms-child(?:&|$)/);
+});
+
+test.describe('Managed narrow picker', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test('Managed touch selection rechecks expired creation permission @smoke', async ({
+    page,
+  }, info) => {
+    const { editor, options, traffic, target, expectNoSend } =
+      await openManagedPicker(page, info);
+    await expect(options).toHaveCount(2);
+    const west = options.filter({ hasText: 'docs-west' });
+    await expect(west).toBeInViewport({ ratio: 1 });
+    for (const option of await options.all()) {
+      const label = option.locator('span').first();
+      expect(
+        await label.evaluate(
+          (el) =>
+            el.scrollWidth <= el.clientWidth &&
+            el.scrollHeight <= el.clientHeight,
+        ),
+      ).toBe(true);
+    }
+    await page.screenshot({ path: info.outputPath('managed-touch.png') });
+    await west.tap();
+    await expect(editor).toHaveValue('/send --workspace managed:docs-west ');
+    await expectNoSend();
+    await editor.press('End');
+    await page.keyboard.insertText('Review release notes');
+    target.canCreateSession = false;
+    const before = traffic.westPages;
+    await page.getByRole('button', { name: 'Send message', exact: true }).tap();
+    await expect.poll(() => traffic.westPages).toBeGreaterThan(before);
+    await expectNoSend();
+    await expect(editor).toHaveValue(
+      '/send --workspace managed:docs-west Review release notes',
+    );
+  });
+});
+
+test('Managed selectors stay unsent on a legacy daemon @smoke', async ({
+  page,
+}, info) => {
+  const { editor, options, expectNoSend } = await openManagedPicker(
+    page,
+    info,
+    { legacy: true },
+  );
+  await expectNoSend();
+  await expect(options).toHaveCount(0);
+  await page.keyboard.insertText('managed:docs-west Review release notes');
+  await editor.press('Enter');
+  await expectNoSend();
+  await expect(editor).toHaveText(
+    '/send --workspace managed:docs-west Review release notes',
+  );
 });
