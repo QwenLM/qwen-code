@@ -1126,7 +1126,7 @@ async function worker(
               entry
                 .slice(tab + 1)
                 .split('/')
-                .some(isPrivatePathSegment)
+                .some((part) => isPrivatePathSegment(part))
             );
           },
         );
