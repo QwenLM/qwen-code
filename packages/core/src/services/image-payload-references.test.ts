@@ -292,6 +292,45 @@ describe('replaceImagePayloadsInPlace', () => {
 });
 
 describe('buildReattachParts', () => {
+  it.each([true, false])(
+    'orders distinct history by last occurrence (new replacements: %s)',
+    (withReplacements) => {
+      const store = new InMemoryImagePayloadStore();
+      const contents = [
+        ...['a', 'b', 'c', 'a'].map(toolImageTurn),
+        userText('continue'),
+      ];
+      const replaced = replaceImagePayloadsInPlace(contents, store);
+      const parts = buildReattachParts(
+        withReplacements ? replaced : [],
+        2,
+        contents,
+        store,
+      );
+      expect(inlineData(parts)).toEqual(['c', 'a']);
+    },
+  );
+
+  it('replays the three reread images when the twentieth image stays inline', () => {
+    const store = new InMemoryImagePayloadStore();
+    const current = toolImageTurn('T');
+    const contents = [...'ABCDEFGHIJKLMNOPABC'].map(toolImageTurn);
+    contents.push(current);
+
+    const replaced = replaceImagePayloadsInPlace(contents, store, current);
+    const parts = buildReattachParts(replaced, 3, contents, store);
+    expect(imageData(contents)).toEqual(['T']);
+    expect(inlineData(parts)).toEqual(['A', 'B', 'C']);
+  });
+
+  it('preserves first mention order for explicit current-turn references', () => {
+    const parts = replay(
+      [{ role: 'user', parts: ['a', 'b', 'a'].map(png) }],
+      1,
+    );
+    expect(inlineData(parts)).toEqual(['b']);
+  });
+
   it('picks the most recent unique images', () => {
     const store = new InMemoryImagePayloadStore();
     const contents = ['a', 'b', 'c', 'c'].map(toolImageTurn);
