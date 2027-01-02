@@ -60,6 +60,18 @@ const proseWords = new Set([
   'active',
 ]);
 
+const whitespaceProse = new Set([
+  'budget',
+  'cookie',
+  'header',
+  'id',
+  'restored',
+  'sauce',
+]);
+
+const credentialTokenPattern =
+  /\b(?=[A-Za-z0-9._-]*[A-Za-z])(?=[A-Za-z0-9._-]*\d)[A-Za-z0-9._-]{6,}\b/g;
+
 const placeholderValues = new Set([
   'value',
   'text',
@@ -74,8 +86,13 @@ const placeholderValues = new Set([
 
 // The bridge joins separate console arguments with a space. Recognize the
 // same field names there as in assignments and JSON.
+const benignCredentialWordSource =
+  '(?:token(?:iz(?:e|es|ed|ing|er|ers|ation|ations)|is(?:e|es|ed|ing|er|ers|ation|ations))|' +
+  'tokenless(?:ly)?|passwordless(?:ly)?|' +
+  'secretar(?:y|ies|ial|iat)|' +
+  'sessioniz(?:e|es|ed|ing|er|ers|ation|ations))';
 const secretKeySource =
-  `(?!(?:tokenizer|secretary|passwordless|tokenless)["' \\t:=])` +
+  `(?!(?:${benignCredentialWordSource})["' \\t:=])` +
   '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session|credentials?)|api[._-]?key)([A-Za-z0-9_.-]{0,64})';
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
 const quotedKeys = new RegExp(
@@ -99,7 +116,7 @@ const whitespaceKeys = new RegExp(
   'gi',
 );
 const connectorKeys = new RegExp(
-  `(\\b${secretKeySource}["']?[ \\t]+(?:is|was|has|have|had|be|been|needs|requires)[ \\t]+)([^\\r\\n]+)`,
+  `(\\b${secretKeySource}["']?(?:[ \\t]+[a-z]+){0,2}[ \\t]+(?:is|was|has|have|had|be|been|needs|requires)[ \\t]+)([^\\r\\n]+)`,
   'gi',
 );
 
@@ -133,6 +150,9 @@ function replaceJoinedHeader(match: string, prefix: string, raw: string) {
   // A status word can precede a cookie list. Otherwise the sentence may
   // contain a date, response code or punctuation after its opening words.
   if (!/[=;]/.test(raw)) {
+    if (!/[A-Za-z0-9]/.test(raw)) return match;
+    const redacted = raw.replace(credentialTokenPattern, '[redacted]');
+    if (redacted !== raw) return prefix + redacted;
     const first = raw.split(/[ \t]/, 1)[0].toLowerCase();
     if (proseWords.has(first) || first === 'settings') return match;
     if (/^[a-z]+[ \t]+[a-z]+(?:[ \t:,.!?]|$)/.test(raw)) return match;
@@ -154,7 +174,7 @@ function isDiagnosticText(
     return /^["']?(?:tokens|sessions)\b/i.test(prefix) && /^\d+$/.test(value);
   if (
     /^(?:storage|timeout|limit|budget)$/i.test(suffix) &&
-    /^\d+(?:\.\d+)?(?:ms|s|min|h|[kmgt]?i?b)?$/i.test(value)
+    /^\d{1,8}(?:\.\d+)?(?:ms|s|min|h|[kmgt]?i?b)?$/i.test(value)
   )
     return true;
   if (/^(?:true|false|[A-Z][a-zA-Z]*(?:Error|Exception))$/.test(value))
@@ -206,7 +226,9 @@ function replaceWhitespaceKey(
   if (isDiagnosticText(prefix, suffix, raw)) return match;
   if (!/[A-Za-z0-9]/.test(raw) || /[:=]$/.test(raw)) return match;
   const candidate = raw.replace(/[.,;:!?]+$/, '').toLowerCase();
-  return proseWords.has(candidate) ? match : `${prefix}[redacted]`;
+  return proseWords.has(candidate) || whitespaceProse.has(candidate)
+    ? match
+    : `${prefix}[redacted]`;
 }
 
 function pathKeyword(segment: string) {
@@ -246,7 +268,7 @@ export function draftGroupId(key: string) {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-function isStackFrame(line: string) {
+function isDraftFrame(line: string) {
   const frame = line.trim();
   return (
     /^at (?:async )?(?:(?:new|get|set) )?(?:[^\s()]+(?: \[as \S+\])? \()?[^\s()]+:\d+\)?$/.test(
@@ -259,12 +281,24 @@ function isStackFrame(line: string) {
   );
 }
 
+function isStackFrame(line: string) {
+  const frame = line.trim();
+  return (
+    isDraftFrame(frame) ||
+    /^at (?:async )?(?:(?:new|get|set) )?[^\s()]+ \(<anonymous>\)$/.test(
+      frame,
+    ) ||
+    /^(?:[^@\s]*|(?:global|module|eval) code)@$/.test(frame) ||
+    /^[^@\s]*@\[native code\]$/.test(frame)
+  );
+}
+
 function draftFrame(stack?: string) {
   // Only LF starts a bridge frame. Other separators can occur inside the message.
   const frame = stack
     ?.replace(/[\r\u2028\u2029][^\n]*/g, '')
     .split('\n')
-    .find(isStackFrame);
+    .find(isDraftFrame);
   return frame?.trim().slice(0, 120) ?? '';
 }
 
@@ -321,7 +355,10 @@ function sanitize(value: string, proxyOrigin: string) {
     )
     .replace(assignmentLineKeys, replaceAssignment)
     .replace(quotedKeys, replaceAssignment)
-    .replace(/\b(?:cookie|authorization)[ \t]*[:=][^\r\n]*/gi, '[redacted]')
+    .replace(
+      /\b((?:set-)?(?:cookie|authorization)[ \t]*[:=])[ \t]*[^\r\n]*/gi,
+      '$1 [redacted]',
+    )
     .replace(
       /\b((?:cookie|authorization)["']?[ \t]+)(\S[^\r\n]*)/gi,
       replaceJoinedHeader,
