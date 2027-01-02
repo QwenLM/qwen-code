@@ -7700,14 +7700,15 @@ export function App({
       t,
     ],
   );
+  const currentSessionWorktreePath =
+    sessionWorktree?.path ??
+    (currentSessionSummary &&
+    currentSessionSummary.sessionId === connection.sessionId
+      ? currentSessionSummary.worktree?.path
+      : undefined);
   const workspaceFileLinkHandler = useWorkspaceFileLinkHandler({
     workspaceCwd: connection.workspaceCwd,
-    baseCwd:
-      sessionWorktree?.path ??
-      (currentSessionSummary &&
-      currentSessionSummary.sessionId === connection.sessionId
-        ? currentSessionSummary.worktree?.path
-        : undefined),
+    baseCwd: currentSessionWorktreePath,
     stat:
       artifactWorkspaceTarget &&
       artifactWorkspaceTarget.workspaceCwd === connection.workspaceCwd
@@ -28843,6 +28844,7 @@ export function App({
       reviewChanges.length > 0 ? reviewChanges : latestReviewChanges,
     selectedReviewPath,
     workspaceCwd: panelWorkspaceCwd || '',
+    sessionWorktreePath: currentSessionWorktreePath,
     fileScope,
     currentSessionId: connection.sessionId ?? undefined,
     currentModel: currentModel || undefined,

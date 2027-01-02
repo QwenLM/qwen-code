@@ -48,6 +48,7 @@ interface SideTaskPanelProps {
   sessionId?: string;
   parentSessionId: string;
   workspaceCwd?: string;
+  sessionWorktreePath?: string;
   title: string;
   shouldNameFromFirstPrompt?: boolean;
   initialPrompt?: string;
@@ -109,6 +110,7 @@ export function SideTaskPanel({
   sessionId,
   parentSessionId,
   workspaceCwd,
+  sessionWorktreePath,
   title,
   shouldNameFromFirstPrompt,
   initialPrompt,
@@ -167,6 +169,7 @@ export function SideTaskPanel({
         shouldNameFromFirstPrompt={shouldNameFromFirstPrompt}
         initialPrompt={initialPrompt}
         workspaceCwd={workspaceCwd}
+        sessionWorktreePath={sessionWorktreePath}
         onTitleChange={onTitleChange}
         onRightPanelOpen={onRightPanelOpen}
         onArtifactsChange={onArtifactsChange}
@@ -362,6 +365,7 @@ function SideTaskSession({
   shouldNameFromFirstPrompt,
   initialPrompt,
   workspaceCwd,
+  sessionWorktreePath,
   onTitleChange,
   onRightPanelOpen,
   onArtifactsChange,
@@ -557,6 +561,7 @@ function SideTaskSession({
     <ChatPane
       title={connection.displayName?.trim() || title}
       workspaceCwd={workspaceCwd}
+      sessionWorktreePath={sessionWorktreePath}
       onError={onError}
       onImageIngestionNotice={onImageIngestionNotice}
       embedded

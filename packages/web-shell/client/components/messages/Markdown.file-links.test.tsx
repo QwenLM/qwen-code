@@ -69,7 +69,7 @@ function renderMarkdown(
   const root = createRoot(container);
   act(() => {
     root.render(
-      <I18nProvider language="zh">
+      <I18nProvider language="zh-CN">
         <TranscriptRenderModeProvider value={opts?.renderMode ?? 'interactive'}>
           <ProviderHarness handlerOptions={opts?.handlerOptions}>
             <Markdown content={content} />

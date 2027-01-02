@@ -350,6 +350,8 @@ export interface ChatPaneProps {
   title?: string;
   /** Session-list metadata for the shared title details. */
   sessionSummary?: DaemonSessionSummary;
+  /** Worktree checkout path used to resolve relative workspace file links. */
+  sessionWorktreePath?: string;
   showSessionDetails?: boolean;
   renderTurnRecovery?: (
     models: NonNullable<ReturnType<typeof buildRecoveryModels>>,
@@ -452,6 +454,7 @@ export function ChatPane({
   sessionId: explicitSessionId,
   title,
   sessionSummary,
+  sessionWorktreePath,
   showSessionDetails = true,
   renderTurnRecovery,
   isActive = false,
@@ -2362,7 +2365,7 @@ export function ChatPane({
   );
   const workspaceFileLinkHandler = useWorkspaceFileLinkHandler({
     workspaceCwd: paneWorkspaceCwd,
-    baseCwd: sessionSummary?.worktree?.path,
+    baseCwd: sessionSummary?.worktree?.path ?? sessionWorktreePath,
     stat:
       attachmentWorkspaceTarget &&
       attachmentWorkspaceTarget.workspaceCwd === paneWorkspaceCwd

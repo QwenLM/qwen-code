@@ -30,7 +30,7 @@ const SCREENSHOT_TABLE_MARKDOWN = [
   '[手机侧栏截图](.qwen/e2e-tests/s1-preview-35849/mobile-sidebar.png)',
 ].join('\n');
 
-test('opens relative screenshot links inside Markdown tables and prose for a worktree session', async ({
+test('@smoke opens relative screenshot links inside Markdown tables and prose for a worktree session', async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1500, height: 1000 });
@@ -105,7 +105,7 @@ test('opens relative screenshot links inside Markdown tables and prose for a wor
     });
   });
 
-  await page.goto(`/session/${scenario.sessionId}?lang=zh`);
+  await page.goto(`/session/${scenario.sessionId}?lang=zh-CN`);
   await daemon.sse.waitForConnection(scenario.sessionId);
   await daemon.sendEvent(
     replayCompleteEvent({

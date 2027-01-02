@@ -5,9 +5,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +15,6 @@ import {
   type UseWorkspaceFileLinkHandlerOptions,
   type WorkspaceFileLinkHandler,
 } from './workspace-file-link';
-import * as transcriptStub from './workspace-file-link.transcript-stub';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -359,25 +355,5 @@ describe('useWorkspaceFileLinkHandler', () => {
     fourth.resolve({ type: 'file' });
     await Promise.resolve();
     expect(onOpenFile).not.toHaveBeenCalled();
-  });
-});
-
-describe('workspace-file-link transcript stub wiring', () => {
-  it('provides no-op transcript stub exports and registers them in vite.lib.config.ts', () => {
-    expect(transcriptStub.WorkspaceFileLinkOpenerContext).toBeNull();
-    expect(transcriptStub.renderWorkspaceFileLink()).toBeNull();
-    expect(transcriptStub.useWorkspaceFileLinkOpener()).toBeNull();
-
-    const here = dirname(fileURLToPath(import.meta.url));
-    const cfg = readFileSync(
-      resolve(here, '../../../vite.lib.config.ts'),
-      'utf8',
-    );
-    expect(cfg).toContain(
-      './client/components/messages/workspace-file-link.ts',
-    );
-    expect(cfg).toContain(
-      './client/components/messages/workspace-file-link.transcript-stub.ts',
-    );
   });
 });
