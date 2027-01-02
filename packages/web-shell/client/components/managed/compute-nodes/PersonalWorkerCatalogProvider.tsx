@@ -455,7 +455,9 @@ export function usePersonalWorkerCatalogController({
         hasWorkspacesRef.current = true;
         setSupported((current) => (current === false ? current : true));
         setWorkspaces((current) => [
-          ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
+          ...current.filter(
+            (item) => item.workspaceId !== workspace.workspaceId,
+          ),
           workspace,
         ]);
       }
