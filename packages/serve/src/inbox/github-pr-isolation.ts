@@ -281,7 +281,7 @@ async function diffPaths(
   return splitNull(Buffer.from(stdout));
 }
 
-async function diffPatch(
+export async function diffPatch(
   cwd: string,
   base: string,
   head: string,
@@ -293,12 +293,18 @@ async function diffPatch(
     [
       '-c',
       'core.quotePath=false',
+      '-c',
+      'diff.interHunkContext=0',
+      '-c',
+      'diff.suppressBlankEmpty=false',
       'diff',
       '--no-ext-diff',
       '--no-textconv',
       '--no-renames',
       '--no-color',
       '--unified=0',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
       base,
       head,
       '--',

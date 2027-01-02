@@ -353,7 +353,8 @@ export class GitHubPrScheduler {
       void this.persist().catch(() => undefined);
       try {
         await this.options.run(input, signal, async (sessionId) => {
-          if (!this.isCurrent(taskId)) return;
+          if (!this.isCurrent(taskId))
+            throw new Error('Task no longer current');
           if (!sessionId.trim() || sessionId.length > 512)
             throw new Error('Invalid session ID');
           task.sessionId = sessionId;
