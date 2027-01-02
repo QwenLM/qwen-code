@@ -36,6 +36,7 @@ import {
 } from './managed-runtime-attestation-contract.js';
 import {
   ManagedExtensionCache,
+  resolveManagedExtensionInstallationsDirectory,
   resolveManagedExtensionPackagesDirectory,
 } from './managed-extension-cache.js';
 import {
@@ -1190,8 +1191,9 @@ export class ManagedExtensionRuntime {
 
   private statePath(sessionId: string): string {
     return path.join(
-      this.dependencies.directory,
-      'sessions',
+      resolveManagedExtensionInstallationsDirectory(
+        this.dependencies.directory,
+      ),
       `${createHash('sha256').update(sessionId).digest('hex')}.json`,
     );
   }

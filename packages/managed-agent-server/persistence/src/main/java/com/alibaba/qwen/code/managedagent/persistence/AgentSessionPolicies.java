@@ -304,6 +304,7 @@ final class AgentSessionPolicies {
             return;
         }
         if (move) {
+            ManagedConfigStore.requireTerminatedRuntimeOwner(jdbc, configRecords, session, () -> requireMcpManagementIdle(session));
             return;
         }
         Map<String, Object> initial = creationSkills.initialSelection(tenantId, sessionId);

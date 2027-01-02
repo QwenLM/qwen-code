@@ -24,6 +24,29 @@ describe('managed-turn-retry', () => {
     expect(hasManagedAsset('other')).toBe(false);
   });
 
+  it('offers no retry for a background Turn, which no prompt started', () => {
+    const error = {
+      role: 'system',
+      variant: 'error',
+      source: 'turn_error',
+    } as const;
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', content: 'Failed prompt', timestamp: 1 },
+      { ...error, id: 'err1', content: 'Upstream timed out', timestamp: 2 },
+      {
+        id: 'marker',
+        role: 'system',
+        variant: 'info',
+        source: 'background_notification_turn_started',
+        content: 'loop',
+        timestamp: 3,
+      },
+      { id: 'a1', role: 'assistant', content: 'Partial', timestamp: 4 },
+      { ...error, id: 'err2', content: 'The Turn failed', timestamp: 5 },
+    ];
+    expect(findRetryableManagedTurnError(messages, true)).toBeUndefined();
+  });
+
   it('identifies the latest turn_error system message and preceding plain-text user prompt', () => {
     const messages: Message[] = [
       { id: 'u1', role: 'user', content: 'First prompt', timestamp: 1 },

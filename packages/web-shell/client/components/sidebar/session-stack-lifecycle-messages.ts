@@ -11,10 +11,8 @@ type MessageEntry =
 export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `Stack ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
-  'sidebar.worktreeSleep.asleep': 'Worktree asleep',
   'sidebar.worktreeSleep.blocked': 'Worktree: restore blocked',
   'sidebar.worktreeSleep.unknown': 'Worktree: restore status unknown',
-  'sidebar.worktreeSleep.overview': 'Restore via overview',
   'sidebar.sessionStackCurrent': 'current',
   'sidebar.sessionStackMember': (v) =>
     `Open stacked session: ${v?.['name'] ?? ''}`,
@@ -39,6 +37,15 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.stackSync.cancel': 'Cancel',
   'sidebar.stackSync.sending': 'Sending…',
   'sidebar.stackSync.sent': 'Sync request sent',
+  'sidebar.stackSync.running': 'Retarget in progress',
+  'sidebar.stackSync.waiting': 'Session waiting for input',
+  'sidebar.stackSync.pending': 'Base unconfirmed',
+  'sidebar.stackSync.uncertain': 'Delivery and base unconfirmed',
+  'sidebar.stackSync.deliveryUnconfirmed': 'Delivery unconfirmed',
+  'sidebar.stackSync.stopped': 'Request failed or cancelled',
+  'sidebar.stackSync.confirmed': 'Remote base confirmed',
+  'sidebar.stackSync.check': 'Check base',
+  'sidebar.stackSync.retry': 'Review retry',
   'sidebar.stackSync.failed': (v) => `Send failed: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'not accepted; retry in a moment',
   'sidebar.stackSync.queueBlocked':
@@ -116,10 +123,8 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
 export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `スタック ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
-  'sidebar.worktreeSleep.asleep': '作業ツリーは休眠中',
   'sidebar.worktreeSleep.blocked': '作業ツリーの復元は現在不可',
   'sidebar.worktreeSleep.unknown': '作業ツリーの復元可否は不明',
-  'sidebar.worktreeSleep.overview': '概要から復元',
   'sidebar.sessionStackCurrent': '現在',
   'sidebar.sessionStackMember': (v) =>
     `スタックされたセッションを開く: ${v?.['name'] ?? ''}`,
@@ -144,6 +149,15 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
   'sidebar.stackSync.cancel': 'キャンセル',
   'sidebar.stackSync.sending': '送信中…',
   'sidebar.stackSync.sent': '同期リクエストを送信しました',
+  'sidebar.stackSync.running': 'Retarget 実行中',
+  'sidebar.stackSync.waiting': 'セッションは入力待ちです',
+  'sidebar.stackSync.pending': 'ベース未確認',
+  'sidebar.stackSync.uncertain': '送信結果とベースは未確認です',
+  'sidebar.stackSync.deliveryUnconfirmed': '送信結果は未確認です',
+  'sidebar.stackSync.stopped': 'リクエスト失敗またはキャンセル',
+  'sidebar.stackSync.confirmed': 'リモートのベースを確認しました',
+  'sidebar.stackSync.check': 'ベースを確認',
+  'sidebar.stackSync.retry': '再試行を確認',
   'sidebar.stackSync.failed': (v) =>
     `送信に失敗しました: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused':
@@ -225,10 +239,8 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
 export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `堆叠 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
-  'sidebar.worktreeSleep.asleep': '工作树已休眠',
   'sidebar.worktreeSleep.blocked': '工作树恢复受阻',
   'sidebar.worktreeSleep.unknown': '工作树能否恢复尚不明确',
-  'sidebar.worktreeSleep.overview': '前往总览恢复',
   'sidebar.sessionStackCurrent': '当前',
   'sidebar.sessionStackMember': (v) => `打开堆叠会话：${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) => `打开上游会话：${v?.['name'] ?? ''}`,
@@ -252,6 +264,15 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.stackSync.cancel': '取消',
   'sidebar.stackSync.sending': '发送中…',
   'sidebar.stackSync.sent': '同步请求已发送',
+  'sidebar.stackSync.running': '正在执行 Retarget',
+  'sidebar.stackSync.waiting': '会话等待人工处理',
+  'sidebar.stackSync.pending': '目标分支待确认',
+  'sidebar.stackSync.uncertain': '派发结果与目标分支待确认',
+  'sidebar.stackSync.deliveryUnconfirmed': '派发结果未确认',
+  'sidebar.stackSync.stopped': '请求失败或已取消',
+  'sidebar.stackSync.confirmed': '已确认远端目标分支',
+  'sidebar.stackSync.check': '核对目标分支',
+  'sidebar.stackSync.retry': '查看并重试',
   'sidebar.stackSync.failed': (v) => `发送失败：${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': '未被接受，请稍后重试',
   'sidebar.stackSync.queueBlocked':
@@ -329,10 +350,8 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
 export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `堆疊 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
-  'sidebar.worktreeSleep.asleep': '工作樹已休眠',
   'sidebar.worktreeSleep.blocked': '工作樹復原受阻',
   'sidebar.worktreeSleep.unknown': '工作樹能否復原尚不明確',
-  'sidebar.worktreeSleep.overview': '前往總覽復原',
   'sidebar.sessionStackCurrent': '目前',
   'sidebar.sessionStackMember': (v) => `開啟堆疊會話：${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) => `開啟上游會話：${v?.['name'] ?? ''}`,
@@ -355,6 +374,15 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.stackSync.cancel': '取消',
   'sidebar.stackSync.sending': '傳送中…',
   'sidebar.stackSync.sent': '同步請求已傳送',
+  'sidebar.stackSync.running': '正在執行 Retarget',
+  'sidebar.stackSync.waiting': '工作階段等待人工處理',
+  'sidebar.stackSync.pending': '目標分支待確認',
+  'sidebar.stackSync.uncertain': '傳送結果與目標分支待確認',
+  'sidebar.stackSync.deliveryUnconfirmed': '傳送結果未確認',
+  'sidebar.stackSync.stopped': '請求失敗或已取消',
+  'sidebar.stackSync.confirmed': '已確認遠端目標分支',
+  'sidebar.stackSync.check': '核對目標分支',
+  'sidebar.stackSync.retry': '查看並重試',
   'sidebar.stackSync.failed': (v) => `傳送失敗：${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': '未被接受，請稍後重試',
   'sidebar.stackSync.queueBlocked':
@@ -433,10 +461,8 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `Стек ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
-  'sidebar.worktreeSleep.asleep': 'Рабочее дерево спит',
   'sidebar.worktreeSleep.blocked': 'Восстановление дерева заблокировано',
   'sidebar.worktreeSleep.unknown': 'Неизвестно, можно ли восстановить дерево',
-  'sidebar.worktreeSleep.overview': 'Восстановить через обзор',
   'sidebar.sessionStackCurrent': 'текущая',
   'sidebar.sessionStackMember': (v) =>
     `Открыть сессию стека: ${v?.['name'] ?? ''}`,
@@ -462,6 +488,15 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.stackSync.cancel': 'Отмена',
   'sidebar.stackSync.sending': 'Отправка…',
   'sidebar.stackSync.sent': 'Запрос отправлен',
+  'sidebar.stackSync.running': 'Смена базы выполняется',
+  'sidebar.stackSync.waiting': 'Сеанс ожидает ввода',
+  'sidebar.stackSync.pending': 'База не подтверждена',
+  'sidebar.stackSync.uncertain': 'Отправка и база не подтверждены',
+  'sidebar.stackSync.deliveryUnconfirmed': 'Отправка не подтверждена',
+  'sidebar.stackSync.stopped': 'Запрос завершился ошибкой или отменён',
+  'sidebar.stackSync.confirmed': 'Удалённая база подтверждена',
+  'sidebar.stackSync.check': 'Проверить базу',
+  'sidebar.stackSync.retry': 'Проверить и повторить',
   'sidebar.stackSync.failed': (v) => `Ошибка отправки: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'не принято; повторите через мгновение',
   'sidebar.stackSync.queueBlocked':
@@ -543,10 +578,8 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
 export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `المكدس ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
-  'sidebar.worktreeSleep.asleep': 'شجرة العمل في وضع السكون',
   'sidebar.worktreeSleep.blocked': 'استعادة شجرة العمل متعذرة حاليًا',
   'sidebar.worktreeSleep.unknown': 'إمكانية استعادة شجرة العمل غير معروفة',
-  'sidebar.worktreeSleep.overview': 'الاستعادة من النظرة العامة',
   'sidebar.sessionStackCurrent': 'الحالية',
   'sidebar.sessionStackMember': (v) => `فتح جلسة المكدس: ${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) =>
@@ -571,6 +604,15 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.stackSync.cancel': 'إلغاء',
   'sidebar.stackSync.sending': 'جارٍ الإرسال…',
   'sidebar.stackSync.sent': 'تم إرسال طلب المزامنة',
+  'sidebar.stackSync.running': 'جارٍ تغيير الفرع الهدف',
+  'sidebar.stackSync.waiting': 'الجلسة بانتظار إدخال',
+  'sidebar.stackSync.pending': 'الفرع الهدف غير مؤكد',
+  'sidebar.stackSync.uncertain': 'الإرسال والفرع الهدف غير مؤكدين',
+  'sidebar.stackSync.deliveryUnconfirmed': 'الإرسال غير مؤكد',
+  'sidebar.stackSync.stopped': 'فشل الطلب أو أُلغي',
+  'sidebar.stackSync.confirmed': 'تم تأكيد الفرع الهدف البعيد',
+  'sidebar.stackSync.check': 'تحقق من الفرع الهدف',
+  'sidebar.stackSync.retry': 'مراجعة إعادة المحاولة',
   'sidebar.stackSync.failed': (v) => `فشل الإرسال: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'غير مقبول؛ أعد المحاولة بعد قليل',
   'sidebar.stackSync.queueBlocked':

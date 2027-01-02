@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.workspace;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.TurnExecutionStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceException;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SessionWorktreeOperations;
@@ -142,6 +143,11 @@ public class SessionWorktreeService {
 
     public Plan preflight(String tenant, String actor, WorkspaceSelection selection, Request request,
             ContextBinding project) {
+        return preflight(tenant, actor, selection, request, project, null);
+    }
+
+    public Plan preflight(String tenant, String actor, WorkspaceSelection selection, Request request,
+            ContextBinding project, DelegationOrigin.LocalStack localStack) {
         if (!enabled() && !sshEnabled()) {
             throw SessionWorktreeOperations.error("worktree_unsupported",
                     "Session worktrees require a supported local or SSH Runtime.");
@@ -149,7 +155,12 @@ public class SessionWorktreeService {
         var source = store.source(tenant, actor, selection);
         if (project != null && (!enabled() || source.isSsh() || request.baseRef() != null
                 || !project.equals(source.resolved().binding()))) {
-            throw SessionWorktreeOperations.error("worktree_source_changed", "LOCAL project binding is unavailable.");
+            throw SessionWorktreeOperations.error(localStack != null ? "delegation_base_unavailable" : "worktree_source_changed",
+                    "LOCAL project binding is unavailable.");
+        }
+        if (localStack != null && project == null) {
+            throw SessionWorktreeOperations.error("delegation_base_unavailable",
+                    "Stacked worktrees require a LOCAL project binding.");
         }
         if (source.isSsh()) {
             if (!sshEnabled() || !sshPlatformSupported(source.sshPlatform())) {
@@ -172,7 +183,14 @@ public class SessionWorktreeService {
         }
         try {
             var binding = source.resolved().binding();
-            var located = git().source(source.root(), binding.getCwdRelative(), request.baseRef());
+            SessionWorktreeOperations.Source located;
+            if (localStack != null) {
+                located = git().sourceForStack(source.root(), binding.getCwdRelative(),
+                        localStack.baseCommit(), localStack.receiptHeads());
+                requireMatchingRepository(binding, located, localStack);
+            } else {
+                located = git().source(source.root(), binding.getCwdRelative(), request.baseRef());
+            }
             String id = UUID.randomUUID().toString().replace("-", "");
             String target = SessionWorktreeOperations.CONTAINER + "/" + id;
             String cwd = ".".equals(located.offset()) ? target : target + "/" + located.offset();
@@ -182,7 +200,42 @@ public class SessionWorktreeService {
                     located.commonIdentity(), request.baseRef(), located.commit(), id, target, cwd, "worktree-managed-" + id,
                     source.storageIdentity());
         } catch (ChildWorkspaceException exception) {
-            throw SessionWorktreeOperations.error("worktree_layout_unsupported", exception.getMessage());
+            throw SessionWorktreeOperations.error(
+                    localStack != null ? "delegation_base_unavailable" : "worktree_layout_unsupported",
+                    exception.getMessage());
+        }
+    }
+
+    public void verifyStackCommits(String tenant, String actor, WorkspaceSelection selection,
+            ContextBinding project, DelegationOrigin.LocalStack localStack) {
+        if (!enabled() || project == null || localStack == null || localStack.baseCommit() == null) {
+            throw SessionWorktreeOperations.error("delegation_base_unavailable",
+                    "The frozen local worktree base is unavailable.");
+        }
+        var source = store.source(tenant, actor, selection);
+        if (source.isSsh() || !project.equals(source.resolved().binding())) {
+            throw SessionWorktreeOperations.error("delegation_base_unavailable",
+                    "LOCAL project binding changed.");
+        }
+        try {
+            var binding = source.resolved().binding();
+            var located = git().sourceForStack(source.root(), binding.getCwdRelative(),
+                    localStack.baseCommit(), localStack.receiptHeads());
+            requireMatchingRepository(binding, located, localStack);
+        } catch (ChildWorkspaceException exception) {
+            throw SessionWorktreeOperations.error("delegation_base_unavailable", exception.getMessage());
+        }
+    }
+
+    private static void requireMatchingRepository(ContextBinding binding,
+            SessionWorktreeOperations.Source located, DelegationOrigin.LocalStack stack) {
+        for (var receipt : stack.receipts()) {
+            if (receipt.workspaceGeneration() != binding.getWorkspaceGeneration()
+                    || !receipt.commonDirectory().equals(located.commonDirectory())
+                    || !receipt.commonIdentity().equals(located.commonIdentity())) {
+                throw SessionWorktreeOperations.error("delegation_base_unavailable",
+                        "The referenced local delivery belongs to another repository.");
+            }
         }
     }
 

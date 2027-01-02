@@ -819,6 +819,7 @@ store cannot be listed, and never selects or falls back to a workspace runtime.
 | `prompt_absolute_deadline`                | `--prompt-deadline-ms` / `QWEN_SERVE_PROMPT_DEADLINE_MS` / `ServeOptions.promptDeadlineMs` is set to a positive integer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `turn_extension_lease_only`               | Reserve a managed extension generation independently of Skill file snapshots.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `turn_extension_store_lease`              | A trusted local runtime can hold a verified managed extension generation while a turn executes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `session_sub_session_send_managed`        | The daemon has an available same-instance Managed sub-session bridge.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `session_retire_if_idle`                  | A trusted local runtime is available for generation-fenced, durable source session retirement.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `writer_idle_timeout`                     | `--writer-idle-timeout-ms` / `QWEN_SERVE_WRITER_IDLE_TIMEOUT_MS` / `ServeOptions.writerIdleTimeoutMs` is set to a positive integer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `workspace_settings`                      | the daemon was created with settings persistence available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -3642,12 +3643,21 @@ What `taskId` names depends on the action:
 | `pause`, `resume`, `retry`, `rerun`  | the run id                                                         | `retry` and `rerun` do |
 | `delete-history`                     | the run id                                                         | no                     |
 | `run-saved`, `run-saved-with-budget` | the saved workflow's name, `<extension>:<name>` for an extension's | yes                    |
+| `preview-run`, `save-run`            | the run id                                                         | no                     |
+| `save-copy`                          | the name of the project copy to create                             | no                     |
 | `run-script`                         | a start key the caller chooses                                     | yes                    |
 
 Both saved starts and `run-script` accept `args` and `sourceRef`.
 `args` binds any JSON value to the script's `args` global. The caller's
 `sourceRef` (`{id, revision}`) is recorded on the run, its journal and its
-snapshot. Only `run-script` requires the `script` source.
+snapshot. Only `run-script` requires the `script` source to execute.
+
+`save-copy` takes the new copy's source in `script`. For a completed, unnamed
+run owned by the session, `preview-run` returns
+`{"changed": false, "preview": {"script": "...", "digest": "..."}}`.
+`save-run` takes `capture` with that digest and the new name. Both save actions
+create a new project workflow in a trusted folder and return
+`{"changed": false, "exists": true}` on a name collision.
 
 Use `run-saved-with-budget` only when the session advertises `runSavedBudget`.
 It requires a nonempty `budget` object separate from `args`. Other actions
@@ -3724,14 +3734,23 @@ not be written.
 | `workflow_not_recorded`        | `503` | a `retry` whose record that the run is running again could not be written, so it did not start                                                                | make the same call again; the run is untouched                 |
 
 `workflowToolFeatures` in `GET /session/:id/supported-commands` advertises
-`runSavedArgs`, `runSavedBudget` and `runScript`. Check each capability before
-using the corresponding input or action. It also carries `nameOnly`, true when the
-session's model may run named workflows only (`tools.workflowNameOnly`): the
-model's own `script` and `scriptPath` calls are refused, while every action
-above, `run-script` included, still starts runs. `retryHistorical` is true when
-`retry` and `rerun` accept a run restored from history; an older daemon answers
-them with `{"changed": false}`, so a client should offer those controls for a
-history entry only when it is reported.
+`runSavedArgs`, `runSavedBudget`, `saveCopy`, `captureRun`, `retryHistorical`
+and `runScript`. Clients should offer each action or start input only when
+the session advertises the corresponding feature. Untrusted folders, SSH
+hosts, and execution sandboxes disable both `saveCopy` and `captureRun`; on
+SSH and execution-sandbox hosts the workflow action method is refused by the
+session method guard, and in an untrusted workspace the workflow action routes
+answer `{"changed": false}` for every action. Clients must not call them
+without the flag. `preview-run` and `save-run` require a bound client; a
+missing client ID returns HTTP 403 (`client_id_required`). Only completed,
+unnamed runs with a script owned by the session can have `captureAvailable` on
+the task. `retryHistorical` is advisory: an older daemon that does not report
+it answers a history `retry` or `rerun` with `{"changed": false}`, so offer
+those controls for a history entry only when it is reported.
+`workflowToolFeatures` also carries `nameOnly`, true when the session's model
+may run named workflows only (`tools.workflowNameOnly`): the model's own
+`script` and `scriptPath` calls are refused. This restriction does not apply
+to user-initiated starts, including `run-script`.
 
 ### `GET /session/:id/lsp`
 
@@ -5315,6 +5334,9 @@ curl -X POST http://127.0.0.1:4170/session/$SID/sub-sessions \
 - `daemon` names a link configured on the sending daemon. Omit it for a local send.
 - `workspace` names a trusted workspace by path or ID. A linked send requires a workspace on the target daemon. A local send defaults to the caller's workspace.
 - `targetSessionId` requests a follow-up. On a linked daemon, use the full UUID of a child started with the same grant and caller session.
+- `managedSubSessionBinding` is optional for direct callers and required from provider-bound Web Shell callers. For a `managed:<workspaceId>` target it must match the `managedSubSessionBinding` currently published by both `/managed/boot` and `/capabilities`.
+
+For `workspace: "managed:<workspaceId>"`, never resolve a local name or combine with `daemon`. Check `session_sub_session_send_managed` live before each send. Provider-backed callers must match the public `managedSubSessionBinding` from `/managed/boot` to `/capabilities` and echo it in the request; a stale binding returns 409. Direct callers can omit it. This per-start identifier is not authorization.
 
 Before sending `daemon`, check that the sending daemon advertises `session_sub_session_send_daemon` in `GET /capabilities`. Older daemons can ignore the field and send locally. Use a TypeScript SDK that supports the option. Its `sendToSubSession` method checks the capability on each remote send. The target daemon applies the caller's approval mode and its own limits as for a linked tool call. Only the caller records that a person initiated the send.
 
@@ -5333,7 +5355,7 @@ await client.sendToSubSession(sessionId, {
 
 The `202` response includes `sessionId`, the destination `workspaceCwd` for cross-workspace sends and a distinct `taskId` for a follow-up. A linked send always returns `daemonLink`, `workspaceId`, `workspaceCwd`, `workspaceGeneration`, `sessionId` and `taskId`. The first task ID equals the child session ID. Use the task ID to match each subsequent notification to its turn.
 
-Malformed inputs return `400` with `invalid_sub_session_prompt`, `invalid_sub_session_daemon`, `invalid_sub_session_workspace` or `invalid_sub_session_target`. A refused launch returns `409 sub_session_send_refused` with the reason. A runtime that cannot start sub-sessions returns `501 sub_session_send_unavailable`. The usual owner checks apply, including the restriction on standalone sessions. If the connection drops, the target may already have received the prompt. Check its session before sending again.
+Malformed inputs return `400` with `invalid_sub_session_prompt`, `invalid_sub_session_daemon`, `invalid_sub_session_workspace` or `invalid_sub_session_target` — this includes an invalid `managed:<workspaceId>`, combining `managed:` with `daemon`, or supplying `managedSubSessionBinding` on a non-Managed target. A supplied stale or mismatched `managedSubSessionBinding` returns `409 managed_sub_session_binding_mismatch`. A refused launch returns `409 sub_session_send_refused` with the reason. A runtime that cannot start sub-sessions returns `501 sub_session_send_unavailable`. The usual owner checks apply, including the restriction on standalone sessions. If the connection drops, the target may already have received the prompt. Check its session before sending again.
 
 Use `GET /session/:id/tasks?includeSubSessions=true&includeRemoteSubSessions=true` to include linked sends. Omitting `includeRemoteSubSessions` keeps the list local.
 

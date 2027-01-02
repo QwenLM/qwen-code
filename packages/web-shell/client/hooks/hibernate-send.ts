@@ -16,18 +16,20 @@ type Target = Pick<
   'sessionId' | 'workspaceCwd' | 'worktree'
 >;
 
-export function canSendAfterRestore({
-  sessionId,
-  workspaceCwd,
-  worktree,
-}: Target) {
+export function canSendAfterRestore(
+  { sessionId, workspaceCwd, worktree }: Target,
+  {
+    allowUnknownEligibility = false,
+  }: { allowUnknownEligibility?: boolean } = {},
+) {
   return Boolean(
     sessionId &&
       workspaceCwd &&
       worktree?.path &&
       worktree.path !== workspaceCwd &&
       worktree.worktreeRemoved?.archiveKey &&
-      worktree.canRestore === true,
+      (worktree.canRestore === true ||
+        (allowUnknownEligibility && worktree.canRestore === undefined)),
   );
 }
 

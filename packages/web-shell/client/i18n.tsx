@@ -2907,6 +2907,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Code review artifacts must be readable workspace files.',
   'sideTask.title': 'Side task',
   'sideTask.description': 'View or create side tasks',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sideTask.listLoadFailed': 'Could not load active side tasks',
+      }),
   'sideTask.new': 'New',
   'sideTask.create': 'New side task',
   'sideTask.archiveCompleted': 'Archive completed',
@@ -3026,6 +3031,30 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'terminal.tabs.duplicateTitle':
           'A terminal with this title already exists.',
       } satisfies Messages)),
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': 'Connecting…',
+        'terminal.surface.reconnecting': 'Reconnecting…',
+        'terminal.surface.restoring': 'Restoring…',
+        'terminal.surface.connected': 'Connected',
+        'terminal.surface.failed': 'Terminal failed',
+        'terminal.surface.restart': 'Restart',
+        'terminal.surface.cwd': 'Start directory',
+        'terminal.surface.copyPath': 'Copy start directory',
+        'terminal.surface.search': 'Search terminal',
+        'terminal.surface.previous': 'Previous match',
+        'terminal.surface.next': 'Next match',
+        'terminal.surface.case': 'Match case',
+        'terminal.surface.regex': 'Regular expression',
+        'terminal.surface.invalid': 'Invalid expression',
+        'terminal.surface.clear': 'Clear screen',
+        'terminal.surface.copy': 'Copy selection',
+        'terminal.surface.paste': 'Paste',
+        'terminal.surface.preview': 'Multiple lines may run commands. Paste?',
+        'terminal.surface.clipboard': 'Clipboard unavailable',
+        'terminal.surface.copied': 'Copied',
+      }),
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>
     `Process exited with code ${v?.exitCode ?? '?'}`,
@@ -6740,6 +6769,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'The workspace is not ready. Check its status before trying again.',
         'worktreeRestore.unavailable':
           'The snapshot cannot be restored. Refresh the session list and check snapshot availability in the original workspace.',
+        'worktreeRestore.retryAvailable': (v) =>
+          `To retry, use the “${v?.action}” button above the message box.`,
         'worktreeRestore.busy':
           'The session is busy. Wait for the current operation to finish, then refresh the session list.',
         'worktreeRestore.overloaded':

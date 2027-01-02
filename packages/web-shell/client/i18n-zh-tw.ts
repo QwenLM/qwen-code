@@ -2661,6 +2661,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'codeReview.workspaceRequired': '程式碼審查產物必須是可讀取的工作區檔案。',
   'sideTask.title': '側邊任務',
   'sideTask.description': '檢視或新增側邊任務',
+  'sideTask.listLoadFailed': '作用中的側邊任務載入失敗',
   'sideTask.new': '新增',
   'sideTask.create': '新建側邊任務',
   'sideTask.archiveCompleted': '歸檔已完成任務',
@@ -2733,6 +2734,30 @@ export const ZH_TW: Record<string, MessageValue> = {
   'terminal.tabs.confirm':
     '終止並關閉以下終端？執行中的命令可能中斷。如需保留，請改為收合面板。',
   'terminal.tabs.duplicateTitle': '已存在同名終端。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': '連線中…',
+        'terminal.surface.reconnecting': '重新連線中…',
+        'terminal.surface.restoring': '還原中…',
+        'terminal.surface.connected': '已連線',
+        'terminal.surface.failed': '終端失敗',
+        'terminal.surface.restart': '重新啟動',
+        'terminal.surface.cwd': '啟動目錄',
+        'terminal.surface.copyPath': '複製啟動目錄',
+        'terminal.surface.search': '搜尋終端',
+        'terminal.surface.previous': '上一項',
+        'terminal.surface.next': '下一項',
+        'terminal.surface.case': '區分大小寫',
+        'terminal.surface.regex': '規則運算式',
+        'terminal.surface.invalid': '無效的規則運算式',
+        'terminal.surface.clear': '清除畫面',
+        'terminal.surface.copy': '複製選取範圍',
+        'terminal.surface.paste': '貼上',
+        'terminal.surface.preview': '多行文字可能執行指令，確認貼上？',
+        'terminal.surface.clipboard': '剪貼簿無法使用',
+        'terminal.surface.copied': '已複製',
+      }),
   'terminal.open': '開啟終端',
   'terminal.notice.exited': (v) => `程序已退出，退出碼 ${v?.exitCode ?? '?'}`,
   'terminal.notice.error': (v) => `錯誤：${v?.message ?? ''}`,
@@ -7834,6 +7859,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workspaceArtifactLibrary.loadMore': '顯示更多',
   'workspaceArtifactLibrary.refresh': '重新整理',
   'workspaceArtifactLibrary.retry': '重試',
+  'managed.startedBy.loop': '迴圈',
+  'managed.startedBy.automation': '定時任務',
+  'managed.startedBy.monitor': '監控',
+  'managed.startedBy.child_agent': '智慧體結果',
+  'managed.startedBy.workflow': '工作流結果',
+  'managed.startedBy.session_delegation': '委派結果',
+  'managed.startedBy.session_message': '來自其他會話的訊息',
+  'managed.startedBy.pr_event': 'Pull Request 事件',
   'managed.tasks.title': '會話任務',
   'managed.tasks.activeChildren': (v) => `活動子 Agent：${v?.count}`,
   'managed.tasks.awaitingApproval': '等待審批',
@@ -8448,6 +8481,8 @@ export const ZH_TW: Record<string, MessageValue> = {
         'worktreeRestore.runtime': '工作區尚未就緒。請先檢查工作區狀態再重試。',
         'worktreeRestore.unavailable':
           '目前無法復原快照。請重新整理工作階段清單，在原工作區確認快照是否可用。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `可透過輸入框上方的「${v?.action}」按鈕重試。`,
         'worktreeRestore.busy':
           '工作階段忙碌中。請等候目前的操作結束，再重新整理清單。',
         'worktreeRestore.overloaded':

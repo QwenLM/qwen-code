@@ -531,6 +531,181 @@ describe('App side-task archive', () => {
     );
   });
 
+  it('keeps focus on the trigger when restoring the last archived task', async () => {
+    mockConnection.capabilities.features = [
+      'session_side_task',
+      'session_archive',
+    ];
+    const restored = {
+      sessionId: 'archived-child',
+      displayName: 'Archived child',
+      workspaceCwd: '/tmp/project',
+    };
+    let archived = true;
+    let releaseActive!: () => void;
+    const activeGate = new Promise<void>((resolve) => {
+      releaseActive = resolve;
+    });
+    const unarchiveSessionsData = vi.fn(async () => {
+      archived = false;
+      return {
+        unarchived: [restored.sessionId],
+        alreadyActive: [],
+        resolvedConflicts: [],
+        notFound: [],
+        errors: [],
+      };
+    });
+    mockWorkspace.client.workspaceByCwd.mockReturnValue({
+      ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+      unarchiveSessionsData,
+    });
+    mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
+      async (
+        _cwd: string,
+        options?: { archiveState?: string; sourceId?: string },
+      ) => {
+        if (!options?.sourceId) return { sessions: [] };
+        if (options.archiveState === 'archived') {
+          return { sessions: archived ? [restored] : [] };
+        }
+        if (!archived) await activeGate;
+        return { sessions: !archived ? [restored] : [] };
+      },
+    );
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: null,
+          tabs: [],
+        },
+      }),
+    );
+    const { container } = renderApp();
+    await flush();
+    await flush();
+    const sideTaskButton = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="right-panel-empty-actions"] button',
+        ),
+      ).find((button) => button.textContent?.includes('Side task'))!;
+    const entry = sideTaskButton();
+    act(() => {
+      entry.focus();
+      entry.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    await flush();
+    const archivedMenu = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'Archived (1)');
+    expect(archivedMenu).toBeDefined();
+    act(() => archivedMenu!.click());
+    const restore = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find(
+      (item) =>
+        item.textContent?.includes(restored.displayName) &&
+        item.textContent.includes('Restore'),
+    );
+    expect(restore).toBeDefined();
+    await act(async () => restore!.click());
+    await flush();
+    expect(unarchiveSessionsData).toHaveBeenCalledOnce();
+    releaseActive();
+    await flush();
+    await flush();
+    const finalEntry = sideTaskButton();
+    expect(finalEntry).toBeDefined();
+    expect(finalEntry.hasAttribute('data-side-task-entry')).toBe(true);
+    expect(document.activeElement).toBe(finalEntry);
+  });
+
+  it('keeps focus on the trigger when archiving the last active task', async () => {
+    mockConnection.capabilities.features = [
+      'session_side_task',
+      'session_archive',
+      'session_archive_idle_guard',
+    ];
+    const activeTask = {
+      sessionId: 'active-child',
+      displayName: 'Active child',
+      workspaceCwd: '/tmp/project',
+    };
+    let archived = false;
+    let releaseArchived!: () => void;
+    const archivedGate = new Promise<void>((resolve) => {
+      releaseArchived = resolve;
+    });
+    const archiveSessionsData = vi.fn(async () => {
+      archived = true;
+      return {
+        archived: [activeTask.sessionId],
+        alreadyArchived: [],
+        resolvedConflicts: [],
+        notFound: [],
+        errors: [],
+      };
+    });
+    mockWorkspace.client.workspaceByCwd.mockReturnValue({
+      ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+      archiveSessionsData,
+    });
+    mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
+      async (
+        _cwd: string,
+        options?: { archiveState?: string; sourceId?: string },
+      ) => {
+        if (!options?.sourceId) return { sessions: [] };
+        if (options.archiveState === 'archived') {
+          if (archived) await archivedGate;
+          return { sessions: archived ? [activeTask] : [] };
+        }
+        return { sessions: archived ? [] : [activeTask] };
+      },
+    );
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: null,
+          tabs: [],
+        },
+      }),
+    );
+    const { container } = renderApp();
+    await flush();
+    await flush();
+    const sideTaskButton = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="right-panel-empty-actions"] button',
+        ),
+      ).find((button) => button.textContent?.includes('Side task'))!;
+    const entry = sideTaskButton();
+    act(() => {
+      entry.focus();
+      entry.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    await flush();
+    const archive = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'Archive completed');
+    expect(archive).toBeDefined();
+    await act(async () => archive!.click());
+    await flush();
+    expect(archiveSessionsData).toHaveBeenCalledOnce();
+    releaseArchived();
+    await flush();
+    await flush();
+    const finalEntry = sideTaskButton();
+    expect(finalEntry).toBeDefined();
+    expect(document.activeElement).toBe(finalEntry);
+  });
+
   it('forgets a question details child when the catalog confirms it is archived', async () => {
     mockConnection.capabilities.features = [
       'session_side_task',

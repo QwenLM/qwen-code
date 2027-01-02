@@ -31,6 +31,7 @@ import {
   isGlobalContextBackupPath,
   isSessionBackupPath,
   streamBackupFiles,
+  type BackupSource,
 } from '@qwen-code/serve/backup/sources.js';
 import { assertManagedLocalH2PathShape } from '@qwen-code/serve/managed-local-state.js';
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
@@ -607,7 +608,7 @@ async function run(options: Options) {
           ...snapshot,
           excluded: managed
             ? ['context', 'memories', 'sessions']
-            : snapshot.sources.includes('sessions')
+            : snapshot.sources.includes('sessions' satisfies BackupSource)
               ? ['Managed']
               : ['Managed', 'sessions'],
         };
@@ -654,10 +655,13 @@ async function run(options: Options) {
             if (
               !managed &&
               !(
-                (source === 'global' && isGlobalContextBackupPath(path)) ||
-                (source === 'sessions' && isSessionBackupPath(path)) ||
-                (source === 'user-memory' && path.startsWith('memories/')) ||
-                (source === 'project-memory' &&
+                (source === ('global' satisfies BackupSource) &&
+                  isGlobalContextBackupPath(path)) ||
+                (source === ('sessions' satisfies BackupSource) &&
+                  isSessionBackupPath(path)) ||
+                (source === ('user-memory' satisfies BackupSource) &&
+                  path.startsWith('memories/')) ||
+                (source === ('project-memory' satisfies BackupSource) &&
                   (/^projects\/[^/]+\/memory\//.test(path) ||
                     /^imported-project-memory\/[0-9a-f]{64}\//.test(path)))
               )

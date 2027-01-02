@@ -122,14 +122,13 @@ describe('web preview services', () => {
       ['monitor', 'http://localhost:8080/'],
     ]);
   });
-  it('recognizes structural startup banners and normalizes wildcard hosts', () => {
+  it('recognizes labelled loopback banners and normalizes wildcard hosts', () => {
     expect(
       collect([
         monitor(
           'Listening on: http://localhost:8000/',
           'Accepting connections at http://localhost:3000',
           '* Listening on http://0.0.0.0:8080',
-          'one two three four five http://localhost:9000',
         ),
       ]),
     ).toEqual([
@@ -138,12 +137,63 @@ describe('web preview services', () => {
       ['monitor', 'http://localhost:8080/'],
     ]);
   });
+  it('finds loopback root URLs without a startup-word allowlist', () => {
+    expect(collect([monitor(' Dev server: http://localhost:5173/')])).toEqual([
+      ['monitor', 'http://localhost:5173/'],
+    ]);
+    expect(collect([monitor('http://localhost:3000')])).toEqual([
+      ['monitor', 'http://localhost:3000/'],
+    ]);
+    expect(
+      collect([
+        monitor(
+          ' App URL: http://localhost:3000',
+          ' Server running at http://localhost:3001.',
+          '<i> [webpack-dev-server] Loopback: http://localhost:8080/</i>',
+        ),
+      ]),
+    ).toEqual([
+      ['monitor', 'http://localhost:3001/'],
+      ['monitor', 'http://localhost:8080/'],
+      ['monitor', 'http://localhost:3000/'],
+    ]);
+  });
+  it('does not let failure or request logs crowd out startup and published candidates', () => {
+    expect(
+      collect(
+        [
+          monitor(
+            ...Array.from(
+              { length: 5 },
+              (_, index) =>
+                `Failed to connect to http://localhost:${3000 + index}`,
+            ),
+            'GET http://localhost:3005/',
+            'Not listening on http://localhost:3006/',
+            'Failed to start http://localhost:3007/',
+            'Error starting http://localhost:3008/',
+            "Server isn't ready at http://localhost:3009/",
+            'No server running at http://localhost:3010/',
+            'Stopped listening on http://localhost:3011/',
+            'Started a request to http://localhost:3012',
+            'Running tests against http://localhost:3013',
+          ),
+          monitor('Local: http://localhost:5173/'),
+        ],
+        [publication],
+      ),
+    ).toEqual([
+      ['monitor', 'http://localhost:5173/'],
+      ['published', 'https://site.test/app/'],
+    ]);
+  });
   it('ignores commands, arbitrary logs, unsafe addresses and protected origins', () => {
     expect(
       collect(
         [
           monitor(
-            'http://localhost:3000',
+            'Failed to connect to http://localhost:3000',
+            'GET http://localhost:3000/',
             'Local: http://localhost:4170',
             'Local: http://localhost:0',
             'Local: http://localhost:99999',

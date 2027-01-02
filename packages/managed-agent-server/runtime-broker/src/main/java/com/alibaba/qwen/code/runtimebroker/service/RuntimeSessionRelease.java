@@ -2,9 +2,11 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation.Mode;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -119,10 +121,12 @@ final class RuntimeSessionRelease {
         });
     }
 
-    CompletionStage<Boolean> drainBackgroundProcesses(SessionContext context, String claim) {
+    CompletionStage<Boolean> drainBackgroundProcesses(SessionContext context, String claim,
+            RuntimeLifecycleAuthority authority) {
+        RuntimeSession request = context.session().withLifecycleAuthority(authority);
         return mounts.run(context, Mode.CLAIMED, claim, op -> {
             bindingRegistry.requireReadySessionRecord(context);
-            return executionRecovery.settleUnprovenBackgroundRows(context, true, () -> mounts.verify(op))
+            return executionRecovery.settleUnprovenBackgroundRows(context, true, () -> mounts.verify(op), request)
                     .thenApply(ignored -> {
                         mounts.verify(op);
                         context.lock();
@@ -141,16 +145,15 @@ final class RuntimeSessionRelease {
         });
     }
 
-    CompletionStage<Boolean> releaseMount(SessionContext context, String claim) {
-        return mounts.run(context, Mode.CLAIMED, claim, op -> executionRecovery.settleUnprovenBackgroundRows(context, false)
-                .thenCompose(ignored -> executionRecovery.releaseMountAfterSweep(context, op.id())));
+    CompletionStage<Boolean> releaseMount(SessionContext context, String claim, RuntimeLifecycleAuthority authority) {
+        RuntimeSession request = context.session().withLifecycleAuthority(authority);
+        return mounts.run(context, Mode.CLAIMED, claim, op ->
+                executionRecovery.settleUnprovenBackgroundRows(context, false, () -> {}, request)
+                        .thenCompose(ignored -> executionRecovery.releaseMountAfterSweep(context, op.id(), request)));
     }
 
-    CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain) {
-        return releaseSession(context, drain, null);
-    }
-
-    CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain, CompletableFuture<Void> drainClosed) {
+    CompletionStage<Boolean> releaseSession(SessionContext context, boolean drain, CompletableFuture<Void> drainClosed,
+            RuntimeLifecycleAuthority authority) {
         if (drainClosed != null && drainClosed.isDone()) {
             return failed(unavailable("runtime_close_claim_pending", "Parent drain has ended"));
         }
@@ -167,6 +170,11 @@ final class RuntimeSessionRelease {
             return failed(unavailable("runtime_reconciliation_required",
                     "Runtime release requires recovery of the original generation"));
         }
+        if (authority != null) {
+            bindingRepository.requireHarnessCleanup(parent.getRequest(), context.session().getScope(),
+                    context.session().getHarnessSessionId(), authority);
+        }
+        RuntimeSession request = context.session().withLifecycleAuthority(authority);
         CompletableFuture<Boolean> attempt = new CompletableFuture<>();
         context.lock();
         try {
@@ -187,8 +195,8 @@ final class RuntimeSessionRelease {
             if (drainClosed != null && drainClosed.isDone()) {
                 return failed(unavailable("runtime_close_claim_pending", "Parent drain has ended"));
             }
-            var release = executionRecovery.settleUnprovenBackgroundRows(context, drain, () -> mounts.verify(op))
-                    .thenCompose(ignored -> releaseSessionAfterSweep(context, drain, op));
+            var release = executionRecovery.settleUnprovenBackgroundRows(context, drain, () -> mounts.verify(op), request)
+                    .thenCompose(ignored -> releaseSessionAfterSweep(context, drain, op, request));
             if (drainClosed == null) {
                 return release;
             }
@@ -218,7 +226,7 @@ final class RuntimeSessionRelease {
     }
 
     private CompletionStage<Boolean> releaseSessionAfterSweep(
-            SessionContext context, boolean drain, RuntimeMountOperation operation) {
+            SessionContext context, boolean drain, RuntimeMountOperation operation, RuntimeSession request) {
         boolean backgroundBusy;
         mounts.verify(operation);
         context.lock();
@@ -241,7 +249,7 @@ final class RuntimeSessionRelease {
             context.unlock();
         }
         if (!backgroundBusy) {
-            return completeSessionRelease(context, operation);
+            return completeSessionRelease(context, operation, request);
         }
         if (!drain) {
             // Routine release: the sweep stopped nothing, so a live hold is
@@ -259,7 +267,7 @@ final class RuntimeSessionRelease {
     }
 
     private CompletionStage<Boolean> completeSessionRelease(
-            SessionContext context, RuntimeMountOperation operation) {
+            SessionContext context, RuntimeMountOperation operation, RuntimeSession request) {
         CompletableFuture<Boolean> result;
         RuntimeSessionRecord releasing;
         context.lock();
@@ -286,7 +294,7 @@ final class RuntimeSessionRelease {
             context.unlock();
         }
         mapFailure(safeStage(() -> transport.release(context.lease(),
-                context.session().withMountOperation(operation.id()))), "runtime_session_release_failed",
+                request.withMountOperation(operation.id()))), "runtime_session_release_failed",
                 "Runtime Session release failed")
                 .whenComplete((released, error) -> {
                     if (error != null) {

@@ -92,7 +92,7 @@ describe('one-shot CLI configuration', () => {
       sandbox: true,
     },
   ])(
-    'should exclude Shell from a one-shot run in $where unless a rule names it',
+    'should exclude Shell and Monitor from a one-shot run in $where unless a rule names them',
     async ({ isTrusted = true, args = [], sandbox }) => {
       vi.mocked(isWorkspaceTrusted).mockReturnValue({
         isTrusted,
@@ -127,10 +127,13 @@ describe('one-shot CLI configuration', () => {
         );
         return config.getPermissionsDeny();
       };
-      expect(await deny()).toContain(ToolNames.SHELL);
-      expect(await deny('--allowed-tools', 'Shell(npm test)')).not.toContain(
+      expect(await deny()).toEqual([ToolNames.SHELL, ToolNames.MONITOR]);
+      expect(await deny('--allowed-tools', 'Shell(npm test)')).toEqual([
+        ToolNames.MONITOR,
+      ]);
+      expect(await deny('--allowed-tools', 'Monitor(npm test)')).toEqual([
         ToolNames.SHELL,
-      );
+      ]);
     },
   );
 });

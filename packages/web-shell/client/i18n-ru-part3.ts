@@ -720,6 +720,7 @@ export const RU_PART3: Record<
     'Артефакты ревью кода должны быть читаемыми файлами рабочей области.',
   'sideTask.title': 'Побочная задача',
   'sideTask.description': 'Просмотр и создание побочных задач',
+  'sideTask.listLoadFailed': 'Не удалось загрузить активные побочные задачи',
   'sideTask.new': 'Создать',
   'sideTask.create': 'Новая побочная задача',
   'sideTask.archiveCompleted': 'Архивировать завершённые',
@@ -800,6 +801,31 @@ export const RU_PART3: Record<
   'terminal.tabs.confirm':
     'Завершить и закрыть эти терминалы? Выполнение команд может прерваться. Чтобы сохранить их, сверните панель.',
   'terminal.tabs.duplicateTitle': 'Терминал с таким названием уже существует.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': 'Подключение…',
+        'terminal.surface.reconnecting': 'Переподключение…',
+        'terminal.surface.restoring': 'Восстановление…',
+        'terminal.surface.connected': 'Подключено',
+        'terminal.surface.failed': 'Ошибка терминала',
+        'terminal.surface.restart': 'Перезапустить',
+        'terminal.surface.cwd': 'Начальная папка',
+        'terminal.surface.copyPath': 'Скопировать начальную папку',
+        'terminal.surface.search': 'Поиск в терминале',
+        'terminal.surface.previous': 'Предыдущее совпадение',
+        'terminal.surface.next': 'Следующее совпадение',
+        'terminal.surface.case': 'Учитывать регистр',
+        'terminal.surface.regex': 'Регулярное выражение',
+        'terminal.surface.invalid': 'Некорректное выражение',
+        'terminal.surface.clear': 'Очистить экран',
+        'terminal.surface.copy': 'Копировать выделение',
+        'terminal.surface.paste': 'Вставить',
+        'terminal.surface.preview':
+          'Вставка нескольких строк может запустить команды. Вставить?',
+        'terminal.surface.clipboard': 'Буфер обмена недоступен',
+        'terminal.surface.copied': 'Скопировано',
+      }),
   'terminal.open': 'Открыть терминал',
   'terminal.notice.exited': (v) =>
     `Процесс завершился с кодом ${v?.exitCode ?? '?'}`,

@@ -2642,7 +2642,11 @@ export function WorkspaceBindingCreator({
       <ManagedWorktreePopover
         worktree={worktreeRequested}
         currentBranch={observed?.currentBranch}
-        unavailable={worktreeUnavailable}
+        unavailableMessage={
+          worktreeUnavailable
+            ? worktreeReason(observed.reason, 'creation')
+            : undefined
+        }
         open={worktreePopoverOpen}
         onOpenChange={(open) => {
           setWorktreePopoverOpen(open);
@@ -3483,8 +3487,11 @@ export function WorkspaceBindingCreator({
               submitDisabled={
                 !approvalReady ||
                 draftBlocked ||
-                (remoteSelected &&
-                  (!supported || loading || !selectedWorkspaceReady))
+                // Block send whenever the chosen workspace cannot take a
+                // session yet — not only for remote picks — so a first message
+                // is not silently swallowed with just a top-of-card hint.
+                !selectedWorkspaceReady ||
+                (remoteSelected && (!supported || loading))
               }
               dialogOpen={
                 !interactive ||

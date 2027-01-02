@@ -28,6 +28,17 @@
   white-space: normal;
 }
 
+.composer textarea {
+  box-sizing: border-box;
+  margin-top: 0.5rem;
+  max-height: 12rem;
+  resize: vertical;
+}
+
+.composer .row {
+  border: none;
+}
+
 .text {
   white-space: pre-wrap;
   line-height: 1.6;

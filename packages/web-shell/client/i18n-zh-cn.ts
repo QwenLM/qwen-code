@@ -2847,6 +2847,9 @@ export const ZH: Messages = {
   'codeReview.workspaceRequired': '代码审查制品必须是可读取的工作区文件。',
   'sideTask.title': '侧边任务',
   'sideTask.description': '查看或新增侧边任务',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : { 'sideTask.listLoadFailed': '活动侧边任务加载失败' }),
   'sideTask.new': '新增',
   'sideTask.create': '新建侧边任务',
   'sideTask.archiveCompleted': '归档已完成任务',
@@ -2928,6 +2931,30 @@ export const ZH: Messages = {
           '终止并关闭以下终端？正在运行的命令可能中断。如需保留，请改为收起面板。',
         'terminal.tabs.duplicateTitle': '已存在同名终端。',
       } satisfies Messages)),
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': '连接中…',
+        'terminal.surface.reconnecting': '重连中…',
+        'terminal.surface.restoring': '恢复中…',
+        'terminal.surface.connected': '已连接',
+        'terminal.surface.failed': '终端失败',
+        'terminal.surface.restart': '重新启动',
+        'terminal.surface.cwd': '启动目录',
+        'terminal.surface.copyPath': '复制启动目录',
+        'terminal.surface.search': '搜索终端',
+        'terminal.surface.previous': '上一项',
+        'terminal.surface.next': '下一项',
+        'terminal.surface.case': '区分大小写',
+        'terminal.surface.regex': '正则表达式',
+        'terminal.surface.invalid': '无效的正则表达式',
+        'terminal.surface.clear': '清屏',
+        'terminal.surface.copy': '复制选区',
+        'terminal.surface.paste': '粘贴',
+        'terminal.surface.preview': '多行文本可能执行命令，确认粘贴？',
+        'terminal.surface.clipboard': '剪贴板不可用',
+        'terminal.surface.copied': '已复制',
+      }),
   'terminal.open': '打开终端',
   'terminal.notice.exited': (v) => `进程已退出，退出码 ${v?.exitCode ?? '?'}`,
   'terminal.notice.error': (v) => `错误：${v?.message ?? ''}`,
@@ -6359,6 +6386,8 @@ export const ZH: Messages = {
         'worktreeRestore.runtime': '工作区尚未就绪。请先检查工作区状态再重试。',
         'worktreeRestore.unavailable':
           '当前无法恢复快照。请刷新会话列表，在原工作区确认快照是否可用。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `可通过输入框上方的“${v?.action}”按钮重试。`,
         'worktreeRestore.busy':
           '会话正忙。请等待当前操作结束，再刷新会话列表。',
         'worktreeRestore.overloaded': '服务器负载过高。请稍后再查看会话状态。',
