@@ -1274,6 +1274,15 @@ function isContentBlock(value: unknown): value is ContentBlock {
   }
 }
 
+/**
+ * False when a block's `annotations.audience` is given and leaves out the
+ * assistant, e.g. `['user']`. Absent or null annotations keep the block.
+ */
+function isModelVisibleBlock(block: ContentBlock): boolean {
+  const audience = block.annotations?.audience;
+  return !Array.isArray(audience) || audience.includes('assistant');
+}
+
 function isAudioPart(part: Part): boolean {
   return (
     typeof part.inlineData?.mimeType === 'string' &&
@@ -1405,7 +1414,7 @@ function getValidMidTurnContentBlocks(
     );
   }
 
-  return validBlocks;
+  return validBlocks.filter(isModelVisibleBlock);
 }
 
 function getStructuredMidTurnDisplayText(
@@ -6813,8 +6822,9 @@ export class Session implements SessionContext {
             ...(parentContext ? { parentContext } : {}),
           },
           async (): Promise<PromptResponse> => {
+            const visiblePrompt = params.prompt.filter(isModelVisibleBlock);
             // Extract text from all text blocks to construct the full prompt text for logging
-            const promptText = params.prompt
+            const promptText = visiblePrompt
               .filter((block) => block.type === 'text')
               .map((block) => (block.type === 'text' ? block.text : ''))
               .join(' ');
@@ -6833,8 +6843,20 @@ export class Session implements SessionContext {
               typeof declaredSubmission === 'string' ? declaredSubmission : '';
             const modelPromptBlocks: PromptRequest['prompt'] =
               modelPrompt === undefined
-                ? params.prompt
+                ? visiblePrompt
                 : [{ type: 'text', text: modelPrompt }];
+
+            // Nothing is addressed to the model, so there is no turn to run.
+            // Continue and restore requests do not read the prompt blocks.
+            if (
+              params.prompt.length > 0 &&
+              modelPromptBlocks.length === 0 &&
+              promptMetadata?.[META_KEYS.continueLastTurn] !== true &&
+              promptMetadata?.[DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY] !==
+                true
+            ) {
+              return { stopReason: 'end_turn' };
+            }
 
             // Log user prompt
             logUserPrompt(
