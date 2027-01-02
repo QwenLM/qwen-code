@@ -3054,6 +3054,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           : turnCollapseStyles.collapseRow
       }
       role={hasToggle ? 'button' : undefined}
+      data-web-shell-live-turn={liveStartedAt !== undefined ? '' : undefined}
       tabIndex={hasToggle ? 0 : undefined}
       aria-expanded={hasToggle ? !turnCollapse.collapsed : undefined}
       aria-label={

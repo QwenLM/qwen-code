@@ -227,11 +227,16 @@ jobs:
         env:
           # Pinned exact dual-engine prerelease, not a mutable dist-tag (`next`
           # / `latest`), because floating dist-tags can fail with `notarget`
-          # during npm async publish processing. Defaults to the 1.x (`next`)
+          # during npm async publish processing. Override via repo variable
+          # QWEN_NEXT_CLI_VERSION without a PR. Defaults to the 1.x (`next`)
           # engine with instant rollback via QWEN_ISSUE_FOLLOWUP_ENGINE=legacy.
-          QWEN_CLI_VERSION: '1.0.0-beta.1'
+          QWEN_CLI_VERSION: "${{ vars.QWEN_NEXT_CLI_VERSION || '1.0.0-beta.2' }}"
         run: |-
           set -euo pipefail
+          if [[ ! "${QWEN_CLI_VERSION}" =~ ^1\.[0-9]+\.[0-9]+-(beta|next|rc)\.[0-9]+$ ]]; then
+            echo "::error::QWEN_CLI_VERSION must be an exact 1.x prerelease version (e.g. 1.0.0-beta.2), got ${QWEN_CLI_VERSION}."
+            exit 1
+          fi
           install_dir="${RUNNER_TEMP}/qwen-cli"
           npm install --prefix "${install_dir}" --loglevel=error --no-audit \
             --registry=https://registry.npmjs.org \

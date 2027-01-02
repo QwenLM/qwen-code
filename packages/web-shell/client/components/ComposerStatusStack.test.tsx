@@ -203,6 +203,22 @@ describe('ComposerStatusStack', () => {
     expect(node.textContent).toContain('Context compression failed.');
   });
 
+  it('renders a PR pre-compression strip directly inside the stack and marks data-has-pr-precompress', () => {
+    render({
+      queued: { ...queuedProps, prompts: [] },
+      prPrecompress: (
+        <div data-web-shell-pr-precompress-status="">Compressing…</div>
+      ),
+    });
+    const node = stack();
+    expect(node.getAttribute('data-has-pr-precompress')).toBe('true');
+    expect(node.children).toHaveLength(1);
+    expect(
+      node.children[0].hasAttribute('data-web-shell-pr-precompress-status'),
+    ).toBe(true);
+    expect(node.textContent).toContain('Compressing…');
+  });
+
   it('defines a live root rule and the child-coupling selectors in the stylesheet', () => {
     // Without test.css, vitest resolves `styles.<key>` from an emulated map
     // regardless of the file's contents, so the className assertion above
@@ -249,16 +265,28 @@ describe('ComposerStatusStack', () => {
     );
     expect(selectors).toContain('.root > [data-web-shell-goal-status]');
     expect(selectors).toContain(
+      '.root > [data-web-shell-pr-precompress-status]',
+    );
+    expect(selectors).toContain(
       '.root > [data-web-shell-composer-compression]',
     );
     expect(selectors).toContain(
       '.root > :global([data-web-shell-queued-prompts]) + [data-web-shell-goal-status]',
     );
     expect(selectors).toContain(
+      '.root > :global([data-web-shell-queued-prompts]) + [data-web-shell-pr-precompress-status]',
+    );
+    expect(selectors).toContain(
       '.root > :global([data-web-shell-queued-prompts]) + [data-web-shell-composer-compression]',
     );
     expect(selectors).toContain(
+      '.root > [data-web-shell-goal-status] + [data-web-shell-pr-precompress-status]',
+    );
+    expect(selectors).toContain(
       '.root > [data-web-shell-goal-status] + [data-web-shell-composer-compression]',
+    );
+    expect(selectors).toContain(
+      '.root > [data-web-shell-pr-precompress-status] + [data-web-shell-composer-compression]',
     );
     expect(selectors).toContain('.root:empty');
     // The reset and divider rules must still carry their declarations.

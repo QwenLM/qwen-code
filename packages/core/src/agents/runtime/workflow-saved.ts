@@ -42,16 +42,14 @@ import { getTrustedWorkflowAncestors } from './workflow-ancestors.js';
 import { atomicWriteFile } from '../../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import type { ExtensionWorkflowDefinition } from './workflow-extension.js';
+import {
+  WORKFLOW_NAME_PATTERN,
+  WORKFLOW_NAME_MAX_LENGTH,
+} from '../workflow-constants.js';
 
 const debugLogger = createDebugLogger('WORKFLOW_SAVED');
 
-/**
- * Saved-workflow name constraint. Lower-case, digits, hyphens; must start
- * with a letter. The name doubles as the `.js` filename stem AND the slash
- * command name (`deep-research.js` → `/deep-research`), so it must be safe
- * for both a path segment and a command token (no spaces, dots, slashes).
- */
-export const WORKFLOW_NAME_PATTERN = /^[a-z][a-z0-9-]{0,40}$/;
+export { WORKFLOW_NAME_PATTERN };
 
 /** The scopes a saved workflow can be written to. */
 export type SavedWorkflowScope = 'project' | 'user';
@@ -109,7 +107,7 @@ export function validateWorkflowName(name: string): string | null {
   if (!WORKFLOW_NAME_PATTERN.test(name)) {
     return (
       `Invalid workflow name "${name}". Use lower-case letters, digits, and ` +
-      `hyphens only (must start with a letter, max 41 chars).`
+      `hyphens only (must start with a letter, max ${WORKFLOW_NAME_MAX_LENGTH} chars).`
     );
   }
   return null;
@@ -842,7 +840,14 @@ export async function saveWorkflowScript(
       noFollow: true,
     });
   } else {
-    await fs.writeFile(filePath, script, { encoding: 'utf8', flag: 'wx' });
+    try {
+      await fs.writeFile(filePath, script, { encoding: 'utf8', flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        return { status: 'exists', name, scope, path: filePath };
+      }
+      throw error;
+    }
   }
   return { status: 'saved', name, scope, path: filePath };
 }

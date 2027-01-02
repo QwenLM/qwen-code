@@ -126,6 +126,17 @@ describe('isStandaloneModelPickerUnavailable', () => {
       }),
     ).toBe(false);
   });
+
+  it('stays available when standalone options failed to load', () => {
+    expect(
+      isStandaloneModelPickerUnavailable({
+        sessionId: undefined,
+        sessionContextKind: 'standalone',
+        models: undefined,
+        optionsError: 'catalog timeout',
+      }),
+    ).toBe(false);
+  });
 });
 
 describe('appendUnavailableComposerModels', () => {

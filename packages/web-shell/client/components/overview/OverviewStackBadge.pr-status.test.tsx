@@ -460,4 +460,100 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
     expect(group.textContent).not.toContain('New comment');
     expect(status()).toBeNull();
   });
+
+  it('shows topological layer numbers in the popover for parallel branches', async () => {
+    const t = getTranslator('en');
+    const chain = ['base', 'branch-a', 'branch-b'];
+    const base = {
+      ...makeCard('base', chain, [
+        {
+          number: 23643,
+          url: 'https://github.com/o/r/pull/23643',
+          state: 'open',
+        },
+      ]),
+      stack: {
+        stackChain: chain,
+        stackPosition: 1,
+        stackSize: 2,
+        stackMembers: [],
+        upstreamSessionIds: [],
+        downstreamSessionIds: ['branch-a', 'branch-b'],
+      },
+    };
+    const branchA = {
+      ...makeCard('branch-a', chain, [
+        {
+          number: 23649,
+          url: 'https://github.com/o/r/pull/23649',
+          state: 'open',
+        },
+      ]),
+      stack: {
+        stackChain: chain,
+        stackPosition: 2,
+        stackSize: 2,
+        stackMembers: [],
+        upstreamSessionIds: ['base'],
+        downstreamSessionIds: [],
+      },
+    };
+    const branchB = {
+      ...makeCard('branch-b', chain, [
+        {
+          number: 23652,
+          url: 'https://github.com/o/r/pull/23652',
+          state: 'open',
+        },
+      ]),
+      stack: {
+        stackChain: chain,
+        stackPosition: 2,
+        stackSize: 2,
+        stackMembers: [],
+        upstreamSessionIds: ['base'],
+        downstreamSessionIds: [],
+      },
+    };
+    const cardsById = new Map([
+      ['base', base],
+      ['branch-a', branchA],
+      ['branch-b', branchB],
+    ]);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <OverviewStackBadge
+              stack={branchA.stack}
+              currentSessionId="branch-a"
+              cardsById={cardsById}
+              onOpenCard={vi.fn()}
+              t={t}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-stack="2/2"]',
+    );
+    expect(trigger?.textContent).toBe('2/2');
+    await act(async () => {
+      trigger!.click();
+    });
+
+    const rows = [
+      ...portalRoot.querySelectorAll(
+        '[data-web-shell-overview-stack-chain] > div',
+      ),
+    ];
+    expect(rows.map((row) => row.firstElementChild?.textContent)).toEqual([
+      '1',
+      '2',
+      '2',
+    ]);
+  });
 });

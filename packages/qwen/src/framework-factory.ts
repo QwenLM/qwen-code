@@ -72,7 +72,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
         }
 
         protected override createModelTransports(): readonly ModelTransport[] {
-          return withQwenModelTransports(super.createModelTransports());
+          return withQwenModelTransports(
+            super.createModelTransports(),
+            this.settingsService,
+          );
         }
 
         protected override createModelProviders(): readonly ModelProvider[] {
@@ -98,7 +101,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
     case 'sdk': {
       class QwenSdkAppFramework extends frameworkModule.SdkAppFramework {
         protected override createModelTransports(): readonly ModelTransport[] {
-          return withQwenModelTransports(super.createModelTransports());
+          return withQwenModelTransports(
+            super.createModelTransports(),
+            this.settingsService,
+          );
         }
 
         protected override createModelProviders(): readonly ModelProvider[] {
@@ -118,7 +124,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
     case 'headless': {
       class QwenHeadlessAppFramework extends frameworkModule.HeadlessAppFramework {
         protected override createModelTransports(): readonly ModelTransport[] {
-          return withQwenModelTransports(super.createModelTransports());
+          return withQwenModelTransports(
+            super.createModelTransports(),
+            this.settingsService,
+          );
         }
 
         protected override createModelProviders(): readonly ModelProvider[] {
@@ -138,7 +147,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
     case 'daemon': {
       class QwenDaemonAppFramework extends frameworkModule.DaemonAppFramework {
         protected override createModelTransports(): readonly ModelTransport[] {
-          return withQwenModelTransports(super.createModelTransports());
+          return withQwenModelTransports(
+            super.createModelTransports(),
+            this.settingsService,
+          );
         }
 
         protected override createModelProviders(
@@ -161,7 +173,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
     case 'remoteWorker': {
       class QwenRemoteWorkerAppFramework extends frameworkModule.RemoteWorkerAppFramework {
         protected override createModelTransports(): readonly ModelTransport[] {
-          return withQwenModelTransports(super.createModelTransports());
+          return withQwenModelTransports(
+            super.createModelTransports(),
+            this.settingsService,
+          );
         }
 
         protected override createModelProviders(): readonly ModelProvider[] {
@@ -181,7 +196,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
     case 'command': {
       class QwenCommandAppFramework extends frameworkModule.CommandAppFramework {
         protected override createModelTransports(): readonly ModelTransport[] {
-          return withQwenModelTransports(super.createModelTransports());
+          return withQwenModelTransports(
+            super.createModelTransports(),
+            this.settingsService,
+          );
         }
 
         protected override createModelProviders(): readonly ModelProvider[] {

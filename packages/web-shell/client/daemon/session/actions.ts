@@ -145,8 +145,17 @@ import {
 } from '../timing.js';
 import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { createTeamSessionActions } from './actions-team.js';
-import { savedWorkflowNotice, startSavedWorkflow } from './actions-workflow.js';
+import {
+  createWorkflowSaveActions,
+  savedWorkflowNotice,
+  startSavedWorkflow,
+} from './actions-workflow.js';
 import { createSwarmSessionActions } from './actions-swarm.js';
+import {
+  canRefreshStandaloneDraftModels,
+  refreshStandaloneDraftModels,
+  retainStandaloneDraftCatalog,
+} from './actions-standalone-options.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
@@ -1481,7 +1490,7 @@ export function createDaemonSessionActions({
     return applied;
   }
 
-  return {
+  const actions: DaemonSessionActions = {
     setDaemonActivePrompt(
       active,
       owner = {
@@ -2639,6 +2648,16 @@ export function createDaemonSessionActions({
       const priorModelMutation = modelMutationGeneration;
       const context = before.sessionContext;
       const client = session?.client ?? getClient?.();
+      if (client && canRefreshStandaloneDraftModels(session, before)) {
+        await refreshStandaloneDraftModels({
+          client,
+          sessionRef,
+          getClient,
+          getConnection,
+          setConnection,
+        });
+        return;
+      }
       const workspaceCwd =
         session?.workspaceCwd ??
         (context?.kind === 'workspace' ? context.cwd : before.workspaceCwd);
@@ -3677,14 +3696,19 @@ export function createDaemonSessionActions({
         clearActiveSessionState(deferredDetach ? activePrompt : undefined);
         sessionRef.current = undefined;
         abortEventStream();
-        setConnection((current) =>
-          getConnectionAfterSessionClear(
+        setConnection((current) => {
+          const cleared = getConnectionAfterSessionClear(
             current,
             session?.sessionId,
             undefined,
             options?.dropSessionContext === true,
-          ),
-        );
+          );
+          // The deferred refetch replaces the catalog on success; a transient
+          // failure must not leave the new draft without one.
+          return refreshStandaloneOptions
+            ? { ...cleared, ...retainStandaloneDraftCatalog(current) }
+            : cleared;
+        });
         if (refreshStandaloneOptions) {
           setRestoreSessionNonce((nonce) => nonce + 1);
         }
@@ -4670,6 +4694,10 @@ export function createDaemonSessionActions({
       }
     },
 
+    ...createWorkflowSaveActions(sessionRef, getConnection, () =>
+      actions.refreshCommands(),
+    ),
+
     async runSavedWorkflow(name, args, budget, expectedSessionId) {
       if (
         expectedSessionId !== undefined &&
@@ -5113,6 +5141,7 @@ export function createDaemonSessionActions({
       }
     },
   };
+  return actions;
 }
 
 function waitForAcceptedPromptCompletion(

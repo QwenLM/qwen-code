@@ -186,10 +186,10 @@ describe('SessionStackHeaderEntry', () => {
     const pill = view.querySelector<HTMLButtonElement>(
       '[data-testid="chat-header-session-stack"]',
     );
-    expect(pill?.textContent).toBe('3/3');
+    expect(pill?.textContent).toBe('2/2');
     expect(pill!.querySelector('[data-web-shell-stack-blocker]')).toBeNull();
     const label =
-      'Stack 3/3 · Choose an upstream session · #101 · Merged, #102 · Checks failing';
+      'Stack 2/2 · Choose an upstream session · #101 · Merged, #102 · Checks failing';
     expect(getByRole(view, 'button', { name: label, description: '' })).toBe(
       pill,
     );
@@ -275,7 +275,7 @@ describe('SessionStackHeaderEntry', () => {
       '#102',
     );
     expect(trigger.getAttribute('aria-label')).toBe(
-      'Stack 3/3 · Choose an upstream session · #101 · Merged, #102',
+      'Stack 2/2 · Choose an upstream session · #101 · Merged, #102',
     );
   });
 
@@ -300,7 +300,7 @@ describe('SessionStackHeaderEntry', () => {
       />,
     );
     const trigger = getByRole(view, 'button', {
-      name: 'Stack 3/3 · Choose an upstream session · API (a), API (b)',
+      name: 'Stack 2/2 · Choose an upstream session · API (a), API (b)',
     });
     await act(async () => {
       fireEvent.keyDown(trigger, { key: 'Enter' });

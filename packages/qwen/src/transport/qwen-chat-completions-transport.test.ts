@@ -16,9 +16,11 @@ import type { FrameworkMode } from '@qwen-code/cli/framework';
 import type { SettingsService } from '@qwen-code/resource';
 import { createQwenFramework } from '../framework-factory.js';
 import {
+  applyLegacyBodyOverrides,
   QwenChatCompletionsTransport,
   withQwenModelTransports,
 } from './qwen-chat-completions-transport.js';
+import { resolveLegacyGenerationOverrides } from '../legacy-providers.js';
 
 function createRequest(
   withTools = true,
@@ -30,6 +32,7 @@ function createRequest(
   return {
     resolution: {
       model: {
+        source: 'openai',
         key: 'test-model',
         capabilities: {
           vision: false,
@@ -742,4 +745,166 @@ describe('QwenChatCompletionsTransport', () => {
       ).toBe(true);
     },
   );
+
+  it('merges legacy samplingParams and extra_body with extra_body precedence and protected wire fields', () => {
+    const baseReq = {
+      model: 'real-model',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true,
+      max_tokens: 4096,
+      temperature: 0.7,
+    };
+    const merged = applyLegacyBodyOverrides(baseReq, {
+      samplingParams: {
+        temperature: 0.2,
+        top_p: 0.8,
+        max_completion_tokens: 1024,
+        model: 'spoofed-model',
+        stream: false,
+      },
+      extraBody: {
+        temperature: 0.35,
+        enable_thinking: false,
+        chat_template_kwargs: { thinking: false },
+        messages: [],
+      },
+    });
+    expect(merged).toEqual({
+      model: 'real-model',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true,
+      temperature: 0.35,
+      top_p: 0.8,
+      max_completion_tokens: 1024,
+      enable_thinking: false,
+      chat_template_kwargs: { thinking: false },
+    });
+    expect(merged).not.toHaveProperty('max_tokens');
+  });
+
+  it('forwards legacy samplingParams and extra_body on both tool-enabled and tool-free turns', async () => {
+    for (const withTools of [true, false]) {
+      const capturedReqs: Array<Record<string, unknown>> = [];
+      const baseClient = createFakeClient([
+        {
+          id: 'cmpl-override',
+          model: 'test-model',
+          choices: [
+            { index: 0, delta: { content: 'ok' }, finish_reason: 'stop' },
+          ],
+        },
+      ]);
+      const originalStream = baseClient.api.inference.chatCompletions.stream;
+      const client = {
+        ...baseClient,
+        api: {
+          ...baseClient.api,
+          inference: {
+            ...baseClient.api.inference,
+            chatCompletions: {
+              ...baseClient.api.inference.chatCompletions,
+              stream: (req: unknown, opts: unknown) => {
+                capturedReqs.push(req as Record<string, unknown>);
+                return originalStream(
+                  req as Parameters<typeof originalStream>[0],
+                  opts as Parameters<typeof originalStream>[1],
+                );
+              },
+            },
+          },
+        },
+      } as unknown as CustomClient;
+
+      const transport = new QwenChatCompletionsTransport(
+        (providerId, modelKey) =>
+          providerId === 'openai' && modelKey === 'test-model'
+            ? {
+                samplingParams: { top_p: 0.9, presence_penalty: 0.1 },
+                extraBody: { enable_thinking: false },
+              }
+            : undefined,
+      );
+      await collectEvents(transport.stream(client, createRequest(withTools)));
+      expect(capturedReqs).toHaveLength(1);
+      expect(capturedReqs[0]).toMatchObject({
+        model: 'test-model',
+        top_p: 0.9,
+        presence_penalty: 0.1,
+        enable_thinking: false,
+      });
+    }
+  });
+
+  it('resolves per-model generationConfig overrides layered over top-level model.generationConfig', () => {
+    const root = {
+      model: {
+        generationConfig: {
+          samplingParams: { temperature: 0.5, top_p: 0.9 },
+          extra_body: { shared: true },
+        },
+      },
+      modelProviders: {
+        openai: [
+          {
+            id: 'model-a',
+            baseUrl: 'http://127.0.0.1:1/v1',
+            envKey: 'KEY_A',
+            generationConfig: {
+              samplingParams: { temperature: 0.2 },
+              extra_body: { enable_thinking: false },
+            },
+          },
+          {
+            id: 'model-b',
+            baseUrl: 'http://127.0.0.1:2/v1',
+            envKey: 'KEY_B',
+            generationConfig: {
+              extra_body: { provider_tag: 'second' },
+            },
+          },
+          {
+            id: 'openai/gpt-4o',
+            baseUrl: 'http://127.0.0.1:1/v1',
+            envKey: 'KEY_A',
+            generationConfig: {
+              extra_body: { provider_tag: 'openrouter-nested' },
+            },
+          },
+        ],
+      },
+    };
+    expect(
+      resolveLegacyGenerationOverrides(
+        root,
+        undefined,
+        'openai',
+        'openai/model-a',
+      ),
+    ).toEqual({
+      samplingParams: { temperature: 0.2, top_p: 0.9 },
+      extraBody: { shared: true, enable_thinking: false },
+    });
+    expect(
+      resolveLegacyGenerationOverrides(
+        root,
+        undefined,
+        'openai-2',
+        'openai-2/model-b',
+      ),
+    ).toEqual({
+      samplingParams: { temperature: 0.5, top_p: 0.9 },
+      extraBody: { shared: true, provider_tag: 'second' },
+    });
+    expect(
+      resolveLegacyGenerationOverrides(
+        root,
+        undefined,
+        'openai',
+        'openai/openai/gpt-4o',
+      ),
+    ).toEqual({
+      samplingParams: { temperature: 0.5, top_p: 0.9 },
+      extraBody: { shared: true, provider_tag: 'openrouter-nested' },
+    });
+  });
 });

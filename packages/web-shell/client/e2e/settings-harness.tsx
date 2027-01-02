@@ -91,6 +91,7 @@ function SettingsHarness() {
       sessionId={sessionId}
       theme={theme}
       sidebar={params.get('sidebar') === 'false' ? false : undefined}
+      collapseCompletedTurns={params.get('collapseCompletedTurns') !== 'false'}
       settings={{ includeItems, excludeItems }}
       disableArrowKeyHistory={params.get('disableArrowKeyHistory') === 'true'}
       loadingPhrases={
