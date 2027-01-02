@@ -202,6 +202,87 @@ describe('WorkspaceGitState', () => {
     },
   );
 
+  function detachedRefresh() {
+    watchRepoBranchMock.mockResolvedValue(() => {});
+    const state = new WorkspaceGitState();
+    onTestFinished(() => state.dispose());
+    const { bridge, publishWorkspaceEvent } = bridgeWith();
+    const refresh = (staged: number) => {
+      getGitWorkingTreeStatusMock.mockResolvedValueOnce(
+        summary({ branch: null, detached: true, staged }),
+      );
+      return state.getStatus('/workspace', bridge, { wait: true });
+    };
+    const fast = () => state.getStatus('/workspace', bridge);
+    return { refresh, publishWorkspaceEvent, fast };
+  }
+
+  it.each([
+    { initial: 'a1b2c3d', before: undefined, after: 'a1b2c3d' },
+    { initial: 'a1b2c3d', before: 'a1b2c3d', after: undefined },
+    { initial: undefined, before: 'a1b2c3d', after: undefined },
+    { initial: 'e4f5a6b', before: 'a1b2c3d', after: undefined },
+  ])(
+    'keeps detached counts across a failed HEAD read (initial=$initial, before=$before, after=$after)',
+    async ({ initial, before, after }) => {
+      const { refresh, publishWorkspaceEvent, fast } = detachedRefresh();
+      if (initial) {
+        resolveBranchNameMock.mockResolvedValue(initial);
+        expect((await refresh(0)).branch).toBe(initial);
+        publishWorkspaceEvent.mockClear();
+      }
+      resolveBranchNameMock
+        .mockResolvedValueOnce(before)
+        .mockResolvedValueOnce(after)
+        .mockResolvedValue('a1b2c3d');
+      const current = await refresh(2);
+      expect.soft(current).toMatchObject({
+        branch: 'a1b2c3d',
+        detached: true,
+        staged: 2,
+        computedAt: expect.any(Number),
+      });
+      expect(publishWorkspaceEvent).not.toHaveBeenCalledWith({
+        type: 'git_branch_changed',
+        data: { workspaceCwd: '/workspace', branch: null },
+      });
+      expect(publishWorkspaceEvent).toHaveBeenLastCalledWith({
+        type: 'git_status_changed',
+        data: current,
+      });
+      await expect(fast()).resolves.toEqual(current);
+    },
+  );
+
+  it.each([undefined, 'e4f5a6b'])(
+    'withholds detached counts when neither read confirms the cached SHA (end=%s)',
+    async (end) => {
+      const { refresh } = detachedRefresh();
+      resolveBranchNameMock.mockResolvedValue('a1b2c3d');
+      expect((await refresh(0)).branch).toBe('a1b2c3d');
+      resolveBranchNameMock
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValue(end);
+      await expect(refresh(2)).resolves.toEqual({
+        v: 2,
+        workspaceCwd: '/workspace',
+        branch: end ?? 'a1b2c3d',
+      });
+    },
+  );
+
+  it('does not label a detached summary with the branch read before checkout', async () => {
+    const { refresh } = detachedRefresh();
+    resolveBranchNameMock
+      .mockResolvedValueOnce('main')
+      .mockResolvedValue(undefined);
+    await expect(refresh(2)).resolves.toEqual({
+      v: 2,
+      workspaceCwd: '/workspace',
+      branch: null,
+    });
+  });
+
   it('does not use a cached branch as an unreadable detached HEAD', async () => {
     resolveBranchNameMock.mockResolvedValue(undefined);
     watchRepoBranchMock.mockResolvedValue(() => {});

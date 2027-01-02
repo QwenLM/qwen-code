@@ -230,11 +230,27 @@ export class WorkspaceGitState {
       const previous = entry.branch;
       const status = await getGitWorkingTreeStatus(workspaceCwd);
       if (!status) return;
-      // Git can resolve a HEAD that a direct read cannot. A watcher that
-      // advanced during the read takes precedence over the summary.
-      const fallback = entry.branch === previous ? status.branch : entry.branch;
-      await this.refreshBranch(workspaceCwd, entry, bridge, fallback);
-      const statusBranch = status.detached ? branchAtStart : status.branch;
+      // A detached summary has no branch name. Only a matching detached
+      // cache can supply its display SHA if the second HEAD read fails.
+      const cachedSha =
+        status.detached &&
+        entry.status?.detached &&
+        entry.statusBranch === previous
+          ? previous
+          : undefined;
+      const fallback =
+        entry.branch === previous ? (cachedSha ?? status.branch) : entry.branch;
+      const branchAtEnd = await this.refreshBranch(
+        workspaceCwd,
+        entry,
+        bridge,
+        fallback,
+      );
+      // A cache entry alone cannot identify the checkout for fresh counts.
+      const confirmedSha = branchAtEnd === cachedSha ? cachedSha : undefined;
+      const statusBranch = status.detached
+        ? (branchAtStart ?? confirmedSha)
+        : status.branch;
       if (entry.branch !== statusBranch) return;
       const changed =
         entry.statusBranch !== statusBranch ||
@@ -308,7 +324,12 @@ export class WorkspaceGitState {
     fallback: string | null | undefined = entry.branch,
   ): Promise<string | undefined> {
     const previous = entry.branch;
-    const head = await resolveBranchName(workspaceCwd);
+    let head = await resolveBranchName(workspaceCwd);
+    // Before clearing an unconfirmed label, retry once: it may be a short
+    // SHA or the name of a branch we just left.
+    if (!head && fallback === null && previous) {
+      head = await resolveBranchName(workspaceCwd);
+    }
     if (entry.disposed || entry.branch !== previous) return entry.branch;
     // A cached fallback is safe for display, never as a detached commit ID.
     const branch = head ?? fallback ?? undefined;
