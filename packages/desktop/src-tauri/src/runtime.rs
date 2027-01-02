@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use crate::runtime_recovery::{RecoveryHandle, RecoveryNamespace};
 #[cfg(unix)]
 use command_group::{CommandGroup, GroupChild, Signal, UnixChildExt};
 use rand::RngCore;
@@ -138,6 +140,8 @@ pub struct DesktopRuntime {
     token: String,
     child: SharedChild,
     stopping: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
+    recovery: Option<Arc<RecoveryHandle>>,
     monitored: AtomicBool,
 }
 
@@ -155,6 +159,47 @@ impl DesktopRuntime {
     ) -> Result<Self, String> {
         let id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
         let layout = RuntimeLayout::resolve(app)?;
+        #[cfg(target_os = "linux")]
+        let recovery_disabled = crate::desktop_state::settings_persistence_disabled();
+        #[cfg(target_os = "linux")]
+        let recovery_namespace = RecoveryNamespace::capture(
+            app.path()
+                .home_dir()
+                .map_err(|error| format!("Failed to identify Desktop home directory: {error}"))?,
+            std::env::var_os("QWEN_DESKTOP_RUNTIME_DIR")
+                .is_some()
+                .then_some(layout.entry.as_path()),
+            app.package_info().version.to_string(),
+        )?;
+        #[cfg(target_os = "linux")]
+        let recovery_directory = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| format!("Failed to resolve Desktop recovery directory: {error}"))?
+            .join("runtime-recovery");
+        #[cfg(target_os = "linux")]
+        if let Some(recovery) = RecoveryHandle::find(
+            &recovery_directory,
+            workspace,
+            &recovery_namespace,
+            recovery_disabled,
+        )? {
+            if wait_for_recovered_health(&recovery)? {
+                return Ok(Self {
+                    id,
+                    base_url: recovery.url().clone(),
+                    token: recovery.token().to_string(),
+                    child: SharedChild::from_child(
+                        None,
+                        Arc::clone(&app.state::<crate::ApplicationState>().stop_unconfirmed),
+                    ),
+                    stopping: Arc::new(AtomicBool::new(false)),
+                    monitored: AtomicBool::new(false),
+                    recovery: Some(Arc::new(recovery)),
+                });
+            }
+            recovery.remove_if_stopped()?;
+        }
         // Callers pass a workspace already resolved by resolve_workspace.
         let token = random_token();
         let mut command = Command::new(&layout.node);
@@ -212,12 +257,39 @@ impl DesktopRuntime {
                 return Err(error);
             }
         };
+        #[cfg(target_os = "linux")]
+        let recovery = {
+            let pid = child
+                .lock_child()
+                .as_mut()
+                .map(|process| process.inner().id())
+                .ok_or_else(|| {
+                    "Desktop startup was stopped before recovery registration.".to_string()
+                })?;
+            match RecoveryHandle::publish(
+                &recovery_directory,
+                workspace,
+                &recovery_namespace,
+                pid,
+                &base_url,
+                &token,
+                recovery_disabled,
+            ) {
+                Ok(recovery) => recovery.map(Arc::new),
+                Err(error) => {
+                    stop_runtime_handle(&child);
+                    return Err(error);
+                }
+            }
+        };
         Ok(Self {
             id,
             base_url,
             token,
             child,
             stopping,
+            #[cfg(target_os = "linux")]
+            recovery,
             monitored: AtomicBool::new(false),
         })
     }
@@ -231,6 +303,8 @@ impl DesktopRuntime {
             child: SharedChild::from_child(None, Arc::new(AtomicBool::new(false))),
             stopping: Arc::new(AtomicBool::new(false)),
             monitored: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            recovery: None,
         }
     }
 
@@ -248,18 +322,44 @@ impl DesktopRuntime {
             self.id,
             self.child.clone(),
             Arc::clone(&self.stopping),
+            #[cfg(target_os = "linux")]
+            self.recovery.clone(),
             emit,
         );
     }
 
     pub fn stop(&self) -> GracefulStopOutcome {
-        self.stopping.store(true, Ordering::SeqCst);
-        stop_runtime_handle(&self.child)
+        self.stop_with(None, true)
     }
 
     pub fn stop_gracefully(&self, graceful_timeout: Duration) -> GracefulStopOutcome {
+        self.stop_with(Some(graceful_timeout), true)
+    }
+
+    // A cancelled startup must detach from a survivor, never stop it.
+    pub fn stop_owned(&self) {
+        self.stop_with(None, false);
+    }
+
+    fn stop_with(&self, timeout: Option<Duration>, _stop_adopted: bool) -> GracefulStopOutcome {
         self.stopping.store(true, Ordering::SeqCst);
-        graceful_stop_runtime_handle(&self.child, graceful_timeout)
+        let outcome = self.child.stop_with(timeout);
+        #[cfg(target_os = "linux")]
+        if let Some(recovery) = &self.recovery {
+            if _stop_adopted && outcome == GracefulStopOutcome::NoChild {
+                return match recovery.stop() {
+                    Ok(()) => GracefulStopOutcome::Exited,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        GracefulStopOutcome::Unverified
+                    }
+                };
+            }
+            if let Err(error) = recovery.remove_if_stopped() {
+                eprintln!("{error}");
+            }
+        }
+        outcome
     }
 
     pub fn base_url(&self) -> &Url {
@@ -293,7 +393,7 @@ impl DesktopRuntime {
 
 impl Drop for DesktopRuntime {
     fn drop(&mut self) {
-        self.stop();
+        self.stop_owned();
     }
 }
 
@@ -610,8 +710,13 @@ fn monitor_exit_signal(stopping: bool, exit: Option<String>) -> Option<String> {
     }
 }
 
-fn monitor_runtime<F>(id: u64, child: SharedChild, stopping: Arc<AtomicBool>, emit: F)
-where
+fn monitor_runtime<F>(
+    id: u64,
+    child: SharedChild,
+    stopping: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")] recovery: Option<Arc<RecoveryHandle>>,
+    emit: F,
+) where
     F: Fn(RuntimeStopped) + Send + Sync + 'static,
 {
     thread::spawn(move || loop {
@@ -621,17 +726,34 @@ where
         }
         let exit = {
             let mut guard = child.lock_child();
-            let Some(process) = guard.as_mut() else {
+            if let Some(process) = guard.as_mut() {
+                match process.try_wait() {
+                    Ok(Some(status)) => Some(status.to_string()),
+                    Ok(None) => None,
+                    Err(error) => Some(format!("failed to inspect daemon: {error}")),
+                }
+            } else {
+                #[cfg(target_os = "linux")]
+                {
+                    match recovery.as_ref().map(|recovery| recovery.is_alive()) {
+                        Some(Ok(true)) => None,
+                        Some(Ok(false)) => Some("adopted daemon exited".to_string()),
+                        Some(Err(error)) => Some(error),
+                        None => return,
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
                 return;
-            };
-            match process.try_wait() {
-                Ok(Some(status)) => Some(status.to_string()),
-                Ok(None) => None,
-                Err(error) => Some(format!("failed to inspect daemon: {error}")),
             }
         };
         if let Some(status) = exit {
             let _ = stop_runtime_handle(&child);
+            #[cfg(target_os = "linux")]
+            if let Some(recovery) = &recovery {
+                if let Err(error) = recovery.remove_if_stopped() {
+                    eprintln!("{error}");
+                }
+            }
             if let Some(status) = monitor_exit_signal(stopping.load(Ordering::SeqCst), Some(status))
             {
                 emit(RuntimeStopped {
@@ -776,6 +898,36 @@ fn wait_for_health(
         "Timed out waiting for the bundled runtime health check.",
         failure_output,
     ))
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_recovered_health(recovery: &RecoveryHandle) -> Result<bool, String> {
+    let health_url = recovery
+        .url()
+        .join("health?deep=true")
+        .map_err(|error| format!("Failed to construct recovery health URL: {error}"))?;
+    let agent = build_health_wait_agent();
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    while Instant::now() < deadline {
+        if !recovery.is_alive()? {
+            return Ok(false);
+        }
+        let response = agent
+            .get(health_url.as_str())
+            .header("Authorization", &format!("Bearer {}", recovery.token()))
+            .call();
+        if response.is_ok_and(|response| {
+            response.into_body().read_to_string().is_ok_and(|body| {
+                serde_json::from_str::<serde_json::Value>(&body).is_ok_and(|body| {
+                    body.get("status").and_then(|status| status.as_str()) == Some("ok")
+                })
+            })
+        }) {
+            return Ok(true);
+        }
+        thread::sleep(HEALTH_RETRY_INTERVAL);
+    }
+    Err("The previous Desktop backend is alive but could not be authenticated; no competing backend was started.".to_string())
 }
 
 fn startup_error(message: &str, output: &Mutex<String>) -> String {
@@ -1013,6 +1165,8 @@ mod tests {
             token: "secret-token".to_string(),
             child: super::SharedChild::empty(),
             stopping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(target_os = "linux")]
+            recovery: None,
             monitored: std::sync::atomic::AtomicBool::new(false),
         };
         assert_eq!(
@@ -1031,6 +1185,66 @@ mod tests {
             runtime.authenticated_session_url("sess-1", None).as_str(),
             "http://127.0.0.1:49152/session/sess-1#token=secret-token"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancelled_adoption_detaches_without_stopping_the_survivor() {
+        use crate::runtime_recovery::{RecoveryHandle, RecoveryNamespace};
+        use std::os::unix::fs::DirBuilderExt;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        let directory =
+            std::env::temp_dir().join(format!("qwen-cancelled-adoption-{}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let base_url = Url::parse("http://127.0.0.1:49152/").unwrap();
+        let namespace =
+            RecoveryNamespace::capture(directory.clone(), None, "test-runtime".to_string())
+                .unwrap();
+        let recovery = Arc::new(
+            RecoveryHandle::publish(
+                &directory,
+                &directory,
+                &namespace,
+                child.id(),
+                &base_url,
+                &"a".repeat(64),
+                false,
+            )
+            .unwrap()
+            .unwrap(),
+        );
+        let runtime = DesktopRuntime {
+            id: 1,
+            base_url,
+            token: "a".repeat(64),
+            child: super::SharedChild::empty(),
+            monitored: AtomicBool::new(false),
+            stopping: Arc::new(AtomicBool::new(false)),
+            recovery: Some(Arc::clone(&recovery)),
+        };
+        runtime.stop_owned();
+        assert!(recovery.is_alive().unwrap());
+        assert!(
+            RecoveryHandle::find(&directory, &directory, &namespace, false)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            runtime.stop_gracefully(Duration::from_secs(5)),
+            super::GracefulStopOutcome::Exited
+        );
+        assert!(!recovery.is_alive().unwrap());
+        child.wait().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -1601,6 +1815,8 @@ mod tests {
             child: SharedChild::from_child(Some(child), Arc::new(AtomicBool::new(false))),
             stopping: Arc::new(AtomicBool::new(false)),
             monitored: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            recovery: None,
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         runtime.monitor_with(move |stopped| {

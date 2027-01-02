@@ -3,6 +3,8 @@
 mod desktop_state;
 mod lifecycle_gate;
 mod runtime;
+#[cfg(target_os = "linux")]
+mod runtime_recovery;
 mod tray;
 
 use desktop_state::{default_window_size, restore_window, zoom_after, SettingsStore, DEFAULT_ZOOM};
@@ -1098,7 +1100,7 @@ pub(crate) fn start_runtime_async(
                 let mut finalize_guard = Some(lock(&spawn_state.runtime_spawn_serial));
                 if state.start_generation.load(Ordering::SeqCst) != generation {
                     drop(finalize_guard.take());
-                    runtime.stop();
+                    runtime.stop_owned();
                     clear_pending_runtime(&state, generation);
                     return;
                 }
@@ -1108,7 +1110,7 @@ pub(crate) fn start_runtime_async(
                         *lock(&state.origin) = None;
                         lock(&state.preview_origins).clear();
                         drop(finalize_guard.take());
-                        runtime.stop();
+                        runtime.stop_owned();
                         clear_pending_runtime(&state, generation);
                         emit_runtime_failure(&app, generation, error, false);
                         return;
@@ -1128,7 +1130,7 @@ pub(crate) fn start_runtime_async(
                     *lock(&state.origin) = None;
                     lock(&state.preview_origins).clear();
                     drop(finalize_guard.take());
-                    runtime.stop();
+                    runtime.stop_owned();
                     clear_pending_runtime(&state, generation);
                     emit_runtime_failure(
                         &app,
@@ -1142,7 +1144,7 @@ pub(crate) fn start_runtime_async(
                     *lock(&state.origin) = None;
                     lock(&state.preview_origins).clear();
                     drop(finalize_guard.take());
-                    runtime.stop();
+                    runtime.stop_owned();
                     clear_pending_runtime(&state, generation);
                     emit_runtime_failure(
                         &app,
@@ -1158,7 +1160,7 @@ pub(crate) fn start_runtime_async(
                     *lock(&state.origin) = None;
                     lock(&state.preview_origins).clear();
                     drop(finalize_guard.take());
-                    runtime.stop();
+                    runtime.stop_owned();
                     clear_pending_runtime(&state, generation);
                     return;
                 }
