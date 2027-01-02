@@ -5,6 +5,8 @@ import java.util.Objects;
 public final class ToolPublicationStorageException extends RuntimeException {
     public enum Reason {
         ACCESS_DENIED,
+        NOT_FOUND,
+        INVALID_REQUEST,
         FAILURE
     }
 

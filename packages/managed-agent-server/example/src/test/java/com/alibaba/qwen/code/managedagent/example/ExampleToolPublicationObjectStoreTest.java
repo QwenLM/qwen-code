@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.example;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStorageException;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -10,6 +11,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Instant;
 
@@ -91,6 +93,26 @@ class ExampleToolPublicationObjectStoreTest {
 
             HttpResponse<byte[]> response = sendPut(putUri, "application/octet-stream", new byte[]{1, 2, 3});
             assertThat(response.statusCode()).isEqualTo(500);
+        }
+    }
+
+    @Test
+    void openAndOpenRangeClassifyMissingObjectAsNotFound(@TempDir Path root) throws Exception {
+        try (var store = new ExampleToolPublicationObjectStore(root.toString())) {
+            String key = "session-imports/tenant/imp-1/file.jsonl";
+            store.putIfAbsent(key, "payload".getBytes(StandardCharsets.UTF_8));
+            store.deleteIfPresent(key);
+
+            assertThatThrownBy(() -> store.open(key))
+                    .isInstanceOf(ToolPublicationStorageException.class)
+                    .satisfies(error -> assertThat(((ToolPublicationStorageException) error).getReason())
+                            .isEqualTo(ToolPublicationStorageException.Reason.NOT_FOUND))
+                    .hasCauseInstanceOf(NoSuchFileException.class);
+            assertThatThrownBy(() -> store.openRange(key, 0, 1, () -> {}))
+                    .isInstanceOf(ToolPublicationStorageException.class)
+                    .satisfies(error -> assertThat(((ToolPublicationStorageException) error).getReason())
+                            .isEqualTo(ToolPublicationStorageException.Reason.NOT_FOUND))
+                    .hasCauseInstanceOf(NoSuchFileException.class);
         }
     }
 
