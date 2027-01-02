@@ -145,7 +145,7 @@ export function createSendArgumentCompleter(
     let choices: readonly SendCompletionChoice[] | undefined;
     if (pending && (pending === '--daemon' || used.has('--daemon')))
       return null;
-    if (used.get('--workspace')?.startsWith('managed:')) return null;
+    if (/^managed:/i.test(used.get('--workspace') ?? '')) return null;
     const offerManaged = pending === '--workspace' && used.size === 0;
     if (pending === '--workspace') {
       choices =

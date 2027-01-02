@@ -428,6 +428,8 @@ export const RU_PART1: Record<
     'Сессии в одной рабочей области используют общие файлы. Доступность каталога проверяется перед выполнением.',
   'send.managedUnavailable':
     'Нет подходящих управляемых рабочих областей для запуска сеанса.',
+  'send.managedInvalid':
+    'Используйте допустимый селектор managed:<workspaceId> в нижнем регистре.',
   'managed.workspaceEmpty': 'Нет доступных для чтения рабочих областей.',
   'managed.newWorkspaceTitle': 'Новая рабочая область',
   'managed.modelFixed':

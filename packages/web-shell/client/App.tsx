@@ -13220,7 +13220,15 @@ export function App({
       const callerCwd = connection.workspaceCwd;
       if (!callerSessionId || !callerCwd) return false;
       const linked = command.daemon !== undefined;
-      const managed = command.workspace?.startsWith('managed:');
+      const managed =
+        command.workspace !== undefined && /^managed:/i.test(command.workspace);
+      if (
+        managed &&
+        !/^managed:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(command.workspace!)
+      ) {
+        pushToast('error', t('send.managedInvalid'));
+        return false;
+      }
       const managedSubSessionBinding =
         managed && !linked && !command.sessionId ? managedBinding : undefined;
       if (managed && !managedSubSessionBinding) {

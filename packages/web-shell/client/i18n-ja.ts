@@ -506,6 +506,8 @@ ${v.url}`
     '同じワークスペース内のセッションはファイルを共有します。実行前にディレクトリの利用可否を確認します。',
   'send.managedUnavailable':
     'セッションを開始できる管理対象ワークスペースが見つかりません。',
+  'send.managedInvalid':
+    '有効な小文字の managed:<workspaceId> セレクターを使用してください。',
   'managed.workspaceEmpty': '読み取り可能なワークスペースがありません。',
   'managed.newWorkspaceTitle': '新しいワークスペース',
   'managed.modelFixed':

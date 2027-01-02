@@ -518,6 +518,8 @@ const EN: Messages = {
     'Sessions in the same Workspace share files. Directory availability is checked before execution.',
   'send.managedUnavailable':
     'No matching Managed workspace can start a session.',
+  'send.managedInvalid':
+    'Use a valid lowercase managed:<workspaceId> selector.',
   'managed.workspaceEmpty': 'No readable Workspaces are available.',
   'managed.newWorkspaceTitle': 'New workspace',
   'managed.modelFixed':

@@ -101,9 +101,9 @@ export function isManagedSend(
   parsed = readSendOptions(args),
 ): boolean {
   return (
-    parsed.values['--workspace']?.startsWith('managed:') === true ||
+    /^managed:/i.test(parsed.values['--workspace'] ?? '') ||
     (parsed.error !== undefined &&
-      /(?:^|\s)--workspace[=\s]\s*(?:['"]\s*)?managed:/.test(args))
+      /(?:^|\s)--workspace[=\s]\s*(?:['"]\s*)?managed:/i.test(args))
   );
 }
 
@@ -115,6 +115,13 @@ export function getSendWorkspace(args: string): string | undefined | null {
     values['--daemon'] ||
     error?.option === '--daemon' ||
     isManagedSend(args, parsed)
+  )
+    return null;
+  // An option standing where `--workspace` needs a value leaves the command
+  // malformed; keep a Managed selector or a link name out of the model.
+  if (
+    error?.option === '--workspace' &&
+    /(?:^|\s)(?:--daemon\b|['"]?managed:)/i.test(args)
   )
     return null;
   return values['--workspace'];
