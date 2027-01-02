@@ -444,7 +444,7 @@ describe('ManagedSessionsPage cancelled queue and close lifecycle consistency', 
       expect(
         container.querySelector('[data-web-shell-external-reattach-success]')
           ?.textContent,
-      ).toContain('The Session now finishes closing');
+      ).toContain('this Session can finish closing');
       expect(
         container.querySelector('[data-web-shell-external-reattach-trigger]'),
       ).toBeNull();

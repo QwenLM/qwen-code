@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.ExternalStorageIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.StorageAlias;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore;
@@ -82,8 +83,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Verifies owner-confirmed reattach across peer session-isolated bindings on
  * the same private external storage, including mixed LOST (non-holder) and
- * READY (storage owner) bindings, from active and closing Sessions, while
- * keeping the fence of a stop in progress intact.
+ * READY (storage owner) bindings, and the way out for a close whose Worker is
+ * gone.
  */
 @SpringBootTest(
         classes = ManagedAgentServerApplication.class,
@@ -168,6 +169,7 @@ class ExternalOwnerCrossSessionRecoveryTest {
     @Autowired private RuntimeSessionRepository sessionRepository;
     @Autowired private ToolExecutionRepository executionRepository;
     @Autowired private ExternalOwnerLossDeclarer declarer;
+    @Autowired private RuntimeWarmer warmer;
     @Autowired private JdbcExternalOwnerRecoveryRepository ownerRecoveryRepository;
 
     @Autowired
@@ -366,11 +368,10 @@ class ExternalOwnerCrossSessionRecoveryTest {
         bindingRepository.releaseOperation(lostB.getBindingId(), "test-owner", lostB.getOperationGeneration());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"draining-first", "draining-last", "active-last"})
-    void peerConflictDoesNotRetireOtherBindings(String conflict) throws Exception {
-        String tenant = "tenant-drain-" + UUID.randomUUID().toString().substring(0, 8);
-        String wsId = "pw-drain-" + UUID.randomUUID().toString().substring(0, 8);
+    @Test
+    void activePeerConflictDoesNotRetireOtherBindings() throws Exception {
+        String tenant = "tenant-active-" + UUID.randomUUID().toString().substring(0, 8);
+        String wsId = "pw-active-" + UUID.randomUUID().toString().substring(0, 8);
         String owner = "alice";
         registerPrivateWorkspace(tenant, wsId, owner);
 
@@ -379,114 +380,152 @@ class ExternalOwnerCrossSessionRecoveryTest {
                 insertReadyExternalBinding(tenant, insertExternalSession(tenant, wsId, owner), wsId),
                 insertReadyExternalBinding(tenant, insertExternalSession(tenant, wsId, owner), wsId))
                 .stream().sorted(Comparator.comparing(RuntimeBindingRecord::getBindingId)).toList();
-        boolean first = conflict.equals("draining-first");
-        var holder = first ? sorted.getLast() : sorted.getFirst();
-        var peer = first ? sorted.getFirst() : sorted.getLast();
-        jdbc.update("UPDATE ma_storage_owner SET holder_id = ?, binding_id = ?, runtime_generation = ?,"
-                        + " runtime_session_id = ? WHERE tenant_id = ? AND storage_id = ?",
-                "holder", holder.getBindingId(), holder.getGeneration(), "rt-holder", tenant, wsId);
-        boolean active = conflict.equals("active-last");
-        if (active) {
-            String digest = "sha256:" + "a".repeat(64);
-            String execution = "exec-" + wsId;
-            executionRepository.findOrCreate(ToolExecutionRecord.prepared(
-                    execution, execution, peer.getBindingId(), peer.getGeneration(),
-                    peer.getRequest().getIsolationKey(), "rt-peer", "turn", "call", digest,
-                    Map.of("sessionId", "rt-peer", "promptId", "turn", "callId", "call", "argsDigest", digest)));
-        } else {
-            var claim = bindingRepository.claimOperation(peer.getBindingId(), "test-owner", Duration.ofSeconds(30));
-            var draining = bindingRepository.compareAndSet(
-                    claim, claim.withDrainRequested(true, Instant.now())
-                            .withState(RuntimeBindingRecord.State.DRAINING, claim.getLease(), Instant.now()));
-            assertThat(draining).isNotNull();
+        var holder = sorted.getFirst();
+        var peer = sorted.getLast();
+        holdStorage(tenant, wsId, holder);
+        String digest = "sha256:" + "a".repeat(64);
+        String execution = "exec-" + wsId;
+        executionRepository.findOrCreate(ToolExecutionRecord.prepared(
+                execution, execution, peer.getBindingId(), peer.getGeneration(),
+                peer.getRequest().getIsolationKey(), "rt-peer", "turn", "call", digest,
+                Map.of("sessionId", "rt-peer", "promptId", "turn", "callId", "call", "argsDigest", digest)));
+
+        confirm(tenant, session, owner)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("external_owner_recovery_active_execution"));
+
+        for (var binding : sorted) {
+            var after = bindingRepository.findById(binding.getBindingId());
+            assertThat(after.getState()).isEqualTo(RuntimeBindingRecord.State.RECOVERY_BLOCKED);
+            assertThat(after.getLossEvidence()).isNull();
+            assertThat(after.getStopEvidence()).isNull();
+            assertThat(after.getOperationOwner()).isNull();
         }
-
-        mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", session)
-                        .header(TenantContextFilter.HEADER, tenant)
-                        .header("Idempotency-Key", "peer-drain-" + UUID.randomUUID().toString().substring(0, 8))
-                        .principal(actor(tenant, owner))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"reason\":\"attempt while peer draining\"}"))
-                .andExpect(active ? status().isConflict() : status().isServiceUnavailable())
-                .andExpect(jsonPath("$.error.code").value(active
-                        ? "external_owner_recovery_active_execution" : "runtime_broker_busy"));
-
-        var after = bindingRepository.findById(holder.getBindingId());
-        assertThat(after.getState()).isEqualTo(active
-                ? RuntimeBindingRecord.State.RECOVERY_BLOCKED : RuntimeBindingRecord.State.READY);
-        assertThat(after.getLossEvidence()).isNull();
-        assertThat(after.getStopEvidence()).isNull();
-        assertThat(after.getOperationOwner()).isNull();
-        var blocked = bindingRepository.findById(peer.getBindingId());
-        assertThat(blocked.getState()).isEqualTo(active
-                ? RuntimeBindingRecord.State.RECOVERY_BLOCKED : RuntimeBindingRecord.State.DRAINING);
-        assertThat(blocked.getOperationOwner()).isEqualTo(active ? null : "test-owner");
-        assertThat(jdbc.queryForObject("SELECT binding_id FROM ma_storage_owner WHERE tenant_id = ? AND storage_id = ?"
-                        + " AND holder_id = ? AND runtime_generation = ? AND runtime_session_id = ?",
-                String.class, tenant, wsId, "holder", holder.getGeneration(), "rt-holder"))
-                .isEqualTo(holder.getBindingId());
+        assertThat(storageHolder(tenant, wsId)).isEqualTo(holder.getBindingId());
     }
 
     @ParameterizedTest
-    @CsvSource({"CLOSING,LOST", "CLOSING,DRAINING", "CLOSING,RECOVERY_BLOCKED",
-        "DELETING,LOST", "DELETING,DRAINING", "DELETING,RECOVERY_BLOCKED"})
-    void closingSessionReleasesTheStorageThatItsLostWorkerHolds(String status, RuntimeBindingRecord.State state)
-            throws Exception {
-        String tenant = "tenant-close-" + UUID.randomUUID().toString().substring(0, 8);
-        String wsId = "pw-close-" + UUID.randomUUID().toString().substring(0, 8);
-        registerPrivateWorkspace(tenant, wsId, "alice");
-        String closing = insertExternalSession(tenant, wsId, "alice");
-        String next = insertExternalSession(tenant, wsId, "alice");
+    @CsvSource({"CLOSING, DRAINING, true", "CLOSING, LOST, true", "DELETING, DRAINING, true",
+            "CLOSING, RECOVERY_BLOCKED, true", "CLOSING, DRAINING, false"})
+    void ownerConfirmationLetsAStalledCloseFinish(String status, RuntimeBindingRecord.State state,
+            boolean fromClosingSession) throws Exception {
+        String tenant = "tenant-stall-" + UUID.randomUUID().toString().substring(0, 8);
+        String wsId = "pw-stall-" + UUID.randomUUID().toString().substring(0, 8);
+        String owner = "alice";
+        registerPrivateWorkspace(tenant, wsId, owner);
+        String closing = insertExternalSession(tenant, wsId, owner);
+        String next = insertExternalSession(tenant, wsId, owner);
         var binding = insertReadyExternalBinding(tenant, closing, wsId);
         holdStorage(tenant, wsId, binding);
-        jdbc.update("UPDATE ma_session SET status = ? WHERE session_id = ?", status, closing);
-        // A normal close shows nothing: neither before the stop nor while it makes progress.
-        expectConfirmReattach(tenant, closing, false);
-        var moved = moveTo(binding, state, "broker");
-        if (state == RuntimeBindingRecord.State.DRAINING) {
-            expectConfirmReattach(tenant, closing, false);
-            confirm(tenant, closing).andExpect(status().isServiceUnavailable())
-                    .andExpect(jsonPath("$.error.code").value("runtime_broker_busy"));
-            expectConfirmReattach(tenant, next, false);
-        }
-        bindingRepository.releaseOperation(binding.getBindingId(), "broker", moved.getOperationGeneration());
+        stallClose(tenant, closing, status, binding, state);
+        String session = fromClosingSession ? closing : next;
 
-        expectConfirmReattach(tenant, closing, true);
-        expectConfirmReattach(tenant, next, true);
-        confirm(tenant, closing).andExpect(status().isOk())
+        mvc.perform(get("/v1/agents/sessions/{id}/recovery", session)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reasonCode").value(fromClosingSession ? "session_not_active" : "ready"))
+                .andExpect(jsonPath("$.actions.confirmReattach").value(true));
+        confirm(tenant, session, owner)
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.state").value("reattached"))
                 .andExpect(jsonPath("$.clearedBindingIds[0]").value(binding.getBindingId()));
 
-        var released = bindingRepository.findById(binding.getBindingId());
-        assertThat(released.getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
-        assertThat(released.hasStoppedWriters()).isTrue();
-        assertThat(jdbc.queryForMap("SELECT holder_id, binding_id FROM ma_storage_owner"
-                + " WHERE tenant_id = ? AND storage_id = ?", tenant, wsId).values()).containsOnlyNulls();
-        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE session_id = ?", String.class, closing))
-                .isEqualTo(status);
-        expectConfirmReattach(tenant, closing, false);
-        assertThat(bindingRepository.findOrCreate(new RuntimeProvisionRequest(binding.getRequest().getScope(), next,
-                RuntimeProviderKinds.EXTERNAL_WORKSPACE, wsId)).getState())
+        var retired = bindingRepository.findById(binding.getBindingId());
+        assertThat(retired.getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
+        assertThat(retired.hasStoppedWriters()).isTrue();
+        assertThat(retired.getDrainReceipt()).isNull();
+        assertThat(storageHolder(tenant, wsId)).isNull();
+        warmer.requestWorkspaceClose(tenant, closing);
+        warmer.closeWorkspace(tenant, closing).toCompletableFuture().join();
+        assertThat(bindingRepository.findOrCreate(new RuntimeProvisionRequest(binding.getRequest().getScope(),
+                next, RuntimeProviderKinds.EXTERNAL_WORKSPACE, wsId)).getState())
                 .isEqualTo(RuntimeBindingRecord.State.PROVISIONING);
     }
 
     @Test
-    void closedSessionAndAnotherSessionsStalledBindingOfferNothing() throws Exception {
-        String tenant = "tenant-other-" + UUID.randomUUID().toString().substring(0, 8);
-        String wsId = "pw-other-" + UUID.randomUUID().toString().substring(0, 8);
-        registerPrivateWorkspace(tenant, wsId, "alice");
-        String closing = insertExternalSession(tenant, wsId, "alice");
-        String peer = insertExternalSession(tenant, wsId, "alice");
-        var binding = insertReadyExternalBinding(tenant, peer, wsId);
-        var lost = moveTo(binding, RuntimeBindingRecord.State.LOST, "broker");
-        bindingRepository.releaseOperation(binding.getBindingId(), "broker", lost.getOperationGeneration());
+    void liveDrainAndClosedSessionRefuseOwnerConfirmation() throws Exception {
+        String tenant = "tenant-live-" + UUID.randomUUID().toString().substring(0, 8);
+        String wsId = "pw-live-" + UUID.randomUUID().toString().substring(0, 8);
+        String owner = "alice";
+        registerPrivateWorkspace(tenant, wsId, owner);
+        String closing = insertExternalSession(tenant, wsId, owner);
+        var binding = insertReadyExternalBinding(tenant, closing, wsId);
+        holdStorage(tenant, wsId, binding);
+        stallClose(tenant, closing, "CLOSING", binding, RuntimeBindingRecord.State.DRAINING);
 
-        jdbc.update("UPDATE ma_session SET status = 'CLOSING' WHERE session_id = ?", closing);
-        expectConfirmReattach(tenant, closing, false);
-        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE session_id = ?", peer);
-        expectConfirmReattach(tenant, peer, false);
-        confirm(tenant, peer).andExpect(status().isConflict())
+        var drain = bindingRepository.claimOperation(
+                binding.getBindingId(), "draining-broker", Duration.ofSeconds(30));
+        expectOffered(tenant, closing, owner, false);
+        confirm(tenant, closing, owner)
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("runtime_broker_busy"));
+        bindingRepository.releaseOperation(
+                binding.getBindingId(), "draining-broker", drain.getOperationGeneration());
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?",
+                tenant, closing);
+        confirm(tenant, closing, owner)
+                .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("session_not_active"));
+
+        var after = bindingRepository.findById(binding.getBindingId());
+        assertThat(after.getState()).isEqualTo(RuntimeBindingRecord.State.DRAINING);
+        assertThat(after.getLossEvidence()).isNull();
+        assertThat(after.getStopEvidence()).isNull();
+        assertThat(storageHolder(tenant, wsId)).isEqualTo(binding.getBindingId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void drainOfAPeerRefusesBeforeAnyBindingIsFenced(boolean drainingFirst) throws Exception {
+        String tenant = "tenant-peer-" + UUID.randomUUID().toString().substring(0, 8);
+        String wsId = "pw-peer-" + UUID.randomUUID().toString().substring(0, 8);
+        String owner = "alice";
+        registerPrivateWorkspace(tenant, wsId, owner);
+        String session = insertExternalSession(tenant, wsId, owner);
+        String peerSession = insertExternalSession(tenant, wsId, owner);
+        var sorted = List.of(insertReadyExternalBinding(tenant, session, wsId),
+                insertReadyExternalBinding(tenant, peerSession, wsId))
+                .stream().sorted(Comparator.comparing(RuntimeBindingRecord::getBindingId)).toList();
+        var draining = drainingFirst ? sorted.getFirst() : sorted.getLast();
+        var holder = drainingFirst ? sorted.getLast() : sorted.getFirst();
+        holdStorage(tenant, wsId, holder);
+        stallClose(tenant, session, "ACTIVE", draining, RuntimeBindingRecord.State.DRAINING);
+        bindingRepository.claimOperation(draining.getBindingId(), "draining-broker", Duration.ofSeconds(30));
+
+        confirm(tenant, session, owner)
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.error.code").value("runtime_broker_busy"));
+
+        var untouched = bindingRepository.findById(holder.getBindingId());
+        assertThat(untouched.getState()).isEqualTo(RuntimeBindingRecord.State.READY);
+        assertThat(untouched.getOperationOwner()).isNull();
+        assertThat(untouched.getLossEvidence()).isNull();
+        assertThat(bindingRepository.findById(draining.getBindingId()).getOperationOwner())
+                .isEqualTo("draining-broker");
+        assertThat(storageHolder(tenant, wsId)).isEqualTo(holder.getBindingId());
+    }
+
+    @Test
+    void closingSessionOffersTheConfirmationOnlyForItsOwnStalledBinding() throws Exception {
+        String tenant = "tenant-offer-" + UUID.randomUUID().toString().substring(0, 8);
+        String wsId = "pw-offer-" + UUID.randomUUID().toString().substring(0, 8);
+        String owner = "alice";
+        registerPrivateWorkspace(tenant, wsId, owner);
+        String closing = insertExternalSession(tenant, wsId, owner);
+        String peer = insertExternalSession(tenant, wsId, owner);
+        var own = insertReadyExternalBinding(tenant, closing, wsId);
+        var other = insertReadyExternalBinding(tenant, peer, wsId);
+        stallClose(tenant, peer, "ACTIVE", other, RuntimeBindingRecord.State.LOST);
+
+        // The close has not reached the Worker yet.
+        stallClose(tenant, closing, "CLOSING", own, RuntimeBindingRecord.State.READY);
+        expectOffered(tenant, closing, owner, false);
+        expectOffered(tenant, peer, owner, true);
+        stallClose(tenant, closing, "CLOSING", own, RuntimeBindingRecord.State.DRAINING);
+        expectOffered(tenant, closing, owner, true);
+        stallClose(tenant, closing, "CLOSED", own, RuntimeBindingRecord.State.DRAINING);
+        expectOffered(tenant, closing, owner, false);
     }
 
     @ParameterizedTest
@@ -498,8 +537,7 @@ class ExternalOwnerCrossSessionRecoveryTest {
         String session = insertExternalSession(tenant, wsId, "alice");
         var binding = insertReadyExternalBinding(tenant, session, wsId);
         holdStorage(tenant, wsId, binding);
-        var moved = moveTo(binding, state, "broker");
-        bindingRepository.releaseOperation(binding.getBindingId(), "broker", moved.getOperationGeneration());
+        stallClose(tenant, session, "ACTIVE", binding, state);
         var provisioner = mock(RuntimeProvisioner.class);
         when(provisioner.isRunning(any())).thenReturn(CompletableFuture.completedFuture(true));
         var subject = new RuntimeOwnerLossDeclaration(bindingRepository, sessionRepository, executionRepository,
@@ -525,35 +563,44 @@ class ExternalOwnerCrossSessionRecoveryTest {
                 .isEqualTo(RuntimeBindingRecord.State.RELEASED);
     }
 
-    private void holdStorage(String tenant, String wsId, RuntimeBindingRecord binding) {
-        jdbc.update("UPDATE ma_storage_owner SET holder_id = 'holder', binding_id = ?, runtime_generation = ?,"
-                        + " runtime_session_id = 'rt' WHERE tenant_id = ? AND storage_id = ?",
-                binding.getBindingId(), binding.getGeneration(), tenant, wsId);
-    }
-
-    private RuntimeBindingRecord moveTo(RuntimeBindingRecord binding, RuntimeBindingRecord.State state, String operationOwner) {
-        var claimed = bindingRepository.claimOperation(binding.getBindingId(), operationOwner, Duration.ofSeconds(30));
-        var moved = bindingRepository.compareAndSet(claimed, claimed
-                .withDrainRequested(state == RuntimeBindingRecord.State.DRAINING, Instant.now())
-                .withState(state, claimed.getLease(), Instant.now()));
-        assertThat(moved).isNotNull();
-        return moved;
-    }
-
-    private void expectConfirmReattach(String tenant, String session, boolean offered) throws Exception {
+    private void expectOffered(String tenant, String session, String owner, boolean offered) throws Exception {
         var action = jsonPath("$.actions.confirmReattach");
         mvc.perform(get("/v1/agents/sessions/{id}/recovery", session)
-                        .header(TenantContextFilter.HEADER, tenant).principal(actor(tenant, "alice")))
+                        .header(TenantContextFilter.HEADER, tenant).principal(actor(tenant, owner)))
                 .andExpect(status().isOk())
                 .andExpect(offered ? action.value(true) : action.doesNotExist());
     }
 
-    private ResultActions confirm(String tenant, String session) throws Exception {
+    private ResultActions confirm(String tenant, String session, String owner) throws Exception {
         return mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", session)
                 .header(TenantContextFilter.HEADER, tenant)
-                .header("Idempotency-Key", "confirm-" + UUID.randomUUID().toString().substring(0, 8))
-                .principal(actor(tenant, "alice"))
-                .contentType(MediaType.APPLICATION_JSON).content("{}"));
+                .header("Idempotency-Key", "confirm-" + UUID.randomUUID())
+                .principal(actor(tenant, owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reason\":\"personal worker restarted\"}"));
+    }
+
+    /** Leaves the Session and its binding as a close that could not reach the Worker leaves them. */
+    private void stallClose(String tenant, String session, String status, RuntimeBindingRecord binding,
+            RuntimeBindingRecord.State state) {
+        jdbc.update("UPDATE ma_session SET status = ? WHERE tenant_id = ? AND session_id = ?",
+                status, tenant, session);
+        var claim = bindingRepository.claimOperation(binding.getBindingId(), "test-owner", Duration.ofSeconds(30));
+        var stalled = bindingRepository.compareAndSet(claim,
+                claim.withDrainRequested(state == RuntimeBindingRecord.State.DRAINING, Instant.now())
+                        .withState(state, claim.getLease(), Instant.now()));
+        bindingRepository.releaseOperation(binding.getBindingId(), "test-owner", stalled.getOperationGeneration());
+    }
+
+    private void holdStorage(String tenant, String wsId, RuntimeBindingRecord holder) {
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = ?, binding_id = ?, runtime_generation = ?,"
+                        + " runtime_session_id = ?, member_count = 0 WHERE tenant_id = ? AND storage_id = ?",
+                "holder", holder.getBindingId(), holder.getGeneration(), "rt-holder", tenant, wsId);
+    }
+
+    private String storageHolder(String tenant, String wsId) {
+        return jdbc.queryForObject("SELECT binding_id FROM ma_storage_owner WHERE tenant_id = ? AND storage_id = ?",
+                String.class, tenant, wsId);
     }
 
     private void registerPrivateWorkspace(String tenant, String wsId, String owner) {

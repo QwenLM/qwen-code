@@ -48,6 +48,7 @@ async function installRecovery(
     language?: 'en' | 'zh-CN' | 'ru';
     theme?: 'light' | 'dark';
     reattach?: boolean;
+    closing?: boolean;
     sessionCount?: number;
     rejectSessionEnded?: boolean;
     onSummaryGet?: (route: Route) => Promise<boolean> | boolean;
@@ -129,6 +130,22 @@ async function installRecovery(
         continueInNewSession: false,
         confirmReattach: true,
       },
+    };
+  }
+  if (options.closing) {
+    summary.status = 'closing';
+    summary.capabilities = { ...summary.capabilities!, sessionClose: true };
+    summary.recovery = {
+      ...summary.recovery!,
+      state: 'operator_required',
+      reasonCode: 'session_not_active',
+      nextTurnAllowed: false,
+    };
+    summary.lifecycleOperation = {
+      operationId: 'close-original',
+      type: 'close',
+      status: 'failed',
+      failureCode: 'workspace_close_identity_unverified',
     };
   }
   const operation = {
@@ -267,10 +284,10 @@ async function installRecovery(
         });
       }
       summary.recovery = {
-        state: 'ready',
-        reasonCode: 'ready',
+        ...(options.closing
+          ? summary.recovery!
+          : { state: 'ready', reasonCode: 'ready', nextTurnAllowed: true }),
         turnId: 't2',
-        nextTurnAllowed: true,
         actions: {
           recheck: false,
           cancel: false,
@@ -314,6 +331,20 @@ async function installRecovery(
     if (path.endsWith('/operations/query')) {
       operationReads.push(body);
       return route.fulfill({ json: operation });
+    }
+    if (options.closing && path.endsWith('/sessions/close')) {
+      writes.push({ path, body });
+      Object.assign(operation, {
+        operationId: 'close-retry',
+        type: 'close',
+        status: 'running',
+      });
+      summary.lifecycleOperation = {
+        operationId: 'close-retry',
+        type: 'close',
+        status: 'running',
+      };
+      return route.fulfill({ status: 202, json: operation });
     }
     if (path.endsWith('/session-recovery/recheck')) {
       writes.push({ path, body });
@@ -760,6 +791,31 @@ test('unresolved turn conflict blocks sending even when the message queue is ava
   expect(
     scenario.writes.some((write) => write.path.endsWith('/turns/submit')),
   ).toBe(false);
+  expect(scenario.errors).toEqual([]);
+});
+
+test('confirms a device restart while the session is closing and repeats the failed close @smoke', async ({
+  page,
+}) => {
+  const scenario = await installRecovery(page, false, {
+    reattach: true,
+    closing: true,
+  });
+  const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+  await expect(trigger).toHaveText('Confirm device restart');
+  await trigger.click();
+  await page.locator('[data-web-shell-external-reattach-confirm]').click();
+  await expect(
+    page.locator('[data-web-shell-external-reattach-success]'),
+  ).toContainText('this Session can finish closing');
+  await expect(trigger).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Retry operation' }),
+  ).toHaveCount(0);
+  expect(scenario.writes.map(({ path }) => path.split('/').pop())).toEqual([
+    'confirm-reattach',
+    'close',
+  ]);
   expect(scenario.errors).toEqual([]);
 });
 

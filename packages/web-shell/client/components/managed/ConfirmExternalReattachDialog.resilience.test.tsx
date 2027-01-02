@@ -653,6 +653,52 @@ describe('ManagedExternalReattachBanner resilience', () => {
     ).toBeNull();
   });
 
+  it('confirms the restart on a closing session and keeps its own success notice', async () => {
+    const onConfirmReattach = vi.fn().mockResolvedValue({
+      operationId: 'op-success',
+      sessionId: 'sess-1',
+      workspaceId: 'ws-1',
+      clearedBindingIds: ['b-1'],
+      state: 'reattached',
+      replayed: false,
+    });
+    await renderBanner({
+      recovery: makeRecovery({ reasonCode: 'session_not_active' }),
+      onConfirmReattach,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      portalContainer
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-confirm]',
+        )!
+        .click();
+    });
+    await renderBanner({
+      recovery: makeRecovery({
+        reasonCode: 'session_not_active',
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: true,
+          confirmReattach: false,
+        },
+      }),
+      onConfirmReattach,
+    });
+    const success = host.querySelector(
+      '[data-web-shell-external-reattach-success]',
+    );
+    expect(success?.textContent).toContain('this Session can finish closing');
+    expect(success?.textContent).not.toContain('attach a new Worker');
+  });
+
   it.each([
     ['403', new JavaManagedAgentHttpError(403, 'forbidden', 'Forbidden')],
     ['404', new JavaManagedAgentHttpError(404, 'not_found', 'Not found')],

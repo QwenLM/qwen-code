@@ -4,6 +4,8 @@
 
 Status: accepted. Issue: [#23728](https://github.com/QwenLM/qwen-code/issues/23728).
 
+[#23754](https://github.com/QwenLM/qwen-code/pull/23754) was merged first and made the confirmation possible from a closing Session and for a `DRAINING` binding. The rest of this design is a second change: the check for a running Worker, the offer only for a stalled binding, the clear reason, the second close, and the texts for a closing Session.
+
 ## Problem
 
 A personal Worker runs the tools of a Session on the user's own computer. The Workspace directory has one holder at a time. If the Worker restarts, the processes that it managed are no longer known to anyone. A Session that is closed after that never finishes closing, and it keeps the directory. No new Session can use the directory.

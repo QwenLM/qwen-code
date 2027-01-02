@@ -28,7 +28,8 @@ import java.util.Set;
 @Service
 public class ExternalOwnerRecoveryService {
     private static final String IDEMPOTENCY_PATTERN = "[A-Za-z0-9._:-]{1,128}";
-    private static final Set<String> RECOVERABLE = Set.of("ACTIVE", "CLOSING", "DELETING");
+    // A close or delete whose Worker is gone can only finish after the owner confirms the loss.
+    private static final Set<String> RECOVERABLE_STATUSES = Set.of("ACTIVE", "CLOSING", "DELETING");
 
     private final ManagedAgentService sessions;
     private final ManagedWorkspaceRegistry workspaces;
@@ -52,7 +53,7 @@ public class ExternalOwnerRecoveryService {
     }
 
     public boolean isConfirmReattachAvailable(SessionRecord session, String actorId) {
-        if (session == null || actorId == null || !RECOVERABLE.contains(session.status())) {
+        if (session == null || actorId == null || !RECOVERABLE_STATUSES.contains(session.status())) {
             return false;
         }
         ContextBinding binding = session.workspace();
@@ -94,7 +95,7 @@ public class ExternalOwnerRecoveryService {
             throw new ManagedAgentException(403, "session_operation_forbidden",
                     "Only the Session owner may confirm external recovery.");
         }
-        if (!RECOVERABLE.contains(session.status())) {
+        if (!RECOVERABLE_STATUSES.contains(session.status())) {
             throw new ManagedAgentException(409, "session_not_active",
                     "Session must be ACTIVE, CLOSING or DELETING to confirm external recovery.");
         }

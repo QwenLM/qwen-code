@@ -4503,10 +4503,6 @@ function ManagedSessionsContent({
                           : undefined
                       }
                       interactive={interactive}
-                      closing={
-                        summary?.lifecycleStatus === 'closing' ||
-                        summary?.lifecycleStatus === 'deleting'
-                      }
                       onConfirmReattach={confirmExternalReattach}
                       onRefreshRecovery={recovery.refresh}
                       onReattachConfirmed={() => {

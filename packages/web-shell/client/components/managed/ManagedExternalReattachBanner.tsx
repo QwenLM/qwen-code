@@ -17,8 +17,6 @@ export interface ManagedExternalReattachBannerProps {
   readonly sessionId: string | undefined;
   readonly recovery: ManagedSessionRecovery | undefined;
   readonly interactive: boolean;
-  /** The Session is closing or being deleted, so there is no next action. */
-  readonly closing?: boolean;
   readonly onConfirmReattach?: (
     request: ConfirmExternalReattachRequest,
   ) => Promise<ManagedExternalReattachResult>;
@@ -35,13 +33,13 @@ interface SuccessNoticeState {
   readonly sessionId: string;
   readonly state: ManagedExternalReattachResult['state'];
   readonly runningTurnKey?: string;
+  readonly closing: boolean;
 }
 
 export function ManagedExternalReattachBanner({
   sessionId,
   recovery,
   interactive,
-  closing = false,
   onConfirmReattach,
   onRefreshRecovery,
   onReattachConfirmed,
@@ -56,6 +54,8 @@ export function ManagedExternalReattachBanner({
   const [successNotice, setSuccessNotice] = useState<
     SuccessNoticeState | undefined
   >();
+  // Whether the dialog was opened on a Session that was already closing.
+  const closingRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const successCloseRef = useRef<HTMLButtonElement>(null);
 
@@ -74,10 +74,13 @@ export function ManagedExternalReattachBanner({
       onConfirmReattach &&
       recovery?.actions?.confirmReattach === true,
   );
-  const sessionClosed =
-    !closing && recovery?.reasonCode === 'session_not_active';
+  const sessionClosed = recovery?.reasonCode === 'session_not_active';
   useEffect(() => {
-    if (canConfirmReattach || sessionClosed) setSuccessNotice(undefined);
+    if (canConfirmReattach || sessionClosed) {
+      setSuccessNotice((current) =>
+        current?.closing && !canConfirmReattach ? current : undefined,
+      );
+    }
   }, [canConfirmReattach, sessionClosed]);
   useEffect(() => {
     if (
@@ -91,7 +94,7 @@ export function ManagedExternalReattachBanner({
   const visibleSuccess =
     successNotice &&
     !canConfirmReattach &&
-    !sessionClosed &&
+    (!sessionClosed || successNotice.closing) &&
     successNotice.sessionId === sessionId
       ? successNotice
       : undefined;
@@ -110,6 +113,7 @@ export function ManagedExternalReattachBanner({
         sessionId: result.sessionId,
         state: result.state,
         runningTurnKey,
+        closing: closingRef.current,
       });
       onReattachConfirmed?.();
       void onRefreshRecovery();
@@ -165,7 +169,7 @@ export function ManagedExternalReattachBanner({
           <CircleCheckIcon aria-hidden="true" />
           <AlertDescription>
             {recoveryText(
-              closing
+              visibleSuccess.closing
                 ? 'managed.recovery.externalReattach.successClosing'
                 : visibleSuccess.state === 'already_clear'
                   ? 'managed.recovery.externalReattach.successAlreadyClear'
@@ -209,7 +213,7 @@ export function ManagedExternalReattachBanner({
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground @max-[40rem]:hidden [@media(max-height:520px)]:hidden">
                 {recoveryText(
-                  closing
+                  sessionClosed
                     ? 'managed.recovery.externalReattach.bannerDescriptionClosing'
                     : 'managed.recovery.externalReattach.bannerDescription',
                 )}
@@ -225,12 +229,13 @@ export function ManagedExternalReattachBanner({
             className="h-auto min-h-7 shrink-0 whitespace-normal py-1 text-center leading-snug @max-[40rem]:w-full"
             data-web-shell-external-reattach-trigger
             onClick={() => {
+              closingRef.current = sessionClosed;
               setSuccessNotice(undefined);
               setDialogSessionId(sessionId);
             }}
           >
             {recoveryText(
-              closing
+              sessionClosed
                 ? 'managed.recovery.externalReattach.actionClosing'
                 : 'managed.recovery.externalReattach.action',
             )}
@@ -243,7 +248,7 @@ export function ManagedExternalReattachBanner({
           open={dialogOpen}
           sessionId={sessionId}
           interactive={interactive && canConfirmReattach}
-          closing={closing}
+          closing={sessionClosed}
           onOpenChange={handleDialogOpenChange}
           onConfirm={onConfirmReattach}
           onConfirmed={handleConfirmed}
