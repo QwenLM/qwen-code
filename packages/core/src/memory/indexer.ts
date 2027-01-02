@@ -522,18 +522,30 @@ export function buildManagedAutoMemoryIndex(
   ).content;
 }
 
+// A character the backwards walk steps over: any Unicode punctuation, the
+// fullwidth tilde and the midline ellipsis, which end a sentence the same way,
+// the grave accent, and a space, so that marks separated by spaces go as one
+// run.
+const TRAILING_DESCRIPTION_CHAR_RE = /^[\p{P}\s`～⋯]$/u;
+
 /**
  * Normalize a description for dedup grouping: lowercase, collapse whitespace,
- * strip trailing punctuation. Conservative (normalized-exact, not fuzzy) so two
- * genuinely different facts are never silently merged.
+ * strip trailing punctuation with the spaces between the marks. Letters,
+ * digits, emoji and other symbols are kept. Conservative (normalized-exact,
+ * not fuzzy) so two genuinely different facts are never silently merged.
  */
 function normalizeDescription(description: string): string {
-  return description
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[.,;:!?)\]}'"`]+$/g, '')
-    .trim();
+  // Walked backwards over code points rather than matched as an end-anchored
+  // class run: that shape backtracks quadratically when a long run fails to
+  // reach the end, and a code unit at a time would split the marks outside the
+  // basic multilingual plane.
+  const points = [...description.toLowerCase().replace(/\s+/g, ' ').trim()];
+  let last = points[points.length - 1];
+  while (last !== undefined && TRAILING_DESCRIPTION_CHAR_RE.test(last)) {
+    points.pop();
+    last = points[points.length - 1];
+  }
+  return points.join('');
 }
 
 interface TeamIndexGroup {
