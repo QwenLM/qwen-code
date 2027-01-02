@@ -273,7 +273,7 @@ export function createMonitorWakeRunTurn(params: {
     const unreadable = turn.unreadable !== undefined;
     let cancelled: boolean | undefined;
     try {
-      cancelled = !unreadable && (await params.cancelled?.(turn));
+      cancelled = await params.cancelled?.(turn);
       if (!unreadable && !cancelled) await params.readSettings?.(turn.turnId);
     } catch (cause) {
       if (cause instanceof MonitorWakeTransientReadError) return 'busy';
@@ -295,12 +295,12 @@ export function createMonitorWakeRunTurn(params: {
           subtype: 'turn_result',
           systemPayload: {
             promptId: turn.turnId,
-            state: unreadable ? 'error' : 'cancelled',
-            stopReason: unreadable ? 'input_unreadable' : 'cancelled',
+            state: cancelled ? 'cancelled' : 'error',
+            stopReason: cancelled ? 'cancelled' : 'input_unreadable',
             endedAt: Date.now(),
           },
         } as ChatRecord);
-        if (unreadable)
+        if (!cancelled && unreadable)
           params.writeStderr(
             `qwen serve: Wake turn ${turn.turnId} ended without running because the Store cannot serve its input: ${String(turn.unreadable)}`,
           );

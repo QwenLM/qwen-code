@@ -18,7 +18,7 @@ import java.util.Set;
 
 /**
  * Validation and encoding of the {@code .qwen/rules} files of a Workspace. The encoded form is both the stored
- * record and the Session resource. Only the Harness parses the frontmatter of a rule.
+ * record and, for the files alone, the Session resource. Only the Harness parses the frontmatter of a rule.
  */
 public final class WorkspaceRules {
     public static final String KIND = "managed-workspace-rules";
@@ -35,6 +35,22 @@ public final class WorkspaceRules {
 
     /** One rule file, named by its normalized path relative to the Workspace root. */
     public record RuleFile(String name, String text) {
+    }
+
+    /** A rule file that an import left out. */
+    public record SkippedRule(String name, String reason) {
+    }
+
+    /** One answer of the file worker for a rule file: its text, or the reason why the worker left it out. */
+    public record ReadRule(String name, String text, String skipped) {
+    }
+
+    /** The files of a Workspace; {@code truncated} if an import stopped before it saw every file. */
+    public record RuleSet(List<RuleFile> files, List<SkippedRule> skipped, boolean truncated) {
+        public RuleSet {
+            files = List.copyOf(files);
+            skipped = List.copyOf(skipped);
+        }
     }
 
     /** Validates the whole set, refusing it on the first invalid file, and returns it sorted by name. */
@@ -58,38 +74,111 @@ public final class WorkspaceRules {
                 throw tooLarge();
             }
         }
-        return files.stream().sorted(Comparator.comparing(RuleFile::name)).toList();
+        List<RuleFile> sorted = files.stream().sorted(Comparator.comparing(RuleFile::name)).toList();
+        if (bytes(encode(sorted)) > MAX_ENCODED_BYTES) {
+            throw tooLarge();
+        }
+        return sorted;
+    }
+
+    /**
+     * What an import stores: in name order, every file within the limits. Once a limit of the whole set is reached,
+     * the remaining files are left out too, so that the result does not depend on their sizes.
+     */
+    public static RuleSet select(List<ReadRule> read, boolean truncated) {
+        List<RuleFile> files = new ArrayList<>();
+        List<SkippedRule> skipped = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        int total = 0;
+        int encoded = bytes(encode(files));
+        boolean full = false;
+        for (ReadRule rule : read.stream().filter(each -> validName(each.name()))
+                .sorted(Comparator.comparing(ReadRule::name)).toList()) {
+            if (!names.add(rule.name())) {
+                continue;
+            }
+            String reason = refusal(rule);
+            if (reason == null) {
+                RuleFile file = new RuleFile(rule.name(), rule.text());
+                total += bytes(rule.text());
+                encoded += bytes(json(wire(file))) + 1;
+                full |= files.size() == MAX_FILES || total > MAX_TOTAL_BYTES || encoded > MAX_ENCODED_BYTES;
+                if (full) {
+                    reason = "limit_reached";
+                } else {
+                    files.add(file);
+                }
+            }
+            if (reason != null) {
+                skipped.add(new SkippedRule(rule.name(), reason));
+            }
+        }
+        return new RuleSet(files, skipped, truncated);
+    }
+
+    private static String refusal(ReadRule rule) {
+        if (bytes(rule.name()) > MAX_NAME_BYTES) {
+            return "name_too_long";
+        }
+        if (rule.skipped() != null) {
+            return rule.skipped();
+        }
+        if (rule.text() == null || rule.text().indexOf('\0') >= 0 || !wellFormed(rule.text())) {
+            return "invalid_text";
+        }
+        return bytes(rule.text()) > MAX_FILE_BYTES ? "file_too_large" : null;
     }
 
     public static String encode(List<RuleFile> files) {
-        List<Map<String, String>> wire = new ArrayList<>(files.size());
-        for (RuleFile file : files) {
-            Map<String, String> entry = new LinkedHashMap<>();
-            entry.put("name", file.name());
-            entry.put("text", file.text());
-            wire.add(entry);
-        }
-        final String encoded;
-        try {
-            encoded = JSON.writeValueAsString(Map.of("files", wire));
-        } catch (JsonProcessingException error) {
-            throw new IllegalStateException("Could not encode the Workspace rules.", error);
-        }
-        if (bytes(encoded) > MAX_ENCODED_BYTES) {
-            throw tooLarge();
-        }
-        return encoded;
+        return encode(new RuleSet(files, List.of(), false));
     }
 
-    public static List<RuleFile> decode(String encoded) {
+    public static String encode(RuleSet rules) {
+        Map<String, Object> wire = new LinkedHashMap<>();
+        wire.put("files", rules.files().stream().map(WorkspaceRules::wire).toList());
+        if (!rules.skipped().isEmpty()) {
+            wire.put("skipped", rules.skipped().stream().map(each -> pair("name", each.name(), "reason", each.reason()))
+                    .toList());
+        }
+        if (rules.truncated()) {
+            wire.put("truncated", true);
+        }
+        return json(wire);
+    }
+
+    public static RuleSet decode(String encoded) {
         try {
+            JsonNode stored = JSON.readTree(encoded);
             List<RuleFile> files = new ArrayList<>();
-            for (JsonNode file : JSON.readTree(encoded).get("files")) {
+            for (JsonNode file : stored.get("files")) {
                 files.add(new RuleFile(file.get("name").textValue(), file.get("text").textValue()));
             }
-            return List.copyOf(files);
+            List<SkippedRule> skipped = new ArrayList<>();
+            for (JsonNode file : stored.path("skipped")) {
+                skipped.add(new SkippedRule(file.get("name").textValue(), file.get("reason").textValue()));
+            }
+            return new RuleSet(files, skipped, stored.path("truncated").asBoolean());
         } catch (JsonProcessingException | NullPointerException error) {
             throw new IllegalStateException("Malformed Workspace rules.", error);
+        }
+    }
+
+    private static Map<String, String> wire(RuleFile file) {
+        return pair("name", file.name(), "text", file.text());
+    }
+
+    private static Map<String, String> pair(String firstKey, String first, String secondKey, String second) {
+        Map<String, String> entry = new LinkedHashMap<>();
+        entry.put(firstKey, first);
+        entry.put(secondKey, second);
+        return entry;
+    }
+
+    private static String json(Object value) {
+        try {
+            return JSON.writeValueAsString(value);
+        } catch (JsonProcessingException error) {
+            throw new IllegalStateException("Could not encode the Workspace rules.", error);
         }
     }
 

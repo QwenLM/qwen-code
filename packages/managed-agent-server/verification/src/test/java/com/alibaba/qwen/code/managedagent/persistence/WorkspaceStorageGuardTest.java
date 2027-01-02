@@ -161,6 +161,24 @@ class WorkspaceStorageGuardTest {
     }
 
     @Test
+    void verifiedReadRejectsNonLocalAliasMigrationFenceAndMissingOwner() {
+        guard().register("tenant", "storage", UUID.randomUUID().toString());
+        guard().verify(binding);
+        jdbc.update("UPDATE ma_storage SET storage_kind = ? WHERE tenant_id = ? AND storage_id = ?",
+                "EXTERNAL", "tenant", "storage");
+        assertUnavailable(() -> guard().verifiedRootForRead(binding));
+        jdbc.update("UPDATE ma_storage SET storage_kind = ? WHERE tenant_id = ? AND storage_id = ?",
+                "LOCAL", "tenant", "storage");
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = ? WHERE tenant_id = ? AND storage_id = ?",
+                "migration", "tenant", "storage");
+        assertUnavailable(() -> guard().verifiedRootForRead(binding));
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = NULL WHERE tenant_id = ? AND storage_id = ?",
+                "tenant", "storage");
+        jdbc.update("DELETE FROM ma_storage_owner");
+        assertUnavailable(() -> guard().verifiedRootForRead(binding));
+    }
+
+    @Test
     void probeEnforcesMigrationFenceEvenWhileMountIsReady() throws Exception {
         Path other = Files.createDirectory(temp.resolve("other")).toRealPath();
         properties.getRuntimeBroker().setWorkspaceMounts(List.of(

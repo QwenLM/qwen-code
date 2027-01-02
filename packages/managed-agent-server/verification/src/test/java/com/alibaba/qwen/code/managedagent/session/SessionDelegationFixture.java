@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -187,9 +188,13 @@ abstract class SessionDelegationFixture {
 
     /** A committed delegation of the last Turn that continues {@code targetSession} of {@code target}. */
     void followUp(String session, String run, String target, String targetSession) {
+        followUp(session, run, target, targetSession, "sent");
+    }
+
+    void followUp(String session, String run, String target, String targetSession, String completion) {
         ObjectNode launch = launch(target, promptOf(session));
         launch.putObject("followUp").put("targetSessionId", targetSession).put("prompt", "And the second route?");
-        delegate(session, run, target, "sent", launch);
+        delegate(session, run, target, completion, launch);
     }
 
     private ObjectNode launch(String target, String prompt) {
@@ -284,6 +289,13 @@ abstract class SessionDelegationFixture {
                 .put("execution", execution).putNull("runtime");
         run.putObject("delivery").put("target", "session").put("state", delivery);
         return run;
+    }
+
+    void consumeDelivery(String session, String run) {
+        ObjectNode body = (ObjectNode) records.childRunBody(tenant, session, run);
+        assertThat(body.at("/run/delivery/state").asText()).isEqualTo("accepted");
+        body.withObject("/run/delivery").put("state", "consumed");
+        commit(session, "child_run", body);
     }
 
     private void commit(String session, String domain, JsonNode body, CommitResource... resources) {

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.198.1",
+    "version": "1.200.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -8660,6 +8660,72 @@
         }
       }
     },
+    "/v1/agents/workspaces/{workspaceId}/rules": {
+      "parameters": [
+        {
+          "name": "workspaceId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string" }
+        }
+      ],
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getWorkspaceRules",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Requires an authenticated actor with a read grant on the root Workspace. Returns the .qwen/rules files that new Sessions of the Workspace start with; the revision is null until they are first synced or imported.",
+        "responses": {
+          "200": {
+            "description": "Workspace rules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedWorkspaceRules"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "importWorkspaceRules",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Requires an authenticated actor with an operator grant on the root Workspace. Reads the .qwen/rules/**/*.md files of the Workspace now and replaces the stored rules with them, with optimistic concurrency on expectedRevision (null for a record never set). Only Sessions created afterwards use the new rules. Storage this server cannot read, such as EXTERNAL, is refused with 409 workspace_files_unsupported.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportManagedWorkspaceRulesCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored Workspace rules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedWorkspaceRules"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/v1/agents/workspaces/{workspaceId}/worktrees": {
       "get": {
         "operationId": "sessionWorktreeQuery",
@@ -14977,6 +15043,72 @@
             "minimum": 1
           },
           "text": { "type": ["string", "null"] }
+        }
+      },
+      "ManagedWorkspaceRules": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "files", "skipped", "truncated"],
+        "properties": {
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 128,
+            "description": "The rule files in name order, at most 512 KiB of text in total.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "text"],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 255,
+                  "description": "Path relative to the Workspace root, for example .qwen/rules/data/sql.md."
+                },
+                "text": {
+                  "type": "string",
+                  "description": "The whole file with its frontmatter, at most 64 KiB of UTF-8."
+                }
+              }
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "description": "The files that the last import left out. A symlink is not followed and not listed.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "reason"],
+              "properties": {
+                "name": { "type": "string" },
+                "reason": {
+                  "type": "string",
+                  "description": "file_too_large, name_too_long, invalid_text (not UTF-8, or with NUL), unreadable, or limit_reached (a limit of the whole set). Clients must accept other values."
+                }
+              }
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether the last import did not see every file, because it stopped early or could not read a directory."
+          }
+        }
+      },
+      "ImportManagedWorkspaceRulesCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["importFromWorkspace"],
+        "properties": {
+          "expectedRevision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "importFromWorkspace": { "const": true }
         }
       },
       "ManagedWorkspaceInstructions": {

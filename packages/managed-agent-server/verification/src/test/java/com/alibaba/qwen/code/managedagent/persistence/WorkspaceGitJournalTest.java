@@ -225,6 +225,43 @@ class WorkspaceGitJournalTest {
         cloneProof.remove("isolationId");
         cloneProof.put("kind", "notDispatched");
         reject(409, () -> journal.move(clone, "succeeded", Map.of("proof", cloneProof), calls::incrementAndGet));
+
+        var recorded = journal.move(journal.admit("tenant", "actor", "fourth", "commit", HASH, HASH, INTENT, NONE),
+                "running", START, NONE);
+        var recordedProof = new HashMap<>(proof(recorded));
+        recordedProof.remove("isolationId");
+        recordedProof.put("kind", "notDispatched");
+        var stored = journal.move(recorded, "failed",
+                Map.of("proof", recordedProof, "rejectedBefore", snapshot(HEAD), "rejectedIntended", snapshot(HEAD)), NONE);
+        var storedFacts = (Map<?, ?>) stored.data().get("evidence");
+        assertThat(storedFacts.get("rejectedBefore")).isEqualTo(snapshot(HEAD));
+        assertThat(storedFacts.containsKey("before")).isFalse();
+
+        var unpaired = journal.move(journal.admit("tenant", "actor", "fifth", "commit", HASH, HASH, INTENT, NONE),
+                "running", START, NONE);
+        var unpairedProof = new HashMap<>(proof(unpaired));
+        unpairedProof.remove("isolationId");
+        unpairedProof.put("kind", "notDispatched");
+        reject(409, () -> journal.move(unpaired, "failed",
+                Map.of("proof", unpairedProof, "rejectedBefore", snapshot(HEAD)), calls::incrementAndGet));
+
+        var extra = journal.move(journal.admit("tenant", "actor", "sixth", "commit", HASH, HASH, INTENT, NONE),
+                "running", START, NONE);
+        var extraProof = new HashMap<>(proof(extra));
+        extraProof.remove("isolationId");
+        extraProof.put("kind", "notDispatched");
+        reject(409, () -> journal.move(extra, "failed",
+                Map.of("proof", extraProof, "rejectedBefore", snapshot(HEAD), "rejectedIntended", snapshot(HEAD),
+                        "actual", snapshot(HEAD)), calls::incrementAndGet));
+
+        var rejectedClone = journal.move(queuedJob("nd-rejected-clone"), "running", START, NONE);
+        var rejectedCloneProof = new HashMap<>(proof(rejectedClone));
+        rejectedCloneProof.remove("isolationId");
+        rejectedCloneProof.put("kind", "notDispatched");
+        reject(409, () -> journal.move(rejectedClone, "failed",
+                Map.of("proof", rejectedCloneProof, "rejectedBefore", snapshot(HEAD), "rejectedIntended", snapshot(HEAD)),
+                calls::incrementAndGet));
+
         assertThat(replica().get("tenant", "actor", clone.operationId()).state()).isEqualTo("running");
         assertThat(calls).hasValue(1);
     }
