@@ -191,6 +191,8 @@ import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
 import { SideTaskPanel } from './SideTaskPanel';
+import type { SideTaskDraftState } from './SideTaskDraft';
+import type { SideTaskPendingPayload } from './side-task-first-submit';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { useSideTaskStatus } from './use-side-task-status';
 import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
@@ -439,6 +441,7 @@ export type ArtifactPanelTab =
       parentSessionId: string;
       workspaceCwd?: string;
       nameFromFirstPrompt?: boolean;
+      draft?: SideTaskDraftState;
       initialPrompt?: string;
     }
   | {
@@ -669,6 +672,10 @@ interface ArtifactPanelProps {
     fromFirstPrompt?: boolean,
   ) => void;
   onSideTaskInitialPromptRefused?: (tabId: string) => void;
+  onRecoverSideTaskDraft?: (
+    tabId: string,
+    pending: SideTaskPendingPayload,
+  ) => boolean;
   onNestedRightPanelOpen?: (request: TurnOutputOpenRequest) => void;
   onNestedArtifactsChange?: (
     sessionId: string,
@@ -940,6 +947,7 @@ export function ArtifactPanel({
   onSideTaskCreated,
   onSideTaskTitleChange,
   onSideTaskInitialPromptRefused,
+  onRecoverSideTaskDraft,
   onNestedRightPanelOpen,
   onNestedArtifactsChange,
   onOpenNestedSubagent,
@@ -2035,6 +2043,7 @@ export function ArtifactPanel({
               title={activeTab.title}
               shouldNameFromFirstPrompt={activeTab.nameFromFirstPrompt}
               initialPrompt={activeTab.initialPrompt}
+              draft={activeTab.draft}
               createSession={
                 onCreateSideTaskSession ?? rejectMissingSideTaskCreate
               }
@@ -2043,6 +2052,7 @@ export function ArtifactPanel({
               onCancelled={onCancelled}
               onTitleChange={onSideTaskTitleChange ?? ignoreSideTaskTitleChange}
               onInitialPromptRefused={onSideTaskInitialPromptRefused}
+              onRecoverDraft={onRecoverSideTaskDraft}
               onRightPanelOpen={onNestedRightPanelOpen}
               onArtifactsChange={onNestedArtifactsChange}
               onError={onError}

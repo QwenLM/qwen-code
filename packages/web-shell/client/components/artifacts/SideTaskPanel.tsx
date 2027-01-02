@@ -3,6 +3,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from 'react';
@@ -43,7 +44,12 @@ import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
 import { useSessionCatalogController } from '../../session-catalog/session-catalog-hooks';
 
-interface SideTaskPanelProps {
+import { SideTaskDraft, type SideTaskDraftState } from './SideTaskDraft';
+import type { SideTaskPendingPayload } from './side-task-first-submit';
+
+export interface SideTaskPanelProps {
+  onRecoverDraft?: (tabId: string, pending: SideTaskPendingPayload) => boolean;
+  draft?: SideTaskDraftState;
   tabId: string;
   sessionId?: string;
   parentSessionId: string;
@@ -104,40 +110,20 @@ function formatSideTaskClientId(
   return `side-task:${safeSession}`.slice(0, MAX_SIDE_TASK_CLIENT_ID_LENGTH);
 }
 
-export function SideTaskPanel({
-  tabId,
-  sessionId,
-  parentSessionId,
-  workspaceCwd,
-  title,
-  shouldNameFromFirstPrompt,
-  initialPrompt,
-  createSession,
-  onCreated,
-  onStatus,
-  onCancelled,
-  onTitleChange,
-  onRightPanelOpen,
-  onArtifactsChange,
-  onError,
-  sessionWorkflowEnabled,
-  modelManagement,
-  unavailableModels,
-  mountUnavailableModelTooltip,
-  onImageIngestionNotice,
-  onInitialPromptRefused,
-}: SideTaskPanelProps) {
+export function SideTaskPanel(props: SideTaskPanelProps) {
+  const {
+    tabId,
+    sessionId,
+    parentSessionId,
+    workspaceCwd,
+    onStatus,
+    onCancelled,
+  } = props;
   if (!sessionId) {
-    return (
-      <SideTaskCreation
-        tabId={tabId}
-        parentSessionId={parentSessionId}
-        title={title}
-        createSession={createSession}
-        onCreated={onCreated}
-        onTitleChange={onTitleChange}
-        onError={onError}
-      />
+    return props.draft && !props.initialPrompt ? (
+      <SideTaskDraft {...props} draft={props.draft} />
+    ) : (
+      <SideTaskCreation {...props} />
     );
   }
 
@@ -161,23 +147,7 @@ export function SideTaskPanel({
           onCancelled={onCancelled}
         />
       )}
-      <SideTaskSession
-        tabId={tabId}
-        title={title}
-        shouldNameFromFirstPrompt={shouldNameFromFirstPrompt}
-        initialPrompt={initialPrompt}
-        workspaceCwd={workspaceCwd}
-        onTitleChange={onTitleChange}
-        onRightPanelOpen={onRightPanelOpen}
-        onArtifactsChange={onArtifactsChange}
-        onError={onError}
-        sessionWorkflowEnabled={sessionWorkflowEnabled}
-        modelManagement={modelManagement}
-        unavailableModels={unavailableModels}
-        mountUnavailableModelTooltip={mountUnavailableModelTooltip}
-        onImageIngestionNotice={onImageIngestionNotice}
-        onInitialPromptRefused={onInitialPromptRefused}
-      />
+      <SideTaskSession {...props} />
     </DaemonSessionProvider>
   );
 }
@@ -357,6 +327,7 @@ function SideTaskStatusBridge({
 }
 
 function SideTaskSession({
+  draft,
   tabId,
   title,
   shouldNameFromFirstPrompt,
@@ -372,6 +343,7 @@ function SideTaskSession({
   mountUnavailableModelTooltip,
   onImageIngestionNotice,
   onInitialPromptRefused,
+  onRecoverDraft,
 }: Omit<
   SideTaskPanelProps,
   'sessionId' | 'parentSessionId' | 'createSession' | 'onCreated'
@@ -403,6 +375,7 @@ function SideTaskSession({
   // session unnamed, but they are still user interaction: a retained
   // auto-prompt must not fire on top.
   const hasUserInteraction = blocks.some((block) => {
+    if (block.kind === 'user_shell') return true;
     if (block.kind !== 'user') return false;
     if (
       block.images?.length ||
@@ -546,10 +519,123 @@ function SideTaskSession({
     tabId,
   ]);
 
+  const pending = draft?.pending;
+  const restore = hasUserInteraction ? undefined : draft?.restore;
+  const recoverable = pending ?? restore;
+  const { workflow, mode, plan } = recoverable?.choices ?? {};
+  const workflowReady =
+    workflow === undefined ||
+    (connection.workflowModeStatus === 'ready' &&
+      connection.workflowMode &&
+      (!workflow || connection.workflowMode.available));
+  const modeReady =
+    (mode === undefined && plan === undefined) ||
+    (connection.currentMode &&
+      (connection.currentMode !== 'plan' || connection.planExecutionMode));
+  const syncing =
+    connection.workflowModeStatus === 'syncing' ||
+    connection.workflowModePending;
+  const choicesReady = !syncing && workflowReady && modeReady;
+  const [editing, setEditing] = useState(Boolean(pending?.editOnly));
+  const [, forceDraftUpdate] = useReducer((value: number) => value + 1, 0);
+  const [recoverBlocked, setRecoverBlocked] = useState(false);
+  const childUnavailable = Boolean(
+    recoverable &&
+      !connection.sessionId &&
+      (connection.status === 'error' ||
+        connection.status === 'disconnected' ||
+        draft?.childUnavailable),
+  );
+  useEffect(() => {
+    if (!draft) return;
+    const listeners = (draft.listeners ??= new Set());
+    listeners.add(forceDraftUpdate);
+    return () => {
+      listeners.delete(forceDraftUpdate);
+    };
+  }, [draft]);
+  useEffect(() => {
+    if (draft) draft.childUnavailable = childUnavailable;
+  }, [draft, childUnavailable]);
+  useEffect(() => {
+    if (draft?.restore && hasUserInteraction) {
+      draft.restore = undefined;
+      draft.restoreOwner = undefined;
+    }
+  }, [draft, hasUserInteraction, draft?.restore]);
   if (!connection.sessionId) {
+    if (childUnavailable && recoverable) {
+      return (
+        <div
+          className="flex h-full flex-col items-center justify-center gap-3 p-4 text-sm text-muted-foreground"
+          role="alert"
+        >
+          <span>{t('sideTask.promptFailed')}</span>
+          <pre className="max-h-64 max-w-full select-text overflow-auto whitespace-pre-wrap text-foreground">
+            {recoverable.text}
+          </pre>
+          {recoverable.images?.length ? (
+            <span className="max-w-full truncate text-xs text-foreground">
+              {t('queue.imageCount', { count: recoverable.images.length })}
+            </span>
+          ) : null}
+          {recoverable.files?.length ? (
+            <span className="max-w-full truncate text-xs text-foreground">
+              {recoverable.files.map((file) => file.name).join(', ')}
+            </span>
+          ) : null}
+          {recoverBlocked ? (
+            <span role="alert">{t('sideTask.recoverDraftBlocked')}</span>
+          ) : null}
+          {onRecoverDraft ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() =>
+                setRecoverBlocked(onRecoverDraft(tabId, recoverable) === false)
+              }
+            >
+              {t('userMessage.edit')}
+            </Button>
+          ) : null}
+        </div>
+      );
+    }
     return (
       <div className="flex h-full items-center justify-center">
         <Spinner />
+      </div>
+    );
+  }
+  if (
+    (pending || restore) &&
+    !editing &&
+    (!restoredEmptySession || !choicesReady)
+  ) {
+    // Transcript replay can finish before the child's authoritative config read.
+    const waiting = !transcriptSettled || (restoredEmptySession && syncing);
+    return (
+      <div
+        className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
+        role="status"
+      >
+        {waiting ? <Spinner /> : <span>{t('sideTask.promptFailed')}</span>}
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            if (pending) {
+              pending.editOnly = true;
+            } else if (restore && draft) {
+              draft.restore = undefined;
+              draft.restoreOwner = undefined;
+              draft.pending = { ...restore, editOnly: true };
+            }
+            setEditing(true);
+          }}
+        >
+          {t('userMessage.edit')}
+        </Button>
       </div>
     );
   }
@@ -560,6 +646,19 @@ function SideTaskSession({
       onError={onError}
       onImageIngestionNotice={onImageIngestionNotice}
       embedded
+      sideTaskDraft={
+        restore
+          ? connection.status === 'connected' &&
+            restoredEmptySession &&
+            choicesReady
+            ? draft
+            : undefined
+          : restoredEmptySession ||
+              editing ||
+              (draft?.preparing && !hasUserInteraction)
+            ? draft
+            : undefined
+      }
       onFirstPromptAdmitted={
         canNameFromFirstPrompt ? nameFromFirstPrompt : undefined
       }

@@ -3112,6 +3112,12 @@ ${v.url}`
   'pdf.workerFailed': 'PDF プレビューを開始できませんでした。',
   'pdf.externalFontMap':
     'このPDFにはフォントマップが必要です。表示するには完全なPDFを開いてください。',
+  'sideTask.recoverDraftBlocked':
+    'このメッセージを復元する前に、既存のサイドタスクの下書きを完了または閉じてください。',
+  'sideTask.closeBlocked':
+    'このタブを閉じる前に、サイドタスクの作成または送信が完了するのをお待ちください。',
+  'sideTask.draftHint':
+    '初回送信時に、その時点の親セッションのコンテキストを引き継いでサイドタスクを作成します。作業ディレクトリは共通です。',
   'sideTask.creating': 'サイドタスクを作成中…',
   'sideTask.createFailed': 'サイドタスクの作成に失敗しました',
   'sideTask.commandsLoadingTimedOut':

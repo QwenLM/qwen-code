@@ -832,7 +832,7 @@ export interface EditorHandle extends WebShellComposerApi {
    * await it before switching scope.
    */
   carryDraftToWorkspace?(nextScopeKey: string | undefined): Promise<void>;
-  clearText(): void;
+  clearText(options?: { exitShellMode?: boolean }): void;
   clearAttachments?(): void;
   focus(): void;
   getText(): string;
@@ -841,7 +841,10 @@ export interface EditorHandle extends WebShellComposerApi {
   hasAttachments(): boolean;
   hasInput(): boolean;
   isShellMode(): boolean;
-  editShellCommand(command: string): void;
+  editShellCommand(
+    command: string,
+    options?: ComposerTextReplacementOptions,
+  ): void;
   retryLast(): void;
   /**
    * Submit a follow-up chip's text with no attachments. `commitAccepted` runs
@@ -861,6 +864,7 @@ export interface EditorHandle extends WebShellComposerApi {
   getFiles?(): readonly PromptFile[];
   getTags?(): readonly WebShellComposerTag[];
   getInlineTags?(): readonly WebShellComposerTag[];
+  getInputAnnotations?(): readonly DaemonInputAnnotation[];
   getInlineTagPlacements?(): readonly InlineTagPlacement[];
   restoreInlineTags?(tags: readonly WebShellComposerTag[]): void;
   restoreInlineTagPlacements?(placements: readonly InlineTagPlacement[]): void;
@@ -1017,6 +1021,7 @@ export interface UseComposerCoreOptions {
   assetSource?: AssetSource;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
+  draftScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
   oneShotShellMode?: boolean;
@@ -1345,6 +1350,7 @@ export function useComposerCore(
     atProviders,
     atWorkspaceCwd,
     composerScopeKey,
+    draftScopeKey,
     disableLegacyHistoryFallback = false,
     shellModeEnabled = true,
     oneShotShellMode = false,
@@ -1402,7 +1408,7 @@ export function useComposerCore(
   // A continuation must not consume or overwrite the workspace's ordinary draft.
   const composerDraftStorageKey = continuationDraft
     ? undefined
-    : getComposerDraftStorageKey(sessionId, storageScopeKey);
+    : getComposerDraftStorageKey(sessionId, draftScopeKey ?? storageScopeKey);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   // Mobile textarea backend (#5958). When active, no EditorView is ever
@@ -1796,22 +1802,27 @@ export function useComposerCore(
   shellModeEnabledRef.current = shellModeEnabled;
   const oneShotShellModeRef = useRef(oneShotShellMode);
   oneShotShellModeRef.current = oneShotShellMode;
+  const shellModeRef = useRef(shellMode);
+  shellModeRef.current = shellMode;
   const setShellMode = useCallback<
     React.Dispatch<React.SetStateAction<boolean>>
   >((value) => {
-    setShellModeState((previous) =>
-      shellModeEnabledRef.current
-        ? typeof value === 'function'
-          ? value(previous)
-          : value
-        : false,
-    );
+    if (!shellModeEnabledRef.current) {
+      shellModeRef.current = false;
+      setShellModeState(false);
+      return;
+    }
+    const next =
+      typeof value === 'function' ? value(shellModeRef.current) : value;
+    shellModeRef.current = next;
+    setShellModeState(next);
   }, []);
   useEffect(() => {
-    if (!shellModeEnabled) setShellModeState(false);
+    if (!shellModeEnabled) {
+      shellModeRef.current = false;
+      setShellModeState(false);
+    }
   }, [shellModeEnabled]);
-  const shellModeRef = useRef(shellMode);
-  shellModeRef.current = shellMode;
   const [composerTags, setComposerTagsState] = useState<WebShellComposerTag[]>(
     () =>
       codexDraft.restorableComposerDraftTags(
@@ -6621,7 +6632,7 @@ export function useComposerCore(
         scrollIntoView: true,
         annotations: options?.isolateHistory ? [isolateHistory.of('full')] : [],
       });
-      view.focus();
+      if (options?.focus !== false) view.focus();
     },
     [
       clearAsset,
@@ -6698,9 +6709,16 @@ export function useComposerCore(
       setSlashMenu,
     ],
   );
-  const clearText = useCallback(() => {
-    clear({ text: true, tags: false });
-  }, [clear]);
+  const clearText = useCallback(
+    (options?: { exitShellMode?: boolean }) => {
+      if (options?.exitShellMode) {
+        shellModeRef.current = false;
+        setShellMode(false);
+      }
+      clear({ text: true, tags: true });
+    },
+    [clear, setShellMode],
+  );
   const clearAttachments = useCallback(() => {
     for (const image of pastedImagesRef.current) discardPastedImage(image);
     pastedImagesRef.current = [];
@@ -7556,15 +7574,16 @@ export function useComposerCore(
   );
   const quoteStateRef = quoteState.replyQuotesRef;
   const editShellCommand = useCallback(
-    (command: string) => {
+    (command: string, options?: ComposerTextReplacementOptions) => {
       onDraftReplacedRef.current?.();
       const savePromptHistory =
         !shellModeRef.current || quoteStateRef.current.length > 0;
-      saveDraftToHistory(savePromptHistory ? 'prompt' : 'shell');
+      if (!options?.suppressHistory)
+        saveDraftToHistory(savePromptHistory ? 'prompt' : 'shell');
       clear();
       const shellMode = shellModeEnabledRef.current;
       if (shellMode) setShellMode(true);
-      setText(shellMode ? command : `!${command}`);
+      setText(shellMode ? command : `!${command}`, options);
     },
     [clear, quoteStateRef, saveDraftToHistory, setShellMode, setText],
   );
@@ -7614,6 +7633,7 @@ export function useComposerCore(
               ({ tag }) => tag,
             )
           : [],
+      getInputAnnotations: () => restoredInputAnnotationsRef.current,
       getInlineTagPlacements: () =>
         viewRef.current ? getInlineComposerTagPlacements(viewRef.current) : [],
       restoreInlineTags,

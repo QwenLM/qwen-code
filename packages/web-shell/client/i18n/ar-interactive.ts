@@ -2422,6 +2422,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'attachment.readFailed': 'فشلت قراءة المرفق.',
   'attachment.loadingFile': 'جارٍ تحميل الملف...',
   'attachment.loadingPreview': 'جارٍ تحميل المعاينة...',
+  'sideTask.recoverDraftBlocked':
+    'أكمل مسودة المهمة الجانبية الحالية أو أغلقها قبل استعادة هذه الرسالة.',
+  'sideTask.closeBlocked':
+    'انتظر حتى يكتمل إنشاء المهمة الجانبية أو إرسالها قبل إغلاق هذا التبويب.',
+  'sideTask.draftHint':
+    'عند إرسال أول رسالة تُنشأ مهمة جانبية ترث سياق الجلسة الأم في تلك اللحظة. تشترك الجلستان في مجلد العمل نفسه.',
   'sideTask.creating': 'جارٍ إنشاء مهمة جانبية…',
   'sideTask.createFailed': 'فشل إنشاء المهمة الجانبية',
   'sideTask.commandsLoadingTimedOut':

@@ -910,6 +910,12 @@ export const RU_PART3: Record<
   'attachment.readFailed': 'Не удалось прочитать вложение.',
   'attachment.loadingFile': 'Загрузка файла...',
   'attachment.loadingPreview': 'Загрузка превью...',
+  'sideTask.recoverDraftBlocked':
+    'Завершите или закройте существующий черновик побочной задачи, прежде чем восстанавливать это сообщение.',
+  'sideTask.closeBlocked':
+    'Дождитесь завершения создания или отправки побочной задачи, прежде чем закрывать эту вкладку.',
+  'sideTask.draftHint':
+    'При первой отправке будет создана побочная задача с контекстом родительской сессии на момент отправки. Рабочий каталог общий.',
   'sideTask.creating': 'Создание побочной задачи…',
   'sideTask.createFailed': 'Не удалось создать побочную задачу',
   'sideTask.commandsLoadingTimedOut':

@@ -122,6 +122,10 @@ import { isAskUserPermission } from '../utils/askUserPermission';
 import { isDaemonApprovalMode } from '../utils/sessionPreparation';
 import { isVisibleComposerModel } from '../utils/composerModels';
 import {
+  useSideTaskFirstSubmit,
+  type SideTaskDraftState,
+} from './artifacts/side-task-first-submit';
+import {
   modelRouteKeys,
   modelShortcutKey,
   recordModelSwitch,
@@ -181,16 +185,10 @@ import {
   type VoiceStatusRevision,
 } from '../voice/voice-workspace-target';
 import {
-  getLocalCommands,
-  localizeBuiltinDescriptions,
-  skillDescriptionKey,
-} from '../constants/localCommands';
-import { mergeCommands } from '../hooks/daemonSessionMappers';
-import {
   availableSessionSkillInfos,
   visibleComposerSkills,
 } from '../utils/appSkills';
-import { getCommandDisplayCategory } from '../utils/commandDisplay';
+import { buildComposerCommands } from '../utils/composerCommands';
 import {
   useSessionCatalogController,
   useDaemonActivePromptBridge,
@@ -304,6 +302,7 @@ interface PaneFailedPrompt {
   inputAnnotations?: DaemonInputAnnotation[];
   idempotencyKey: string;
   reason: 'failed' | 'uncertain';
+  onAdmitted?: () => void;
 }
 
 function getLatestPaneUserBlock(
@@ -423,6 +422,7 @@ export interface ChatPaneProps {
   /** Show the session without a composer; approvals still render. */
   readOnly?: boolean;
   onFirstPromptAdmitted?: (text: string) => void;
+  sideTaskDraft?: SideTaskDraftState;
   /** Whether this pane owns Session Catalog turn-completion reconciliation. */
   reportCatalogTurnCompletion?: boolean;
   hidden?: boolean;
@@ -476,6 +476,7 @@ export function ChatPane({
   embedded = false,
   readOnly = false,
   onFirstPromptAdmitted,
+  sideTaskDraft,
   reportCatalogTurnCompletion = true,
   hidden = false,
   voiceUserRevision = 0,
@@ -1785,6 +1786,7 @@ export function ChatPane({
               if (!admitted && failedBlock) {
                 updateFailedPrompt({
                   owner: admissionOwner,
+                  onAdmitted: notifyFirstPromptAdmitted,
                   sessionId: connectionRef.current.sessionId,
                   messageId: failedBlock.id,
                   block: failedBlock,
@@ -1914,6 +1916,25 @@ export function ChatPane({
     ],
   );
 
+  const preparingFirstSubmit = useSideTaskFirstSubmit({
+    draft: sideTaskDraft,
+    sessionId: connection.sessionId,
+    blocked:
+      readOnly ||
+      approvalActive ||
+      isResponding ||
+      sessionHasActivePrompt ||
+      !!connection.runtimeStopped,
+    actions,
+    editorRef,
+    submit: handleSubmit,
+    allowedModes: availableApprovalModes,
+    setMode: setComposerMode,
+    executionMode,
+    planMode,
+    reportError,
+  });
+
   const handleFailedPromptRetry = useCallback(() => {
     if (
       streamingStateRef.current !== 'idle' ||
@@ -1951,6 +1972,7 @@ export function ChatPane({
         onAdmitted: () => {
           if (admissionOwnerRef.current !== retryOwner) return;
           admitted = true;
+          failed.onAdmitted?.();
           if (connectionRef.current.sessionId && catalogOwnerCwd) {
             sessionCatalogController.promptAdmitted(
               catalogOwnerCwd,
@@ -2335,49 +2357,29 @@ export function ChatPane({
   // submitted (via sendPrompt), so e.g. `/clear` clears this pane's session, not
   // the outer one. The approval-mode and model pickers likewise drive this
   // session's own actions; the SDK reflects the change back on `connection`.
-  const commands = useMemo(() => {
-    return localizeBuiltinDescriptions(
-      mergeCommands(
-        { hiddenCommands, hiddenSlashCommandScope },
-        connection.commands ?? [],
-        getLocalCommands(t, { subscriptionAvailable }),
-      ),
+  const commands = useMemo(
+    () =>
+      buildComposerCommands({
+        t,
+        connectionCommands: connection.commands ?? [],
+        localCommandOptions: { subscriptionAvailable },
+        visibility: { hiddenCommands, hiddenSlashCommandScope },
+        backendCaps,
+        backendCompressContext,
+        allowAdd: modelManagementPolicy.allowAdd,
+        subscriptionAvailable,
+      }),
+    [
+      connection.commands,
+      hiddenCommands,
+      hiddenSlashCommandScope,
+      backendCaps,
+      backendCompressContext,
+      modelManagementPolicy.allowAdd,
+      subscriptionAvailable,
       t,
-      { allowCompressInstructions: !backendCompressContext },
-    )
-      .filter(
-        (command) => !isBackendSlashCommandBlocked(command.name, backendCaps),
-      )
-      .filter(
-        (command) =>
-          subscriptionAvailable ||
-          !['logout', 'upgrade'].includes(command.name) ||
-          Boolean(command.source && command.source !== 'builtin-command'),
-      )
-      .filter(
-        (command) =>
-          modelManagementPolicy.allowAdd ||
-          !isModelSetupCommand(`/${command.name}`, connection.commands),
-      )
-      .map((command) => {
-        if (getCommandDisplayCategory(command) !== 'skill') return command;
-        const skillKey = skillDescriptionKey(command.name);
-        if (!skillKey) return command;
-        return {
-          ...command,
-          description: t(skillKey),
-        };
-      });
-  }, [
-    connection.commands,
-    hiddenCommands,
-    hiddenSlashCommandScope,
-    backendCaps,
-    backendCompressContext,
-    modelManagementPolicy.allowAdd,
-    subscriptionAvailable,
-    t,
-  ]);
+    ],
+  );
   const skills = useMemo(
     () =>
       visibleComposerSkills(
@@ -3346,13 +3348,15 @@ export function ChatPane({
                         currentMode: executionMode,
                         availableModes: availableApprovalModes,
                         onCycleMode: handleCycleMode,
-                        modeControlsDisabled: modeControlsBusy,
+                        modeControlsDisabled:
+                          modeControlsBusy || preparingFirstSubmit,
                         planMode,
                         onTogglePlan: supportsPlan
                           ? handleTogglePlan
                           : undefined,
                         sessionWorkflowEnabled,
                         currentModel: connection.currentModel ?? '',
+                        modelControlsDisabled: preparingFirstSubmit,
                         modelRefresh,
                         modelHealthById,
                         onRefreshModelHealth: refreshModelHealth,
@@ -3371,11 +3375,13 @@ export function ChatPane({
                           connection.status !== 'connected'
                             ? 'syncing'
                             : (connection.workflowModeStatus ?? 'unknown'),
-                        workflowModePending: connection.workflowModePending,
+                        workflowModePending:
+                          connection.workflowModePending ||
+                          preparingFirstSubmit,
                         onWorkflowModeChange: handleWorkflowModeChange,
                         reasoning: connection.reasoning,
                         onSelectReasoningEffort: handleSelectReasoningEffort,
-                        disabled: approvalActive,
+                        disabled: approvalActive || preparingFirstSubmit,
                         onSubmitBlockedChange: setComposerSubmitBlocked,
                         voiceTarget: hidden ? undefined : voiceTarget,
                         voiceStatusRevision,

@@ -3054,6 +3054,16 @@ export const ZH: Messages = {
   'pdf.fileChanged': '加载期间文件已更改，请重新打开预览。',
   'pdf.workerFailed': '无法启动 PDF 预览。',
   'pdf.externalFontMap': '此 PDF 需要字体映射。请打开完整 PDF 查看。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sideTask.recoverDraftBlocked':
+          '请先完成或关闭现有的侧边任务草稿，再恢复此消息。',
+        'sideTask.closeBlocked':
+          '请等待侧边任务创建或发送完成后再关闭此标签页。',
+        'sideTask.draftHint':
+          '首次发送时才会创建侧边任务，继承父会话当时的上下文。两个会话共用工作目录。',
+      }),
   'sideTask.creating': '正在创建侧边任务…',
   'sideTask.createFailed': '创建侧边任务失败',
   'sideTask.commandsLoadingTimedOut':

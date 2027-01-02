@@ -504,6 +504,8 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      setText: vi.fn(),
+      clearText: vi.fn(),
       getText: () => '',
       isShellMode: () => false,
       selectFollowupChip: (text: string, commitAccepted: () => void) =>
@@ -3405,20 +3407,41 @@ describe('ChatPane', () => {
     );
   });
 
-  it('keeps the pane editable after a definite 413 rejection', async () => {
+  it('disables first-send controls while preparation is pending', async () => {
+    const g = deferred<unknown>();
+    setModel.mockReturnValueOnce(g.promise);
+    const p = {
+      sessionId: 'sess-1',
+      text: 'q',
+      choices: { model: 'x' },
+    } as never;
+    render({ sideTaskDraft: { pending: p } });
+    expect(latestChatEditorProps.disabled).toBe(true);
+    expect(latestChatEditorProps.modeControlsDisabled).toBe(true);
+    expect(latestChatEditorProps.modelControlsDisabled).toBe(true);
+    expect(latestChatEditorProps.workflowModePending).toBe(true);
+    await act(async () => {
+      g.resolve({});
+      await g.promise;
+    });
+    expect(latestChatEditorProps.disabled).toBe(false);
+    expect(latestChatEditorProps.modeControlsDisabled).toBe(false);
+    expect(latestChatEditorProps.modelControlsDisabled).toBe(false);
+    expect(latestChatEditorProps.workflowModePending).toBe(false);
+  });
+  it('keeps the pane editable after a 413 and names only on admitted retry', async () => {
     const onError = vi.fn();
+    const onFirstPromptAdmitted = vi.fn();
     sendPrompt.mockImplementationOnce(async () => {
       blocksState = [{ id: 'u-413', kind: 'user', text: 'hi' }];
       throw new DaemonHttpError(413, undefined, 'Too large');
     });
-    render({ onError });
+    render({ onError, onFirstPromptAdmitted });
     const commit = vi.fn();
-
     await act(async () => {
       latestOnSubmit!('hi', undefined, undefined, commit);
       await Promise.resolve();
     });
-
     expect(commit).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledWith(
       expect.any(DaemonHttpError),
@@ -3428,6 +3451,13 @@ describe('ChatPane', () => {
     const retry = testid('pane-failed-prompt-retry');
     expect(retry).not.toBeNull();
     expect(retry?.getAttribute('data-failed-status')).toBe('failed');
+    sendPrompt.mockRejectedValueOnce(new DaemonHttpError(413, undefined, ''));
+    await act(async () => testid('pane-failed-prompt-retry')!.click());
+    expect(onFirstPromptAdmitted).not.toHaveBeenCalled();
+    await act(async () => testid('pane-failed-prompt-retry')!.click());
+    expect(sendPrompt).toHaveBeenCalledTimes(3);
+    act(() => (sendPromptAdmit!(), sendPromptAdmit!()));
+    expect(onFirstPromptAdmitted).toHaveBeenCalledOnce();
   });
 
   it('keeps the draft in the composer when rejection occurs without an appended block', async () => {

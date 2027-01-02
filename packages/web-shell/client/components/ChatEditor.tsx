@@ -470,6 +470,8 @@ interface ChatEditorProps {
   onOpenExistingWorkspace?: () => void;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
+  /** Override draft storage scope without changing prompt or shell history. */
+  draftScopeKey?: string;
   /**
    * Stable scope for the add menu across a draft's first session allocation.
    * Omit to key the menu by the current session (the previous behavior).
@@ -1743,6 +1745,7 @@ export const ChatEditor = memo(
       assetSource: props.assetSource,
       atWorkspaceCwd,
       composerScopeKey,
+      draftScopeKey: props.draftScopeKey,
       disableLegacyHistoryFallback:
         disableLegacyHistoryFallback ?? composerScopeKey === 'standalone',
       shellModeEnabled,

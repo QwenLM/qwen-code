@@ -531,12 +531,18 @@ type MockComposerHandle = {
   insertText: (text: string) => void;
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
+  clearText: (options?: { exitShellMode?: boolean }) => void;
+  clearAttachments: () => void;
   setText: (
     text: string,
-    options?: { isolateHistory?: boolean; fillToken?: string },
+    options?: {
+      focus?: boolean;
+      isolateHistory?: boolean;
+      fillToken?: string;
+    },
   ) => void;
   isShellMode: () => boolean;
-  editShellCommand: (command: string) => void;
+  editShellCommand: (command: string, options?: { focus?: boolean }) => void;
   saveCurrentDraftToHistory: () => void;
   restoreImages: (
     images: readonly { data: string; media_type: string }[],
@@ -1179,6 +1185,7 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      latestChatEditorHandle: null as MockComposerHandle | null,
       latestCommandPalette: null as
         | import('../components/sidebar/command-palette-items').CommandPaletteContextProps
         | null,
@@ -2182,6 +2189,16 @@ vi.mock('../components/ChatEditor', async () => {
               return true;
             },
             getText: () => testState.prompt,
+            clearText: (options) => {
+              testState.prompt = '';
+              if (options?.exitShellMode) testState.chatEditorShellMode = false;
+              latestPropsRef.current.onInputTextChange?.('');
+              editorClear();
+            },
+            clearAttachments: () => {
+              testState.promptImages = testState.inputAnnotations = undefined;
+              latestPropsRef.current.onAttachmentsChange?.(false);
+            },
             setText: (text, options) => {
               testState.prompt = text;
               testState.lastChatEditorSetTextOptions = options;
@@ -2233,6 +2250,7 @@ vi.mock('../components/ChatEditor', async () => {
           };
         }
         React.useImperativeHandle(ref, () => handleRef.current!, []);
+        testState.latestChatEditorHandle = handleRef.current;
         return React.createElement(
           'div',
           {
@@ -4913,6 +4931,7 @@ beforeEach(() => {
   mockWorkspace.client.workspaceJsonRequest.mockReset();
   mockWorkspace.client.workspaceByCwd.mockReset();
   mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+    archiveSessionsData: mockWorkspace.client.archiveSessionsData,
     modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
     getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
     getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
@@ -5122,6 +5141,7 @@ beforeEach(() => {
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
+  testState.latestChatEditorHandle = null;
   testState.latestCommandPalette = null;
   testState.latestSidebarSelectedWorkspaceCwd = undefined;
   testState.latestSidebarOnLoadSession = undefined;

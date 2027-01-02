@@ -13,11 +13,13 @@ export interface PromptLinkFillMarker {
 }
 
 export interface ComposerTextReplacementOptions {
+  readonly focus?: boolean;
   readonly isolateHistory?: boolean;
   readonly fillToken?: string;
   readonly prepend?: boolean;
   readonly exitShellMode?: boolean;
   readonly allowQuotes?: boolean;
+  readonly suppressHistory?: boolean;
 }
 
 export const promptLinkFillEffect = StateEffect.define<PromptLinkFillMarker>();

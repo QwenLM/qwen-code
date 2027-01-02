@@ -407,6 +407,13 @@ import {
 } from './hooks/pasted-image-uploads';
 import type { AttachmentPreviewRequest } from './adapters/messageTypes';
 import {
+  archiveAbandonedSideTaskChild,
+  getSideTaskCloseTabIds,
+  parseSideTaskPersistedTab,
+  serializeSideTaskTab,
+} from './components/artifacts/side-task-draft-recovery';
+import { useSideTaskDraftRecovery } from './hooks/useSideTaskDraftRecovery';
+import {
   ComposerTaskChips,
   useCancelComposerTask,
   type ComposerTaskChipsHandle,
@@ -1466,7 +1473,7 @@ export interface WebShellApi {
   openSessionDrawer: () => void;
   /** Start a new session using the same lifecycle as the built-in New Chat action. */
   createNewSession: () => Promise<boolean>;
-  /** Open the right panel with a new side-task draft. */
+  /** Open the right panel and start creating a side-task session immediately. */
   createSideTask: () => boolean;
   /** Resolve the visible approval, optionally binding it to an exact request. */
   respondToPendingPermission?: {
@@ -2662,19 +2669,7 @@ function parsePersistedArtifactPanelTab(
         sessionId: tab['sessionId'],
       } as PersistedArtifactPanelTab;
     case 'side_task':
-      if (
-        typeof tab['sessionId'] !== 'string' ||
-        typeof tab['parentSessionId'] !== 'string'
-      ) {
-        return;
-      }
-      return {
-        ...common,
-        kind: 'side_task',
-        sessionId: tab['sessionId'],
-        parentSessionId: tab['parentSessionId'],
-        workspaceCwd: tab['workspaceCwd'],
-      } as PersistedArtifactPanelTab;
+      return parseSideTaskPersistedTab(tab, common);
     case 'web_preview':
       if (
         typeof tab['url'] !== 'string' ||
@@ -2869,18 +2864,7 @@ function serializeArtifactPanelTabs(
         // A live view of another session; nothing to restore.
         return [];
       case 'side_task':
-        return tab.sessionId
-          ? [
-              {
-                id,
-                kind: tab.kind,
-                title,
-                sessionId: tab.sessionId,
-                parentSessionId: tab.parentSessionId,
-                workspaceCwd: tab.workspaceCwd,
-              },
-            ]
-          : [];
+        return serializeSideTaskTab(tab);
       case 'terminal':
         return [
           {
@@ -6431,12 +6415,29 @@ export function App({
   const nextSideTaskTabIdRef = useRef(0);
   const createSideTask = useCallback(
     (
-      initialPrompt?: string,
+      request?: string | { draft: true },
       detailsRequestId?: string,
       existingChildSessionId?: string,
     ) => {
       const parentSessionId = connection.sessionId;
       if (!parentSessionId || !sideTasksAvailable) return false;
+      const initialPrompt = typeof request === 'string' ? request : undefined;
+      const manual = typeof request === 'object' && request.draft;
+      if (manual) {
+        const draft = artifactPanelTabsRef.current.find(
+          (tab) =>
+            tab.kind === 'side_task' &&
+            tab.parentSessionId === parentSessionId &&
+            !tab.sessionId &&
+            tab.draft,
+        );
+        if (draft?.kind === 'side_task') {
+          draft.draft?.focus?.();
+          setActiveArtifactPanelTabId(draft.id);
+          setArtifactPanelOpen(true);
+          return true;
+        }
+      }
       // This question already has a details child: focus whichever tab shows
       // it (the details tab or a catalog reopen) instead of adding a second
       // tab for the same session.
@@ -6464,7 +6465,6 @@ export function App({
           return true;
         }
       } else if (overloadPausedRef.current && !managedModeRef.current) {
-        // Opening a brand-new side-task tab spawns a fresh daemon child.
         pushToast(
           'warning',
           overloadDetailRef.current ?? t('sidebar.overloadPaused'),
@@ -6500,6 +6500,7 @@ export function App({
             }
           : {
               nameFromFirstPrompt: true,
+              ...(manual ? { draft: {} } : {}),
               ...(initialPrompt?.trim()
                 ? { initialPrompt: initialPrompt.trim() }
                 : {}),
@@ -6528,8 +6529,21 @@ export function App({
       t,
     ],
   );
+  const { recoverSideTaskDraft, forgetArchivedSideTaskChild } =
+    useSideTaskDraftRecovery(
+      artifactPanelTabsRef,
+      artifactPanelStateBySessionRef,
+      setArtifactPanelTabs,
+      workspace,
+      connection.workspaceCwd,
+      optimisticSideTaskIdsRef,
+      setSideTaskCatalog,
+      refreshSideTaskArchive,
+      sideTaskCatalogRequestGenerationRef,
+      refreshSideTaskCatalog,
+    );
   const createEmptySideTask = useCallback(() => {
-    const created = createSideTask();
+    const created = createSideTask({ draft: true });
     if (created || (overloadPausedRef.current && !managedModeRef.current)) {
       return;
     }
@@ -8581,15 +8595,16 @@ export function App({
     }
 
     let savedState = artifactPanelStateBySessionRef.current.get(nextSessionId);
-    let savedRuntimeTabs =
+    const runtimeTabs = () =>
       savedState?.tabs.filter(
         (tab) =>
           savedState?.pendingRestore ||
-          (tab.kind === 'side_task' && !tab.sessionId),
+          (tab.kind === 'side_task' &&
+            (!tab.sessionId || tab.draft?.pending || tab.draft?.restore)),
       ) ?? [];
     let persisted =
       artifactPanelPersistedStatesRef.current[nextSessionId] ?? undefined;
-    if (!persisted && savedRuntimeTabs.length === 0) {
+    if (!persisted && runtimeTabs().length === 0) {
       artifactPanelDeferredPersistedTabsRef.current.delete(nextSessionId);
       deferredTerminalExitRef.current.delete(nextSessionId);
       for (const tab of savedState?.tabs ?? []) {
@@ -8661,12 +8676,6 @@ export function App({
         : undefined;
       if (cancelled) return;
       savedState = artifactPanelStateBySessionRef.current.get(nextSessionId);
-      savedRuntimeTabs =
-        savedState?.tabs.filter(
-          (tab) =>
-            savedState?.pendingRestore ||
-            (tab.kind === 'side_task' && !tab.sessionId),
-        ) ?? [];
       persisted =
         artifactPanelPersistedStatesRef.current[nextSessionId] ?? undefined;
       const restoreInputs = artifactPanelRestoreInputsRef.current;
@@ -8921,7 +8930,7 @@ export function App({
                   } as ArtifactPanelTab;
                 }
                 case 'side_task':
-                  return tab.sessionId ? tab : undefined;
+                  return tab.sessionId ? tab : { ...tab, draft: {} };
                 case 'terminal':
                   return webTerminalAvailable
                     ? deferredExits.restore(
@@ -9015,6 +9024,7 @@ export function App({
         restoredTabs,
         rawDesiredActiveTabId,
       );
+      const savedRuntimeTabs = runtimeTabs();
       const savedRuntimeTabIds = new Set(savedRuntimeTabs.map((tab) => tab.id));
       const mergedRestoredTabs = [
         ...dedupedRestored.tabs.filter(
@@ -9747,14 +9757,27 @@ export function App({
   }, [artifactPanelOpen, artifactPanelFullscreen]);
   const closeArtifactPanelTabs = useCallback(
     (tabIds: ReadonlySet<string>) => {
-      if (!tabIds.size || !canCloseTabs(tabIds)) return;
+      if (tabIds.size === 0 || !canCloseTabs(tabIds)) return;
+      const closingIds = getSideTaskCloseTabIds(
+        artifactPanelTabsRef.current,
+        tabIds,
+        removedSideTaskSessionIdsRef.current,
+        (message) => pushToast('info', t(message)),
+        (sessionId, cwd) =>
+          archiveAbandonedSideTaskChild(
+            workspace,
+            cwd ?? connection.workspaceCwd,
+            sessionId,
+            forgetArchivedSideTaskChild,
+          ),
+      );
       for (const tab of artifactPanelTabsRef.current) {
-        if (tabIds.has(tab.id) && tab.kind === 'terminal') {
+        if (closingIds.has(tab.id) && tab.kind === 'terminal') {
           releaseWebTerminal(tab.id);
         }
       }
       setArtifactPanelTabs((tabs) => {
-        const nextTabs = tabs.filter((tab) => !tabIds.has(tab.id));
+        const nextTabs = tabs.filter((tab) => !closingIds.has(tab.id));
         if (nextTabs.length === tabs.length) return tabs;
         if (nextTabs.length === 0) {
           resetEmptyArtifactPanel();
@@ -9762,9 +9785,9 @@ export function App({
         }
         if (
           activeArtifactPanelTabIdRef.current &&
-          tabIds.has(activeArtifactPanelTabIdRef.current)
+          closingIds.has(activeArtifactPanelTabIdRef.current)
         ) {
-          const closedIndex = tabs.findIndex((tab) => tabIds.has(tab.id));
+          const closedIndex = tabs.findIndex((tab) => closingIds.has(tab.id));
           const nextActive =
             nextTabs[Math.min(closedIndex, nextTabs.length - 1)] ?? nextTabs[0];
           setActiveArtifactPanelTabId(nextActive.id);
@@ -9789,11 +9812,16 @@ export function App({
       });
     },
     [
+      canCloseTabs,
+      connection.workspaceCwd,
       hydratePendingArtifactPanelTab,
       hydrateRestoredAttachmentTab,
       hydrateReviewTurnHistoryTab,
+      forgetArchivedSideTaskChild,
+      pushToast,
       resetEmptyArtifactPanel,
-      canCloseTabs,
+      t,
+      workspace,
     ],
   );
   const closeArtifactPanelTab = useCallback(
@@ -28890,6 +28918,7 @@ export function App({
     onSideTaskCreated: handleSideTaskCreated,
     onSideTaskTitleChange: handleSideTaskTitleChange,
     onSideTaskInitialPromptRefused: handleSideTaskInitialPromptRefused,
+    onRecoverSideTaskDraft: recoverSideTaskDraft,
     liveSessionScheduledTasks: sessionScheduledTasks.liveSessionTaskById,
     liveSessionScheduledTasksOwnerSessionId: connection.sessionId,
     liveDurableScheduledTasks: sessionScheduledTasks.tasks.filter(

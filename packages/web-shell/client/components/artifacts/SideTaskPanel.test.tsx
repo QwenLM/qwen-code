@@ -22,6 +22,11 @@ const {
     displayName: undefined as string | undefined,
     loadingTranscript: false,
     catchingUp: false,
+    workflowModeStatus: undefined as string | undefined,
+    workflowMode: undefined as { available?: boolean } | undefined,
+    workflowModePending: undefined as boolean | undefined,
+    currentMode: undefined as string | undefined,
+    planExecutionMode: undefined as string | undefined,
   },
   providerProps: {
     current: undefined as Record<string, unknown> | undefined,
@@ -126,6 +131,11 @@ afterEach(() => {
   connection.displayName = undefined;
   connection.loadingTranscript = false;
   connection.catchingUp = false;
+  connection.workflowModeStatus = undefined;
+  connection.workflowMode = undefined;
+  connection.workflowModePending = undefined;
+  connection.currentMode = undefined;
+  connection.planExecutionMode = undefined;
   providerProps.current = undefined;
   latestChatPaneProps.current = undefined;
   transcript.blocks = [];
@@ -178,6 +188,370 @@ it('creates a side task and reports the new session id', async () => {
   expect(onCreated).toHaveBeenCalledWith('side-task:draft:1', 'side-session-1');
   expect(onTitleChange).toHaveBeenCalledWith('side-task:draft:1', 'Side task');
 });
+
+it('creates immediately for an initial prompt even with a draft', async () => {
+  const createSession = vi
+    .fn()
+    .mockResolvedValue({ sessionId: 'side-session-1' });
+  const onCreated = vi.fn();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+
+  await act(async () => {
+    renderSideTask({
+      tabId: 'side-task:draft:1',
+      sessionId: undefined,
+      draft: {},
+      initialPrompt: 'Explain this change',
+      createSession,
+      onCreated,
+    });
+  });
+
+  expect(createSession).toHaveBeenCalledOnce();
+  expect(onCreated).toHaveBeenCalledWith('side-task:draft:1', 'side-session-1');
+});
+
+it('shows pending text when the child connection is unavailable', async () => {
+  const previousSessionId = connection.sessionId;
+  const previousStatus = connection.status;
+  connection.sessionId = undefined;
+  connection.status = 'error';
+  const onRecoverDraft = vi.fn();
+  const draft = {
+    pending: {
+      sessionId: 'side-session-1',
+      text: 'Explain the failed handoff',
+      choices: {},
+      images: [
+        { data: 'AQID', media_type: 'image/png' },
+        { data: 'BAUG', media_type: 'image/png' },
+      ],
+      files: [{ name: 'notes.txt', media_type: 'text/plain', text: 'notes' }],
+      metadata: undefined,
+    },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft, onRecoverDraft });
+  });
+  expect(container.textContent).toContain(
+    'Failed to send the side-task question',
+  );
+  expect(container.textContent).toContain('Explain the failed handoff');
+  expect(container.textContent).toContain('(+2 images)');
+  expect(container.textContent).toContain('notes.txt');
+  expect(draft.childUnavailable).toBe(true);
+  const edit = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Edit message',
+  );
+  expect(edit).toBeTruthy();
+  act(() => edit!.click());
+  expect(onRecoverDraft).toHaveBeenCalledWith(
+    'side-task:side-session-1',
+    draft.pending,
+  );
+  onRecoverDraft.mockReturnValueOnce(false);
+  act(() => edit!.click());
+  expect(container.textContent).toContain(
+    'Finish or close the existing side task draft before recovering this message.',
+  );
+  connection.sessionId = previousSessionId;
+  connection.status = previousStatus;
+});
+
+it('offers recovery for an unmounted preparation restore when the child is unavailable', async () => {
+  const previousSessionId = connection.sessionId;
+  const previousStatus = connection.status;
+  connection.sessionId = undefined;
+  connection.status = 'error';
+  const onRecoverDraft = vi.fn();
+  const restore = {
+    sessionId: 'side-session-1',
+    text: 'Restored interrupted handoff',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  const draft = { restore };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft, onRecoverDraft });
+  });
+  expect(container.textContent).toContain('Restored interrupted handoff');
+  const edit = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Edit message',
+  );
+  expect(edit).toBeTruthy();
+  act(() => edit!.click());
+  expect(onRecoverDraft).toHaveBeenCalledWith(
+    'side-task:side-session-1',
+    restore,
+  );
+  connection.sessionId = previousSessionId;
+  connection.status = previousStatus;
+});
+
+it('keeps an interrupted restore while connecting and recovers after load failure', async () => {
+  const previousSessionId = connection.sessionId;
+  const previousStatus = connection.status;
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connecting';
+  const restore = {
+    sessionId: 'side-session-1',
+    text: 'Waiting restore payload',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  const draft = { restore };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+  expect(draft.restore).toBe(restore);
+  connection.sessionId = undefined;
+  connection.status = 'error';
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(container.textContent).toContain('Waiting restore payload');
+  expect(draft.restore).toBe(restore);
+  connection.sessionId = previousSessionId;
+  connection.status = previousStatus;
+});
+
+it('clears an unused restore once the child has user interaction', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  transcript.blocks = [{ kind: 'user', text: 'Already sent' }];
+  const draft = {
+    restore: {
+      sessionId: 'side-session-1',
+      text: 'Old restore',
+      choices: {},
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+    },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(draft.restore).toBeUndefined();
+  expect(latestChatPaneProps.current).toBeDefined();
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+});
+
+it('clears a restore notified after user interaction', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  transcript.blocks = [{ kind: 'user', text: 'Already sent' }];
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {};
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  const listener = [...(draft.listeners ?? [])][0];
+  draft.restore = {
+    sessionId: 'side-session-1',
+    text: 'Stale notified restore',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  act(() => listener());
+  expect(draft.restore).toBeUndefined();
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+});
+
+it('does not hand a preparing draft to ChatPane after user interaction', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  transcript.blocks = [{ kind: 'user', text: 'Already sent' }];
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {
+    preparing: true,
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+});
+
+it('hands a ready restore draft to ChatPane', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {
+    restore: {
+      sessionId: 'side-session-1',
+      text: 'Ready restore',
+      choices: {},
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+    },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBe(draft);
+});
+
+it('waits for child workflow config before handing a restore draft to ChatPane', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {
+    restore: {
+      sessionId: 'side-session-1',
+      text: 'Workflow restore',
+      choices: { workflow: true },
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+    },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current).toBeUndefined();
+  connection.workflowModeStatus = 'ready';
+  connection.workflowMode = { available: true };
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBe(draft);
+});
+
+it('offers Edit for an unavailable restore workflow and clears restore', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  connection.workflowModeStatus = 'ready';
+  connection.workflowMode = { available: false };
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {
+    restore: {
+      sessionId: 'side-session-1',
+      text: 'Unavailable workflow restore',
+      choices: { workflow: true },
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+    },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  const edit = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Edit message',
+  );
+  expect(edit).toBeTruthy();
+  await act(async () => {
+    edit!.click();
+  });
+  expect(draft.restore).toBeUndefined();
+  expect(draft.pending).toMatchObject({
+    editOnly: true,
+    text: 'Unavailable workflow restore',
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBe(draft);
+});
+
+it('treats a user_shell block as existing user interaction', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  transcript.blocks = [{ kind: 'user_shell', text: 'echo ran' }];
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {
+    choices: { plan: true },
+  };
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+});
+
+it('registers a draft listener and renders notification-driven recovery', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.status = 'connected';
+  const draft: NonNullable<ComponentProps<typeof SideTaskPanel>['draft']> = {};
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    renderSideTask({ draft });
+  });
+  expect(draft.listeners?.size).toBe(1);
+  const listener = [...(draft.listeners ?? [])][0];
+  connection.sessionId = undefined;
+  connection.status = 'error';
+  draft.restore = {
+    sessionId: 'side-session-1',
+    text: 'Notified restore',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  act(() => listener());
+  expect(container.textContent).toContain('Notified restore');
+  act(() => root!.unmount());
+  expect(draft.listeners?.size).toBe(0);
+  root = null;
+});
+
+it.each([false, true])(
+  'hands off the draft only to a settled empty child (has user message: %s)',
+  async (hasUserMessage) => {
+    connection.sessionId = 'side-session-1';
+    connection.status = 'connected';
+    connection.loadingTranscript = true;
+    const draft = { choices: { plan: true } };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => renderSideTask({ draft }));
+    expect(latestChatPaneProps.current).toBeDefined();
+    expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
+
+    connection.loadingTranscript = false;
+    if (hasUserMessage)
+      transcript.blocks = [{ kind: 'user', text: 'Already sent' }];
+    await act(async () => renderSideTask({ draft }));
+    expect(latestChatPaneProps.current?.['sideTaskDraft']).toBe(
+      hasUserMessage ? undefined : draft,
+    );
+  },
+);
 
 it('keeps the derived clientId within the daemon limit for a details tab', async () => {
   // The daemon rejects client ids over 128 chars (MAX_CLIENT_ID_LENGTH).

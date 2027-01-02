@@ -3163,6 +3163,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'pdf.workerFailed': 'Could not start the PDF preview.',
   'pdf.externalFontMap':
     'This PDF needs a font map. Open the full PDF to view it.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sideTask.recoverDraftBlocked':
+          'Finish or close the existing side task draft before recovering this message.',
+        'sideTask.closeBlocked':
+          'Wait for the side task to finish creating or sending before closing this tab.',
+        'sideTask.draftHint':
+          'Your first message creates a side task with the parent session’s context at that moment. Both sessions share the same working directory.',
+      }),
   'sideTask.creating': 'Creating side task…',
   'sideTask.createFailed': 'Failed to create side task',
   'sideTask.commandsLoadingTimedOut':
