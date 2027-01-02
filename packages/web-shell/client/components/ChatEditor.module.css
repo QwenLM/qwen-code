@@ -728,11 +728,6 @@
   cursor: pointer;
 }
 
-.slashItem[data-managed-target] .slashCommand {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .slashItem:not([data-has-description]) {
   grid-template-columns: minmax(0, 1fr);
   column-gap: 0;
@@ -822,6 +817,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   overflow-wrap: normal;
+}
+
+/* Same-name Managed destinations are distinguished by the trailing ID. */
+.slashItem[data-managed-target] .slashCommand {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .slashItem:hover,

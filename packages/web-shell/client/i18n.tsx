@@ -516,6 +516,9 @@ const EN: Messages = {
     'Workspace is bound. You cannot send messages in this Session.',
   'managed.workspaceSharedFiles':
     'Sessions in the same Workspace share files. Directory availability is checked before execution.',
+  'send.commandCase': 'Use lowercase /send.',
+  'send.managedNewOnly':
+    'Start a new Managed session from a local session without --daemon or --session-id.',
   'send.managedUnavailable':
     'No matching Managed workspace can start a session.',
   'send.managedInvalid':

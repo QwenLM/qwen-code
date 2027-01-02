@@ -39,7 +39,11 @@ describe('parseSendCommand', () => {
     expect(getSendWorkspace('--workspace --daemon managed:ws look')).toBeNull();
     expect(getSendWorkspace('--workspace "" managed:ws look')).toBeNull();
     expect(getSendWorkspace('--workspace --daemon peer look')).toBeNull();
-    expect(getSendWorkspace('--workspace "" look')).toBeUndefined();
+    expect(getSendWorkspace('--workspace "" look')).toBeNull();
+    expect(
+      getSendWorkspace('--workspace "" tell me about managed:sessions'),
+    ).toBeNull();
+    expect(getSendWorkspace('tell me about managed:sessions')).toBeUndefined();
   });
 
   it('takes everything after the options as the message', () => {

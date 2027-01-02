@@ -191,7 +191,7 @@ export function createSendArgumentCompleter(
         apply: `${prefix}${pending ? quoteIfNeeded(choice.value) : choice.value} `,
       }),
     );
-    if (offerManaged && sources.managedStatus)
+    if (offerManaged && !typed && sources.managedStatus)
       items.push({
         id: 'managed-status',
         label: sources.managedStatus,

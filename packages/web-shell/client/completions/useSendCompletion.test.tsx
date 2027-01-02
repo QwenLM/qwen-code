@@ -144,6 +144,10 @@ it('ignores obsolete reads and selections across caller and same-key provider ch
         }),
     );
     await type(prefix);
+    expect(api.sendArgumentCompleter?.(prefix)?.items).toMatchObject([
+      { id: 'managed-status', disabled: true },
+    ]);
+    expect(api.sendArgumentCompleter?.(prefix + 'zzz')).toBeNull();
     await render('b');
     expect(list.mock.calls[0][0].signal.aborted).toBe(true);
     await act(async () => resolve(page));
@@ -175,6 +179,10 @@ it('ignores obsolete reads and selections across caller and same-key provider ch
     expect(
       await api.checkManagedTarget('managed:' + personal.workspaceId),
     ).toBe(true);
+    // WebKit can insert a non-breaking space at the end of a contenteditable.
+    const webkitPrefix = '/send --workspace\u00a0';
+    await type(webkitPrefix);
+    expect(api.sendArgumentCompleter?.(webkitPrefix)?.items).toHaveLength(2);
   } finally {
     act(() => root.unmount());
   }

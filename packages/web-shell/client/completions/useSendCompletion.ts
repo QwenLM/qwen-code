@@ -153,7 +153,7 @@ export function useSendCompletion(
           : undefined,
       );
       setRequest(
-        binding && /^\/send[ \t]+--workspace[ \t]+(?:[^\s]*)$/.test(text)
+        binding && /^\/send[^\S\r\n]+--workspace[^\S\r\n]+\S*$/.test(text)
           ? scope
           : undefined,
       );

@@ -504,6 +504,9 @@ ${v.url}`
     'ワークスペースがバインドされています。このセッションではメッセージを送信できません。',
   'managed.workspaceSharedFiles':
     '同じワークスペース内のセッションはファイルを共有します。実行前にディレクトリの利用可否を確認します。',
+  'send.commandCase': '小文字の /send を使用してください。',
+  'send.managedNewOnly':
+    'ローカルセッションから --daemon と --session-id を指定せずに新しい管理対象セッションを開始してください。',
   'send.managedUnavailable':
     'セッションを開始できる管理対象ワークスペースが見つかりません。',
   'send.managedInvalid':

@@ -13228,12 +13228,6 @@ export function App({
         pushToast('error', t('send.managedInvalid'));
         return false;
       }
-      const managedSubSessionBinding =
-        managed && !linked && !command.sessionId ? managedBinding : undefined;
-      if (managed && !managedSubSessionBinding) {
-        pushToast('error', t('managed.unavailable'));
-        return false;
-      }
       const workspaceCwd =
         linked || managed
           ? command.workspace
@@ -13242,9 +13236,18 @@ export function App({
             : resolveSendWorkspace(sendWorkspaces, command.workspace);
       if (
         lockedWorkspaceCwd &&
-        (linked || workspaceCwd !== lockedWorkspaceCwd)
+        (linked || managed || workspaceCwd !== lockedWorkspaceCwd)
       ) {
         pushToast('error', t('send.workspaceLocked'));
+        return false;
+      }
+      if (managed && (managedMode || linked || command.sessionId)) {
+        pushToast('error', t('send.managedNewOnly'));
+        return false;
+      }
+      const managedSubSessionBinding = managed ? managedBinding : undefined;
+      if (managed && !managedSubSessionBinding) {
+        pushToast('error', t('managed.unavailable'));
         return false;
       }
       if (linked && !sendDaemonAvailable) {
@@ -13305,7 +13308,6 @@ export function App({
           },
           connection.clientId,
         );
-        if (managed && (!isCurrentSend() || !owner.isCurrent())) return true;
         commitAccepted?.();
         if (!linked && !managed) {
           sessionCatalogController.sessionCreated(
@@ -13313,11 +13315,13 @@ export function App({
             result.sessionId,
           );
         }
-        if (owner.isCurrent()) {
+        if (owner.isCurrent() && (!managed || isCurrentSend())) {
           setSubSessionTasksRefresh((value) => value + 1);
         }
         return true;
       } catch (error) {
+        // A late failure keeps the original draft. Don't show its error or
+        // pause launches on a different session or provider.
         if (managed && (!isCurrentSend() || !owner.isCurrent())) return false;
         if (appMountedRef.current && isSystemOverloadedError(error)) {
           const message = extractErrorDetail(error);
@@ -13343,6 +13347,7 @@ export function App({
       onSubmitBefore,
       pushToast,
       managedBinding,
+      managedMode,
       checkManagedTarget,
       isCurrentSend,
       sendDaemonAvailable,
@@ -24883,7 +24888,7 @@ export function App({
               return false;
             }
             if (cmd !== 'send') {
-              pushToast('error', t('managed.unavailable'));
+              pushToast('error', t('send.commandCase'));
               return false;
             }
             const parsed = parseSendCommand(text.slice(match[0].length));
@@ -27494,7 +27499,7 @@ export function App({
         environmentPanelItems.includes('subSessions')
           ? subSessions.fleet.onOpenPanel
           : undefined,
-      onOpenOverview: subSessions.hasTaskSnapshot
+      onOpenOverview: subSessions.fleet.hasOverviewHistory
         ? parentOverview.open
         : undefined,
     }),
@@ -27503,7 +27508,6 @@ export function App({
       environmentPanelReachable,
       parentOverview.open,
       subSessions.fleet,
-      subSessions.hasTaskSnapshot,
     ],
   );
   useEffect(() => {
@@ -28907,7 +28911,7 @@ export function App({
     teamPanelMessages: toolActivityMessages,
     onOpenTeamMemberSession: openSessionPanel,
     subSessionsOverview: {
-      tasks: subSessions.tasks.filter((task) => !isManagedSubSessionTask(task)),
+      tasks: subSessions.overviewTasks,
       refresh: () => setSubSessionTasksRefresh((n) => n + 1),
       workspaceCwd: lockedWorkspaceCwd,
       managedMode,

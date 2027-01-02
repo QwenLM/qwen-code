@@ -722,6 +722,22 @@ describe('findComposerTaskTab', () => {
     workspaceCwd: '/ws',
   });
 
+  it('keeps same-ID launches distinct across Managed workspaces and daemon links', () => {
+    const managed = { ...session, managedWorkspaceId: 'w1' };
+    const tasks = [
+      session,
+      managed,
+      { ...session, managedWorkspaceId: 'w2' },
+      { ...session, daemonLink: 'peer' },
+    ];
+    expect(getComposerTaskChipGroups(tasks, { includeAgents: false })).toEqual([
+      { kind: 'session', tasks },
+    ]);
+    const local = tab(sessionTabId(session));
+    expect(findComposerTaskTab([local], session, 'source')).toBe(local);
+    expect(findComposerTaskTab([local], managed, 'source')).toBeUndefined();
+  });
+
   it('keeps a session on a linked daemon apart from one with the same id here', () => {
     const target = {
       daemonLink: 'devbox',
