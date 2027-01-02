@@ -18,6 +18,8 @@ import {
   TerminalTargets,
   TerminalSelection,
   TerminalPreview,
+  isSafeTerminalCommand,
+  normalizeTerminalCommand,
   terminalAiComposer,
   useTerminalAi,
 } from './TerminalAi';
@@ -234,6 +236,72 @@ it('keeps terminal keystrokes with xterm and uses Tab to reach a visible selecti
     expect(keydown('Tab')).toBe(true);
     expect(terminalKey).toHaveBeenCalledTimes(7);
     expect(document.activeElement).toBe(textarea);
+  } finally {
+    element.remove();
+  }
+});
+it('routes shell keys from a focused selection action through xterm keyboard events', () => {
+  const element = document.createElement('div');
+  const textarea = document.createElement('textarea');
+  const events: KeyboardEvent[] = [];
+  const terminalKey = vi.fn((event: KeyboardEvent) => {
+    events.push(event);
+    event.preventDefault();
+  });
+  textarea.addEventListener('keydown', terminalKey, true);
+  element.append(textarea);
+  host.before(element);
+  try {
+    const terminal = {
+      ...term,
+      element,
+      textarea,
+      hasSelection: () => true,
+    } as unknown as Terminal;
+    termFocus.mockClear();
+    render(
+      <I18nProvider language="en">
+        <TerminalSelection composer={composer} term={terminal} />
+      </I18nProvider>,
+    );
+    const copy = button('Copy');
+    copy.focus();
+    const dispatch = (key: string, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      act(() => copy.dispatchEvent(event));
+      return event;
+    };
+    for (const [key, init] of [
+      ['ArrowUp', {}],
+      ['Backspace', {}],
+      ['Enter', {}],
+      ['c', { ctrlKey: true }],
+    ] as const) {
+      expect(dispatch(key, init).defaultPrevented).toBe(true);
+    }
+    expect(
+      events.map((event) => [
+        event.key,
+        (event as KeyboardEvent & { keyCode: number }).keyCode,
+        event.ctrlKey,
+      ]),
+    ).toEqual([
+      ['ArrowUp', 38, false],
+      ['Backspace', 8, false],
+      ['Enter', 13, false],
+      ['c', 67, true],
+    ]);
+    expect(events.every((event) => event.target === textarea)).toBe(true);
+    expect(termFocus).toHaveBeenCalled();
+    events.length = 0;
+    const space = dispatch(' ');
+    expect(space.defaultPrevented).toBe(false);
+    expect(events).toHaveLength(0);
   } finally {
     element.remove();
   }
@@ -599,12 +667,49 @@ it('hides the terminal trigger for a multi-line shell fence', () => {
     <TerminalTargets.Provider value={{ tabs: [], stage: vi.fn() }}>
       <I18nProvider language="en">
         <Markdown
-          content={'```bash\nnpm ci\nnpm test\n```\n\n```sh\necho ok\n```'}
+          content={'```bash\n$ npm ci\nnpm test\n```\n\n```sh\necho ok\n```'}
         />
       </I18nProvider>
     </TerminalTargets.Provider>,
   );
   expect(host.textContent?.match(/To terminal/g)).toHaveLength(1);
+});
+it('strips a leading shell prompt before staging a fenced command', () => {
+  expect(normalizeTerminalCommand('$ npm run build')).toBe('npm run build');
+  expect(normalizeTerminalCommand('PS C:\\repo> npm test')).toBe('npm test');
+  expect(normalizeTerminalCommand('> Get-ChildItem')).toBe('Get-ChildItem');
+  expect(normalizeTerminalCommand('$ npm ci\nnpm test')).toBe(
+    'npm ci\nnpm test',
+  );
+  expect(
+    isSafeTerminalCommand(normalizeTerminalCommand('$ npm ci\nnpm test')),
+  ).toBe(false);
+  const stage = vi.fn();
+  render(
+    <TerminalTargets.Provider value={{ tabs: [], stage }}>
+      <I18nProvider language="en">
+        <Markdown content={'```bash\n$ npm run build\n```'} />
+      </I18nProvider>
+    </TerminalTargets.Provider>,
+  );
+  const trigger = button('To terminal');
+  act(() => {
+    trigger.focus();
+    trigger.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+    trigger.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  const item = document.querySelector<HTMLElement>('[role="menuitem"]');
+  expect(item).toBeDefined();
+  act(() => {
+    item!.focus();
+    item!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+  expect(stage).toHaveBeenCalledWith('npm run build', undefined);
 });
 it('offers cmd and bat fences through the terminal menu', () => {
   render(

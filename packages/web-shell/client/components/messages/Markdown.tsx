@@ -34,7 +34,10 @@ import {
   isTooLargeToHighlight,
 } from './codeHighlighter';
 import { useI18n } from '../../i18n';
-import { TerminalCommand } from '../terminal/TerminalAi';
+import {
+  normalizeTerminalCommand,
+  TerminalCommand,
+} from '../terminal/TerminalAi';
 import type { ShellKind } from '../../hooks/shell-path-escape';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import {
@@ -633,6 +636,7 @@ function CodeBlock({
     extractRawFenceLanguage(className),
   );
   const code = String(children).replace(/\n$/, '');
+  const terminalCommand = normalizeTerminalCommand(code);
   const presetId = usePresetId();
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';
@@ -776,7 +780,7 @@ function CodeBlock({
             !isStreaming &&
             Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang) && (
               <TerminalCommand
-                command={code}
+                command={terminalCommand}
                 className={styles.codeBlockCopy}
               />
             )}

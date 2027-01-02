@@ -108,8 +108,7 @@ export function TerminalToolbar({
       await write;
       if (options.feedback !== false) notifyFeedback('terminal.surface.copied');
     } catch {
-      if (options.feedback !== false)
-        notifyFeedback('terminal.surface.clipboard');
+      notifyFeedback('terminal.surface.clipboard');
     }
   }
 

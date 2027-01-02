@@ -52,6 +52,76 @@ export function isSafeTerminalCommand(text: string): boolean {
   return !!text.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text);
 }
 
+export function normalizeTerminalCommand(text: string): string {
+  return text.replace(/^[ \t]*(?:PS[^>\r\n]*>|[$>%])[ \t]+/, '');
+}
+
+const TERMINAL_KEY_CODES: Record<string, number> = {
+  Backspace: 8,
+  Enter: 13,
+  ArrowLeft: 37,
+  ArrowUp: 38,
+  ArrowRight: 39,
+  ArrowDown: 40,
+  Delete: 46,
+  Home: 36,
+  End: 35,
+  Insert: 45,
+  PageUp: 33,
+  PageDown: 34,
+};
+const TERMINAL_FORWARD_KEYS = new Set(Object.keys(TERMINAL_KEY_CODES));
+
+function forwardTerminalKey(term: Terminal, native: KeyboardEvent): boolean {
+  const textarea = term.textarea;
+  if (!textarea || native.isComposing) return false;
+  const ctrlC =
+    native.ctrlKey &&
+    !native.shiftKey &&
+    !native.altKey &&
+    !native.metaKey &&
+    native.key.toLowerCase() === 'c';
+  const plain =
+    !native.ctrlKey &&
+    !native.metaKey &&
+    !native.altKey &&
+    (native.key.length === 1 || TERMINAL_FORWARD_KEYS.has(native.key));
+  if (!plain && !ctrlC) return false;
+  const keyCode =
+    native.keyCode ||
+    TERMINAL_KEY_CODES[native.key] ||
+    (native.key.length === 1 ? native.key.toUpperCase().charCodeAt(0) : 0);
+  if (!keyCode) return false;
+  const init: KeyboardEventInit = {
+    key: native.key,
+    code: native.code,
+    bubbles: true,
+    cancelable: true,
+    ctrlKey: native.ctrlKey,
+    shiftKey: native.shiftKey,
+    altKey: native.altKey,
+    metaKey: native.metaKey,
+    repeat: native.repeat,
+  };
+  const down = new KeyboardEvent('keydown', init);
+  Object.defineProperty(down, 'keyCode', { get: () => keyCode });
+  Object.defineProperty(down, 'which', { get: () => keyCode });
+  textarea.dispatchEvent(down);
+  if (
+    !down.defaultPrevented &&
+    plain &&
+    !native.ctrlKey &&
+    native.key.length === 1
+  ) {
+    const press = new KeyboardEvent('keypress', init);
+    for (const prop of ['keyCode', 'which', 'charCode'] as const) {
+      Object.defineProperty(press, prop, { get: () => keyCode });
+    }
+    textarea.dispatchEvent(press);
+  }
+  return true;
+}
+
 export function terminalAiComposer(
   composer: TableComposer | undefined,
   {
@@ -413,6 +483,17 @@ export function TerminalSelection({
           term.clearSelection();
           setSelection('');
           setBlocked(undefined);
+          term.focus();
+          return;
+        }
+        if (event.key === 'Tab' || event.nativeEvent.isComposing) return;
+        const target = event.target;
+        const onButton =
+          target instanceof HTMLElement && target.closest('button') !== null;
+        if (onButton && event.key === ' ') return;
+        if (forwardTerminalKey(term, event.nativeEvent)) {
+          event.preventDefault();
+          event.stopPropagation();
           term.focus();
         }
       }}
