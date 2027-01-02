@@ -6368,6 +6368,8 @@ export const ZH: Messages = {
         'worktreeRestore.runtime': '工作区尚未就绪。请先检查工作区状态再重试。',
         'worktreeRestore.unavailable':
           '当前无法恢复快照。请刷新会话列表，在原工作区确认快照是否可用。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `可通过输入框上方的“${v?.action}”按钮重试。`,
         'worktreeRestore.busy':
           '会话正忙。请等待当前操作结束，再刷新会话列表。',
         'worktreeRestore.overloaded': '服务器负载过高。请稍后再查看会话状态。',

@@ -304,6 +304,14 @@ Following `packages/web-shell/AGENTS.md` (Simplicity First, hover-free touch rea
 4. **Six-language coverage**: Add all new copy keys to `packages/web-shell/client/components/managed/compute-nodes/worker-workspace-messages.ts` across all 6 `WebShellLanguage` locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ru`, `ar`).
 5. **Ratchet compliance**: **`ManagedSessionsPage.tsx` = 0 lines changed.**
 
+### 5.3 B2 acceptance against B1
+
+- The client and removal dialog replace all four counts (including ignored files) and scan state on conflict. Missing values are unknown. Incomplete and unknown scans remain visible even at zero. An incomplete nested-repository walk is a non-overridable `workspace_git_unavailable`; incomplete dirty listings remain overridable. An absent directory offers a read-only recheck and, if still bound, ordinary unbinding through `manage`. Never submit worktree removal from this state. A restored checkout requires a fresh decision to delete files. A hard blocker always wins. Rechecking is read-only and clears force and branch consent; never replay removal.
+- Only literal `workspaceUnbound: true` confirms retirement. Only `worktreeRemoved: true` without `alreadyRemoved` confirms disk deletion. Absence (including legacy dual flags) is not deletion. Keep ordinary unbinding separate. On close after confirmed unbinding, pass the workspace ID to navigation even when directory deletion failed. A refresh alone cannot clear the retired selection.
+- On create failure, `workspaceBound: true` refreshes the catalog and prevents recreation. Otherwise show `compensation` cleaned/failed independently of the error code, including `java_workspace_materialization_failed`. `compensation: retained` keeps the checkout because materialization may have started: refresh the catalog and rebind the same directory; never recreate. New-branch mode refuses a name already present in the inspected branch list; the Worker remains the authority for ref conflicts and rollback. After processing explicit binding and compensation details, treat browser, gateway and relay timeouts as uncertain. Refresh the catalog and close the form without offering another create attempt.
+- Capture the exact valid branch at confirmation only with `supportsExpectedBranch: true`. Recheck before submitting; a changed snapshot, detached HEAD, capability loss, 409 branch change or 501 unsupported response clears consent. Never substitute a refreshed name for `expectedBranch`. Directory-only cleanup omits all branch fields. Serve now reports `workspaceBound: true` on capability sync failure after Java confirmation; never infer it from a generic failure.
+- Validate menu → creation → cleanup in Chromium with mocked routes, including the removal dialog at narrow widths. This does not establish live Worker behavior. No backend changes in B2.
+
 ## 6. Implementation Slice Breakdown & Detailed Slice 1 Plan
 
 ### 6.1 Three-Slice Delivery Plan

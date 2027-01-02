@@ -39,6 +39,26 @@ describe('first send from a retained checkout', () => {
     expect(canSendAfterRestore(target)).toBe(false);
   });
 
+  it('separates unknown restore eligibility from a missing snapshot', () => {
+    const unknown = {
+      ...preview,
+      worktree: { ...preview.worktree, canRestore: undefined },
+    };
+    expect(canSendAfterRestore(unknown)).toBe(false);
+    expect(
+      canSendAfterRestore(unknown, { allowUnknownEligibility: true }),
+    ).toBe(true);
+    expect(
+      canSendAfterRestore(
+        {
+          ...preview,
+          worktree: { ...preview.worktree, canRestore: false },
+        },
+        { allowUnknownEligibility: true },
+      ),
+    ).toBe(false);
+  });
+
   it.each([
     { ...live, clientId: '' },
     { ...live, worktreeState: undefined },

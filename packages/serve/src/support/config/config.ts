@@ -1844,8 +1844,8 @@ export async function loadCliConfig(
       // command that only reads. In the execution sandbox every command asks.
       if (!trustedFolder || safeMode || shellExecutionSandbox) {
         denyUnlessAllowed(ToolNames.SHELL as ToolName);
+        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
       }
-      denyUnlessAllowed(ToolNames.MONITOR as ToolName);
     };
 
     switch (approvalMode) {
@@ -1859,17 +1859,6 @@ export async function loadCliConfig(
         break;
       case ApprovalMode.AUTO_EDIT:
         limitCommands();
-        break;
-      case ApprovalMode.YOLO:
-        // One-shot runs do not wait for monitors or send late events to the
-        // model. YOLO skips approval, but does not change that lifecycle.
-        // Unregister Monitor instead of denying it: a gated cron_create task
-        // evaluates its gate as a Monitor command, and a bare deny rule would
-        // refuse that task at every fire.
-        if (!isExplicitlyAllowed(ToolNames.MONITOR as ToolName)) {
-          const name = ToolNames.MONITOR as string;
-          if (!disabledTools.includes(name)) disabledTools.push(name);
-        }
         break;
       default:
         break;

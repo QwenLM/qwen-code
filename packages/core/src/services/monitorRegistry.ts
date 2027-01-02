@@ -281,15 +281,22 @@ export class MonitorRegistry {
 
   /**
    * Sends an interim notification whose text the caller wrote. It counts
-   * toward maxEvents like an event, and keeps no event line.
+   * toward maxEvents like an event, and keeps no event line. Notices about
+   * past output can opt out of recording activity.
    */
-  emitNotice(monitorId: string, text: string): void {
+  emitNotice(
+    monitorId: string,
+    text: string,
+    { recordActivity = true }: { recordActivity?: boolean } = {},
+  ): void {
     const entry = this.monitors.get(monitorId);
     if (!entry || entry.status !== 'running') return;
 
     entry.eventCount++;
-    entry.lastEventTime = Date.now();
-    this.resetIdleTimer(entry);
+    if (recordActivity) {
+      entry.lastEventTime = Date.now();
+      this.resetIdleTimer(entry);
+    }
     this.emitNotification(entry, undefined, stripDisplayControlChars(text));
     this.stopAtMaxEvents(entry);
   }
@@ -354,7 +361,8 @@ export class MonitorRegistry {
    * - `notify: false` (silent cancel, e.g. owner-agent teardown): settle to
    *   `'cancelled'` *first*, then abort. The status transition is locked in
    *   before any abort-listener can run, so an abort-triggered `fail()` or
-   *   `complete()` can't race in and overwrite the terminal status. The
+   *   `complete()` can't race in and overwrite the terminal status. `notified`
+   *   is set first, so a status subscriber sees that no notice follows. The
    *   owner is woken via `dispatchOwnerLifecycleWake()` instead of the
    *   notification channel.
    *
@@ -370,8 +378,8 @@ export class MonitorRegistry {
     if (!entry || entry.status !== 'running') return;
 
     if (options.notify === false) {
-      this.settle(entry, 'cancelled');
       entry.notified = true;
+      this.settle(entry, 'cancelled');
       debugLogger.info(`Monitor cancelled: ${monitorId}`);
       entry.abortController.abort();
       this.dispatchOwnerLifecycleWake(entry);

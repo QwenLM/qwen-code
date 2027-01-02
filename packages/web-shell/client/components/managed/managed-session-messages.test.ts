@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ManagedAgentSessionEvent } from './managed-agent-provider';
 import {
   createManagedMessageProjector,
+  latestManagedTurnFailure,
   managedEventsToMessages,
   mergeManagedEvents,
 } from './managed-session-messages';
@@ -48,6 +49,53 @@ describe('Managed transcript projection', () => {
       expect(mergeManagedEvents([first], [second])).toEqual([second]);
     },
   );
+  it('scopes failure codes to the latest turn through late tool and runtime updates', () => {
+    const failure = {
+      code: 'ssh_runtime_outcome_unknown',
+      errorKind: 'remote',
+    };
+    const events = [
+      event(1, 'failed', failure),
+      event(2, 'tool_result_updated'),
+      event(3, 'runtime_failed'),
+    ];
+    expect(latestManagedTurnFailure(events, 'p1')).toEqual(failure);
+    expect(latestManagedTurnFailure(events, 'p2')).toBeUndefined();
+    events.push(event(4, 'tool_completed', {}, 'p1'));
+    expect(latestManagedTurnFailure(events, 'p1')).toEqual(failure);
+    expect(
+      latestManagedTurnFailure(
+        [event(1, 'failed', failure), event(2, 'completed', {}, 'p1')],
+        'p1',
+      ),
+    ).toBeUndefined();
+    events.push(event(5, 'accepted', {}, 'p2'));
+    expect(latestManagedTurnFailure(events, undefined)).toBeUndefined();
+    events.push(event(6, 'failed', { code: 'model_request_timeout' }, 'p2'));
+    expect(latestManagedTurnFailure(events, 'p2')?.code).toBe(
+      'model_request_timeout',
+    );
+  });
+
+  it('ignores a late tool update from another turn after the latest failure', () => {
+    const failure = { code: 'ssh_runtime_outcome_unknown' };
+    const events = [
+      event(1, 'failed', failure, 'p1'),
+      event(2, 'tool_result_updated', {}, 'p0'),
+    ];
+    expect(latestManagedTurnFailure(events, 'p1')).toEqual(failure);
+    expect(latestManagedTurnFailure(events, undefined)).toEqual(failure);
+    expect(
+      latestManagedTurnFailure(
+        [
+          event(1, 'failed', failure, 'p1'),
+          event(2, 'tool_result_updated', {}, 'p1'),
+        ],
+        'p1',
+      ),
+    ).toEqual(failure);
+  });
+
   it('preserves the failed event code as errorKind data for retry classification', () => {
     const messages = managedEventsToMessages([
       event(1, 'failed', {

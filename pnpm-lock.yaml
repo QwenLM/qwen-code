@@ -2020,6 +2020,9 @@ importers:
       dotenv:
         specifier: ^17.1.0
         version: 17.4.2
+      marked:
+        specifier: ^15.0.12
+        version: 15.0.12
       react:
         specifier: ^19.2.4
         version: 19.2.4

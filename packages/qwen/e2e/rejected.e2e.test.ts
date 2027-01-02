@@ -126,3 +126,23 @@ describe('0.28 tool names', () => {
     expectRejected(r, /run_shell_command[\s\S]*Bash/);
   });
 });
+
+// 0.x local management subcommands must fail locally with zero model requests
+// rather than forwarding the command text as a prompt (#23547 H2, #23750).
+describe('0.x local management subcommands', () => {
+  it.each([
+    ['H2-sessions', ['sessions', 'list'], /--list-sessions|sessions/i],
+    ['H2-extensions', ['extensions', 'list'], /plugins|extensions/i],
+    ['H2-worker', ['worker', 'status'], /worker/i],
+    ['H2-review', ['review', 'parse-args'], /review/i],
+  ])(
+    '[%s] %j exits non-zero without contacting the model',
+    async (_id, args, pattern) => {
+      const r = await runQwen({
+        args,
+        model: [reply('should not be called')],
+      });
+      expectRejected(r, pattern);
+    },
+  );
+});
