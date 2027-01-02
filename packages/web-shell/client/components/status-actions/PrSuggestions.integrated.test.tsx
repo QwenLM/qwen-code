@@ -135,7 +135,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       expect(screen.getByText('2 files · 404 behind')).toBeTruthy();
     });
 
-    // UI button label stays English while filled prompt uses zh-CN output language
+    // UI button label stays English while filled prompt uses zh-CN output language,
+    // and bar draft fill never triggers side-effecting pre-compression.
     const barContainer = screen.getByTestId('bar');
     const barFixButton = barContainer.querySelector(
       'button[data-web-shell-pr-suggestion-action="conflict"]',
@@ -143,10 +144,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(barFixButton).not.toBeNull();
     expect(barFixButton!.textContent).toBe('Fix conflicts');
     fireEvent.click(barFixButton!);
-    await waitFor(() => {
-      expect(compactSession).toHaveBeenCalledTimes(1);
-      expect(fill).toHaveBeenCalledTimes(1);
-    });
+    expect(fill).toHaveBeenCalledTimes(1);
+    expect(compactSession).not.toHaveBeenCalled();
     const filledPrompt = String(fill.mock.calls[0]?.[0]);
     expect(filledPrompt).toContain('解决冲突并推送');
     expect(filledPrompt).toContain('feat/web-shell-unified-changes-panel');
@@ -177,7 +176,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
-  it('reports a blocked composer when fill fails after async pre-compression', async () => {
+  it('reports a blocked composer immediately without triggering pre-compression on bar fill', async () => {
     const fill = vi.fn(() => false);
     const compactSession = vi.fn(async () => undefined);
     render(
@@ -215,17 +214,13 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       ) as HTMLButtonElement | null;
     expect(barFixButton).not.toBeNull();
     fireEvent.click(barFixButton!);
-    await waitFor(() => {
-      expect(compactSession).toHaveBeenCalledTimes(1);
-      expect(fill).toHaveBeenCalledTimes(1);
-    });
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          'Exit shell mode or clear the leading / or ! command to fill the prompt',
-        ),
-      ).toBeTruthy();
-    });
+    expect(fill).toHaveBeenCalledTimes(1);
+    expect(compactSession).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(
+        'Exit shell mode or clear the leading / or ! command to fill the prompt',
+      ),
+    ).toBeTruthy();
   });
 
   it('shows optimistic resolving state across re-render at same observedAt and clears when observedAt advances', async () => {
