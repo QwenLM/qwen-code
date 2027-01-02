@@ -5956,6 +5956,8 @@ jobs:
           AGENT_START=$SECONDS
           # Pause workflow-command parsing around streamed agent stdout
           # (docs/design/2026-11-30-verify-publish-report-recovery.md §7.).
+          # The runner's stdout can be nonblocking. Let Node handle backpressure
+          # so tee writes to a blocking pipe and keeps recording the transcript.
           stop_token="qwen-verify-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e
@@ -5963,10 +5965,8 @@ jobs:
             --prompt "/verify-pr ${PR_NUMBER} --repo ${REPOSITORY}" \
             --append-system-prompt "Store all temporary verification clones, A/B worktrees, install trees, and test files under TMPDIR=${VERIFY_SCRATCH}. Use mktemp -d inside that directory; do not create hardcoded /tmp paths for verification. Pass this directory requirement to every subagent. Keep final verification artifacts in their canonical workspace paths so they are collected before scratch cleanup." \
             --output-format stream-json \
-            | tee "$RUNNER_TEMP/verify-results/output.jsonl"
-          # Snapshot BOTH stages: a full/unwritable results volume fails tee
-          # while qwen exits 0, and reading only [0] would publish `pass` over
-          # a truncated evidence stream.
+            | tee "$RUNNER_TEMP/verify-results/output.jsonl" \
+            | node -e 'process.stdin.pipe(process.stdout)'
           # Snapshot the WHOLE array in one command: any assignment is
           # itself a command and resets PIPESTATUS, so reading [0] and then
           # [1] leaves the second read unset — which under `set -u` aborts
@@ -5978,7 +5978,8 @@ jobs:
           # them: timeout, signal kill, tee failure and success alike.
           printf '\n::%s::\n' "$stop_token"
           AGENT_STATUS=${PIPE_STATUS[0]}
-          TEE_STATUS=${PIPE_STATUS[1]:-0}
+          TEE_STATUS=${PIPE_STATUS[1]}
+          LOG_STATUS=${PIPE_STATUS[2]}
           EXIT_CODE=$AGENT_STATUS
           set -e
           AGENT_ELAPSED=$((SECONDS - AGENT_START))
@@ -6017,11 +6018,9 @@ jobs:
           else
             VERDICT='pass'
           fi
-          if [ "${TEE_STATUS:-0}" -ne 0 ] && [ "$VERDICT" = 'pass' ]; then
-            # tee failed (full or unwritable results volume) while qwen exited
-            # 0: the evidence stream may be truncated, so this is not a pass.
+          if [ "$VERDICT" = 'pass' ] && (( TEE_STATUS != 0 || LOG_STATUS != 0 )); then
             VERDICT='infra-error'
-            echo "::error::Failed to write the agent output stream (tee exit ${TEE_STATUS}); reporting an infrastructure failure rather than a pass."
+            echo "::error::Failed to write the agent output stream (tee exit ${TEE_STATUS}, log relay exit ${LOG_STATUS})."
           fi
           echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
           # verdict.txt is read only by the publisher, from the uploaded

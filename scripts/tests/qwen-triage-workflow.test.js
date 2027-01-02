@@ -4680,11 +4680,34 @@ describe('qwen-triage verify hardening', () => {
   // tee can fail (full/unwritable volume) while qwen exits 0; reading only
   // PIPESTATUS[0] would publish `pass` over a truncated evidence stream.
   // And 137 is ambiguous between the watchdog and an OOM kill.
-  it('classifies tee failures and distinguishes watchdog kills from crashes', () => {
+  it('handles runner backpressure and preserves output failures and watchdog status', () => {
     const runStep = step('Run verification agent');
+    expect(runStep.replace(/\\\n\s*/g, '')).toContain(
+      'tee "$RUNNER_TEMP/verify-results/output.jsonl" | node -e \'process.stdin.pipe(process.stdout)\'',
+    );
     expect(runStep).toContain('PIPE_STATUS=("${PIPESTATUS[@]}")');
-    expect(runStep).toContain('TEE_STATUS=${PIPE_STATUS[1]:-0}');
-    expect(runStep).toMatch(/TEE_STATUS:-0.*-ne 0/s);
+    expect(runStep).toContain('TEE_STATUS=${PIPE_STATUS[1]}');
+    expect(runStep).toContain('LOG_STATUS=${PIPE_STATUS[2]}');
+    const guard = runStep.match(
+      /if \[ "\$VERDICT" = 'pass' \] && \(\( TEE_STATUS[\s\S]*?\n +fi/,
+    );
+    expect(guard).toBeTruthy();
+    for (const [tee, relay, initial, expected] of [
+      [0, 0, 'pass', 'pass'],
+      [1, 0, 'pass', 'infra-error'],
+      [0, 1, 'pass', 'infra-error'],
+      [1, 1, 'timeout', 'timeout'],
+    ]) {
+      const result = execFileSync(
+        'bash',
+        [
+          '-euc',
+          `TEE_STATUS=${tee}; LOG_STATUS=${relay}; VERDICT=${initial}\n${guard[0]}\necho "$VERDICT"`,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(result.trim().split('\n').at(-1)).toBe(expected);
+    }
     expect(runStep).toContain('WATCHDOG_FIRED');
   });
 
@@ -19567,6 +19590,7 @@ describe('qwen-triage workflow-command containment', () => {
         writeFileSync(p, lines.join('\n') + '\n');
         chmodSync(p, 0o755);
       };
+      symlinkSync(process.execPath, join(bin, 'node'));
       // GNU timeout's two leading operands, then the command; runuser's
       // `-u node --`. Everything after them (env -i, the agent, tee) is real.
       writeExe('timeout', ['#!/bin/bash', 'shift 2', 'exec "$@"']);
