@@ -107,22 +107,30 @@ export function fetchSessionMidTurnMessagesDeduped(
       );
 }
 
-export function fetchSessionTasksDeduped(
-  session: DaemonSessionClient,
-  opts?: {
-    includeSubSessions?: boolean;
-    includeRemoteSubSessions?: boolean;
-    includeMonitorEvents?: boolean;
-  },
-): ReturnType<DaemonSessionClient['tasks']> {
-  const taskRequest = {
+export function buildSessionTasksQuery(opts?: {
+  includeSubSessions?: boolean;
+  includeRemoteSubSessions?: boolean;
+  includeManagedSubSessions?: boolean;
+  includeMonitorEvents?: boolean;
+}) {
+  return {
     ...(opts?.includeSubSessions ? { includeSubSessions: true } : {}),
     ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
       ? { includeRemoteSubSessions: true }
       : {}),
+    ...(opts?.includeSubSessions && opts.includeManagedSubSessions
+      ? { includeManagedSubSessions: true }
+      : {}),
     ...(opts?.includeMonitorEvents ? { includeMonitorEvents: true } : {}),
   };
-  const key = `tasks:${taskRequest.includeSubSessions ? '1' : '0'}:${taskRequest.includeRemoteSubSessions ? '1' : '0'}:${taskRequest.includeMonitorEvents ? '1' : '0'}`;
+}
+
+export function fetchSessionTasksDeduped(
+  session: DaemonSessionClient,
+  opts?: Parameters<typeof buildSessionTasksQuery>[0],
+): ReturnType<DaemonSessionClient['tasks']> {
+  const taskRequest = buildSessionTasksQuery(opts);
+  const key = `tasks:${JSON.stringify(taskRequest)}`;
   return dedupInFlight(session, key, () => session.tasks(taskRequest));
 }
 

@@ -37,6 +37,22 @@ function makeTask(
 }
 
 describe('sub-session-fleet-model', () => {
+  it('labels Managed launches without offering local cancellation', () => {
+    const named = makeTask('managed-docs', {
+      managedWorkspaceDisplayName: 'Docs',
+      workspaceCwd: 'managed:w1',
+      managedWorkspaceId: 'w1',
+    });
+    const task = makeTask('managed', {
+      workspaceCwd: 'managed:w1',
+      managedWorkspaceId: 'w1',
+    });
+    expect(buildSubSessionFleetEntries([named, task])).toMatchObject([
+      { location: 'Docs · managed:w1', canCancel: false },
+      { location: 'managed:w1', canCancel: false },
+    ]);
+  });
+
   it('classifies waiting only while running and ignores stale waiting flags on settled tasks', () => {
     expect(
       classifySubSessionBucket({ status: 'running', waitingForInput: true }),
@@ -374,6 +390,21 @@ describe('sub-session-fleet-model', () => {
     expect(entry.gitBranch).toBe('feat/fallback');
     expect(entry.lastTurnAt).toBe(start + 100);
     expect(entry.waitingForApproval).toBe(true);
+  });
+
+  it('disables inline cancel for a running Managed launch and names its workspace', () => {
+    const managed = makeTask('managed-1', {
+      status: 'running',
+      managedWorkspaceId: 'w1',
+      managedWorkspaceDisplayName: 'Editorial',
+      workspaceCwd: 'managed:w1',
+    });
+    const entries = buildSubSessionFleetEntries([managed], {
+      baseWorkspaceCwd: '/work/qwen-code',
+    });
+    const entry = entries.find((e) => e.task.id === 'managed-1');
+    expect(entry?.canCancel).toBe(false);
+    expect(entry?.location).toBe('Editorial · managed:w1');
   });
 
   it('disables inline cancel for remote daemonLink launches and omits banner when all settled or < 2', () => {

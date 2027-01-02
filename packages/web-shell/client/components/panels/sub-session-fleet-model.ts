@@ -9,6 +9,10 @@ import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import {
+  getManagedSubSessionWorkspaceId,
+  isManagedSubSessionTask,
+} from '../../utils/managed-sub-session';
 import { workspaceBasename } from '../../utils/workspace';
 import {
   derivePrQuickSignal,
@@ -96,12 +100,12 @@ export function subSessionSummaryKey(
 export function subSessionTaskTargetKey(
   task: Pick<
     DaemonSessionSubSessionTaskStatus,
-    'daemonLink' | 'workspaceCwd' | 'sessionId'
+    'daemonLink' | 'workspaceCwd' | 'sessionId' | 'managedWorkspaceId'
   >,
   baseWorkspaceCwd?: string,
 ): string {
   const workspaceCwd = task.workspaceCwd || baseWorkspaceCwd || '';
-  return `${task.daemonLink ?? ''}\0${workspaceCwd}\0${task.sessionId}`;
+  return `${task.daemonLink ?? ''}\0${task.managedWorkspaceId ?? ''}\0${workspaceCwd}\0${task.sessionId}`;
 }
 
 function isPlaceholderLabel(label: string, sessionId: string): boolean {
@@ -237,9 +241,20 @@ export function classifySubSessionBucket(
 }
 
 export function resolveSubSessionLocation(
-  task: Pick<DaemonSessionSubSessionTaskStatus, 'daemonLink' | 'workspaceCwd'>,
+  task: Pick<
+    DaemonSessionSubSessionTaskStatus,
+    | 'daemonLink'
+    | 'workspaceCwd'
+    | 'managedWorkspaceId'
+    | 'managedWorkspaceDisplayName'
+  >,
   baseWorkspaceCwd: string | undefined,
 ): string | undefined {
+  const managedId = getManagedSubSessionWorkspaceId(task);
+  if (managedId) {
+    const name = task.managedWorkspaceDisplayName?.trim();
+    return name ? `${name} · managed:${managedId}` : `managed:${managedId}`;
+  }
   if (task.daemonLink) return task.daemonLink;
   if (!baseWorkspaceCwd || !task.workspaceCwd) return undefined;
   if (task.workspaceCwd === baseWorkspaceCwd) return undefined;
@@ -249,7 +264,7 @@ export function resolveSubSessionLocation(
 function lookupSubSessionSummary(
   task: Pick<
     DaemonSessionSubSessionTaskStatus,
-    'daemonLink' | 'workspaceCwd' | 'sessionId'
+    'daemonLink' | 'workspaceCwd' | 'sessionId' | 'managedWorkspaceId'
   >,
   options: {
     baseWorkspaceCwd?: string;
@@ -261,7 +276,7 @@ function lookupSubSessionSummary(
 } {
   const taskWorkspaceCwd = task.workspaceCwd || options.baseWorkspaceCwd;
   const rawSummary =
-    !task.daemonLink && taskWorkspaceCwd
+    !task.daemonLink && !isManagedSubSessionTask(task) && taskWorkspaceCwd
       ? options.catalogSummaries?.get(
           subSessionSummaryKey(task.sessionId, taskWorkspaceCwd),
         )
@@ -304,6 +319,7 @@ export function buildSubSessionFleetEntries(
       task,
       options,
     );
+    const isManaged = isManagedSubSessionTask(task);
     const bucket = reconcileBucketWithSummary(
       classifySubSessionBucket(task),
       task,
@@ -342,7 +358,7 @@ export function buildSubSessionFleetEntries(
       gitBranch,
       prs: summary?.prs,
       prSignal: derivePrQuickSignal(summary?.prs),
-      canCancel: isLive && !task.daemonLink,
+      canCancel: isLive && !task.daemonLink && !isManaged,
     };
   });
 
