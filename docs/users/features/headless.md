@@ -257,6 +257,12 @@ event, tool input, or partial message.
 qwen -p "Write a Python script" --output-format stream-json --include-partial-messages
 ```
 
+### Usage Statistics Notice
+
+Headless runs show no setup dialog, so the first headless run on an installation that relies on the default usage statistics setting prints a one-time notice naming the collection host, stating that events carry a random per-install ID but no prompts, code, or file contents, and explaining how to opt out. The notice is decided before the first usage statistics event is sent, so a run that stops early (for example, because no auth type is configured) still shows it. In text mode it is written to stderr before startup, so stdout stays clean. In JSON and stream-JSON modes it is a system message with subtype `usage_statistics_notice` and a `data.notice` string, emitted after the session initialization message, or before the error result if the run fails before that message; if the process exits before either, the notice is written to stderr instead. Consumers that ignore unknown subtypes need no change.
+
+Once the notice has been written to the output, it is recorded as `usage-statistics-notice-shown` in the global Qwen directory (`$QWEN_HOME`, normally `~/.qwen`) and not repeated. It does not appear when usage statistics are off, or when you have explicitly opted in: `QWEN_USAGE_STATISTICS_ENABLED` set to any value in the shell environment, or `privacy.usageStatisticsEnabled` set to `true` in user, system, or system-defaults settings. (A `false` there turns collection off; if a trusted project's workspace settings turn it back on, the notice still appears.) A value that comes from a `.env` file, a settings `env` block, or a project's workspace settings does not count as that choice, because a cloned repository can provide those files. If the marker cannot be written (for example, a read-only home directory), the notice is shown again on the next run. See [Usage Statistics](../configuration/settings.md#usage-statistics).
+
 ### The last message is the result
 
 Once a one-shot run has started, its JSON or stream-JSON output ends with its `result`, also when the run does not finish. Errors during startup, such as an invalid setting, are only on stderr. The turn limit has the subtype `error_max_turns`; an exceeded run budget and an interruption (Ctrl-C or SIGTERM) have `error_during_execution`. The reason is also on stderr, and the [exit code](../support/troubleshooting.md#exit-codes) tells these endings apart.

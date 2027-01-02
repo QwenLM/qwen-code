@@ -6,6 +6,11 @@
 
 export const SERVICE_NAME = 'qwen-code';
 
+/**
+ * Usage statistics collection endpoint (Alibaba Cloud RUM). Shared so the
+ * headless first-run notice names the same host the logger uploads to.
+ */
+export const USAGE_STATS_HOSTNAME = 'gb4w8c3ygj-default-sea.rum.aliyuncs.com';
 export enum TelemetryTarget {
   GCP = 'gcp',
   LOCAL = 'local',

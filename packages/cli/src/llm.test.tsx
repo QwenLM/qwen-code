@@ -42,6 +42,7 @@ import {
   Storage,
   uiTelemetryService,
 } from '@qwen-code/qwen-code-core';
+import { registerHeadlessUsageStatisticsTest } from './llm.usage-statistics-notice.fixture.js';
 import { startInteractiveUI } from './ui/startInteractiveUI.js';
 import { clearCiEnv } from './test-utils/ci-env.js';
 import type { CliArgs } from './config/config.js';
@@ -204,6 +205,7 @@ vi.mock('@qwen-code/serve/support/config/config.js', () => ({
     getQuestion: vi.fn(() => ''),
     isInteractive: () => false,
     isProjectHooksPendingApproval: () => false,
+    getUsageStatisticsEnabled: () => false,
     isLspEnabled: () => false,
     getLspClient: () => undefined,
     getWarnings: vi.fn(() => []),
@@ -634,6 +636,7 @@ describe('llm.tsx main function', () => {
       return {
         isInteractive: () => false,
         isProjectHooksPendingApproval: () => false,
+        getUsageStatisticsEnabled: () => false,
         getQuestion: () => '',
         getSandbox: () => false,
         getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -747,6 +750,7 @@ describe('llm.tsx main function', () => {
       return {
         isInteractive: () => false,
         isProjectHooksPendingApproval: () => false,
+        getUsageStatisticsEnabled: () => false,
         getQuestion: () => '',
         getSandbox: () => false,
         getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -839,6 +843,7 @@ describe('llm.tsx main function', () => {
         ({
           isInteractive: () => false,
           isProjectHooksPendingApproval: () => false,
+          getUsageStatisticsEnabled: () => false,
           getQuestion: () => '',
           getSandbox: () => false,
           getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -957,6 +962,7 @@ describe('llm.tsx main function', () => {
         ({
           isInteractive: () => false,
           isProjectHooksPendingApproval: () => false,
+          getUsageStatisticsEnabled: () => false,
           getQuestion: () => '',
           getSandbox: () => false,
           getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -1063,6 +1069,7 @@ describe('llm.tsx main function', () => {
         ({
           isInteractive: () => false,
           isProjectHooksPendingApproval: () => false,
+          getUsageStatisticsEnabled: () => false,
           getQuestion: () => '',
           getSandbox: () => false,
           getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -1988,6 +1995,7 @@ describe('llm.tsx main function', () => {
     const configStub = {
       isInteractive: () => false,
       isProjectHooksPendingApproval: () => false,
+      getUsageStatisticsEnabled: () => false,
       getQuestion: () => 'bare prompt',
       getSandbox: () => false,
       getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -2234,6 +2242,8 @@ describe('llm.tsx main function', () => {
       );
     });
   });
+
+  registerHeadlessUsageStatisticsTest(userSettings, MockProcessExitError);
 
   it('writes non-interactive warnings discovered during config initialization', async () => {
     const originalNoRelaunch = process.env['QWEN_CODE_NO_RELAUNCH'];
@@ -3649,6 +3659,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       ...sessionRegistryConfigStub,
       isInteractive: () => false,
       getQuestion: () => '',
+      getOutputFormat: () => OutputFormat.TEXT,
       getSandbox: () => false,
       getDebugMode: () => false,
       getListExtensions: () => false,

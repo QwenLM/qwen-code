@@ -1853,6 +1853,13 @@ export async function main() {
           `Project MCP servers were not started: ${rejectedMcpServers.join(', ')}. They, or earlier versions of them, were rejected for this folder. Run "qwen mcp approve <name>" to allow one.`,
         );
       }
+      // Disclose default-on usage statistics before `config.initialize()`
+      // sends the first event, so a run that exits early (no auth, a crash)
+      // still names the collection host and the opt-out (#17052).
+      const { discloseUsageStatisticsForHeadlessRun } = await import(
+        './nonInteractive/usage-statistics-notice.js'
+      );
+      discloseUsageStatisticsForHeadlessRun(config, settings);
     }
 
     // For non-stream-json mode, initialize config here. Stream-json defers
