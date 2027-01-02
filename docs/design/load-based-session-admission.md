@@ -84,6 +84,7 @@ interface LoadAdmissionSnapshot {
   loadRatio: number; // os.loadavg()[0] / os.cpus().length (host scope both sides)
   eventLoopLagP99Ms: number; // window-scoped p99, histogram reset each tick
   sampledAtMs: number;
+  loadReadable?: boolean; // present and false only when the CPU signal is unreadable
 }
 ```
 
