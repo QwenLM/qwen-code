@@ -21,11 +21,30 @@ import { isLoopbackBind } from './loopback-binds.js';
 
 // Allow two 20s polls or three 15s stream heartbeats before losing confidence.
 const GATEWAY_ACK_TTL_MS = 45_000;
-const IPV4_MAPPED_LOOPBACK_RE =
-  /^\[::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|127\.\d+\.\d+\.\d+)\]$/iu;
+const IPV4_MAPPED_HEX_LOOPBACK_RE =
+  /^\[::ffff:(7f[0-9a-f]{2}):([0-9a-f]{1,4})\]$/iu;
+const IPV4_MAPPED_DOT_LOOPBACK_RE = /^\[::ffff:(127\.\d+\.\d+\.\d+)\]$/iu;
+
+function canonicalMappedIpv4Host(hostname: string): string | undefined {
+  const hexMatch = IPV4_MAPPED_HEX_LOOPBACK_RE.exec(hostname);
+  if (hexMatch) {
+    const hi = parseInt(hexMatch[1]!, 16);
+    const lo = parseInt(hexMatch[2]!, 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return IPV4_MAPPED_DOT_LOOPBACK_RE.exec(hostname)?.[1];
+}
 
 function isLoopbackUrlHost(hostname: string): boolean {
-  return isLoopbackBind(hostname) || IPV4_MAPPED_LOOPBACK_RE.test(hostname);
+  return (
+    isLoopbackBind(hostname) || canonicalMappedIpv4Host(hostname) !== undefined
+  );
+}
+
+function canonicalInactiveOrigin(url: URL): string {
+  const mapped = canonicalMappedIpv4Host(url.hostname);
+  if (!mapped) return url.origin;
+  return `${url.protocol}//${mapped}${url.port ? `:${url.port}` : ''}`;
 }
 const MAX_VERSION_LENGTH = 64;
 const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
@@ -367,7 +386,12 @@ export class ManagedLocalPersonalWorker {
     if (resume) {
       if (!status.enabled || !status.serverUrl) return status;
       const url = new URL(status.serverUrl);
-      if (resume.inactiveOrigins.some((origin) => url.origin === origin)) {
+      const effectiveOrigin = canonicalInactiveOrigin(url);
+      if (
+        resume.inactiveOrigins.some(
+          (origin) => url.origin === origin || effectiveOrigin === origin,
+        )
+      ) {
         return status;
       }
       // When this instance serves a loopback bundled gateway, match loopback

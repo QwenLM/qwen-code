@@ -505,6 +505,12 @@ export async function canonicalizeManagedLocalDataDirectory(
       }
     }
     const canonicalPrefix = await realpath(cursor);
+    if (
+      missingSegments.length > 0 &&
+      !(await lstat(canonicalPrefix)).isDirectory()
+    ) {
+      throw new Error('Managed data directory must be a directory.');
+    }
     return missingSegments.length === 0
       ? canonicalPrefix
       : path.join(canonicalPrefix, ...missingSegments.reverse());
@@ -1232,6 +1238,24 @@ export async function resetManagedLocalStorageBeforeStartup(
   };
 }
 
+async function shouldRepointOrigin(
+  worker: Pick<ManagedLocalPersonalWorker, 'readPairingIdentity'>,
+  fromOrigin: string,
+  ownsPairing?: (nodeId: string) => Promise<boolean>,
+): Promise<boolean> {
+  if (!ownsPairing) return true;
+  const pairing = await worker.readPairingIdentity();
+  if (!pairing) return false;
+  let paired: URL;
+  try {
+    paired = new URL(pairing.serverUrl);
+  } catch {
+    return false;
+  }
+  if (paired.href !== `${fromOrigin}/`) return false;
+  return ownsPairing(pairing.nodeId);
+}
+
 async function readStaleBundledPairing(
   worker: Pick<ManagedLocalPersonalWorker, 'readPairingIdentity'>,
   activeOrigin: string,
@@ -1453,18 +1477,22 @@ export async function openManagedLocalState(
       async syncBundledGateway(origin, worker, ownsPairing) {
         const last = state.bundledGateway;
         if (last?.origin === origin && !last.previousOrigin) return;
-        // Finish an interrupted rename before starting another transition.
-        if (last?.previousOrigin) {
+        // Finish an interrupted rename before starting another transition,
+        // confirming ownership when a probe is available.
+        if (
+          last?.previousOrigin &&
+          (await shouldRepointOrigin(worker, last.previousOrigin, ownsPairing))
+        ) {
           await worker.repointBundledGateway(last.previousOrigin, last.origin);
         }
-        // A pairing saved before this state recorded a bundled origin (upgrade
-        // from a pinned port, or a prior aborted first boot) still points at a
-        // loopback port this instance no longer serves; retarget only when it
-        // matches this bundled gateway host and ownership check.
+        // Only retarget a pairing that matches this bundled gateway host and
+        // passes the ownership check (both for legacy state without
+        // bundledGateway and transitions from a recorded origin).
         const staleOrigin =
           last === undefined
             ? await readStaleBundledPairing(worker, origin, ownsPairing)
-            : last.origin !== origin
+            : last.origin !== origin &&
+                (await shouldRepointOrigin(worker, last.origin, ownsPairing))
               ? last.origin
               : undefined;
         if (staleOrigin) {

@@ -1107,7 +1107,10 @@ export async function runManagedLocalServe(
     const workerGatewayRestartEnv: NodeJS.ProcessEnv = {};
     for (const [name, value] of Object.entries(process.env)) {
       if (isManagedLocalWorkerGatewayConfigEnvKey(name)) {
-        if (value !== undefined) workerGatewayRestartEnv[name] = value;
+        // Never promote workspace/file-sourced gateway settings across execve.
+        if (value !== undefined && !isDelegationFileSourced(name)) {
+          workerGatewayRestartEnv[name] = value;
+        }
       } else if (!isManagedLocalWorkerGatewayEnvKey(name)) {
         launcherBaseEnv[name] = value;
       }
@@ -1796,38 +1799,45 @@ export async function runManagedLocalServe(
     );
     let personalWorkerRepointFailed = false;
     if (managedSpawn) {
-      const activeWorker = personalWorker;
-      const ownsPairing = managedSpawn.managementToken
-        ? (nodeId: string) =>
-            ownsBundledGatewayPairing(
-              {
-                publicUrl: managedSpawn.publicUrl,
-                managementToken: managedSpawn.managementToken!,
-                tenantId,
-                actorId,
-              },
-              nodeId,
-            )
-        : undefined;
-      const trackedSync = Promise.resolve().then(() =>
-        local.syncBundledGateway?.(
-          managedSpawn.publicUrl,
-          activeWorker,
-          ownsPairing,
-        ),
-      );
-      pendingStartupMetaWrite = trackedSync.catch(() => {});
-      try {
-        await trackedSync;
-      } catch {
+      if (workerGateway.getStatus().healthy === false) {
         personalWorkerRepointFailed = true;
         writeStderrLine(
-          'qwen serve --managed: could not update personal worker gateway address. Skipping auto-resume.',
+          'qwen serve --managed: bundled Worker Gateway exited before pairing sync. Skipping auto-resume.',
         );
-      } finally {
-        pendingStartupMetaWrite = undefined;
+      } else {
+        const activeWorker = personalWorker;
+        const ownsPairing = managedSpawn.managementToken
+          ? (nodeId: string) =>
+              ownsBundledGatewayPairing(
+                {
+                  publicUrl: managedSpawn.publicUrl,
+                  managementToken: managedSpawn.managementToken!,
+                  tenantId,
+                  actorId,
+                },
+                nodeId,
+              )
+          : undefined;
+        const trackedSync = Promise.resolve().then(() =>
+          local.syncBundledGateway?.(
+            managedSpawn.publicUrl,
+            activeWorker,
+            ownsPairing,
+          ),
+        );
+        pendingStartupMetaWrite = trackedSync.catch(() => {});
+        try {
+          await trackedSync;
+        } catch {
+          personalWorkerRepointFailed = true;
+          writeStderrLine(
+            'qwen serve --managed: could not update personal worker gateway address. Skipping auto-resume.',
+          );
+        } finally {
+          pendingStartupMetaWrite = undefined;
+        }
+        if (closing) throw new Error('Managed startup interrupted.');
       }
-      if (closing) throw new Error('Managed startup interrupted.');
     }
     const management =
       workerGatewayConfig.mode === 'external'
@@ -2137,17 +2147,23 @@ export async function runManagedLocalServe(
       throw failure ?? new Error('Managed startup interrupted.');
     }
     if (!personalWorkerRepointFailed) {
-      // null indicates no gateway is active: recorded inactiveOrigins stay
+      // null indicates no live gateway is active: recorded inactiveOrigins stay
       // paused while pairings to operator-managed gateways can still resume.
+      const spawnedGatewayAlive =
+        workerGatewayConfig.mode !== 'spawn' ||
+        workerGateway.getStatus().healthy !== false;
       const activeOrigin =
-        workerGatewayConfig.mode === 'disabled'
+        workerGatewayConfig.mode === 'disabled' || !spawnedGatewayAlive
           ? null
-          : workerGatewayConfig.publicUrl;
+          : new URL(workerGatewayConfig.publicUrl).origin;
       const inactiveOrigins = [
         state.bundledGateway?.origin,
         state.bundledGateway?.previousOrigin,
         ...(!state.bundledGateway && state.workerGatewayPorts?.publicPort
           ? [`http://127.0.0.1:${state.workerGatewayPorts.publicPort}`]
+          : []),
+        ...(!spawnedGatewayAlive && workerGatewayConfig.mode === 'spawn'
+          ? [new URL(workerGatewayConfig.publicUrl).origin]
           : []),
       ].filter(
         (origin): origin is string => !!origin && origin !== activeOrigin,

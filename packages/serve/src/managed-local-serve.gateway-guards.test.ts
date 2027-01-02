@@ -22,6 +22,7 @@ import type { ManagedLocalState } from './managed-local-state.js';
 import {
   describeDisabledDefaultWorkerGatewayNotice,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
+  ownsBundledGatewayPairing,
 } from './managed-local-worker-gateway.js';
 import { resetServeHost, setServeHost } from './host.js';
 
@@ -293,6 +294,11 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
     await expect(
       runManagedLocalServe({ port: 0, dataDirectory: filePath }),
     ).rejects.toThrow(/Managed data directory must be a directory\./);
+    await expect(
+      actualState.canonicalizeManagedLocalDataDirectory(
+        path.join(filePath, 'child'),
+      ),
+    ).rejects.toThrow(/Managed data directory must be a directory\./);
   });
 
   it('skips personalWorker.resume and logs a warning when syncBundledGateway rejects', async () => {
@@ -356,5 +362,53 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
     ).rejects.toThrow(/Managed startup interrupted\./);
     expect(repointSucceeded).toBe(true);
     expect(closeSpy).toHaveBeenCalled();
+  });
+
+  it('normalizes subpath external activeOrigin and bounds ownsBundledGatewayPairing responses', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mls-guard-subpath-'));
+    tempDirs.push(dir);
+    clearGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:8780/gw',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_URL: 'http://127.0.0.1:8781',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
+        'provider-token-valid-1234567890',
+    });
+    installServeMocks(dir);
+    mocks.openState.mockResolvedValue({
+      state: {
+        ...sampleState(),
+        bundledGateway: { origin: 'http://127.0.0.1:8780' },
+      },
+      directory: dir,
+      syncBundledGateway: vi.fn(async () => {}),
+      release: vi.fn(async () => {}),
+    });
+    const resumeSpy = vi
+      .spyOn(ManagedLocalPersonalWorker.prototype, 'resume')
+      .mockResolvedValue();
+
+    const handle = await runManagedLocalServe({ port: 0, dataDirectory: dir });
+    await handle.close();
+    expect(resumeSpy).toHaveBeenCalledWith([], 'http://127.0.0.1:8780');
+
+    const fetchSpy = vi.fn(
+      async () => new Response('x'.repeat(1024 * 1024 + 1), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    await expect(
+      ownsBundledGatewayPairing(
+        {
+          publicUrl: 'http://127.0.0.1:8780',
+          managementToken: 'wg_mgmt_test',
+          tenantId: 't1',
+          actorId: 'a1',
+        },
+        'node-1',
+      ),
+    ).rejects.toThrow(/exceeded limit/);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'http://127.0.0.1:8780/v1/personal-workers/nodes?includeRevoked=true',
+      expect.objectContaining({ redirect: 'error' }),
+    );
   });
 });

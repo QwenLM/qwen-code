@@ -21,17 +21,22 @@ describe.skipIf(process.platform === 'win32')(
   'bundled gateway migration',
   () => {
     let directory: string;
+    let stubDir: string;
     let worker: ManagedLocalPersonalWorker;
     const origin = (port: number) => `http://127.0.0.1:${port}`;
 
     beforeEach(async () => {
       directory = await mkdtemp(path.join(os.tmpdir(), 'gateway-migration-'));
-      worker = new ManagedLocalPersonalWorker(directory, 'unused', {});
+      stubDir = await mkdtemp(path.join(os.tmpdir(), 'gateway-worker-stub-'));
+      const cliEntry = path.join(stubDir, 'cli.mjs');
+      await writeFile(cliEntry, 'setInterval(() => {}, 1000);\n');
+      worker = new ManagedLocalPersonalWorker(directory, cliEntry, {});
     });
 
     afterEach(async () => {
       await worker.close();
       await rm(directory, { recursive: true, force: true });
+      await rm(stubDir, { recursive: true, force: true });
     });
 
     async function seedWorker(serverUrl: string) {
@@ -235,6 +240,32 @@ describe.skipIf(process.platform === 'win32')(
         ).toEqual({ origin: current });
       } finally {
         await local.release();
+      }
+
+      // Even when state.bundledGateway already recorded 127.0.0.1:8780 (or an
+      // interrupted previousOrigin), an unowned external loopback pairing on
+      // that port must not be hijacked when switching to a new bundled port.
+      const recorded = { ...(await readManagedLocalStateFile(directory))! };
+      recorded.bundledGateway = {
+        origin: origin(8780),
+        previousOrigin: origin(9000),
+      };
+      await writeFile(
+        path.join(directory, 'state.json'),
+        JSON.stringify(recorded),
+      );
+      const third = await openManagedLocalState(directory, {
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      });
+      try {
+        const nextOrigin = origin(third.state.workerGatewayPorts!.publicPort!);
+        await third.syncBundledGateway(nextOrigin, worker, async () => false);
+        expect((await worker.status()).serverUrl).toBe(origin(9000));
+        expect(
+          (await readManagedLocalStateFile(directory))!.bundledGateway,
+        ).toEqual({ origin: nextOrigin });
+      } finally {
+        await third.release();
       }
 
       // Reset bundledGateway and seed an invalid :0 loopback config: state must

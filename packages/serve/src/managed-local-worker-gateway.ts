@@ -774,6 +774,39 @@ function hasBundledWorkerGatewayDefaultSuppressor(
   );
 }
 
+const MAX_PAIRING_OWNERSHIP_RESPONSE_BYTES = 1024 * 1024;
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('Worker gateway node lookup response exceeded limit.');
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Worker gateway node lookup response exceeded limit.');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export async function ownsBundledGatewayPairing(
   params: {
     publicUrl: string;
@@ -791,13 +824,19 @@ export async function ownsBundledGatewayPairing(
         'X-Qwen-Tenant-Id': params.tenantId,
         'X-Qwen-Actor-Id': params.actorId,
       },
+      redirect: 'error',
       signal: AbortSignal.timeout(5_000),
     },
   );
   if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
     throw new Error(`Worker gateway node lookup failed (${response.status}).`);
   }
-  const body = (await response.json()) as {
+  const text = await readBoundedResponseText(
+    response,
+    MAX_PAIRING_OWNERSHIP_RESPONSE_BYTES,
+  );
+  const body = JSON.parse(text) as {
     nodes?: Array<{ nodeId?: unknown }>;
   };
   if (!Array.isArray(body?.nodes)) {

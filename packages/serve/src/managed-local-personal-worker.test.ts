@@ -584,6 +584,8 @@ if (action === 'connect') {
     );
     await worker.resume([], 'http://127.0.0.1:54322');
     expect((await worker.status()).running).toBe(false);
+    await worker.resume(['http://127.0.0.1:54321'], null);
+    expect((await worker.status()).running).toBe(false);
   });
 
   it.each(['[::1]', '127.0.0.2', 'localhost'])(
