@@ -42,11 +42,17 @@ export function useVisualViewportInset(
         root.removeAttribute('data-visual-viewport-occluded');
       }
     };
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? undefined
+        : new ResizeObserver(() => sync());
+    observer?.observe(root, { box: 'border-box' });
     sync();
     viewport.addEventListener('resize', sync);
     viewport.addEventListener('scroll', sync);
     window.addEventListener('resize', sync);
     return () => {
+      observer?.disconnect();
       viewport.removeEventListener('resize', sync);
       viewport.removeEventListener('scroll', sync);
       window.removeEventListener('resize', sync);

@@ -9,6 +9,8 @@ import type { TerminalLinkActions } from './TerminalLinks';
 import type { Terminal } from '@xterm/xterm';
 import { Button } from '../ui/button';
 import { TerminalToolbar } from './TerminalToolbar';
+import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
+import { useVisualViewportInset } from '../../hooks/useVisualViewportInset';
 import { TerminalPreview, type TerminalBridge } from './TerminalAi';
 import { TerminalSelection } from './TerminalSelection';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -175,7 +177,9 @@ export function TerminalPanel({
   portalRootRef.current = portalRoot;
   const availability = useDaemonAvailabilityController();
   const runtime = useTerminalRuntime(enabled);
+  const [touch] = useState(isCoarsePointerDevice);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  useVisualViewportInset(panelRef, touch && active);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const overlayPresentRef = useRef(false);
@@ -249,7 +253,8 @@ export function TerminalPanel({
         }
       },
       isActive: () => activeRef.current,
-      shouldRestoreFocus: () => activeRef.current && !overlayOwnsFocus(),
+      shouldRestoreFocus: () =>
+        activeRef.current && !overlayOwnsFocus() && !touch,
       onSnapshot: (_replay, exited) => {
         exitedAtSnapshot = exited;
         if (!exited) unregisterLive = liveRef.current?.(terminalId);
@@ -455,7 +460,7 @@ export function TerminalPanel({
     };
     releaseCallbacks.set(terminalId, release);
 
-    if (activeRef.current && !overlayOwnsFocus()) surface.focus();
+    if (activeRef.current && !touch && !overlayOwnsFocus()) surface.focus();
 
     return () => {
       disposed = true;
@@ -496,11 +501,11 @@ export function TerminalPanel({
       } catch {
         // The panel may be changing visibility while it unmounts.
       }
-      if (!overlayOwnsFocus()) surface?.focus();
+      if (!touch && !overlayOwnsFocus()) surface?.focus();
     } else {
       surface?.blur();
     }
-  }, [active]);
+  }, [active, touch]);
 
   useEffect(() => {
     const present = !!overlayRef.current?.firstElementChild;
@@ -509,6 +514,7 @@ export function TerminalPanel({
     if (
       wasPresent &&
       !present &&
+      !touch &&
       activeRef.current &&
       typeof document !== 'undefined' &&
       (document.activeElement === document.body ||
@@ -516,7 +522,7 @@ export function TerminalPanel({
     ) {
       surfaceRef.current?.focus();
     }
-  }, [active, bridge, bridge?.command, term, links]);
+  }, [active, bridge, bridge?.command, term, links, touch]);
 
   return (
     <div
@@ -524,6 +530,9 @@ export function TerminalPanel({
       data-web-terminal
       data-vaul-no-drag
       style={{
+        paddingBottom: touch
+          ? 'var(--web-shell-visual-viewport-inset-bottom, 0px)'
+          : undefined,
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
@@ -534,6 +543,7 @@ export function TerminalPanel({
       {runtime && runtime !== 'failed' && term && (
         <TerminalToolbar
           term={term}
+          touch={touch}
           SearchAddon={runtime.SearchAddon}
           cwd={cwd}
           active={active}
@@ -550,6 +560,7 @@ export function TerminalPanel({
             <Button
               size="xs"
               variant="outline"
+              className={touch ? 'h-[44px] min-w-[44px]' : undefined}
               disabled={checkingAvailability}
               onClick={() => retryRef.current?.()}
             >
@@ -559,7 +570,11 @@ export function TerminalPanel({
         </TerminalToolbar>
       )}
       {runtime === 'failed' && (
-        <Button size="xs" onClick={() => window.location.reload()}>
+        <Button
+          size="xs"
+          className={touch ? 'h-[44px] min-w-[44px]' : undefined}
+          onClick={() => window.location.reload()}
+        >
           {t('common.retry')}
         </Button>
       )}
@@ -567,6 +582,7 @@ export function TerminalPanel({
         <div className="flex items-center gap-1 border-b border-border bg-background px-2 py-1 text-xs text-foreground">
           <Button
             size="xs"
+            className={touch ? 'h-[44px] min-w-[44px]' : undefined}
             aria-label={t('terminal.surface.restart')}
             onClick={() => onRestart(terminalId)}
           >

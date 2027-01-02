@@ -359,6 +359,39 @@ describe('TerminalPanel', () => {
     expect(terminal.focus).toHaveBeenCalled();
   });
 
+  it('does not restore terminal focus when a touch overlay unmounts', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    terminal.getSelection.mockReturnValue('src/a.ts:4');
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          links={{
+            baseUrl: 'http://localhost',
+            cwd: '/workspace',
+            remote: false,
+            openFile: vi.fn(),
+          }}
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    const preview = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('/workspace/src/a.ts:4'),
+    );
+    expect(preview).toBeDefined();
+    act(() => preview!.focus());
+    expect(document.activeElement).toBe(preview);
+    terminal.focus.mockClear();
+    act(() => {
+      root.render(<TerminalPanel terminalId="terminal:one" cwd="/workspace" />);
+    });
+    expect(terminal.focus).not.toHaveBeenCalled();
+  });
+
   it('releases a terminal closed before its runtime loads without attaching', async () => {
     act(() => root.render(<TerminalPanel terminalId="terminal:one" />));
     expect(FakeWebSocket.instances).toHaveLength(0);
@@ -494,6 +527,232 @@ describe('TerminalPanel', () => {
     await act(async () => FakeWebSocket.instances[1]!.closeWith(4004));
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  it('does not claim touch keyboard focus at mount, restore or tab activation', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    const ws = await render();
+    expect(terminal.focus).not.toHaveBeenCalled();
+    act(() => ws.open());
+    const interrupt = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Ctrl+C"]',
+    )!;
+    expect(interrupt.disabled).toBe(true);
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    expect(interrupt.disabled).toBe(false);
+    await render(false);
+    expect(interrupt.disabled).toBe(true);
+    await render();
+    expect(interrupt.disabled).toBe(false);
+    expect(terminalInstances[1]!.focus).not.toHaveBeenCalled();
+  });
+
+  it('focuses the terminal on desktop after mount and snapshot restore', async () => {
+    const ws = await render();
+    expect(terminal.focus).toHaveBeenCalledOnce();
+    act(() => ws.open());
+    terminal.focus.mockClear();
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    expect(terminalInstances[1]!.focus).toHaveBeenCalledOnce();
+  });
+
+  it('reserves the visual viewport inset only on active touch terminals', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    const originalVisualViewport = Object.getOwnPropertyDescriptor(
+      window,
+      'visualViewport',
+    );
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: {
+        height: 400,
+        width: 390,
+        offsetTop: 0,
+        offsetLeft: 0,
+        scale: 1,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const rect = this.hasAttribute('data-web-terminal')
+          ? { bottom: 844, height: 844, right: 390, width: 390 }
+          : {};
+        return {
+          top: 0,
+          left: 0,
+          x: 0,
+          y: 0,
+          bottom: 0,
+          height: 0,
+          right: 0,
+          width: 0,
+          ...rect,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+    try {
+      await render();
+      const panel = container.querySelector<HTMLElement>(
+        '[data-web-terminal]',
+      )!;
+      expect(panel.style.paddingBottom).toBe(
+        'var(--web-shell-visual-viewport-inset-bottom, 0px)',
+      );
+      expect(
+        panel.style.getPropertyValue(
+          '--web-shell-visual-viewport-inset-bottom',
+        ),
+      ).toBe('444px');
+      expect(panel.hasAttribute('data-visual-viewport-occluded')).toBe(true);
+
+      await render(false);
+      expect(
+        panel.style.getPropertyValue(
+          '--web-shell-visual-viewport-inset-bottom',
+        ),
+      ).toBe('');
+      expect(panel.hasAttribute('data-visual-viewport-occluded')).toBe(false);
+    } finally {
+      rectSpy.mockRestore();
+      if (originalVisualViewport) {
+        Object.defineProperty(window, 'visualViewport', originalVisualViewport);
+      } else {
+        delete (window as { visualViewport?: unknown }).visualViewport;
+      }
+    }
+  });
+
+  it('does not reserve the touch inset on desktop', async () => {
+    const originalVisualViewport = Object.getOwnPropertyDescriptor(
+      window,
+      'visualViewport',
+    );
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: {
+        height: 400,
+        width: 390,
+        offsetTop: 0,
+        offsetLeft: 0,
+        scale: 1,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const rect = this.hasAttribute('data-web-terminal')
+          ? { bottom: 844, height: 844, right: 390, width: 390 }
+          : {};
+        return {
+          top: 0,
+          left: 0,
+          x: 0,
+          y: 0,
+          bottom: 0,
+          height: 0,
+          right: 0,
+          width: 0,
+          ...rect,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+    try {
+      await render();
+      const panel = container.querySelector<HTMLElement>(
+        '[data-web-terminal]',
+      )!;
+      expect(panel.style.paddingBottom).toBe('');
+      expect(
+        panel.style.getPropertyValue(
+          '--web-shell-visual-viewport-inset-bottom',
+        ),
+      ).toBe('');
+      expect(panel.hasAttribute('data-visual-viewport-occluded')).toBe(false);
+    } finally {
+      rectSpy.mockRestore();
+      if (originalVisualViewport) {
+        Object.defineProperty(window, 'visualViewport', originalVisualViewport);
+      } else {
+        delete (window as { visualViewport?: unknown }).visualViewport;
+      }
+    }
+  });
+
+  it('uses 44px touch targets for the reconnecting retry action', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    const ws = await render();
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+      ws.closeWith(1006);
+    });
+    expect(
+      container
+        .querySelector('[data-terminal-status]')
+        ?.getAttribute('data-terminal-status'),
+    ).toBe('reconnecting');
+    const retry = container.querySelector<HTMLButtonElement>('button')!;
+    expect(retry.classList.contains('h-[44px]')).toBe(true);
+    expect(retry.classList.contains('min-w-[44px]')).toBe(true);
+  });
+
+  it('uses 44px touch targets for the restart action', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    const ws = await render();
+    const restart = vi.fn();
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          onRestart={restart}
+        />,
+      );
+    });
+    act(() => {
+      ws.open();
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":true}',
+      );
+      ws.message(new ArrayBuffer(0));
+      ws.message('\x00{"type":"exit","exitCode":7}');
+      ws.closeWith(4000);
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    const button = container.querySelector<HTMLButtonElement>(
+      '[aria-label="terminal.surface.restart"]',
+    )!;
+    expect(button.classList.contains('h-[44px]')).toBe(true);
+    expect(button.classList.contains('min-w-[44px]')).toBe(true);
   });
 
   it('keeps binary PTY output distinct from text control frames', async () => {
@@ -1138,7 +1397,10 @@ describe('TerminalPanel', () => {
     expect(status()).toBe('connected');
     act(() => ws.closeWith(1006));
     expect(status()).toBe('reconnecting');
-    act(() => container.querySelector('button')!.click());
+    const retry = container.querySelector<HTMLButtonElement>('button')!;
+    expect(retry.classList.contains('h-[44px]')).toBe(false);
+    expect(retry.classList.contains('min-w-[44px]')).toBe(false);
+    act(() => retry.click());
     const next = FakeWebSocket.instances[1]!;
     expect(next.url).toBe(ws.url);
     act(() => {

@@ -31,12 +31,14 @@ import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { TerminalMobileKeys } from './TerminalMobileKeys';
 
 interface Props {
   term: Terminal;
   SearchAddon: typeof Search;
   cwd?: string;
   active: boolean;
+  touch: boolean;
   status: string;
   scopeRef?: React.RefObject<HTMLElement | null>;
   onOverlayCopied?: () => void;
@@ -72,6 +74,7 @@ export function TerminalToolbar({
   SearchAddon,
   cwd,
   active,
+  touch,
   status,
   scopeRef,
   onOverlayCopied,
@@ -88,11 +91,34 @@ export function TerminalToolbar({
   const input = useRef<HTMLInputElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const generation = useRef(0);
+  const focusSearch = useRef(false);
   const feedbackSeq = useRef(0);
+  const [composing, setComposing] = useState(false);
   const writable = active && status === 'connected';
+  const acceptsAuxInput = writable && !composing;
+  const acceptsPaste = acceptsAuxInput && !(touch && (searching || preview));
   const clipboardReadAvailable =
     typeof navigator !== 'undefined' &&
     typeof navigator.clipboard?.readText === 'function';
+
+  useLayoutEffect(() => {
+    const element = term.element;
+    if (!touch || !element) return;
+    const start = () => {
+      invalidatePaste();
+      setComposing(true);
+    };
+    const end = () => setComposing(false);
+    element.addEventListener('compositionstart', start, true);
+    element.addEventListener('compositionend', end, true);
+    element.addEventListener('blur', end, true);
+    return () => {
+      element.removeEventListener('compositionstart', start, true);
+      element.removeEventListener('compositionend', end, true);
+      element.removeEventListener('blur', end, true);
+      end();
+    };
+  }, [term, touch]);
 
   useLayoutEffect(() => {
     setSelected(false);
@@ -145,18 +171,18 @@ export function TerminalToolbar({
 
   function paste(rawText: string) {
     const text = sanitizePaste(rawText);
-    if (!writable || !text) return;
+    if (!acceptsPaste || !text) return;
     if (/[\r\n]/.test(text)) {
       setPreview(text);
       return;
     }
     if (preview) return;
     term.paste(text);
-    term.focus();
+    if (!touch) term.focus();
   }
 
   async function readClipboard() {
-    if (!writable) return;
+    if (!acceptsPaste) return;
     const request = ++generation.current;
     try {
       const text = await navigator.clipboard.readText();
@@ -169,7 +195,14 @@ export function TerminalToolbar({
 
   function openSearch() {
     setSearching(true);
+    if (touch) invalidatePaste();
+    if (touch && preview) {
+      cancel.current?.focus();
+      return;
+    }
+    if (touch) input.current?.focus();
     input.current?.select();
+    focusSearch.current = input.current === null;
   }
 
   useLayoutEffect(() => {
@@ -242,19 +275,29 @@ export function TerminalToolbar({
   });
 
   useLayoutEffect(() => {
+    if (touch) {
+      if (preview) {
+        cancel.current?.focus();
+        return;
+      }
+      if (searching && active && focusSearch.current) input.current?.focus();
+      focusSearch.current = false;
+      return;
+    }
     if (searching && active) input.current?.focus();
     else if (preview) cancel.current?.focus();
-  }, [preview, searching, active, term]);
+  }, [preview, searching, active, term, touch]);
 
   function closeSearch() {
     term.clearSelection();
     setSearching(false);
-    term.focus();
+    if (!preview) term.focus();
   }
 
   function close() {
     if (preview) {
       setPreview('');
+      if (searching) focusSearch.current = true;
       term.focus();
     } else {
       closeSearch();
@@ -264,6 +307,7 @@ export function TerminalToolbar({
   return (
     <div
       className="max-h-[60%] overflow-auto border-b border-border bg-background px-2 py-1 text-xs text-foreground"
+      style={touch ? { touchAction: 'pan-y' } : undefined}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
@@ -278,7 +322,7 @@ export function TerminalToolbar({
           <Button
             variant="ghost"
             size="xs"
-            className="min-w-0 flex-1 basis-28 justify-start text-muted-foreground"
+            className={`${touch ? 'h-[44px]' : ''} min-w-0 flex-1 basis-28 justify-start text-muted-foreground`}
             title={cwd}
             aria-label={`${t('terminal.surface.copyPath')}: ${cwd}`}
             onClick={() => void copy(cwd)}
@@ -294,6 +338,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.search')}
             aria-label={t('terminal.surface.search')}
             aria-expanded={searching}
@@ -304,6 +349,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.copy')}
             aria-label={t('terminal.surface.copy')}
             disabled={!selected}
@@ -314,9 +360,10 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.paste')}
             aria-label={t('terminal.surface.paste')}
-            disabled={!writable || !!preview || !clipboardReadAvailable}
+            disabled={!acceptsPaste || !!preview || !clipboardReadAvailable}
             onClick={() => void readClipboard()}
           >
             <ClipboardPaste />
@@ -324,6 +371,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.clear')}
             aria-label={t('terminal.surface.clear')}
             onClick={() => {
@@ -337,6 +385,9 @@ export function TerminalToolbar({
           </Button>
         </div>
       </div>
+      {touch && (
+        <TerminalMobileKeys term={term} disabled={!acceptsPaste || !!preview} />
+      )}
       {feedback && <div role="status">{t(feedback.key)}</div>}
       {searching && (
         <TerminalSearch
@@ -344,6 +395,7 @@ export function TerminalToolbar({
           SearchAddon={SearchAddon}
           input={input}
           close={closeSearch}
+          touch={touch}
         />
       )}
       {preview && (
@@ -355,14 +407,21 @@ export function TerminalToolbar({
           >
             {preview}
           </pre>
-          <Button ref={cancel} size="sm" variant="outline" onClick={close}>
+          <Button
+            ref={cancel}
+            size="sm"
+            variant="outline"
+            className={touch ? 'h-[44px]' : undefined}
+            onClick={close}
+          >
             {t('common.cancel')}
           </Button>
           <Button
             size="sm"
-            disabled={!writable}
+            className={touch ? 'h-[44px]' : undefined}
+            disabled={!acceptsAuxInput}
             onClick={() => {
-              if (writable) term.paste(preview);
+              if (acceptsAuxInput) term.paste(preview);
               close();
             }}
           >
@@ -379,9 +438,11 @@ function TerminalSearch({
   SearchAddon,
   input,
   close,
+  touch,
 }: Pick<Props, 'term' | 'SearchAddon'> & {
   input: React.Ref<HTMLInputElement>;
   close(): void;
+  touch: boolean;
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
@@ -454,7 +515,7 @@ function TerminalSearch({
     >
       <Input
         ref={input}
-        className="h-7 flex-1 basis-24"
+        className={`${touch ? 'h-[44px]' : 'h-7'} flex-1 basis-24`}
         aria-label={t('terminal.surface.search')}
         placeholder={t('terminal.surface.search')}
         value={query}
@@ -477,6 +538,7 @@ function TerminalSearch({
         <Button
           variant={caseSensitive ? 'secondary' : 'ghost'}
           size="icon-sm"
+          className={touch ? 'size-[44px]' : undefined}
           aria-pressed={caseSensitive}
           aria-label={t('terminal.surface.case')}
           title={t('terminal.surface.case')}
@@ -487,6 +549,7 @@ function TerminalSearch({
         <Button
           variant={regex ? 'secondary' : 'ghost'}
           size="icon-sm"
+          className={touch ? 'size-[44px]' : undefined}
           aria-pressed={regex}
           aria-label={t('terminal.surface.regex')}
           title={t('terminal.surface.regex')}
@@ -497,6 +560,7 @@ function TerminalSearch({
         <Button
           variant="ghost"
           size="icon-sm"
+          className={touch ? 'size-[44px]' : undefined}
           disabled={!query || invalid}
           aria-label={t('terminal.surface.previous')}
           title={t('terminal.surface.previous')}
@@ -507,6 +571,7 @@ function TerminalSearch({
         <Button
           variant="ghost"
           size="icon-sm"
+          className={touch ? 'size-[44px]' : undefined}
           disabled={!query || invalid}
           aria-label={t('terminal.surface.next')}
           title={t('terminal.surface.next')}
@@ -517,6 +582,7 @@ function TerminalSearch({
         <Button
           variant="ghost"
           size="icon-sm"
+          className={touch ? 'size-[44px]' : undefined}
           aria-label={t('common.close')}
           title={t('common.close')}
           onClick={close}

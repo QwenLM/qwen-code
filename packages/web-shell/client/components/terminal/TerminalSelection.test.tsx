@@ -77,6 +77,7 @@ it('copies the selection and appends quoted lines without replacing the draft', 
     true,
   );
   expect(host.querySelector('section')?.classList.contains('top-2')).toBe(true);
+  expect(host.querySelector('section')?.style.bottom).toBe('');
   await act(async () => button('Copy').click());
   expect(writeClipboardText).toHaveBeenCalledWith('selected\r\nonly');
   act(() => button('Add to chat').click());
@@ -546,6 +547,7 @@ it('places the selection actions at the bottom when the selection ends in the up
   expect(section.style.bottom).toBe('calc(var(--spacing) * 2)');
   expect(section.style.maxHeight).toBe('40%');
   expect(section.classList.contains('top-2')).toBe(false);
+  expect(section.style.bottom).toBe('');
 });
 it('tracks selection changes and resets xterm coordinates after a native clear', () => {
   let notify: (() => void) | undefined;

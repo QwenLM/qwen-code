@@ -73,6 +73,7 @@ describe('useVisualViewportInset', () => {
     } else {
       delete (window as { visualViewport?: unknown }).visualViewport;
     }
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -157,5 +158,90 @@ describe('useVisualViewportInset', () => {
     expect(root.hasAttribute('data-visual-viewport-occluded')).toBe(false);
     expect(mockVp.listenerCount('resize')).toBe(0);
     expect(mockVp.listenerCount('scroll')).toBe(0);
+  });
+
+  it('re-syncs when the root box changes after a viewport event', () => {
+    const root = document.createElement('div');
+    let rect = {
+      top: 0,
+      bottom: 844,
+      left: 0,
+      right: 390,
+      width: 390,
+      height: 844,
+      x: 0,
+      y: 0,
+    };
+    vi.spyOn(root, 'getBoundingClientRect').mockImplementation(
+      () => ({ ...rect, toJSON: () => ({}) }) as DOMRect,
+    );
+    const mockVp = createMockVisualViewport(844);
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: mockVp.viewport,
+    });
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = [];
+      observed: Array<{ target: Element; options?: ResizeObserverOptions }> =
+        [];
+      constructor(private readonly callback: ResizeObserverCallback) {
+        FakeResizeObserver.instances.push(this);
+      }
+      observe(target: Element, options?: ResizeObserverOptions) {
+        this.observed.push({ target, options });
+      }
+      unobserve() {}
+      disconnect() {
+        this.observed = [];
+      }
+      trigger() {
+        this.callback([], this as unknown as ResizeObserver);
+      }
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    const ref = { current: root };
+    const { unmount } = renderHook(() => useVisualViewportInset(ref, true));
+    expect(FakeResizeObserver.instances).toHaveLength(1);
+    expect(FakeResizeObserver.instances[0]!.observed).toEqual([
+      { target: root, options: { box: 'border-box' } },
+    ]);
+    expect(
+      root.style.getPropertyValue('--web-shell-visual-viewport-inset-bottom'),
+    ).toBe('0px');
+
+    act(() => {
+      mockVp.setGeometry(437.5);
+    });
+    expect(
+      root.style.getPropertyValue('--web-shell-visual-viewport-inset-bottom'),
+    ).toBe('406.5px');
+    act(() => {
+      mockVp.setHeight(844);
+      mockVp.emit('resize');
+    });
+    expect(
+      root.style.getPropertyValue('--web-shell-visual-viewport-inset-bottom'),
+    ).toBe('0px');
+
+    // Keyboard opens while the drawer still reports its pre-resize height
+    // (viewport event first), then the drawer shrinks in the same pass.
+    act(() => {
+      mockVp.setHeight(420);
+      mockVp.emit('resize');
+    });
+    expect(
+      root.style.getPropertyValue('--web-shell-visual-viewport-inset-bottom'),
+    ).toBe('424px');
+    act(() => {
+      rect = { ...rect, top: 64, bottom: 420, height: 356 };
+      FakeResizeObserver.instances[0]!.trigger();
+    });
+    expect(
+      root.style.getPropertyValue('--web-shell-visual-viewport-inset-bottom'),
+    ).toBe('0px');
+    expect(root.hasAttribute('data-visual-viewport-occluded')).toBe(false);
+
+    unmount();
+    expect(FakeResizeObserver.instances[0]!.observed).toEqual([]);
   });
 });
