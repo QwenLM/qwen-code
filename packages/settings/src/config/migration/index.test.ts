@@ -15,6 +15,88 @@ import { SETTINGS_VERSION } from '../settings.js';
 
 describe('Migration Framework Integration', () => {
   describe('runMigrations', () => {
+    it('migrates a versionless file that turns auto-update off with the nested V2 key', () => {
+      const handWritten = {
+        security: { auth: { selectedType: 'openai' } },
+        general: { disableAutoUpdate: true },
+      };
+
+      expect(needsMigration(handWritten)).toBe(true);
+      const result = runMigrations(handWritten, 'user');
+      const settings = result.settings as Record<string, unknown>;
+
+      expect(result.finalVersion).toBe(SETTINGS_VERSION);
+      expect(settings['$version']).toBe(SETTINGS_VERSION);
+      expect(settings['general']).toEqual({ enableAutoUpdate: false });
+      expect(settings['security']).toEqual({
+        auth: { selectedType: 'openai' },
+      });
+    });
+
+    it('keeps an explicit enableAutoUpdate in a versionless file that also has a stale disable* key', () => {
+      const handWritten = {
+        general: { disableUpdateNag: false, enableAutoUpdate: false },
+      };
+
+      const settings = runMigrations(handWritten, 'user').settings as Record<
+        string,
+        unknown
+      >;
+
+      expect(settings['$version']).toBe(SETTINGS_VERSION);
+      expect(settings['general']).toEqual({ enableAutoUpdate: false });
+    });
+
+    it('replaces a non-boolean enableAutoUpdate in a versionless file that also has a disable* key', () => {
+      const handWritten = {
+        general: { disableAutoUpdate: true, enableAutoUpdate: 'false' },
+      };
+
+      const settings = runMigrations(handWritten, 'user').settings as Record<
+        string,
+        unknown
+      >;
+
+      expect(settings['$version']).toBe(SETTINGS_VERSION);
+      expect(settings['general']).toEqual({ enableAutoUpdate: false });
+    });
+
+    it('derives enableAutoUpdate from disable* in a versionless file first migrated from V1', () => {
+      // The top-level `theme` makes V1 -> V2 stamp `$version: 2`, so V2 -> V3
+      // applies the V2 rule instead of keeping the existing enable* value.
+      const handWritten = {
+        theme: 'dark',
+        general: { disableUpdateNag: false, enableAutoUpdate: false },
+      };
+
+      const settings = runMigrations(handWritten, 'user').settings as Record<
+        string,
+        unknown
+      >;
+
+      expect(settings['$version']).toBe(SETTINGS_VERSION);
+      expect(settings['ui']).toEqual({ theme: 'dark' });
+      expect(settings['general']).toEqual({ enableAutoUpdate: true });
+    });
+
+    it('still unwraps V5 modelProviders in a versionless file that also has a disable* key', () => {
+      const handWritten = {
+        general: { disableAutoUpdate: true },
+        modelProviders: {
+          openai: { protocol: 'openai', models: [{ id: 'gpt-4o' }] },
+        },
+      };
+
+      const settings = runMigrations(handWritten, 'user').settings as Record<
+        string,
+        unknown
+      >;
+
+      expect(settings['modelProviders']).toEqual({
+        openai: [{ id: 'gpt-4o' }],
+      });
+    });
+
     it('should migrate V1 settings all the way to the current version', () => {
       const v1Settings = {
         theme: 'dark',
