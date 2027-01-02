@@ -18,7 +18,7 @@ Disabled members can only have existing grants revoked. New team workspace sessi
 
 Workspace requests use the same default fetch mode as sign-in so WebKit retains the request origin under `no-referrer`. For empty sessions the gateway reads the selected workspace's default directory as the caller. Clients cannot choose a directory.
 
-Revocation alone keeps private sessions intact. When the owner removes a workspace, the same transaction may close revoked members' idle private sessions, preserving their history. The preview and removal both check the session journal for unfinished work. A terminal Turn and an expired writer lease alone cannot prove that the input has settled. Removal rechecks under lock and rolls back if any active session is shared, its creator still has access, or work remains unsettled.
+Revocation alone keeps private sessions intact. When the owner removes a workspace, the same transaction may close revoked members' idle private sessions, preserving their history. The preview and removal both check the session journal for unfinished work and reject sessions with an armed wake, live harness placement or claim, pending harness request, or staged runtime delivery. A terminal Turn and an expired writer lease alone cannot prove that the input has settled. Removal rechecks under lock and rolls back if any active session is shared, its creator still has access, or work remains unsettled.
 
 Resource inventory and idle runtime release use the team administrator ID supplied by the launcher. Member sessions remain private. Personal mode continues to use `local-user`.
 

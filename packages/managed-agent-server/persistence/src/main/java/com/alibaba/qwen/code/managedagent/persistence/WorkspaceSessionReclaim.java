@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -31,6 +32,10 @@ final class WorkspaceSessionReclaim {
     static final String RECLAIMABLE = "x.status = 'ACTIVE' AND x.session_kind = 'PUBLIC' AND x.owner_only = 1"
             + " AND x.creator_actor_key IS NOT NULL AND x.owner_actor_key = x.creator_actor_key"
             + " AND x.parent_session_id IS NULL AND x.memory_store_id IS NULL AND x.is_recovery_protected = 0"
+            // Released placements keep their historical boot id; unassigned ones must be untouched.
+            + " AND (x.harness_placement_state = 'RELEASED'"
+            + " OR (x.harness_placement_state = 'UNASSIGNED' AND x.harness_boot_id IS NULL))"
+            + " AND x.harness_claim_requested_at IS NULL AND x.harness_claim_reserved_until IS NULL"
             + " AND NOT EXISTS (SELECT 1 FROM ma_workspace_access g WHERE g.tenant_id = x.tenant_id"
             + " AND g.workspace_id = x.workspace_id AND g.actor_id = x.owner_actor_key)"
             + " AND NOT EXISTS (SELECT 1 FROM ma_turn t WHERE t.tenant_id = x.tenant_id"
@@ -39,6 +44,8 @@ final class WorkspaceSessionReclaim {
             + " AND o.session_id = x.session_id AND o.state NOT IN ("
             + WorkspaceCreationStore.TERMINAL_OPERATION_STATES + ")"
             + WorkspaceCreationStore.TERMINAL_OPERATION_KINDS + ")"
+            + " AND NOT EXISTS (SELECT 1 FROM ma_harness_request r WHERE r.tenant_id = x.tenant_id"
+            + " AND r.session_id = x.session_id AND r.state IN ('PENDING','DELIVERED'))"
             + " AND NOT EXISTS (SELECT 1 FROM ma_runtime_binding b WHERE b.tenant_id = x.tenant_id"
             + " AND (b.workspace_id = x.workspace_id OR b.storage_id = x.workspace_storage_id)"
             + " AND (b.binding_state NOT IN ('RELEASED','FAILED')"
@@ -55,9 +62,11 @@ final class WorkspaceSessionReclaim {
             + " AND NOT EXISTS (SELECT 1 FROM ma_side_query q WHERE q.tenant_id = x.tenant_id"
             + " AND q.session_id = x.session_id AND q.state IN ('preparing','running'))"
             + " AND NOT EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = x.tenant_id"
-            + " AND h.harness_session_id = x.session_id AND ((h.writer_lease_until IS NOT NULL AND "
-            + HeadLiveness.writerLive("h") + ") OR (h.activation_expires_at IS NOT NULL AND NOT "
-            + HeadLiveness.activationLapsed("h") + ")))";
+            + " AND h.harness_session_id = x.session_id AND (h.is_wake_pending = 1"
+            + " OR (h.head_kind = 'MANAGED_SESSION' AND (h.wake_head_revision IS NULL"
+            + " OR h.wake_head_revision <> h.journal_revision))"
+            + " OR (h.writer_lease_until IS NOT NULL AND " + HeadLiveness.writerLive("h") + ")"
+            + " OR (h.activation_expires_at IS NOT NULL AND NOT " + HeadLiveness.activationLapsed("h") + ")))";
 
     private record Candidate(String sessionId, String actorId) {}
 
@@ -66,6 +75,8 @@ final class WorkspaceSessionReclaim {
         if (workspaces.isEmpty()) {
             return Set.of();
         }
+        var blocked = new HashSet<String>();
+        blockStagedSessions(jdbc, tenant, workspaces, blocked);
         // A failed public Turn can still have accepted input in the journal after its writer expires.
         record Journal(String workspace, String session, String profile, long revision, long compacted) {}
         var args = new ArrayList<String>();
@@ -75,11 +86,14 @@ final class WorkspaceSessionReclaim {
                         + " h.journal_revision, h.compacted_through_revision FROM ma_session s"
                         + " JOIN ma_session_head h ON h.tenant_id = s.tenant_id AND h.harness_session_id = s.session_id"
                         + " AND h.head_kind = 'MANAGED_SESSION' WHERE s.tenant_id = ? AND s.status = 'ACTIVE'"
-                        + " AND s.owner_only = 1 AND s.workspace_id IN (" + AgentStoreRows.placeholders(workspaces.size()) + ")",
+                        + " AND s.owner_only = 1 AND s.workspace_id IN (" + AgentStoreRows.placeholders(workspaces.size())
+                        + ") ORDER BY h.id",
                 (row, index) -> new Journal(row.getString(1), row.getString(2), row.getString(3),
                         row.getLong(4), row.getLong(5)), args.toArray());
-        var blocked = new HashSet<String>();
         for (var journal : journals) {
+            if (blocked.contains(journal.workspace())) {
+                continue;
+            }
             boolean preview = lock == LockMode.NONE;
             String key = System.identityHashCode(lifecycle) + ":" + tenant + ":" + journal.session()
                     + ":" + journal.revision() + ":" + journal.compacted() + ":" + journal.profile();
@@ -93,11 +107,38 @@ final class WorkspaceSessionReclaim {
                     PREVIEW_IDLE.put(key, idle);
                 }
             }
-            if (!blocked.contains(journal.workspace()) && !idle) {
+            if (!idle) {
                 blocked.add(journal.workspace());
             }
         }
         return blocked;
+    }
+
+    private static void blockStagedSessions(JdbcTemplate jdbc, String tenant, List<String> workspaces,
+            Set<String> blocked) {
+        record SessionRow(String workspace, String session) {}
+        var args = new ArrayList<String>();
+        args.add(tenant);
+        args.addAll(workspaces);
+        var sessions = jdbc.query("SELECT workspace_id, session_id FROM ma_session WHERE tenant_id = ?"
+                        + " AND status = 'ACTIVE' AND owner_only = 1 AND workspace_id IN ("
+                        + AgentStoreRows.placeholders(workspaces.size()) + ")",
+                (row, index) -> new SessionRow(row.getString(1), row.getString(2)), args.toArray());
+        var workspaceByKey = new LinkedHashMap<String, String>();
+        for (var session : sessions) {
+            if (!blocked.contains(session.workspace())) {
+                workspaceByKey.put(ManagedSessionStore.sessionScopeKey(tenant, session.session()), session.workspace());
+            }
+        }
+        if (workspaceByKey.isEmpty()) {
+            return;
+        }
+        var keys = new ArrayList<>(workspaceByKey.keySet());
+        for (String key : jdbc.queryForList("SELECT DISTINCT runtime_session_key FROM ma_runtime_stage"
+                        + " WHERE runtime_session_key IN (" + AgentStoreRows.placeholders(keys.size()) + ")",
+                String.class, keys.toArray())) {
+            blocked.add(workspaceByKey.get(key));
+        }
     }
 
     static void closeRevoked(JdbcTemplate jdbc, ObjectMapper json, Clock clock,

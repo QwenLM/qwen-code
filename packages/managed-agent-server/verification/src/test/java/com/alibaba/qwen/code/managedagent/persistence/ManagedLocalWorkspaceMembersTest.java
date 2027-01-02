@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
@@ -33,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -286,6 +288,201 @@ class ManagedLocalWorkspaceMembersTest {
             assertThat(jdbc.queryForList("SELECT 1 FROM ma_operation WHERE session_id = ? AND operation_kind = 'CLOSE'", session)).isEmpty();
             assertThat(jdbc.queryForList("SELECT 1 FROM ma_request_receipt WHERE session_id = ? AND operation = 'CLOSE'", session)).isEmpty();
         }
+    }
+
+    @Test
+    void wakeArmedHeadBlocksRemoval(@TempDir Path temp) throws Exception {
+        var creation = creation(temp);
+        var sessions = store(teamEnvironment());
+        String workspace = creation.create("tenant", "admin", "Project", "project").workspaceId();
+        members.set(OWNER, workspace, "member", "OPERATOR");
+        String session = create(sessions, "member", new WorkspaceSelection(workspace, "."));
+        var journal = new ExtensionRecordJournal(VerificationFixtures.managedSessionStore(jdbc), "tenant", workspace, session);
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        tx.executeWithoutResult(status -> journal.open());
+        jdbc.update("UPDATE ma_session_head SET is_wake_pending = 1, writer_lease_until = 0"
+                + " WHERE tenant_id = 'tenant' AND harness_session_id = ?", session);
+        members.set(OWNER, workspace, "member", "NONE");
+        assertBlocked(creation, workspace);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void placementClaimsRequestsAndStagedDeliveriesBlockUntilReleased(@TempDir Path temp) throws Exception {
+        var creation = creation(temp);
+        var sessions = store(teamEnvironment());
+        String workspace = creation.create("tenant", "admin", "Project", "project").workspaceId();
+        members.set(OWNER, workspace, "member", "OPERATOR");
+        String session = create(sessions, "member", new WorkspaceSelection(workspace, "."));
+        var journal = new ExtensionRecordJournal(VerificationFixtures.managedSessionStore(jdbc), "tenant", workspace, session);
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        tx.executeWithoutResult(status -> journal.open());
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = 0"
+                + " WHERE tenant_id = 'tenant' AND harness_session_id = ?", session);
+        members.set(OWNER, workspace, "member", "NONE");
+        String released = "UPDATE ma_session SET harness_placement_state = 'RELEASED', harness_instance_id = 'instance',"
+                + " harness_owner_boot_id = 'owner', harness_placement_epoch = 1, harness_boot_id = 'boot',"
+                + " harness_claim_requested_at = NULL, harness_claim_reserved_until = NULL"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?";
+        jdbc.update(released, session);
+        assertThat(creation.actions("tenant", "admin", List.of(workspace)).get(workspace).remove()).isTrue();
+        for (String update : List.of(
+                "UPDATE ma_session SET harness_placement_state = 'ACTIVE' WHERE tenant_id = 'tenant' AND session_id = ?",
+                "UPDATE ma_session SET harness_placement_state = 'QUIESCING' WHERE tenant_id = 'tenant' AND session_id = ?",
+                "UPDATE ma_session SET harness_placement_state = 'UNASSIGNED', harness_instance_id = NULL,"
+                        + " harness_owner_boot_id = NULL, harness_placement_epoch = 0"
+                        + " WHERE tenant_id = 'tenant' AND session_id = ?",
+                "UPDATE ma_session SET harness_claim_requested_at = 1 WHERE tenant_id = 'tenant' AND session_id = ?",
+                "UPDATE ma_session SET harness_claim_reserved_until = 1 WHERE tenant_id = 'tenant' AND session_id = ?")) {
+            jdbc.update(update, session);
+            assertBlocked(creation, workspace);
+            jdbc.update(released, session);
+        }
+        jdbc.update("INSERT INTO ma_harness_request (tenant_id, session_id, request_id, placement_epoch, holder_boot_id,"
+                + " method, path, headers_json, state, deadline, gmt_create, gmt_modified) VALUES ('tenant', ?, 'req', 1,"
+                + " 'boot', 'POST', '/x', '{}', 'PENDING', 9999999999999, 1, 1)", session);
+        assertBlocked(creation, workspace);
+        jdbc.update("DELETE FROM ma_harness_request WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        String scopeKey = ManagedSessionStore.sessionScopeKey("tenant", session);
+        jdbc.update("INSERT INTO ma_runtime_stage (execution_call_id_hash, execution_call_id, delivery_seq,"
+                + " runtime_session_key, binding_id, runtime_generation, entry_kind, entry_json, is_wake_worthy,"
+                + " staged_bytes, gmt_create) VALUES (?, ?, 1, ?, ?, 1, 'observation', '{}', 1, 0, 1)",
+                "a".repeat(64), "call".getBytes(StandardCharsets.UTF_8), scopeKey,
+                "binding".getBytes(StandardCharsets.UTF_8));
+        assertBlocked(creation, workspace);
+        jdbc.update("DELETE FROM ma_runtime_stage WHERE runtime_session_key = ?", scopeKey);
+        creation.remove("tenant", "admin", workspace);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
+    }
+
+    @Test
+    void runningSideQueryBlocksRemovalUntilTerminal(@TempDir Path temp) throws Exception {
+        var creation = creation(temp);
+        var sessions = store(teamEnvironment());
+        String workspace = creation.create("tenant", "admin", "Project", "project").workspaceId();
+        members.set(OWNER, workspace, "member", "OPERATOR");
+        String session = create(sessions, "member", new WorkspaceSelection(workspace, "."));
+        jdbc.update("INSERT INTO ma_side_query (query_id, tenant_id, session_id, actor_id, actor_scope_ref, kind,"
+                + " trigger_kind, question, state, source_json, private_history_json, model_config_digest,"
+                + " processing_version, read_deadline_at, deadline_at, gmt_create, gmt_modified)"
+                + " VALUES ('side-1', 'tenant', ?, 'member', ?, 'btw', 'manual', 'q', 'running', '{}', '[]',"
+                + " 'digest', '1', 9999999999999, 9999999999999, 1, 1)",
+                session, "scope".getBytes(StandardCharsets.UTF_8));
+        members.set(OWNER, workspace, "member", "NONE");
+        assertBlocked(creation, workspace);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("ACTIVE");
+        jdbc.update("UPDATE ma_side_query SET state = 'completed' WHERE query_id = 'side-1'");
+        creation.remove("tenant", "admin", workspace);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
+    }
+
+    @Test
+    void settlementAndCompactionInvalidateCachedPreview(@TempDir Path temp) throws Exception {
+        var creation = creation(temp);
+        var sessions = store(teamEnvironment());
+        String workspace = creation.create("tenant", "admin", "Project", "project").workspaceId();
+        members.set(OWNER, workspace, "member", "OPERATOR");
+        String session = create(sessions, "member", new WorkspaceSelection(workspace, "."));
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                + " gmt_create, gmt_modified) VALUES ('tenant', ?, 'turn', 'prompt', '[]', ?, 'FAILED', 1, 1)",
+                session, "d".repeat(71));
+        var journal = new ExtensionRecordJournal(VerificationFixtures.managedSessionStore(jdbc), "tenant", workspace, session);
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        tx.executeWithoutResult(status -> journal.open());
+        var json = new ObjectMapper();
+        var key = json.createObjectNode().put("tenantId", "tenant").put("workspaceId", workspace).put("sessionId", session);
+        var input = json.createObjectNode();
+        var ref = PublicationJournalFixture.ref("input", "managed-session-input", input);
+        var payload = json.createObjectNode().put("turnId", "prompt").put("inputId", "input").put("source", "user").putNull("deadline");
+        payload.set("contentRef", ref);
+        payload.set("admissionRef", ref);
+        String accepted = PublicationJournalFixture.event(1, "input.accepted", payload, key, 1);
+        String unsettled = accepted + PublicationJournalFixture.COMMIT_MARKER;
+        String digest = PublicationJournalFixture.digest(unsettled);
+        var inputCommit = new CommitTransactionRequest(workspace, "writer-extension", 1, 1, 0, "tx", "completeTurn", "command",
+                digest, 1, 1, 1, digest, null, digest, 0, null, 2,
+                Base64.getEncoder().encodeToString(unsettled.getBytes(StandardCharsets.UTF_8)), digest,
+                List.of(PublicationJournalFixture.resource(ref, input)));
+        tx.executeWithoutResult(status -> journal.commit(inputCommit));
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = 0 WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        members.set(OWNER, workspace, "member", "NONE");
+        int[] scans = {0};
+        var counting = new JdbcWorkspaceLifecycleStore(jdbc, new ObjectMapper(), null) {
+            @Override
+            boolean idleForWorkspaceRemoval(String tenant, String session, String profile, LockMode lock) {
+                scans[0]++;
+                return super.idleForWorkspaceRemoval(tenant, session, profile, lock);
+            }
+        };
+        creation.setSessions(store(teamEnvironment()), counting);
+        assertThat(creation.actions("tenant", "admin", List.of(workspace)).get(workspace).remove()).isFalse();
+        assertThat(scans[0]).isEqualTo(1);
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = ? WHERE tenant_id = 'tenant' AND session_id = ?",
+                System.currentTimeMillis() + 60_000, session);
+        String settled = PublicationJournalFixture.event(2, "turn.settled",
+                json.createObjectNode().put("turnId", "prompt").put("outcome", "failed"), key, 1)
+                + PublicationJournalFixture.COMMIT_MARKER;
+        String settledDigest = PublicationJournalFixture.digest(settled);
+        var settleCommit = new CommitTransactionRequest(workspace, "writer-extension", 1, 2, 1, "tx-settle",
+                "completeTurn", "command-settle", settledDigest, 2, 2, 1, settledDigest, digest, settledDigest,
+                0, null, 2, Base64.getEncoder().encodeToString(settled.getBytes(StandardCharsets.UTF_8)),
+                settledDigest, List.of());
+        tx.executeWithoutResult(status -> journal.commit(settleCommit));
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = 0 WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        assertThat(creation.actions("tenant", "admin", List.of(workspace)).get(workspace).remove()).isTrue();
+        assertThat(scans[0]).isEqualTo(2);
+        assertThat(creation.actions("tenant", "admin", List.of(workspace)).get(workspace).remove()).isTrue();
+        assertThat(scans[0]).isEqualTo(2);
+        jdbc.update("UPDATE ma_session_head SET compacted_through_revision = 1"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        assertThat(creation.actions("tenant", "admin", List.of(workspace)).get(workspace).blocked()).isTrue();
+        assertThat(scans[0]).isEqualTo(3);
+        jdbc.update("UPDATE ma_session_head SET compacted_through_revision = 0"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        assertThat(creation.actions("tenant", "admin", List.of(workspace)).get(workspace).remove()).isTrue();
+        assertThat(scans[0]).isEqualTo(3);
+        creation.remove("tenant", "admin", workspace);
+        assertThat(scans[0]).isEqualTo(4);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
+    }
+
+    @Test
+    void skipsRemainingJournalChecksOnceWorkspaceBlocked(@TempDir Path temp) throws Exception {
+        var creation = creation(temp);
+        var sessions = store(teamEnvironment());
+        String firstWorkspace = creation.create("tenant", "admin", "Project", "project").workspaceId();
+        String secondWorkspace = creation.create("tenant", "admin", "Other", "other").workspaceId();
+        members.set(OWNER, firstWorkspace, "first", "OPERATOR");
+        members.set(OWNER, firstWorkspace, "second", "OPERATOR");
+        members.set(OWNER, secondWorkspace, "third", "OPERATOR");
+        String first = create(sessions, "first", new WorkspaceSelection(firstWorkspace, "."));
+        String second = create(sessions, "second", new WorkspaceSelection(firstWorkspace, "."));
+        String third = create(sessions, "third", new WorkspaceSelection(secondWorkspace, "."));
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        for (String session : List.of(first, second, third)) {
+            String workspace = session.equals(third) ? secondWorkspace : firstWorkspace;
+            var journal = new ExtensionRecordJournal(VerificationFixtures.managedSessionStore(jdbc), "tenant", workspace, session);
+            tx.executeWithoutResult(status -> journal.open());
+            jdbc.update("UPDATE ma_session_head SET writer_lease_until = 0"
+                    + " WHERE tenant_id = 'tenant' AND harness_session_id = ?", session);
+        }
+        members.set(OWNER, firstWorkspace, "first", "NONE");
+        members.set(OWNER, firstWorkspace, "second", "NONE");
+        members.set(OWNER, secondWorkspace, "third", "NONE");
+        var checked = new ArrayList<String>();
+        var counting = new JdbcWorkspaceLifecycleStore(jdbc, new ObjectMapper(), null) {
+            @Override
+            boolean idleForWorkspaceRemoval(String tenant, String session, String profile, LockMode lock) {
+                checked.add(session);
+                return !session.equals(first);
+            }
+        };
+        creation.setSessions(sessions, counting);
+        var actions = creation.actions("tenant", "admin", List.of(firstWorkspace, secondWorkspace));
+        assertThat(actions.get(firstWorkspace).blocked()).isTrue();
+        assertThat(actions.get(firstWorkspace).remove()).isFalse();
+        assertThat(actions.get(secondWorkspace).remove()).isTrue();
+        assertThat(checked).containsExactly(first, third);
     }
 
     @Test

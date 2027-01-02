@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Map;
 
 public interface ManagedAgentSettings {
+    String LOCAL_OPERATOR_ACTOR_ID = "local-user";
+
     public default boolean isSessionComponentTimingsEnabled() {
         return false;
     }
@@ -16,7 +18,7 @@ public interface ManagedAgentSettings {
     }
 
     public default String localOperatorActorId() {
-        return "local-user";
+        return LOCAL_OPERATOR_ACTOR_ID;
     }
 
     public Harness getHarness();

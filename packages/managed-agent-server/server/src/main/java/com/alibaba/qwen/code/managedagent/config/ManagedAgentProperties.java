@@ -222,7 +222,7 @@ public class ManagedAgentProperties
     public String localOperatorActorId() {
         return defaultWorkspaceSessionsToPrivate()
                 ? environment.getRequiredProperty("QWEN_MANAGED_AGENT_LOCAL_ADMIN_ACTOR_ID")
-                : "local-user";
+                : ManagedAgentSettings.LOCAL_OPERATOR_ACTOR_ID;
     }
 
     /** Runs the startup validation without a Spring context. */

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -88,7 +89,8 @@ final class IdleBindingCheck {
 
     private static boolean personalStorage(JdbcExternalWorkspaceOwnership.Owner owner) {
         return !owner.fenced() && owner.registration().ownerSelfRecovery()
-                && "local-user".equals(owner.registration().privateOwnerActorId()) && !owner.registration().ephemeral();
+                && ManagedAgentSettings.LOCAL_OPERATOR_ACTOR_ID.equals(owner.registration().privateOwnerActorId())
+                && !owner.registration().ephemeral();
     }
 
     // The binding and physical owner are locked by the stop transaction. A cancelled

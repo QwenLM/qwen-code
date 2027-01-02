@@ -81,7 +81,8 @@ public class RuntimeBrokerConfiguration {
                         : new JdbcJournalPacks(
                                 jdbc, objects.getIfAvailable(), sessionResourceSettings),
                 () -> UUID.randomUUID().toString(),
-                sessionResourceSettings == null ? "local-user" : sessionResourceSettings.localOperatorActorId());
+                sessionResourceSettings == null ? ManagedAgentSettings.LOCAL_OPERATOR_ACTOR_ID
+                        : sessionResourceSettings.localOperatorActorId());
         bindings.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
         return bindings;
     }
