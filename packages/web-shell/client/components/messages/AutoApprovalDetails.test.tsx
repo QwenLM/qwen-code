@@ -230,7 +230,7 @@ describe('agent launch approval', () => {
   });
 
   it.each([false, true])(
-    'summarizes completed agents across the compact axis without a stale review badge (compact: %s)',
+    'keeps the completed agent summary badge hidden across the compact axis (compact: %s)',
     (compactSummary) => {
       vi.useFakeTimers();
       vi.setSystemTime(1000);
@@ -255,7 +255,6 @@ describe('agent launch approval', () => {
                 ],
               }),
             },
-            { ...tool, callId: 'agent-plain', autoApproval: undefined },
           ]}
         />,
       );
@@ -263,10 +262,11 @@ describe('agent launch approval', () => {
       const summary = view.querySelector<HTMLButtonElement>(
         'button[aria-expanded="false"]',
       )!;
-      expect(summary.textContent).toContain(
-        compactSummary ? 'Ran 2 agents' : 'Called 2 other tools',
-      );
-      expect(view.textContent).not.toContain('Reviewing');
+      expect(summary.textContent).toContain('Agent');
+      expect(
+        summary.querySelector('[data-testid="auto-approval-status"]'),
+      ).toBeNull();
+      expect(summary.textContent).not.toContain('Reviewing');
     },
   );
 

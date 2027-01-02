@@ -99,6 +99,32 @@ describe('transcriptBlocksToDaemonMessages autoApproval', () => {
     { id: 'not-a-uuid' },
     { id: '------------------------------------' },
     { result: 'future-result' },
+    { stages: 'not-an-array' },
+    { stages: [null] },
+    {
+      stages: [
+        { stage: 'future', model: 'm', status: 'running', startedAt: 1 },
+      ],
+    },
+    {
+      stages: [{ stage: 'fast', model: 123, status: 'running', startedAt: 1 }],
+    },
+    {
+      stages: [{ stage: 'fast', model: 'm', status: 'future', startedAt: 1 }],
+    },
+    {
+      stages: [{ stage: 'fast', model: 'm', status: 'running', startedAt: -1 }],
+    },
+    {
+      stages: [
+        {
+          stage: 'fast',
+          model: 'm'.repeat(257),
+          status: 'running',
+          startedAt: 1,
+        },
+      ],
+    },
   ])('drops invalid approval %j without creating a card', (invalid) => {
     const events = approvalUpdate(invalid);
     expect(events).toMatchObject([{ type: 'tool.update', nameOnly: true }]);
@@ -227,5 +253,25 @@ describe('transcriptBlocksToDaemonMessages autoApproval', () => {
     expect(group.role).toBe('tool_group');
     if (group.role !== 'tool_group') return;
     expect(group.tools[0].autoApproval).toBeUndefined();
+  });
+
+  it('retains an existing auto approval when a later block for the same call has none', () => {
+    const approval = {
+      id: '00000000-0000-4000-8000-000000000001',
+      source: 'classifier' as const,
+      result: 'approved' as const,
+      stages: [],
+    };
+    const messages = transcriptBlocksToDaemonMessages([
+      toolBlock('tool-start', 'call-retain', 'in_progress', 10, {
+        autoApproval: approval,
+      }),
+      toolBlock('tool-end', 'call-retain', 'completed', 20),
+    ]);
+    const group = messages[0];
+    expect(group.role).toBe('tool_group');
+    if (group.role !== 'tool_group') return;
+    expect(group.tools).toHaveLength(1);
+    expect(group.tools[0].autoApproval).toEqual(approval);
   });
 });

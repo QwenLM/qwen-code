@@ -616,6 +616,7 @@ export function ParallelAgentsGroup({
                       )}
                       {import.meta.env.MODE !== 'transcript' &&
                         !approvalPending &&
+                        !subagentDetails &&
                         rowApproval && (
                           <AutoApprovalDisclosure snapshot={rowApproval} />
                         )}

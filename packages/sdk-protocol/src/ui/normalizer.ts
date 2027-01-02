@@ -5,6 +5,10 @@
  */
 
 import type {
+  AutoApprovalSnapshot as CoreAutoApprovalSnapshot,
+  AutoApprovalStage as CoreAutoApprovalStage,
+} from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
+import type {
   DaemonAuthDeviceFlowSdkErrorKind,
   DaemonAuthProviderId,
   DaemonErrorKind,
@@ -1501,6 +1505,86 @@ interface AutoApprovalStage {
   outputTokens?: number;
   totalTokens?: number;
 }
+type AutoApprovalStageName = AutoApprovalStage['stage'];
+type AutoApprovalStageStatus = AutoApprovalStage['status'];
+type AutoApprovalSource =
+  | 'policy'
+  | 'allow-rule'
+  | 'classifier'
+  | 'fallback'
+  | 'fast-path:non-shell'
+  | 'fast-path:shell'
+  | 'blocked:destructive-command';
+type AutoApprovalResult =
+  | 'reviewing'
+  | 'approved'
+  | 'blocked'
+  | 'fallback'
+  | 'cancelled';
+type AutoApprovalReasonCode =
+  | 'classifier_blocked'
+  | 'destructive_command'
+  | 'safety_check'
+  | 'ask_rule'
+  | 'plan_mode_floor'
+  | 'org_ask_ceiling'
+  | 'classifier_unavailable'
+  | 'external_write'
+  | 'external_read'
+  | 'external_directory'
+  | 'classifier_blocked_retry'
+  | 'consecutive_block'
+  | 'consecutive_unavailable'
+  | 'total_denial';
+
+const AUTO_APPROVAL_STAGES = {
+  fast: true,
+  thinking: true,
+  main: true,
+} satisfies Record<AutoApprovalStageName, true> &
+  Record<CoreAutoApprovalStage['stage'], true>;
+const AUTO_APPROVAL_STAGE_STATUSES = {
+  running: true,
+  completed: true,
+  unavailable: true,
+  cancelled: true,
+} satisfies Record<AutoApprovalStageStatus, true> &
+  Record<CoreAutoApprovalStage['status'], true>;
+const AUTO_APPROVAL_SOURCES = {
+  policy: true,
+  'allow-rule': true,
+  classifier: true,
+  fallback: true,
+  'fast-path:non-shell': true,
+  'fast-path:shell': true,
+  'blocked:destructive-command': true,
+} satisfies Record<AutoApprovalSource, true> &
+  Record<CoreAutoApprovalSnapshot['source'], true>;
+const AUTO_APPROVAL_RESULTS = {
+  reviewing: true,
+  approved: true,
+  blocked: true,
+  fallback: true,
+  cancelled: true,
+} satisfies Record<AutoApprovalResult, true> &
+  Record<CoreAutoApprovalSnapshot['result'], true>;
+const AUTO_APPROVAL_REASON_CODES = {
+  classifier_blocked: true,
+  destructive_command: true,
+  safety_check: true,
+  ask_rule: true,
+  plan_mode_floor: true,
+  org_ask_ceiling: true,
+  classifier_unavailable: true,
+  external_write: true,
+  external_read: true,
+  external_directory: true,
+  classifier_blocked_retry: true,
+  consecutive_block: true,
+  consecutive_unavailable: true,
+  total_denial: true,
+} satisfies Record<AutoApprovalReasonCode, true> &
+  Record<NonNullable<CoreAutoApprovalSnapshot['reasonCode']>, true>;
 
 export type AutoApprovalSnapshot = NonNullable<
   ReturnType<typeof parseAutoApproval>
@@ -1518,39 +1602,20 @@ function parseAutoApproval(value: unknown) {
     stages.length > 2
   )
     return;
-  const via = (
-    [
-      'policy',
-      'allow-rule',
-      'classifier',
-      'fallback',
-      'fast-path:non-shell',
-      'fast-path:shell',
-      'blocked:destructive-command',
-    ] as const
-  ).find((v) => v === source);
-  const outcome = (
-    ['reviewing', 'approved', 'blocked', 'fallback', 'cancelled'] as const
-  ).find((v) => v === result);
+  const via =
+    typeof source === 'string' && Object.hasOwn(AUTO_APPROVAL_SOURCES, source)
+      ? (source as AutoApprovalSource)
+      : undefined;
+  const outcome =
+    typeof result === 'string' && Object.hasOwn(AUTO_APPROVAL_RESULTS, result)
+      ? (result as AutoApprovalResult)
+      : undefined;
   if (!via || !outcome) return;
-  const code = (
-    [
-      'classifier_blocked',
-      'destructive_command',
-      'safety_check',
-      'ask_rule',
-      'plan_mode_floor',
-      'org_ask_ceiling',
-      'classifier_unavailable',
-      'external_write',
-      'external_read',
-      'external_directory',
-      'classifier_blocked_retry',
-      'consecutive_block',
-      'consecutive_unavailable',
-      'total_denial',
-    ] as const
-  ).find((v) => v === reasonCode);
+  const code =
+    typeof reasonCode === 'string' &&
+    Object.hasOwn(AUTO_APPROVAL_REASON_CODES, reasonCode)
+      ? (reasonCode as AutoApprovalReasonCode)
+      : undefined;
   const count = (n: unknown): n is number =>
     typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
   const safe: AutoApprovalStage[] = [];
@@ -1558,17 +1623,21 @@ function parseAutoApproval(value: unknown) {
     if (!isRecord(raw)) return;
     const { stage, model, status, startedAt } = raw;
     if (
-      (stage !== 'fast' && stage !== 'thinking' && stage !== 'main') ||
+      typeof stage !== 'string' ||
+      !Object.hasOwn(AUTO_APPROVAL_STAGES, stage) ||
       typeof model !== 'string' ||
       model.length > 256 ||
       !count(startedAt) ||
-      (status !== 'running' &&
-        status !== 'completed' &&
-        status !== 'unavailable' &&
-        status !== 'cancelled')
+      typeof status !== 'string' ||
+      !Object.hasOwn(AUTO_APPROVAL_STAGE_STATUSES, status)
     )
       return;
-    const entry: AutoApprovalStage = { stage, model, status, startedAt };
+    const entry: AutoApprovalStage = {
+      stage: stage as AutoApprovalStageName,
+      model,
+      status: status as AutoApprovalStageStatus,
+      startedAt,
+    };
     for (const key of [
       'durationMs',
       'inputTokens',

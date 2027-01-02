@@ -35,6 +35,8 @@ function setup(revision: () => number) {
   const config = {
     getApprovalMode: vi.fn().mockReturnValue(ApprovalMode.AUTO),
     getApprovalModeRevision: vi.fn(revision),
+    getPlanExecutionMode: vi.fn().mockReturnValue(undefined),
+    getPrePlanMode: vi.fn().mockReturnValue(undefined),
     getAutoModeDenialState: vi.fn(() => denialState),
     setAutoModeDenialState: vi.fn((next: typeof denialState) => {
       denialState = next;
@@ -71,6 +73,159 @@ describe('checkHostInputApproval AUTO review lifecycle', () => {
       { kind: 'approved' },
     );
     expect(trace.cancel).not.toHaveBeenCalled();
+  });
+
+  it('finishes with the blocked outcome when AUTO blocks the replacement', async () => {
+    const { config, invocation } = setup(() => 0);
+    const trace = { finish: vi.fn(), cancel: vi.fn() };
+    const decision = {
+      via: 'blocked:destructive-command' as const,
+      reason: 'rm -rf /',
+    };
+    const result = await checkHostInputApproval({
+      config,
+      toolName: ToolNames.SHELL,
+      invocation,
+      signal: new AbortController().signal,
+      hasExplicitAsk: false,
+      checkPermission: async () => ({ flow }),
+      evaluateAuto: async () => ({
+        decision,
+        review: trace as unknown as AutoApprovalReview,
+        actionFingerprint: 'fingerprint',
+      }),
+    });
+
+    expect(result.kind).toBe('denied');
+    expect(trace.finish).toHaveBeenCalledOnce();
+    expect(trace.finish).toHaveBeenCalledWith(
+      decision,
+      expect.objectContaining({ kind: 'blocked' }),
+    );
+    expect(trace.cancel).not.toHaveBeenCalled();
+  });
+
+  it('cancels the review when plan mode blocks a write replacement', async () => {
+    const { config, invocation } = setup(() => 0);
+    vi.mocked(config.getApprovalMode).mockReturnValue(ApprovalMode.PLAN);
+    vi.mocked(config.getPlanExecutionMode).mockReturnValue(ApprovalMode.AUTO);
+    vi.mocked(invocation.getConfirmationDetails).mockResolvedValue({
+      type: 'edit',
+      title: 'Edit',
+      fileName: 'x.txt',
+      filePath: '/repo/x.txt',
+      fileDiff: '',
+      originalContent: '',
+      newContent: 'x',
+      onConfirm: vi.fn(),
+    } as unknown as ToolCallConfirmationDetails);
+    const trace = { finish: vi.fn(), cancel: vi.fn() };
+    const result = await checkHostInputApproval({
+      config,
+      toolName: ToolNames.EDIT,
+      invocation,
+      signal: new AbortController().signal,
+      hasExplicitAsk: false,
+      checkPermission: async () => ({
+        flow: {
+          ...flow,
+          pmCtx: { toolName: ToolNames.EDIT },
+          planAutoReview: { revision: 0, readOnlyMcp: false },
+        },
+      }),
+      evaluateAuto: async () => ({
+        decision: { via: 'fast-path:non-shell' },
+        review: trace as unknown as AutoApprovalReview,
+        actionFingerprint: 'fingerprint',
+      }),
+    });
+
+    expect(result).toEqual({
+      kind: 'denied',
+      message: 'Plan mode blocked the replacement because it is not read-only.',
+    });
+    expect(trace.cancel).toHaveBeenCalledOnce();
+    expect(trace.finish).not.toHaveBeenCalled();
+  });
+
+  it('reports policy approval with both explicit-allow values', async () => {
+    const allowFlow = {
+      ...flow,
+      finalPermission: 'allow' as const,
+      pmCtx: { toolName: ToolNames.READ_FILE },
+    };
+    for (const pmExplicitAllow of [false, true]) {
+      const { config, invocation } = setup(() => 0);
+      (invocation as { params: Record<string, unknown> }).params = {
+        file_path: '/repo/notes.md',
+      };
+      const onAutoPolicy = vi.fn();
+      const result = await checkHostInputApproval({
+        config,
+        toolName: ToolNames.READ_FILE,
+        invocation,
+        signal: new AbortController().signal,
+        hasExplicitAsk: false,
+        onAutoPolicy,
+        checkPermission: async () => ({
+          flow: { ...allowFlow, pmExplicitAllow },
+        }),
+        evaluateAuto: vi.fn(),
+      });
+
+      expect(result).toEqual({ kind: 'allowed', details: undefined });
+      expect(onAutoPolicy).toHaveBeenCalledWith('approved', pmExplicitAllow);
+    }
+  });
+
+  it('reports policy block when AUTO denies the replacement', async () => {
+    const { config, invocation } = setup(() => 0);
+    const onAutoPolicy = vi.fn();
+    const result = await checkHostInputApproval({
+      config,
+      toolName: ToolNames.SHELL,
+      invocation,
+      signal: new AbortController().signal,
+      hasExplicitAsk: false,
+      onAutoPolicy,
+      checkPermission: async () => ({
+        flow: {
+          ...flow,
+          finalPermission: 'deny' as const,
+          denyMessage: 'Denied by policy',
+        },
+      }),
+      evaluateAuto: vi.fn(),
+    });
+
+    expect(result).toEqual({ kind: 'denied', message: 'Denied by policy' });
+    expect(onAutoPolicy).toHaveBeenCalledWith('blocked');
+  });
+
+  it('does not report policy approval when AUTO review already owns the decision', async () => {
+    const { config, invocation } = setup(() => 0);
+    const onAutoPolicy = vi.fn();
+    const trace = { finish: vi.fn(), cancel: vi.fn() };
+    const result = await checkHostInputApproval({
+      config,
+      toolName: ToolNames.SHELL,
+      invocation,
+      signal: new AbortController().signal,
+      hasExplicitAsk: true,
+      onAutoPolicy,
+      checkPermission: async () => ({
+        flow: { ...flow, finalPermission: 'allow' as const },
+      }),
+      evaluateAuto: async () => ({
+        decision: { via: 'fast-path:shell' },
+        review: trace as unknown as AutoApprovalReview,
+        actionFingerprint: 'fingerprint',
+      }),
+    });
+
+    expect(result).toEqual({ kind: 'allowed', details: undefined });
+    expect(trace.finish).toHaveBeenCalledOnce();
+    expect(onAutoPolicy).not.toHaveBeenCalled();
   });
 
   it('cancels instead of finishing when the mode changes during confirmation details', async () => {

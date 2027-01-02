@@ -177,6 +177,21 @@ describe('ToolGroupMessage height budget under ui.showToolCallArgs', () => {
       if (noAutoRow) {
         expect(frame).not.toContain('Auto');
         expect(frame.match(/result line/g)).toHaveLength(8);
+        const withoutAutoFrame =
+          renderWithArgsSetting(
+            <ToolGroupMessage
+              groupId={1}
+              toolCalls={tools.map((tool) => ({
+                ...tool,
+                autoApproval: undefined,
+              }))}
+              contentWidth={CONTENT_WIDTH}
+              isPending
+              availableTerminalHeight={height}
+            />,
+            false,
+          ).lastFrame() ?? '';
+        expect(frame).toBe(withoutAutoFrame);
         return;
       }
       expect(frame).toContain('Auto · 7/7 · 7 approved');

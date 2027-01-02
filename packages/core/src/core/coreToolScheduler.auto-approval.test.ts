@@ -154,6 +154,8 @@ function createHarness(
     }),
     getAutoModeSettings: () => ({}),
     getPermissionManager: () => undefined,
+    getConditionalRulesRegistry: () => undefined,
+    getSkillManager: () => null,
     isInteractive: () => true,
     getIdeMode: () => false,
     getExperimentalZedIntegration: () => false,
@@ -229,6 +231,10 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
       result: 'approved',
       stages: [],
     });
+    const completed = harness.onAllToolCallsComplete.mock.calls[0]?.[0] as
+      | CompletedToolCall[]
+      | undefined;
+    expect(completed?.[0]?.status).toBe('success');
     expect(execute).toHaveBeenCalledOnce();
   });
 
@@ -266,6 +272,10 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
       stages: [],
     });
     expect(runSideQueryMock).not.toHaveBeenCalled();
+    const completed = harness.onAllToolCallsComplete.mock.calls[0]?.[0] as
+      | CompletedToolCall[]
+      | undefined;
+    expect(completed?.[0]?.status).toBe('success');
     expect(execute).toHaveBeenCalledOnce();
   });
 

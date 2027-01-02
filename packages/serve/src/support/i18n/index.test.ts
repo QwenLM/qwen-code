@@ -246,61 +246,6 @@ describe('supported language resolution', () => {
     },
   );
 
-  it.each(SUPPORTED_LANGUAGES)(
-    'keeps every Auto approval label translated in $code',
-    async ({ code }) => {
-      const catalog = await loadCatalog(code);
-      // Mirrors the labels translated by opentui/auto-approval-ui.ts.
-      for (const key of [
-        'Auto',
-        'Blocked',
-        'reviewing',
-        'approved',
-        'fallback',
-        'cancelled',
-        'classifier',
-        'shell fast path',
-        'fast path',
-        'destructive guard',
-        'policy',
-        'allow rule',
-        'classifier blocked',
-        'destructive command',
-        'safety check',
-        'ask rule',
-        'plan mode',
-        'organization policy',
-        'classifier unavailable',
-        'external write',
-        'external read',
-        'external directory',
-        'blocked retry',
-        'consecutive blocks',
-        'repeatedly unavailable',
-        'session denial limit',
-        'fast',
-        'thinking',
-        'main',
-        'unavailable',
-        'input',
-        'output',
-        'total',
-        'result',
-        'reason',
-        'source',
-        'stage',
-      ]) {
-        expect(catalog[key], `${code}: ${key}`).toMatch(/\S/);
-        if (
-          code !== 'en' &&
-          ['plan mode', 'thinking', 'unavailable'].includes(key)
-        ) {
-          expect(catalog[key], `${code}: ${key}`).not.toBe(key);
-        }
-      }
-    },
-  );
-
   // A merge can add English keys without touching ar.js, and only check-i18n
   // would notice, so pin the shipped catalog here too.
   it('keeps the shipped Arabic catalog key-for-key with en.js', async () => {

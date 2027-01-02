@@ -1383,14 +1383,10 @@ function upsertToolBlock(
             rememberPendingToolName(state, pendingKey, nextName);
           }
           const candidateApproval = incomingApproval ?? legacyApproval;
-          const nextApproval =
-            existingApproval !== undefined &&
-            candidateApproval !== undefined &&
-            existingApproval.id === candidateApproval.id &&
-            existingApproval.result !== 'reviewing' &&
-            candidateApproval.result === 'reviewing'
-              ? existingApproval
-              : (candidateApproval ?? existingApproval);
+          const nextApproval = mergeAutoApprovalSnapshot(
+            existingApproval,
+            candidateApproval,
+          );
           if (nextApproval !== undefined) {
             rememberPendingAutoApproval(state, pendingKey, nextApproval);
           }
@@ -1880,11 +1876,8 @@ function isBackgroundToolOutput(value: unknown): boolean {
   return isRecord(value) && value['status'] === 'background';
 }
 
-/**
- * Park a late lifecycle name until its block is created. Bounded so a stream
- * of lifecycle frames for call ids that never materialise cannot grow the
- * snapshot without limit; the oldest entry is evicted first.
- */
+// Pending keys encode segmentId as a trailing object marker; match them by
+// the unsegmented identity prefix without decoding keys.
 function segmentedPendingKeys(
   pending: Record<string, unknown>,
   legacyKey: string,
@@ -1893,6 +1886,11 @@ function segmentedPendingKeys(
   return Object.keys(pending).filter((key) => key.startsWith(prefix));
 }
 
+/**
+ * Park a late lifecycle name until its block is created. Bounded so a stream
+ * of lifecycle frames for call ids that never materialise cannot grow the
+ * snapshot without limit; the oldest entry is evicted first.
+ */
 function rememberPendingToolName(
   state: DaemonTranscriptState,
   key: string,
@@ -1927,6 +1925,10 @@ function mergeAutoApprovalSnapshot(
   return incoming;
 }
 
+/**
+ * Park a late approval snapshot until its block is created, using the same
+ * bounded eviction rule as parked tool names.
+ */
 function rememberPendingAutoApproval(
   state: DaemonTranscriptState,
   key: string,

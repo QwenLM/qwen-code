@@ -957,6 +957,68 @@ describe('runAcpToolBatch', () => {
     }
   });
 
+  it('drops late reviewing approval updates after the deadline but delivers terminal ones', async () => {
+    vi.useFakeTimers();
+    const abort = new AbortController();
+    const started = deferred<void>();
+    const stalled = deferred<[]>();
+    batch.execute = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request: write,
+          invocation,
+          tool: { kind: 'edit' },
+          confirmationDetails: editDetails(
+            vi.fn(async () => {
+              started.resolve();
+              await stalled.promise;
+            }),
+          ),
+        },
+      ]);
+      return stalled.promise;
+    };
+    const running = runOnKernel([write], abort.signal);
+    try {
+      await started.promise;
+      abort.abort();
+      await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
+      const result = await running;
+      expect(result.stop).toBe('cancelled');
+
+      const reviewing = {
+        id: '2f000000-0000-4000-8000-000000000010',
+        source: 'classifier',
+        result: 'reviewing',
+        stages: [],
+      };
+      const approved = { ...reviewing, result: 'approved' };
+      const lateCall = { status: 'scheduled', request: read, invocation };
+      batch.options.onToolCallsUpdate([
+        { ...lateCall, autoApproval: reviewing },
+      ]);
+      batch.options.onToolCallsUpdate([
+        { ...lateCall, autoApproval: approved },
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const sent = log
+        .filter(([name]) => name === 'update')
+        .map(
+          ([, value]) =>
+            (value as { _meta?: { autoApproval?: unknown } })._meta
+              ?.autoApproval,
+        )
+        .filter((value) => value !== undefined);
+      expect(sent).toEqual([approved]);
+    } finally {
+      stalled.resolve([]);
+      await running;
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the scheduler response when cancellation settles before confirmation returns', async () => {
     const abort = new AbortController();
     const confirming = deferred<void>();

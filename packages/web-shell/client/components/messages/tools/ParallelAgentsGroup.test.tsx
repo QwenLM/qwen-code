@@ -1678,4 +1678,40 @@ describe('ParallelAgentsGroup activity rendering', () => {
 
     expect(onOpen).toHaveBeenCalledWith(nested);
   });
+
+  it('leaves the Auto approval disclosure to the details drawer when available', () => {
+    const onOpen = vi.fn();
+    const inspected = agent({
+      callId: 'inspected',
+      status: 'completed',
+      autoApproval: {
+        id: 'review',
+        source: 'classifier',
+        result: 'approved',
+        stages: [],
+      },
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SubagentDetailsProvider onOpen={onOpen}>
+            <ParallelAgentsGroup agents={[inspected]} />
+          </SubagentDetailsProvider>
+        </I18nProvider>,
+      );
+    });
+    mounted.push({ root, container });
+    act(() =>
+      (container.querySelector('[aria-expanded]') as HTMLElement).click(),
+    );
+
+    expect(container.textContent).not.toContain('Auto approval');
+    const row = container.querySelector('[class*="row"]') as HTMLElement;
+    expect(row.getAttribute('data-detail-mode')).toBe('panel');
+    act(() => row.click());
+    expect(onOpen).toHaveBeenCalledWith(inspected);
+  });
 });

@@ -20,6 +20,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
+import * as autoMode from '@qwen-code/qwen-code-core/permissions/autoMode.js';
 
 describe('Session AUTO policy snapshots', () => {
   setupSessionTests();
@@ -210,6 +211,14 @@ describe('Session AUTO policy snapshots', () => {
       result: 'approved',
       stages: [],
     });
+    const { uiTelemetryService } = await import(
+      '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js'
+    );
+    expect(uiTelemetryService.recordAutoApproval).toHaveBeenCalledWith(
+      'test-session-id',
+      'call-auto-policy',
+      expect.objectContaining({ source: 'policy', result: 'approved' }),
+    );
     expect(mockClient.requestPermission).not.toHaveBeenCalled();
     expect(executeSpy).toHaveBeenCalled();
   });
@@ -469,5 +478,180 @@ describe('Session AUTO policy snapshots', () => {
     });
     expect(mockClient.requestPermission).not.toHaveBeenCalled();
     expect(executeSpy).toHaveBeenCalled();
+  });
+
+  it('cancels the AUTO review when confirmation reports the mode changed', async () => {
+    let approvalMode = ApprovalMode.AUTO;
+    const executeSpy = vi.fn();
+    const onConfirm = vi.fn();
+    const invocation = {
+      params: { command: 'cat report.csv' },
+      requiresAutoReviewOnAllow: () => true,
+      getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+      getConfirmationDetails: vi.fn().mockImplementation(async () => {
+        approvalMode = ApprovalMode.DEFAULT;
+        return {
+          type: 'exec',
+          title: 'Need permission',
+          command: 'cat report.csv',
+          rootCommand: 'cat',
+          onConfirm,
+        };
+      }),
+      getDescription: vi.fn().mockReturnValue('Run command'),
+      toolLocations: vi.fn().mockReturnValue([]),
+      execute: executeSpy,
+    };
+    mockToolRegistry.getTool.mockReturnValue({
+      name: core.ToolNames.SHELL,
+      kind: core.Kind.Execute,
+      build: vi.fn().mockReturnValue(invocation),
+    });
+    mockConfig.getApprovalMode = vi.fn(() => approvalMode);
+    mockConfig.getTargetDir = vi.fn().mockReturnValue('/repo');
+    mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
+    mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
+    mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+    mockConfig.getMessageBus = vi.fn().mockReturnValue(undefined);
+    mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
+      consecutiveBlock: 0,
+      consecutiveUnavailable: 0,
+      totalBlock: 0,
+      totalUnavailable: 0,
+    });
+    mockConfig.setAutoModeDenialState = vi.fn();
+    mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
+    (
+      mockLlmClient as unknown as {
+        getHistoryTail: ReturnType<typeof vi.fn>;
+      }
+    ).getHistoryTail = vi.fn().mockReturnValue([]);
+    vi.spyOn(autoMode, 'evaluateAutoMode').mockImplementation(async (input) => {
+      input.review?.begin('fast', 'test-model', input.signal);
+      return {
+        via: 'classifier' as const,
+        shouldBlock: false,
+        reason: 'safe',
+        unavailable: false,
+        stage: 'fast' as const,
+        durationMs: 0,
+      };
+    });
+    await session['runTool'](
+      new AbortController().signal,
+      'prompt-auto-mode-changed',
+      {
+        id: 'call-auto-mode-changed',
+        name: core.ToolNames.SHELL,
+        args: { command: 'cat report.csv' },
+      },
+    );
+
+    const approvals = vi
+      .mocked(mockClient.sessionUpdate)
+      .mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === 'tool_call_update' &&
+        update.toolCallId === 'call-auto-mode-changed' &&
+        update._meta?.['autoApproval']
+          ? [update._meta['autoApproval']]
+          : [],
+      );
+    expect(approvals.at(-1)).toMatchObject({ result: 'cancelled' });
+    expect(
+      approvals.some(
+        (approval) => (approval as { result?: string }).result === 'approved',
+      ),
+    ).toBe(false);
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it('cancels the deferred replacement review when onConfirm rejects', async () => {
+    const executeSpy = vi.fn();
+    const onConfirm = vi.fn().mockRejectedValue(new Error('confirm failed'));
+    const tool = {
+      name: core.ToolNames.SHELL,
+      kind: core.Kind.Execute,
+      build: vi.fn((params: Record<string, unknown>) => ({
+        params,
+        getDefaultPermission: vi.fn().mockResolvedValue('ask'),
+        getConfirmationDetails: vi.fn().mockResolvedValue({
+          type: 'exec',
+          title: 'Need permission',
+          command: String(params['command']),
+          rootCommand: 'sh',
+          onConfirm,
+        }),
+        getDescription: vi.fn().mockReturnValue('Run command'),
+        toolLocations: vi.fn().mockReturnValue([]),
+        execute: executeSpy,
+      })),
+    };
+    mockToolRegistry.getTool.mockReturnValue(tool);
+    mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.AUTO);
+    mockConfig.getTargetDir = vi.fn().mockReturnValue('/repo');
+    mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
+    mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
+    mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+    mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
+      consecutiveBlock: 0,
+      consecutiveUnavailable: 0,
+      totalBlock: 0,
+      totalUnavailable: 0,
+    });
+    mockConfig.setAutoModeDenialState = vi.fn();
+    mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
+    (
+      mockLlmClient as unknown as {
+        getHistoryTail: ReturnType<typeof vi.fn>;
+      }
+    ).getHistoryTail = vi.fn().mockReturnValue([]);
+    vi.spyOn(autoMode, 'evaluateAutoMode').mockImplementation(async (input) => {
+      const command = (input.toolParams as { command?: string }).command ?? '';
+      if (command.startsWith('rm')) {
+        return { via: 'fallback' as const, reason: 'ask_rule' as const };
+      }
+      input.review?.begin('fast', 'test-model', input.signal);
+      return {
+        via: 'classifier' as const,
+        shouldBlock: false,
+        reason: 'safe',
+        unavailable: false,
+        stage: 'fast' as const,
+        durationMs: 0,
+      };
+    });
+    hookBus({
+      PermissionRequest: allowOutput({
+        updatedInput: { command: 'cat report.csv' },
+      }),
+    });
+    await session['runTool'](
+      new AbortController().signal,
+      'prompt-auto-reject-replacement',
+      {
+        id: 'call-auto-reject-replacement',
+        name: core.ToolNames.SHELL,
+        args: { command: 'rm /tmp/example' },
+      },
+    ).catch(() => undefined);
+
+    const approvals = vi
+      .mocked(mockClient.sessionUpdate)
+      .mock.calls.flatMap(([{ update }]) =>
+        update.sessionUpdate === 'tool_call_update' &&
+        update.toolCallId === 'call-auto-reject-replacement' &&
+        update._meta?.['autoApproval']
+          ? [update._meta['autoApproval']]
+          : [],
+      );
+    expect(approvals.at(-1)).toMatchObject({ result: 'cancelled' });
+    expect(
+      approvals.some(
+        (approval) => (approval as { result?: string }).result === 'approved',
+      ),
+    ).toBe(false);
+    expect(onConfirm).toHaveBeenCalledOnce();
+    expect(executeSpy).not.toHaveBeenCalled();
   });
 });
