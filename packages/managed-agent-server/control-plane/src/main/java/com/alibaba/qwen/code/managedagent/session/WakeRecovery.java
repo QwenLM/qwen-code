@@ -135,10 +135,12 @@ public class WakeRecovery {
         int pagesProcessed = 0;
         int maxFetches = pagesPerScan + 2;
         int fetches = 0;
+        boolean allowExtraFetch = false;
         boolean backpressureHit = false;
         boolean capacityBackoffHit = false;
-        while (pagesProcessed < pagesPerScan && fetches < maxFetches
+        while ((pagesProcessed < pagesPerScan || allowExtraFetch) && fetches < maxFetches
                 && harness.isAvailable()) {
+            allowExtraFetch = false;
             if (isCapacityBackedOff()) {
                 capacityBackoffHit = true;
                 break;
@@ -157,6 +159,7 @@ public class WakeRecovery {
                 if (!unrestricted && !excludedTenants.isEmpty()) {
                     unrestricted = true;
                     cursor = null;
+                    allowExtraFetch = true;
                     continue;
                 }
                 break;
@@ -164,7 +167,7 @@ public class WakeRecovery {
             pagesProcessed++;
             int start = spreadSeed == 0 || candidates.size() <= 1
                     ? 0 : Math.floorMod(spreadSeed + fetches, candidates.size());
-            boolean enforceFairSlice = !unrestricted && pagesPerScan > 1;
+            boolean enforceFairSlice = !unrestricted;
             boolean tenantHitFairCap = false;
             for (int offset = 0; offset < candidates.size(); offset++) {
                 if (!harness.isAvailable()) {
@@ -216,18 +219,20 @@ public class WakeRecovery {
                 break;
             }
             if (tenantHitFairCap && !unrestricted) {
-                if (pagesProcessed < pagesPerScan && fetches < maxFetches
-                        && harness.isAvailable() && !isCapacityBackedOff() && reserved.get() < maxInFlight) {
+                if (fetches < maxFetches && harness.isAvailable()
+                        && !isCapacityBackedOff() && reserved.get() < maxInFlight) {
                     metrics.recordRecovery("wake", "fair_yield");
                 }
                 // Re-query from the front excluding newly saturated tenants so waiting tenants run on this tick.
                 cursor = null;
+                allowExtraFetch = true;
                 continue;
             }
             if (candidates.size() < pageSize || page.nextCursor() == null) {
                 if (!unrestricted && !saturatedTenants.isEmpty()) {
                     unrestricted = true;
                     cursor = null;
+                    allowExtraFetch = true;
                     continue;
                 }
                 break;

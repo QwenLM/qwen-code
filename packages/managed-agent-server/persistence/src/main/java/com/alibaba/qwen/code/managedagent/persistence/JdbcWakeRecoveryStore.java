@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -41,7 +42,7 @@ public class JdbcWakeRecoveryStore
     private static final Set<String> SOURCES = Set.of("monitor", "channel", "child_agent",
             "workflow", "automation", "session_message", "loop", "pr_event", "session_delegation");
     private static final int PROOF_REVISIONS = 32;
-    static final long RETRY_MS = 30_000;
+    static final long RETRY_MS = ManagedAgentSettings.WakeRecovery.MAX_CLAIM_RETRY_DELAY_MILLIS;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final ReentrantLock cacheLock = new ReentrantLock();

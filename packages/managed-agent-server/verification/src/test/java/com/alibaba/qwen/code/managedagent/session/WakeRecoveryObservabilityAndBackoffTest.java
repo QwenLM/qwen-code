@@ -373,7 +373,7 @@ class WakeRecoveryObservabilityAndBackoffTest {
         when(harness.isAvailable()).thenReturn(true);
 
         Candidate s1 = stampedCandidate("t1", "s1");
-        Candidate s2 = stampedCandidate("t1", "s2");
+        Candidate s2 = stampedCandidate("t2", "s2");
         Candidate s3 = stampedCandidate("t1", "s3");
         when(store.findPendingPage(eq("ws-1"), anyInt(), anySet(), anySet(), any()))
                 .thenReturn(new PendingPage(List.of(s1, s2, s3), null));

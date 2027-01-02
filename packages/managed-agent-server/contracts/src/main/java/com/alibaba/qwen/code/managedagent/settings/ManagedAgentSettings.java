@@ -401,6 +401,8 @@ public interface ManagedAgentSettings {
         public Duration getClaimLease();
     }
     public interface WakeRecovery {
+        long MAX_CLAIM_RETRY_DELAY_MILLIS = 30_000L;
+
         default int getThreads() {
             return 4;
         }
@@ -414,7 +416,7 @@ public interface ManagedAgentSettings {
             return 4;
         }
         default Duration getClaimRetryDelay() {
-            return Duration.ofSeconds(30);
+            return Duration.ofMillis(MAX_CLAIM_RETRY_DELAY_MILLIS);
         }
     }
     public interface EventTransport {

@@ -205,7 +205,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
             }
             assertThat(jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                    String.class)).doesNotContain("19", "20", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
+                    String.class)).doesNotContain("19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
             assertThat(jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0", Integer.class))
                     .isZero();
@@ -306,7 +306,7 @@ class ManagedSchemaTextNarrowingMySqlIT {
             }
             assertThat(jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                    String.class)).doesNotContain("20", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
+                    String.class)).doesNotContain("20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32");
             assertThat(jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0", Integer.class))
                     .isZero();

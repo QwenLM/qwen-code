@@ -68,7 +68,7 @@ boot, 5 epoch-bumped boot):
 | `findPendingPage(16)` tenant-fairness (skip noisy `tenant-0000`)                |                                  monopolized by `tenant-0000` |                9.11 ms (immediately yields `tenant-0999` rows) |
 | `SEALED` hinted=1 branch alone                                                  |                  (80k+ head rows, 30k wasted session lookups) |                               2.84 ms (16 index rows, no sort) |
 | `ACTIVE` lease `NULL`/expired branch alone                                      |                                          (inside 1,100.57 ms) |            2.63 ms (10 index rows; skips all 50,000 live rows) |
-| 2-step `ma_harness_boot` probe (steady state / dead+bumped)                     | (3-way SQL join took 897–1,151 ms via `ma_session` full scan) |       1.11 ms (0 suspect boots) / 0.99 ms + 0.11 ms range scan |
+| batched `ma_harness_boot` lookup (steady state / dead+bumped boots)             | (3-way SQL join took 897–1,151 ms via `ma_session` full scan) |       1.11 ms (0 suspect boots) / 0.99 ms + 0.11 ms range scan |
 
 Adding indexes without clearing wake flags on closed Sessions regressed to
 702.33 ms because MySQL switched to a full table scan of `ma_session`; clearing
@@ -87,7 +87,7 @@ crossed all 50,000 live `ACTIVE` rows. Both changes are required together.
   `ma_session_head` whenever a Session transitions to `CLOSED`, `ARCHIVED`, or
   `DELETED`.
 - Three-branch indexed candidate discovery (`SEALED`, `ACTIVE` with `NULL`/expired
-  `writer_lease_until`, and 2-step `ma_harness_boot` lapsed/epoch-bumped `ACTIVE`
+  `writer_lease_until`, and batched `ma_harness_boot` lapsed/epoch-bumped `ACTIVE`
   heads) with total `(hinted DESC, wake_retry_at ASC, tenant_id ASC,
 harness_session_id ASC)` keyset cursor pagination, in-flight exclusion, and
   tenant exclusion.
@@ -130,8 +130,8 @@ upgrades or rollbacks.
   `ToolPublicationRetentionStore` (on `DELETE`, alongside `is_wake_pending = 0`)
   clear `is_wake_pending = 0, wake_head_revision = journal_revision` under the
   existing `ma_session -> ma_session_head` lock order.
-- **Three non-unique indexes on `ma_session_head`** (key widths 621 B, 630 B,
-  and 1,145 B — all well below InnoDB's 3,072 B limit):
+- **Three non-unique indexes on `ma_session_head`** (key widths each under 1.2 KB —
+  well below InnoDB's 3,072 B limit):
   - `idx_ma_head_wake_state (head_kind, is_wake_scan_pending, compacted_through_revision, is_wake_pending, state, wake_retry_at, tenant_id, harness_session_id)`
   - `idx_ma_head_wake_active_lease (head_kind, is_wake_scan_pending, compacted_through_revision, is_wake_pending, state, writer_lease_until, wake_retry_at, tenant_id, harness_session_id)`
   - `idx_ma_head_wake_writer (head_kind, is_wake_scan_pending, compacted_through_revision, is_wake_pending, state, writer_id, writer_boot_epoch, wake_retry_at, tenant_id, harness_session_id)`
@@ -152,18 +152,22 @@ them in Java by `(wake_retry_at, tenant_id, harness_session_id)` before taking
 2. **`ACTIVE` lease-expired / `NULL` branch**: range scan on
    `idx_ma_head_wake_active_lease` with
    `state = 'ACTIVE' AND (writer_lease_until IS NULL OR writer_lease_until <= NOW) AND wake_retry_at <= NOW`.
-3. **`ACTIVE` boot-lapsed / epoch-bumped branch (2-step)**:
-   - Step 1 reads `ma_harness_boot` for rows where `lease_until <= NOW` (bounded
-     expired boots) or `lease_epoch > 1` (bounded epoch-bumped live boots). In
-     steady state this returns 0 rows and Step 2 does not run.
-   - Step 2 queries `ma_session_head` via `idx_ma_head_wake_writer`:
-     - Expired boots: `writer_id IN (expiredBoots) AND writer_boot_epoch IS NOT NULL`
-     - Epoch-bumped boots: `(writer_id = ? AND writer_boot_epoch <> ?)` so live
-       Sessions acquired under the boot's current epoch are never scanned.
+3. **`ACTIVE` boot-lapsed / epoch-bumped branch (batched boot lookup)**:
+   - `ma_harness_boot` supplies every suspect boot where `lease_until <= NOW`
+     or `lease_epoch > 1`; the full suspect set is consumed in batches of up to
+     64 boots and is never truncated.
+   - Each batch queries `ma_session_head` via `idx_ma_head_wake_writer` with
+     `writer_id = ? AND (writer_boot_epoch <> ? OR capturedLeaseUntil <= NOW)`
+     plus `NOT bootLive(h)`. Live Sessions acquired under the boot's current
+     epoch are skipped by the index range; a boot that expires between
+     discovery and the head query (captured lease time now past) still matches
+     heads of any epoch.
    - **Boot-sweep invariant**: `JdbcHarnessBootLeaseStore.sweep` never deletes a
      boot row until `MAX_LEASE_MILLIS` after `lease_until`, by which point every
      Session acquired under that boot already has `writer_lease_until <= NOW`
-     and is discovered by Branch 2.
+     and is discovered by Branch 2. Therefore a head with a future writer lease
+     cannot be stranded by a swept boot row, and batching covers any number of
+     expired or epoch-bumped boots.
 
 Seek pagination uses expanded keyset predicates
 `(h.wake_retry_at > ? OR (h.wake_retry_at = ? AND (h.tenant_id > ? OR (h.tenant_id = ? AND h.harness_session_id > ?))))`
@@ -197,13 +201,13 @@ cached proof already holds `proof.deferredUntil`.
 `WakeRecovery` gains a dedicated `wakeRecoveryExecutor` (`ThreadPoolTaskExecutor`,
 prefix `wake-recovery-worker-`) configured from `qwen.managed-agent.wake-recovery.*`:
 
-| Property            | Default | Constraint | Purpose                                                         |
-| ------------------- | ------- | ---------- | --------------------------------------------------------------- |
-| `threads`           | `4`     | `>= 1`     | Concurrent recovery worker threads                              |
-| `queue-capacity`    | `64`    | `>= 1`     | Bounded queued claims (`maxInFlight = threads + queueCapacity`) |
-| `page-size`         | `16`    | `>= 1`     | Candidates fetched per discovery page                           |
-| `pages-per-scan`    | `4`     | `>= 1`     | Maximum pages drained per tick while slots remain               |
-| `claim-retry-delay` | `30s`   | `> 0`      | Durable retry delay written by `claim()`                        |
+| Property            | Default | Constraint     | Purpose                                                                                                                                          |
+| ------------------- | ------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `threads`           | `4`     | `>= 1`         | Concurrent recovery worker threads                                                                                                               |
+| `queue-capacity`    | `64`    | `>= 1`         | Bounded queued claims (`maxInFlight = threads + queueCapacity`)                                                                                  |
+| `page-size`         | `16`    | `>= 1`         | Candidates fetched per discovery page                                                                                                            |
+| `pages-per-scan`    | `4`     | `>= 1`         | Maximum pages drained per tick while slots remain                                                                                                |
+| `claim-retry-delay` | `30s`   | `0 < d <= 30s` | Durable retry delay written by `claim()`; capped at 30s so writer acquisition's `LEAST(wake_retry_at, now + 30s)` never lowers a claim-set delay |
 
 `qwen.managed-agent.wake-recovery.scan-delay` (`2s`) stays a `@Scheduled`
 placeholder so its existing bare-number millisecond parsing is unchanged.
@@ -216,13 +220,16 @@ Per scan tick:
    `store.claim(candidate, claimRetryDelayMs)`. Release immediately if `claim`
    returns `false` or submission is rejected; release in `finally` when the
    worker completes. Never claim rows when no execution slot is available.
-3. **Tenant fairness without single-tenant underutilization**: during the fair
-   pass, each tenant may hold up to `Math.max(1, threads)` in-flight wakes. Once
-   a tenant reaches that slice, it enters `saturatedTenants` and the next page
+3. **Tenant fairness without single-tenant underutilization**: fairness applies
+   at every legal `pages-per-scan` value, including `1`. During the fair pass,
+   each tenant may hold up to `Math.max(1, threads)` in-flight wakes. Once a
+   tenant reaches that slice, it enters `saturatedTenants` and the next page
    excludes it from `cursor = null` so waiting tenants are discovered on the
    same tick. If excluding `saturatedTenants` yields 0 rows (no other tenant has
    due work), the scan switches to an unrestricted top-up pass so a single busy
-   tenant still uses all `threads + queueCapacity` slots.
+   tenant still uses all `threads + queueCapacity` slots. Fairness re-queries
+   and top-up fetches share up to two extra fetches beyond `pages-per-scan`
+   (`maxFetches = pagesPerScan + 2`).
 4. **Multi-replica burst spreading**: the `@Autowired` production constructor
    seeds a non-zero replica offset so concurrent replicas iterate a fetched due
    page from distinct starting offsets (wrapping within the page), slashing
@@ -311,6 +318,14 @@ existing retry setting as `Math.min(claimRetryMs, 5_000L)`:
     when shorter) without adding new configuration properties; if a single
     Harness in a multi-Harness pool returns a transient overload error, an
     in-flight success on a healthy Harness clears the cooldown immediately.
+  - The boot-lapsed branch scans every suspect boot (`lease_until <= NOW` or
+    `lease_epoch > 1`) in bounded batches with no truncation, so its cost grows
+    linearly with the number of suspect boots per tier. On MySQL 8.4.6 with
+    1,070 suspect boots (70 expired + 1,000 epoch-bumped live boots), 50,000 live
+    epoch-2 heads and 7 detectable stale heads, a full `findPending(16)` pass
+    measured 239 ms; expired boot rows leave the suspect set after the
+    `MAX_LEASE_MILLIS` sweep window, whereas active boot rows with a bumped
+    epoch remain in it.
 
 ## Acceptance Criteria
 
@@ -321,7 +336,8 @@ existing retry setting as `Math.min(claimRetryMs, 5_000L)`:
 2. **Terminal cleanup**: closing, archiving, or deleting an active Session clears
    `is_wake_scan_pending = 0` on `ma_session_head`.
 3. **3-branch discovery parity**: `SEALED`, `ACTIVE` lease expired/`NULL`,
-   `ACTIVE` dead boot, and `ACTIVE` epoch-bumped boot are all discovered in
+   `ACTIVE` dead boot, and `ACTIVE` epoch-bumped boot are all discovered (even
+   when more than 64 suspect boots exist) in
    `(hinted DESC, wake_retry_at ASC, tenant_id ASC, harness_session_id ASC)`
    order while live `ACTIVE` Sessions (including new-epoch Sessions on a bounced
    boot) are skipped; keyset pagination across pages neither drops nor duplicates rows.

@@ -60,7 +60,7 @@ Managed Agent 尚未发布首个正式版本，其 schema 策略也体现了这�
 
 ### 已经能容忍"Harness 放手一个 Session"的部分
 
-- **从无人持有的写者恢复。** `WakeRecovery` 每两秒扫描一次，每轮最多处理 8 个候选，并调用 `recoverForWake` 做被动 load。它识别已 seal 的写者和已过期的活跃租约；崩溃可能留下后者。其 SQL 筛选仅覆盖符合条件、journal 未压缩的活跃 public Session。延时输入处理专门保留未来的 loop 输入及其 wake 提示。它不保证及时：一次 claim 把该 Session 的下一次尝试推迟 30 秒，每次尝试最多证明 32 个 journal transaction；缓存的证明如果跳过了未来的 loop 输入，该输入到期后要从第一个 transaction 重新证明。因此在有 201 个 transaction 的 journal 上，wake 至少比输入到期晚三分钟。它是崩溃兜底，不是适用于所有 Session 或所有 `notBefore` 的通用持久调度器。
+- **从无人持有的写者恢复。** `WakeRecovery` 默认每两秒扫描一次，在有界工作线程池上异步连续排空可配置的候选页（默认：4 个工作线程、队列容量 64、每页 16 条、单轮最多 4 页），并调用 `recoverForWake` 做被动 load。它识别已 seal 的写者、已过期的活跃租约，以及 boot 失活或代次不匹配的活跃 head；崩溃可能留下后两者。其 SQL 筛选仅覆盖符合条件、journal 未压缩的活跃 public Session。延时输入处理专门保留未来的 loop 输入及其 wake 提示，并把崩溃未盖章、仅含远期延后输入的 head 的重试时间推进到已证明的到期时刻。它不保证及时：一次 claim 把该 Session 的下一次尝试推迟一个可配置的重试间隔（默认且上限为 30 秒），每次尝试最多证明 32 个 journal transaction；缓存的证明如果跳过了未来的 loop 输入，该输入到期后要从第一个 transaction 重新证明。因此在有 201 个 transaction 的 journal 上，wake 至少比输入到期晚三分钟。它是崩溃兜底，不是适用于所有 Session 或所有 `notBefore` 的通用持久调度器。
 - **重新 attach 失效的引用。** #17521 已落地仅准入操作的 404 重试、按引用身份的 attachment/marker 原子规则与池重新选择；#17680 补上了无 epoch 重提分支的 continuation 驱动。普通 load 仍可能被常驻 Session 拒绝，因此"重新打开"一节的规则仍是契约。
 - **closing 是暂时性的。** `hosted_session_closing` 被归为暂时性错误（`HarnessConflictCodes`）；公开路由把它表现为可重试的 503，session message、child result 和 lifecycle 路径也已经把它当作可重试处理。
 - **placement 接管。** store 只在两条路径上允许接管：placement 已 `RELEASED` 且存在释放回执、head 已 seal；或者写者租约已过期且 activation 已知并已释放、吊销或过期。单纯 seal 不会缩短 `writer_lease_until`，所以第一阶段挂起（保留 placement、不写回执）之后，Session 只有在租约自然过期后才可被接管，最长为 60 秒默认值。在此之前请求以 `harness_owner_still_live` 被拒，而池 ownership 等待码已把它归为等待。
@@ -211,7 +211,7 @@ seal 超时不能证明操作没有发生。租约仍有效时，使用相同 Ha
 - 这个限制作用于所有冷打开，包括首次 create（即使没有 journal 要恢复，它也会安装 MCP 与 Hook owner），以及 Harness 重启后的批量重新加载，同时也会把这类批量加载拉平。被名额拒绝的 create 不发布任何资源，也不留下 unresolved-opening 债务。
 - 控制面已在 `HarnessConflictCodes` 中把 `hosted_session_open_busy` 归为暂时性错误；在 `HarnessCoordinator` 中把它归为推迟 Turn 但不消耗其准入预算的错误码，与现有的池 ownership 等待码同类（#17681）。没有它，一阵集中的拒绝就会耗尽排队 Turn 的准入预算，导致它们失败。
 - 免于扣减预算的等待仍需要上限，而这个上限对不同调用方含义不同。#17681 把该上限重命名为 `WAIT_CHURN_BUDGET_FACTOR`，并同时作用于 generation 等待与池等待：超过之后 **Turn** 以其所处阶段的 unavailable 错误码失败。**lifecycle** 操作则改为以拒绝自身的错误码发布 `recovery_blocked` 并继续被重驱，因为放弃会把它欠下的资源搁死。**relay 是剩余缺口**。#17681 豁免了 command-execute 与 child-stop 两个分支，#18149 的阶段 3 豁免了普通 session message 投递的每个步骤，其 closing 等待由 Harness 升级为 `hosted_session_teardown_blocked` 来设上限；child result 投递与 automation fire 仍把这些等待计入自己的尝试预算。由于 transport wake 与 SQL wake 恢复都只覆盖 public Session，被挂起的子 Session 完全依赖这些 relay，一次冷打开突发就可能把它的消息结算成 cancelled 或 unknown。补齐这个缺口是第一阶段前置条件，不是后续项。
-- 控制面现有的限制保持不变：transport wake 的加载线程池，以及 `WakeRecovery` 每轮 8 个候选。
+- 控制面现有的限制保持不变：transport wake 的加载线程池，以及 `WakeRecovery` 可配置的唤醒恢复工作线程/队列/分页上限（默认：4 个工作线程、队列容量 64、每页 16 条、单轮最多 4 页）。
 - Session Store 由所有池成员共享，单实例限制管不住 store 负载，也不会减少恢复总工作量。启用挂起之前，测量空闲 SQL、随历史大小变化的冷打开 SQL/延迟/CPU、MCP 重连成本、回收的内存，以及读取或迟到 wake 通知引起的重载频率。在多个池成员下比较常驻与挂起负载，记录负载模型和接受的延迟/store 预算；候选默认值不满足预算时，调整常量或降低加载成本。早先的每分钟 51–56 条 SQL 和 200-Turn 加载测量，是需要复现的基线，不是当前保证。
 
 ### 控制面改动
