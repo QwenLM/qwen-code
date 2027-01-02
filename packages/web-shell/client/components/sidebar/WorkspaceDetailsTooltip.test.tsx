@@ -707,7 +707,9 @@ describe('WorkspaceDetailsTooltip menu suppression', () => {
       await vi.advanceTimersByTimeAsync(400);
     });
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    expect(document.activeElement).toBe(document.querySelector('[role="dialog"]'));
+    expect(document.activeElement).toBe(
+      document.querySelector('[role="dialog"]'),
+    );
 
     await act(async () => {
       document
