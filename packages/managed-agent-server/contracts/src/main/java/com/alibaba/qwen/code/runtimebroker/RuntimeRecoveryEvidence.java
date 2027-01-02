@@ -14,6 +14,8 @@ public record RuntimeRecoveryEvidence(String evidenceId, Fact fact,
         RuntimeResourceHandle resourceHandle) {
     /** Source of the evidence an external provider gives when it confirms that a Worker is gone for good. */
     public static final String PROVIDER_TERMINATION = "external-provider-termination";
+    /** Source of the evidence the Broker records when a Worker proved that it drained and closed this binding. */
+    public static final String WORKER_DRAINED = "external-worker-drained";
 
     public enum Fact {
         JOURNAL_LOST,
@@ -32,6 +34,11 @@ public record RuntimeRecoveryEvidence(String evidenceId, Fact fact,
                 || resourceHandle == null) {
             throw new IllegalArgumentException("Recovery evidence is incomplete");
         }
+    }
+
+    /** Whether nothing of this binding can write any more, although its container may go on for others. */
+    public boolean endsWorker() {
+        return PROVIDER_TERMINATION.equals(source) || WORKER_DRAINED.equals(source);
     }
 
     public boolean matches(RuntimeProvisionSeed seed, RuntimeResourceHandle handle,

@@ -205,9 +205,9 @@ public final class RuntimeBindingRecord {
         return lossEvidence != null && stopEvidence != null;
     }
 
-    /** Whether the provider confirmed that the Worker of this binding is gone for good. */
+    /** Whether the provider confirmed that the Worker of this binding is gone for good, or the Worker proved its drain. */
     public boolean isWorkerTerminated() {
-        return hasStoppedWriters() && RuntimeRecoveryEvidence.PROVIDER_TERMINATION.equals(stopEvidence.source());
+        return hasStoppedWriters() && stopEvidence.endsWorker();
     }
 
     public RuntimeBindingRecord withRecoveryEvidence(RuntimeRecoveryEvidence loss,

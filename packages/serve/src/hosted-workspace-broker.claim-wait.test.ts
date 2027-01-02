@@ -29,6 +29,7 @@ let lost: Partial<Record<Stage, readonly [from: number, to: number]>>;
 let failure: () => Response | Promise<Response>;
 /** The requests that met no claim, and the time of the first of each kind. */
 let reached: Stage[];
+let fetchCalls: number;
 let firstAsked: Partial<Record<Stage, number>>;
 let state: 'prepared' | 'executing' | 'settled';
 /** Whether the tool still runs when its start is answered. */
@@ -141,6 +142,7 @@ beforeEach(() => {
   lost = {};
   failure = dropped;
   reached = [];
+  fetchCalls = 0;
   firstAsked = {};
   state = 'prepared';
   slow = false;
@@ -148,9 +150,10 @@ beforeEach(() => {
   resumable = 0;
   vi.stubGlobal(
     'fetch',
-    vi.fn<typeof fetch>(async (input, init) =>
-      answer(new URL(String(input)), init?.method ?? 'GET'),
-    ),
+    vi.fn<typeof fetch>(async (input, init) => {
+      fetchCalls++;
+      return answer(new URL(String(input)), init?.method ?? 'GET');
+    }),
   );
 });
 afterEach(() => {
@@ -419,14 +422,15 @@ const deduplicated = [
 ] as const;
 
 it.each(deduplicated)(
-  'repeats an unanswered %s for %s',
+  'repeats an unanswered %s for %s with backoff and jitter',
   async (stage, _, call) => {
     lost[stage] = [0, 140_000];
 
     const ended = await outcome(call());
 
     expect(ended.error).toBeUndefined();
-    expect(ended.at).toBeLessThan(141_000);
+    expect(ended.at).toBeLessThan(145_000);
+    expect(fetchCalls).toBeLessThan(80);
     expect(reached).toEqual([stage]);
   },
 );
@@ -454,15 +458,20 @@ it.each(deduplicated)(
 );
 
 it.each(deduplicated)(
-  'stops repeating an unanswered %s for %s when the Turn is cancelled',
+  'stops repeating an unanswered %s for %s immediately when the Turn is cancelled during backoff',
   async (stage, _, call) => {
     lost[stage] = [0, Infinity];
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 10_000);
+    let callsAtAbort = 0;
+    setTimeout(() => {
+      callsAtAbort = fetchCalls;
+      controller.abort();
+    }, 10_000);
 
     const ended = await outcome(call(controller.signal));
 
     expect(ended.error).toBeInstanceOf(TypeError);
-    expect(ended.at).toBeLessThan(10_500);
+    expect(ended.at).toBeLessThanOrEqual(10_050);
+    expect(fetchCalls).toBe(callsAtAbort);
   },
 );

@@ -7,11 +7,70 @@ import type {
   DaemonSessionClient,
   DaemonWorkflowActionInput,
 } from '@qwen-code/sdk/daemon';
-import type { AddDaemonSessionNotice, DaemonConnectionState } from './types.js';
+import { withActionTimeout } from '../timing.js';
+import type {
+  AddDaemonSessionNotice,
+  DaemonConnectionState,
+  DaemonSessionActions,
+} from './types.js';
 import {
   WorkflowStartUnsupportedError,
   type WorkflowStartError,
 } from './workflow-start-error.js';
+
+export function createWorkflowSaveActions(
+  sessionRef: { current: DaemonSessionClient | undefined },
+  getConnection: () => DaemonConnectionState,
+  refresh: () => Promise<unknown>,
+): Pick<DaemonSessionActions, 'captureWorkflow' | 'saveWorkflowCopy'> {
+  return {
+    async captureWorkflow(sessionId, runId, capture) {
+      const session = sessionRef.current;
+      const { status, supportedCommands: commands } = getConnection();
+      if (
+        status !== 'connected' ||
+        !session ||
+        session.sessionId !== sessionId ||
+        commands?.sessionId !== sessionId ||
+        !commands.workflowsEnabled ||
+        !commands.workflowToolFeatures?.captureRun
+      ) {
+        return { changed: false };
+      }
+      const result = await withActionTimeout(
+        session.controlWorkflowTask(
+          runId,
+          capture ? 'save-run' : 'preview-run',
+          capture ? { capture } : undefined,
+        ),
+        'Workflow capture timed out',
+      );
+      return sessionRef.current === session ? result : { changed: false };
+    },
+    async saveWorkflowCopy(name, script, expectedSessionId) {
+      const session = sessionRef.current;
+      const { status, supportedCommands: commands } = getConnection();
+      if (
+        status !== 'connected' ||
+        !session ||
+        session.sessionId !== expectedSessionId ||
+        commands?.sessionId !== expectedSessionId ||
+        !commands.workflowsEnabled ||
+        commands.workflowToolFeatures?.saveCopy !== true
+      )
+        return { changed: false, notSent: true };
+      const result = await withActionTimeout(
+        session.controlWorkflowTask(name, 'save-copy', { script }),
+        'Save workflow copy timed out',
+      );
+      if (sessionRef.current !== session) return { changed: false };
+      if (result.changed) void refresh().catch(() => {});
+      return result.exists
+        ? { changed: false, exists: true }
+        : { changed: result.changed };
+    },
+  };
+}
 
 export function savedWorkflowNotice(
   addNotice: AddDaemonSessionNotice,

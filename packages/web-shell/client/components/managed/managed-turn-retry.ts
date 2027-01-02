@@ -77,6 +77,13 @@ export function findRetryableManagedTurnError(
 
   for (let i = errorIndex - 1; i >= 0; i -= 1) {
     const candidate = messages[i];
+    // No prompt started a background Turn, so there is none to send again.
+    if (
+      candidate?.role === 'system' &&
+      candidate.source === 'background_notification_turn_started'
+    ) {
+      return undefined;
+    }
     if (!candidate || candidate.role !== 'user') continue;
     // Do not silently drop file/image attachments when resending plain text.
     if (

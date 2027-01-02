@@ -23,6 +23,7 @@ import { getLocalGitConfigRisk } from './git-config-safety.js';
 import { isShellCommandReadOnly } from './shellReadOnlyChecker.js';
 import {
   classifyAwkCommandSafety,
+  classifyJqCommandSafety,
   classifySedCommandSafety,
   hasShellPatternExpansion,
   psMayPrintEnvironment,
@@ -1353,6 +1354,7 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   else if (root === 'find') result = evaluateFindSafety(args);
   else if (root === 'sed') result = evaluateSedSafety(args);
   else if (root === 'awk') result = evaluateAwkSafety(args);
+  else if (root === 'jq') result = classifyJqCommandSafety(args);
   else if (root === 'ps') {
     result = psMayPrintEnvironment(args) ? 'unknown' : 'read-only';
   } else if (root === 'sort' || root === 'tree') {
@@ -1392,7 +1394,7 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   if (
     result === 'read-only' &&
     root &&
-    /^(awk|find|git|printf|rg|ripgrep|sed|sort|tree|uniq)$/.test(root) &&
+    /^(awk|find|git|jq|printf|rg|ripgrep|sed|sort|tree|uniq)$/.test(root) &&
     (hasUnreadQuoting(commandNode, argNodes) ||
       argNodes.some(hasShellExpansion))
   ) {

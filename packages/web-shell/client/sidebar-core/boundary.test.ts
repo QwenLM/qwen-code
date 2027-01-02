@@ -456,6 +456,7 @@ describe('sidebar-core dependency boundary', () => {
       'components/managed/ManagedSessionNavigationRow.tsx => ./ManagedStandaloneSidebar',
       'components/managed/ManagedSessionNavigationRow.tsx => ./ManagedSessionWorktrees',
       'components/managed/ManagedSessionNavigationRow.tsx => ./managed-agent-provider',
+      'components/managed/ManagedSessionNavigationRow.tsx => ./managed-session-details',
     ]);
   });
 

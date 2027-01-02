@@ -73,9 +73,9 @@
 
 - 实现 `@modelcontextprotocol/client` v2 的 `AuthProvider`（`token()` + `onUnauthorized(ctx)`）并暴露 `tokens()` 与 `redirectToAuthorization()`；刻意不实现 `clientInformation()`，避免 v2 传输层通过 `adaptOAuthProvider()` 走 SDK 内置 `auth()` 而绕过本地文件锁、URL 绑定校验和持久化 `tokenUrl`。
 - `tokens()` 先执行 `credentialsBindToConfiguredUrl()` 校验（fail-closed），再委托 `MCPOAuthProvider.getValidToken()`。
-- `onUnauthorized(ctx)` 调用 `getValidToken(..., { forceRefreshIfTokenMatches: rejectedToken })` 处理服务端提前吊销或时钟偏移，并调用 `onAuthRecovered()` 清除 Streamable HTTP 兼容 fetch 在 401 瞬态设置的 `setMcpOAuthRequirement`；其 401 凭据读取同样受保护：存储抛错（文件损坏或 keychain 不可用）时记警告并调用 `redirectToAuthorization()`，设置 `setMcpOAuthRequirement` 标记并抛出 `McpOAuthReauthRequiredError`，而不是暴露一个没有需认证标记的原始存储错误。
+- `onUnauthorized(ctx)` 调用 `getValidToken(..., { forceRefreshIfTokenMatches: rejectedToken })` 处理服务端提前吊销或时钟偏移；重新拿到 token 后调用 `onAuthRecovered()`，清除先前某次尝试留下的 `setMcpOAuthRequirement` 标记。对带登录的传输，Streamable HTTP 兼容 fetch 不再设置该标记：第一个 401 可能只表示 token 需要续期，只有 SDK 重试之后仍然返回的 401 才会设置它。其 401 凭据读取同样受保护：存储抛错（文件损坏或 keychain 不可用）时记警告并调用 `redirectToAuthorization()`，设置 `setMcpOAuthRequirement` 标记并抛出 `McpOAuthReauthRequiredError`，而不是暴露一个没有需认证标记的原始存储错误。
 - **有界的陈旧兄弟吸收**：当某次刷新产出的 token 已成为当前 token 后，**第一次**后续 401 会被吸收而不再强制旋转（`lastRefreshedTo` + `sawUnauthorizedSinceRefresh`）；针对同一 token 的第二次 401 才升级为强制刷新。若不这样做，同持旧 token 的 N 个并发请求最多要多付 N−1 次刷新与旋转——因为 SDK 的重试会在兄弟请求的延迟 401 到达之前覆盖那个唯一的「上次发出」标量。
-- **瞬时故障保持可重试**：刷新属于瞬时失败时，提供方抛出 `McpOAuthRefreshUnavailableError`（`retryable`），保持需认证标记为清除状态并保留凭据——不会让用户对一个只是暂时不可用的端点去重跑交互式授权。若 `tokens()` 已针对同一存储 token 观察到瞬时失败，401 路径直接短路，使一次故障只花一次 token POST 而非两次。
+- **瞬时故障保持可重试**：刷新属于瞬时失败时，提供方抛出 `McpOAuthRefreshUnavailableError`（`retryable`），不改动需认证标记并保留凭据——不会让用户对一个只是暂时不可用的端点去重跑交互式授权。`tokens()` 在发送请求之前就抛出该错误，因此不会在没有 token 的情况下请求服务器，一次故障也只花一次 token POST。如果配置了 `Authorization` 以外的请求头，则改用这些请求头发送请求；此时得到的 401 或 403 同样按这种暂时性故障上报。
 - `redirectToAuthorization()` 严禁启动浏览器，而是调用 `onAuthRequired(wwwAuthenticate)`（触发 `setMcpOAuthRequirement`）并抛出 `McpOAuthReauthRequiredError`。
 - `createTransport()` 与 `createTransportWithOAuth()` 为 `StreamableHTTPClientTransport` 与 `SSEClientTransport` 统一传入 `authProvider: SilentMcpOAuthClientProvider`（包括仅配 `url` 且 `oauth.enabled: true` 的 SSE 服务器在授权成功后经同一重试构造器建立 SSE 传输），剥离 `requestInit.headers` 中陈旧的静态 `Authorization` 头，保留其他自定义头与兼容 `fetch`，并保持 `agentPluginV1` 服务器的 `requestInit.redirect = 'manual'` 守卫。
 

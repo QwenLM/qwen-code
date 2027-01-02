@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
 import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -16,6 +17,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
+import com.alibaba.qwen.code.runtimebroker.routing.RoutingRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.sun.net.httpserver.HttpServer;
@@ -487,6 +489,20 @@ class ExternalWorkspaceProvisionerTest {
         client.observeState = "GONE";
         assertEquals(RuntimeObservation.Outcome.CONFLICT, join(subject.reconcile(placement.request(),
                 placement.seed(), placement.handle(), placement.lease())).getOutcome());
+    }
+
+    @Test
+    void onlyARunningAnswerSaysThatTheSavedWorkerStillRuns() throws Exception {
+        var subject = provisioner(registration(PROVIDER, 1, MOUNT));
+        var original = place(subject, "still-running");
+        var saved = draining(original.request(), original.seed(), original.handle(), original.lease(), true);
+        // The Broker asks through both wrappers.
+        var wired = new WorkspaceRuntimeProvisioner(new RoutingRuntimeProvisioner(
+                Map.of(subject.kind(), subject), ignored -> subject.kind()), null, null);
+        for (String state : List.of("STARTING", "UNKNOWN", "GONE", "RUNNING")) {
+            client.observeState = state;
+            assertEquals("RUNNING".equals(state), join(wired.isRunning(saved)), state);
+        }
     }
 
     @Test

@@ -3,7 +3,6 @@ import {
   AlertCircleIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
-  CircleXIcon,
   ClockIcon,
   DownloadIcon,
   FileCodeIcon,
@@ -15,11 +14,11 @@ import {
   MessageSquareIcon,
   MoreHorizontalIcon,
   PencilIcon,
-  RefreshCwIcon,
   RotateCwIcon,
-  SparklesIcon,
+  ShieldCheckIcon,
   Trash2Icon,
   WebhookIcon,
+  XCircleIcon,
 } from 'lucide-react';
 import {
   forwardRef,
@@ -29,7 +28,6 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type MutableRefObject,
-  type ReactNode,
 } from 'react';
 import {
   SidebarActionMenuContent,
@@ -40,24 +38,23 @@ import {
   SidebarActionSheet,
   type SidebarSheetAction,
 } from '../../sidebar-core/SidebarActionSheet';
+import {
+  buildManagedSessionDeepLink,
+  copyManagedSessionLink,
+} from './managed-session-details';
+import {
+  ManagedSheetContext,
+  ManagedGatewayContext,
+} from './ManagedStandaloneSidebar';
 import { StandaloneContext } from '../../config/standalone';
 import { useWebShellNavigation } from '../../navigation';
 import { useWebShellPortalRoot } from '../../portalRoot';
-import { writeClipboardText } from '../../utils/clipboard';
 import { hasManagedAppMarker } from '../../utils/managed-app-marker';
-import { requestToast } from '../ToastHost';
-import {
-  ManagedGatewayContext,
-  ManagedSheetContext,
-} from './ManagedStandaloneSidebar';
-import { buildManagedSessionLink } from './managed-session-storage';
-import {
-  lifecycleBannerTitle,
-  lifecycleCodeText,
-} from './ManagedSessionLifecycleStatus';
 import { useManagedGitMenu } from './use-managed-git-menu';
 import { useI18n } from '../../i18n';
 import { SessionMenuTrigger } from '../../sidebar-core/SessionActions';
+import { PrConsoleOpenerContext } from '../SessionPrBadge';
+import { SessionDetailsContent } from '../sidebar/SessionDetailsTooltip';
 import { Button } from '../ui/button';
 import { DropdownMenu, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import {
@@ -65,26 +62,36 @@ import {
   handleShadowMenuKeyDown,
 } from '../ui/shadow-menu';
 import { DialogShell } from '../dialogs/DialogShell';
+import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import {
   canRetryManagedLifecycleOperation,
   type ManagedAgentSessionSummary,
   type ManagedLifecycleAction,
 } from './managed-agent-provider';
+import {
+  lifecycleBannerTitle,
+  lifecycleCodeText,
+} from './ManagedSessionLifecycleStatus';
+import {
+  buildManagedSessionDetailsModel,
+  formatManagedSessionFolder,
+  formatManagedSessionStatusLabel,
+} from './managed-session-details';
 import type { ManagedLifecycleState } from './use-managed-session-lifecycle';
 
-const ICON_CLASS = 'size-4 shrink-0';
-
-function lifecycleActionIcon(action: ManagedLifecycleAction): ReactNode {
+function ManagedLifecycleIcon({ action }: { action: ManagedLifecycleAction }) {
   switch (action) {
     case 'close':
-      return <CircleXIcon className={ICON_CLASS} aria-hidden="true" />;
-    case 'close_archive':
+      return <XCircleIcon className="size-4 shrink-0" aria-hidden="true" />;
     case 'archive':
-      return <ArchiveIcon className={ICON_CLASS} aria-hidden="true" />;
+    case 'close_archive':
+      return <ArchiveIcon className="size-4 shrink-0" aria-hidden="true" />;
     case 'unarchive':
-      return <ArchiveRestoreIcon className={ICON_CLASS} aria-hidden="true" />;
+      return (
+        <ArchiveRestoreIcon className="size-4 shrink-0" aria-hidden="true" />
+      );
     case 'delete':
-      return <Trash2Icon className={ICON_CLASS} aria-hidden="true" />;
+      return <Trash2Icon className="size-4 shrink-0" aria-hidden="true" />;
   }
 }
 
@@ -204,6 +211,8 @@ export function ManagedSessionActions({
   lifecycle,
   exporting,
   state,
+  workspaceLabels,
+  completedUnread = false,
   onAction,
   onExport,
   onConfirm,
@@ -217,6 +226,8 @@ export function ManagedSessionActions({
   onGit,
   onBindPr,
   onRefreshPrs,
+  onRefreshPrsAsync,
+  onDetails,
   onSurfaceDecisions,
   surfaceDecisionsLabel,
 }: {
@@ -228,6 +239,8 @@ export function ManagedSessionActions({
   lifecycle: boolean;
   exporting?: boolean;
   state?: ManagedLifecycleState;
+  workspaceLabels?: ReadonlyMap<string, string>;
+  completedUnread?: boolean;
   onAction: (
     session: ManagedAgentSessionSummary,
     action: ManagedLifecycleAction,
@@ -243,7 +256,9 @@ export function ManagedSessionActions({
   onHooks?: () => void;
   onGit?: (trigger: HTMLButtonElement | null) => void;
   onBindPr?: (trigger: HTMLButtonElement | null) => void;
-  onRefreshPrs?: () => void;
+  onRefreshPrs?: () => Promise<void> | void;
+  onRefreshPrsAsync?: () => Promise<void>;
+  onDetails?: (trigger: HTMLButtonElement | null) => void;
   onSurfaceDecisions?: (trigger: HTMLButtonElement | null) => void;
   surfaceDecisionsLabel?: string;
 }) {
@@ -263,29 +278,23 @@ export function ManagedSessionActions({
   const standalone = useContext(StandaloneContext);
   const basePath = useWebShellNavigation()?.basePath;
   const toastScope = useWebShellPortalRoot();
-  const link =
+  const copySessionLink =
     sidebar &&
     typeof window !== 'undefined' &&
-    (gateway || (standalone && basePath !== undefined && hasManagedAppMarker()))
-      ? buildManagedSessionLink(window.location, session.sessionId, basePath)
+    (gateway ||
+      (standalone && basePath !== undefined && hasManagedAppMarker())) &&
+    buildManagedSessionDeepLink(session.sessionId, undefined, basePath)
+      ? () => {
+          void copyManagedSessionLink(
+            session.sessionId,
+            t,
+            toastScope,
+            basePath,
+          );
+        }
       : undefined;
-  const copyLink = link
-    ? () => {
-        void writeClipboardText(link).then(
-          () =>
-            requestToast('success', t('sidebar.sessionLinkCopied'), toastScope),
-          () =>
-            requestToast(
-              'error',
-              t('sidebar.sessionLinkCopyFailed'),
-              toastScope,
-            ),
-        );
-      }
-    : undefined;
   const hasSessionItems = Boolean(
     actions.length ||
-      copyLink ||
       onExport ||
       state ||
       onRename ||
@@ -295,7 +304,9 @@ export function ManagedSessionActions({
       onHooks ||
       onGit ||
       onBindPr ||
-      onRefreshPrs,
+      onRefreshPrs ||
+      onDetails ||
+      copySessionLink,
   );
   if (!hasSessionItems && !onSurfaceDecisions) return null;
   const disabled = Boolean(state?.canConfirm || state?.busy);
@@ -316,12 +327,12 @@ export function ManagedSessionActions({
   };
 
   const shareItems: SidebarSheetAction[] = [];
-  if (copyLink) {
+  if (copySessionLink) {
     shareItems.push({
       id: 'copyLink',
-      icon: <LinkIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: <LinkIcon className="size-4 shrink-0" aria-hidden="true" />,
       label: t('sidebar.copySessionLink'),
-      onSelect: copyLink,
+      onSelect: () => copySessionLink(),
     });
   }
 
@@ -329,7 +340,7 @@ export function ManagedSessionActions({
   if (onRename) {
     sessionItems.push({
       id: 'rename',
-      icon: <PencilIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: <PencilIcon className="size-4 shrink-0" aria-hidden="true" />,
       label: t('sidebar.rename'),
       disabled,
       opensDialog: true,
@@ -339,7 +350,7 @@ export function ManagedSessionActions({
   if (onDiagnostics && diagnosticsLabel) {
     sessionItems.push({
       id: 'diagnostics',
-      icon: <ActivityIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: <ActivityIcon className="size-4 shrink-0" aria-hidden="true" />,
       label: diagnosticsLabel,
       opensDialog: true,
       onSelect: runWithHandoff(
@@ -351,7 +362,9 @@ export function ManagedSessionActions({
   if (onBtw) {
     sessionItems.push({
       id: 'btw',
-      icon: <MessageSquareIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: (
+        <MessageSquareIcon className="size-4 shrink-0" aria-hidden="true" />
+      ),
       label: 'BTW',
       onSelect: onBtw,
     });
@@ -359,7 +372,7 @@ export function ManagedSessionActions({
   if (onRecap && recapLabel) {
     sessionItems.push({
       id: 'recap',
-      icon: <SparklesIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: <FileTextIcon className="size-4 shrink-0" aria-hidden="true" />,
       label: recapLabel,
       onSelect: onRecap,
     });
@@ -369,7 +382,7 @@ export function ManagedSessionActions({
   if (onHooks) {
     workspaceItems.push({
       id: 'hooks',
-      icon: <WebhookIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: <WebhookIcon className="size-4 shrink-0" aria-hidden="true" />,
       label: t('workspaceHooks.title'),
       opensDialog: true,
       onSelect: runWithHandoff(onHooks, true),
@@ -378,7 +391,7 @@ export function ManagedSessionActions({
   if (onGit) {
     workspaceItems.push({
       id: 'git',
-      icon: <GitBranchIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: <GitBranchIcon className="size-4 shrink-0" aria-hidden="true" />,
       label: t('branchPicker.label'),
       opensDialog: true,
       onSelect: runWithHandoff(() => onGit(internalTriggerRef.current), true),
@@ -387,7 +400,9 @@ export function ManagedSessionActions({
   if (onBindPr) {
     workspaceItems.push({
       id: 'bind-pr',
-      icon: <GitPullRequestIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: (
+        <GitPullRequestIcon className="size-4 shrink-0" aria-hidden="true" />
+      ),
       label: t('sessionsOverview.bindPr'),
       opensDialog: true,
       onSelect: runWithHandoff(
@@ -399,9 +414,25 @@ export function ManagedSessionActions({
   if (onRefreshPrs) {
     workspaceItems.push({
       id: 'refresh-prs',
-      icon: <RefreshCwIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: <RotateCwIcon className="size-4 shrink-0" aria-hidden="true" />,
       label: t('githubPrs.refresh'),
-      onSelect: onRefreshPrs,
+      onSelect: () => {
+        void onRefreshPrs();
+      },
+    });
+  }
+
+  const detailsItems: SidebarSheetAction[] = [];
+  if (onDetails) {
+    detailsItems.push({
+      id: 'details',
+      icon: <InfoIcon className="size-4 shrink-0" aria-hidden="true" />,
+      label: t('sidebar.sessionDetails'),
+      opensDialog: true,
+      onSelect: runWithHandoff(
+        () => onDetails(internalTriggerRef.current),
+        true,
+      ),
     });
   }
 
@@ -409,7 +440,7 @@ export function ManagedSessionActions({
   if (onExport) {
     exportItems.push({
       id: 'export',
-      icon: <DownloadIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: <DownloadIcon className="size-4 shrink-0" aria-hidden="true" />,
       label: t('sidebar.export'),
       disabled: exporting,
       disabledTitle: exporting ? t('managed.exporting') : undefined,
@@ -417,7 +448,9 @@ export function ManagedSessionActions({
         [
           {
             id: 'html',
-            icon: <FileCodeIcon className={ICON_CLASS} aria-hidden="true" />,
+            icon: (
+              <FileCodeIcon className="size-4 shrink-0" aria-hidden="true" />
+            ),
             label: t('managed.exportHtml'),
             description: t('managed.exportHtmlDescription'),
             disabled: exporting,
@@ -426,7 +459,9 @@ export function ManagedSessionActions({
           },
           {
             id: 'md',
-            icon: <FileTextIcon className={ICON_CLASS} aria-hidden="true" />,
+            icon: (
+              <FileTextIcon className="size-4 shrink-0" aria-hidden="true" />
+            ),
             label: t('managed.exportMarkdown'),
             description: t('managed.exportMarkdownDescription'),
             disabled: exporting,
@@ -443,7 +478,7 @@ export function ManagedSessionActions({
   if (confirm) {
     lifecycleItems.push({
       id: 'confirm',
-      icon: <RotateCwIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: <RotateCwIcon className="size-4 shrink-0" aria-hidden="true" />,
       label: confirm,
       onSelect: () => onConfirm(session.sessionId),
     });
@@ -452,7 +487,7 @@ export function ManagedSessionActions({
     const opensDialog = ['close', 'close_archive', 'delete'].includes(action);
     lifecycleItems.push({
       id: action,
-      icon: lifecycleActionIcon(action),
+      icon: <ManagedLifecycleIcon action={action} />,
       label: t(`managed.lifecycle.${action}`),
       disabled,
       destructive: action === 'delete',
@@ -461,11 +496,11 @@ export function ManagedSessionActions({
     });
   }
 
-  const capabilitiesItems: SidebarSheetAction[] = [];
+  const capabilityItems: SidebarSheetAction[] = [];
   if (onSurfaceDecisions && surfaceDecisionsLabel) {
-    capabilitiesItems.push({
+    capabilityItems.push({
       id: 'surface-decisions',
-      icon: <InfoIcon className={ICON_CLASS} aria-hidden="true" />,
+      icon: <ShieldCheckIcon className="size-4 shrink-0" aria-hidden="true" />,
       label: surfaceDecisionsLabel,
       opensDialog: true,
       dataAttributes: { 'data-managed-surface-decisions-trigger': '' },
@@ -479,6 +514,16 @@ export function ManagedSessionActions({
   const lifecycleStatusHeader = state ? (
     <ManagedLifecycleMenuStatus state={state} />
   ) : undefined;
+
+  const menuGroups: SidebarActionMenuGroupObject[] = [
+    { key: 'share', items: shareItems },
+    { key: 'session', items: sessionItems },
+    { key: 'workspace', items: workspaceItems },
+    { key: 'details', items: detailsItems },
+    { key: 'export', items: exportItems },
+    { key: 'lifecycle', header: lifecycleStatusHeader, items: lifecycleItems },
+    { key: 'capabilities', items: capabilityItems },
+  ];
 
   const sheetStatus =
     exporting || lifecycleStatusHeader ? (
@@ -495,23 +540,18 @@ export function ManagedSessionActions({
       </>
     ) : undefined;
 
-  const menuGroups: SidebarActionMenuGroupObject[] = [
-    { key: 'share', items: shareItems },
-    { key: 'session', items: sessionItems },
-    { key: 'workspace', items: workspaceItems },
-    { key: 'export', items: exportItems },
-    {
-      key: 'lifecycle',
-      header: lifecycleStatusHeader,
-      items: lifecycleItems,
-    },
-    { key: 'capabilities', items: capabilitiesItems },
-  ];
-
   if (sheet) {
     const sheetGroups = menuGroups
       .map((group) => group.items)
       .filter((group) => group.length > 0);
+    const statusLabel = formatManagedSessionStatusLabel(session, t);
+    const resolvedFolder = formatManagedSessionFolder(
+      session,
+      session.workspace?.workspaceId
+        ? workspaceLabels?.get(session.workspace.workspaceId)
+        : undefined,
+      t,
+    );
     return (
       <ManagedTouchActions
         key={session.sessionId}
@@ -519,9 +559,15 @@ export function ManagedSessionActions({
         sidebar={sidebar}
         triggerClassName={triggerClassName}
         session={session}
+        folder={resolvedFolder}
+        statusLabel={statusLabel}
+        completedUnread={completedUnread}
+        onRefreshPrs={onRefreshPrsAsync ?? onRefreshPrs}
+        items={sheetGroups.flat()}
         actionGroups={sheetGroups}
-        details={sheetStatus}
-      />
+      >
+        {sheetStatus}
+      </ManagedTouchActions>
     );
   }
 
@@ -562,40 +608,112 @@ function ManagedTouchActions({
   sidebar,
   triggerClassName,
   session,
+  folder,
+  statusLabel,
+  completedUnread,
+  onRefreshPrs,
+  items,
   actionGroups,
-  details,
+  children,
 }: {
   triggerRef: React.Ref<HTMLButtonElement>;
   sidebar: boolean;
   triggerClassName?: string;
   session: ManagedAgentSessionSummary;
+  folder?: string;
+  statusLabel?: string;
+  completedUnread: boolean;
+  onRefreshPrs?: () => Promise<void> | void;
+  items: SidebarSheetAction[];
   actionGroups: readonly (readonly SidebarSheetAction[])[];
-  details?: ReactNode;
+  children: React.ReactNode;
 }) {
   const { t } = useI18n();
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  const label = session.title || session.sessionId;
+  const open = Boolean(trigger);
+  const detailsModel = buildManagedSessionDetailsModel({
+    session,
+    label,
+    folder,
+    completedUnread,
+    statusLabel,
+    onRefreshPrs,
+  });
   return (
     <>
-      <ManagedActionsTrigger
-        ref={triggerRef}
-        sidebar={sidebar}
-        triggerClassName={triggerClassName}
-        aria-label={`${t('managed.sessionActions')}: ${session.title}`}
-        title={t('sidebar.moreActions')}
-        aria-haspopup="dialog"
-        onClick={(event) => setTrigger(event.currentTarget)}
-      />
+      {sidebar ? (
+        <SessionMenuTrigger
+          ref={triggerRef}
+          aria-label={`${t('managed.sessionActions')}: ${session.title}`}
+          title={t('sidebar.moreActions')}
+          aria-haspopup="dialog"
+          onClick={(event) => setTrigger(event.currentTarget)}
+        />
+      ) : triggerClassName ? (
+        <button
+          ref={triggerRef}
+          type="button"
+          className={triggerClassName}
+          data-managed-header-actions-trigger
+          aria-label={`${t('managed.sessionActions')}: ${session.title}`}
+          title={t('sidebar.moreActions')}
+          aria-haspopup="dialog"
+          onClick={(event) => setTrigger(event.currentTarget)}
+        >
+          <MoreHorizontalIcon aria-hidden="true" />
+        </button>
+      ) : (
+        <Button
+          ref={triggerRef}
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          aria-label={`${t('managed.sessionActions')}: ${session.title}`}
+          title={t('sidebar.moreActions')}
+          aria-haspopup="dialog"
+          onClick={(event) => setTrigger(event.currentTarget)}
+        >
+          <MoreHorizontalIcon aria-hidden="true" />
+        </Button>
+      )}
       <SidebarActionSheet
-        open={Boolean(trigger)}
-        onOpenChange={(open) => {
-          if (!open) setTrigger(null);
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setTrigger(null);
         }}
         targetId={session.sessionId}
-        label={session.title || session.sessionId}
-        actions={actionGroups.flat()}
+        label={label}
+        actions={items}
         actionGroups={actionGroups}
         returnFocusEl={trigger}
-        details={details}
+        details={
+          sidebar ? (
+            <PrConsoleOpenerContext.Provider value={undefined}>
+              <SessionDetailsContent
+                session={detailsModel.session}
+                label={detailsModel.label}
+                time={detailsModel.time}
+                completedUnread={detailsModel.completedUnread}
+                statusLabel={detailsModel.statusLabel}
+                childSessionCount={detailsModel.childSessionCount}
+                disablePrActions
+                onRefreshPr={detailsModel.onRefreshPr}
+                details={
+                  session.worktree ? (
+                    <ManagedWorktreeStatus worktree={session.worktree} />
+                  ) : undefined
+                }
+                variant="sheet"
+                resetSignal={open}
+                onActionTriggered={() => setTrigger(null)}
+              />
+              {children}
+            </PrConsoleOpenerContext.Provider>
+          ) : (
+            children
+          )
+        }
       />
     </>
   );
