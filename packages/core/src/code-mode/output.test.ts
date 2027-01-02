@@ -127,3 +127,89 @@ describe('CodeMode output recovery', () => {
       ).toBeLessThanOrEqual(size);
   });
 });
+
+describe('boundCodeModeOutput cuts', () => {
+  // The marker takes 32 units of the budget, so a budget of 100 keeps 34
+  // units of the head and 34 of the tail: both cuts sit at a fixed place.
+  const MARKER = '\n… code mode output truncated …\n';
+  const G_CLEF = '\u{1D11E}';
+  // The lowest two-unit character: its units are the first of each surrogate
+  // range, which is where a guard that starts one unit late lets it through.
+  const LOWEST_PAIR = '\u{10000}';
+  // The highest two-unit character: its units are the last of each range,
+  // which is where a guard that ends one unit early lets it through.
+  const HIGHEST_PAIR = '\u{10FFFF}';
+  const POWERLINE = '\uE0B0';
+
+  it.each([
+    [
+      'backs the head cut off a character it lands inside',
+      'a'.repeat(33) + G_CLEF + 'b'.repeat(100),
+      'a'.repeat(33) + MARKER + 'b'.repeat(34),
+    ],
+    [
+      'backs the tail cut off a character it lands inside',
+      'a'.repeat(80) + G_CLEF + 'b'.repeat(33),
+      'a'.repeat(34) + MARKER + 'b'.repeat(33),
+    ],
+    [
+      'backs the head cut off the lowest two-unit character',
+      'a'.repeat(33) + LOWEST_PAIR + 'b'.repeat(100),
+      'a'.repeat(33) + MARKER + 'b'.repeat(34),
+    ],
+    [
+      'backs the tail cut off the lowest two-unit character',
+      'a'.repeat(80) + LOWEST_PAIR + 'b'.repeat(33),
+      'a'.repeat(34) + MARKER + 'b'.repeat(33),
+    ],
+    [
+      'backs the head cut off the highest two-unit character',
+      'a'.repeat(33) + HIGHEST_PAIR + 'b'.repeat(100),
+      'a'.repeat(33) + MARKER + 'b'.repeat(34),
+    ],
+    [
+      'backs the tail cut off the highest two-unit character',
+      'a'.repeat(80) + HIGHEST_PAIR + 'b'.repeat(33),
+      'a'.repeat(34) + MARKER + 'b'.repeat(33),
+    ],
+    [
+      'keeps a character that ends exactly at the head cut',
+      'a'.repeat(32) + G_CLEF + 'b'.repeat(100),
+      'a'.repeat(32) + G_CLEF + MARKER + 'b'.repeat(34),
+    ],
+    [
+      'keeps a character that starts exactly at the tail cut',
+      'a'.repeat(80) + G_CLEF + 'b'.repeat(32),
+      'a'.repeat(34) + MARKER + G_CLEF + 'b'.repeat(32),
+    ],
+    [
+      'keeps a private use character that sits exactly at the tail cut',
+      'a'.repeat(80) + POWERLINE + 'b'.repeat(33),
+      'a'.repeat(34) + MARKER + POWERLINE + 'b'.repeat(33),
+    ],
+    [
+      'leaves the tail cut where it is when a character ends exactly at it',
+      'a'.repeat(79) + G_CLEF + 'b'.repeat(34),
+      'a'.repeat(34) + MARKER + 'b'.repeat(34),
+    ],
+  ])('%s', (_name, output, bounded) => {
+    const result = boundCodeModeOutput(output, 100);
+    expect(result).toBe(bounded);
+    expect(result.length).toBeLessThanOrEqual(100);
+  });
+
+  it.each([
+    [
+      'backs the cut off a character it lands inside',
+      'a'.repeat(9) + G_CLEF + 'b'.repeat(20),
+      'a'.repeat(9),
+    ],
+    [
+      'keeps a character that ends exactly at the cut',
+      'a'.repeat(8) + G_CLEF + 'b'.repeat(20),
+      'a'.repeat(8) + G_CLEF,
+    ],
+  ])('with a budget below the marker, %s', (_name, output, bounded) => {
+    expect(boundCodeModeOutput(output, 10)).toBe(bounded);
+  });
+});
