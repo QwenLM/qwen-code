@@ -494,9 +494,8 @@ it('does not let an old prepare clear a new restore preparation', async () => {
     first = run();
   });
   first!.unmount();
-  let second: ReturnType<typeof run>;
   await act(async () => {
-    second = run();
+    run();
   });
   expect(options.actions.setModel).toHaveBeenCalledOnce();
   expect(options.draft.preparing).toBe(true);
