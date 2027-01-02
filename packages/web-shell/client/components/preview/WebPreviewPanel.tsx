@@ -297,7 +297,7 @@ export function WebPreviewPanel({
   useEffect(() => {
     if (!inspecting) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target;
+      const target = event.composedPath()[0];
       const addressHasDraft =
         target instanceof HTMLInputElement &&
         target.dataset.webPreviewAddress === 'true' &&
@@ -599,7 +599,7 @@ export function WebPreviewPanel({
         </div>
       ) : null}
       {url ? (
-        <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-muted">
+        <div className="min-h-40 flex-1 overflow-auto rounded-lg border border-border bg-muted">
           {iframeReady && (!bridgeEnabled || bridgeSession) && (
             <iframe
               key={

@@ -71,9 +71,9 @@ function findButton(label: string) {
   );
 }
 
-async function mountPanel() {
+async function mountPanel(parent: HTMLElement | ShadowRoot = document.body) {
   container = document.createElement('div');
-  document.body.append(container);
+  parent.append(container);
   root = createRoot(container);
   await act(async () => {
     root!.render(
@@ -505,6 +505,43 @@ describe('WebPreviewPanel route recovery', () => {
     expect(
       container!.querySelector('[aria-label="Reload next preview address"]'),
     ).toBeNull();
+  });
+
+  it('discards a shadow-root address draft before cancelling Inspect', async ({
+    onTestFinished,
+  }) => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    onTestFinished(() => host.remove());
+    mockBridgeFetch();
+    await mountPanel(host.attachShadow({ mode: 'open' }));
+    await act(async () => findButton('Inspect')!.click());
+    await finishReplay(fakeBridgeWindow(), 'http://localhost:4000/');
+    const input = container!.querySelector('input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'draft');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const escape = () =>
+      act(async () => {
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+          }),
+        );
+      });
+    expect(input.dataset.webPreviewDraft).toBe('true');
+    await escape();
+    expect(input.value).toBe('http://localhost:4000/');
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    await escape();
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('cancels inspection before competing document-capture Escape handlers', async () => {
