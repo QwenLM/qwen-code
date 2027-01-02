@@ -4,12 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { hasOpenModalSurface, isEditableTarget } from '../../utils/dom';
+import { hasOpenOverlaySurface, isEditableTarget } from '../../utils/dom';
 
-export const OPEN_FLOATING_OVERLAY_SELECTOR =
-  '[data-slot="popover-content"][data-state="open"], ' +
-  '[data-slot="dropdown-menu-content"][data-state="open"], ' +
-  '[data-slot="select-content"][data-state="open"]';
+export { OPEN_OVERLAY_SURFACE_SELECTOR as OPEN_FLOATING_OVERLAY_SELECTOR } from '../../utils/dom';
 
 export function isEditableOrModalFocus(target: EventTarget | null): boolean {
   if (isEditableTarget(target)) return true;
@@ -24,9 +21,5 @@ export function isEditableOrModalFocus(target: EventTarget | null): boolean {
 export function hasOpenOverlayOverPanel(
   portalRoot: HTMLElement | null,
 ): boolean {
-  if (hasOpenModalSurface(portalRoot)) return true;
-  return (
-    document.querySelector(OPEN_FLOATING_OVERLAY_SELECTOR) !== null ||
-    (portalRoot?.querySelector(OPEN_FLOATING_OVERLAY_SELECTOR) ?? null) !== null
-  );
+  return hasOpenOverlaySurface(portalRoot);
 }

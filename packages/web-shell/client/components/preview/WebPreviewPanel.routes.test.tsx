@@ -535,6 +535,7 @@ describe('WebPreviewPanel route recovery', () => {
             composed: true,
           }),
         );
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
       });
     expect(input.dataset.webPreviewDraft).toBe('true');
     await escape();
@@ -544,12 +545,13 @@ describe('WebPreviewPanel route recovery', () => {
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('cancels inspection before competing document-capture Escape handlers', async () => {
+  it('keeps inspection armed when a closer document-capture handler consumes Escape', async () => {
     mockBridgeFetch();
     let preventedBeforeDocumentHandler = false;
     const observeEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         preventedBeforeDocumentHandler = event.defaultPrevented;
+        event.preventDefault();
       }
     };
     document.addEventListener('keydown', observeEscape, true);
@@ -570,9 +572,9 @@ describe('WebPreviewPanel route recovery', () => {
       await act(async () => {
         document.body.dispatchEvent(event);
       });
-      expect(preventedBeforeDocumentHandler).toBe(true);
+      expect(preventedBeforeDocumentHandler).toBe(false);
       expect(event.defaultPrevented).toBe(true);
-      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
+      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
     } finally {
       document.removeEventListener('keydown', observeEscape, true);
     }

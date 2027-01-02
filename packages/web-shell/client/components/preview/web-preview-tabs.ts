@@ -5,9 +5,15 @@
  */
 import { randomUUID } from '../../utils/random-uuid.js';
 import type { ArtifactPanelTab } from '../artifacts/ArtifactPanel';
-import type { WebPreviewState } from './web-preview';
+import { isWebPreviewViewport, type WebPreviewState } from './web-preview';
 
 type PreviewTab = Extract<ArtifactPanelTab, { kind: 'web_preview' }>;
+
+export function isTabViewport(
+  value: unknown,
+): value is WebPreviewState['viewport'] {
+  return isWebPreviewViewport(value);
+}
 
 export function blankPreviewTab(
   tabs: readonly ArtifactPanelTab[],

@@ -188,6 +188,37 @@ function externalLinkHref() {
 }
 
 describe('WebPreviewPanel', () => {
+  it('resizes the same iframe and clips only its scaled footprint', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const url = 'http://localhost:4000';
+    await act(async () => root!.render(renderPanel(url)));
+    const frame = container.querySelector('iframe')!;
+    const src = frame.srcdoc;
+    await act(async () =>
+      root!.render(
+        <I18nProvider language="en">
+          <WebPreviewPanel
+            state={{ url, viewport: { width: 1280, height: 720, zoom: 75 } }}
+            onChange={() => {}}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(frame.srcdoc).toBe(src);
+    expect(frame.style.width).toBe('1280px');
+    expect(frame.style.height).toBe('720px');
+    expect(frame.style.transform).toBe('scale(0.75)');
+    expect(frame.parentElement!.style.width).toBe('960px');
+    expect(frame.parentElement!.style.height).toBe('540px');
+    await act(async () => root!.render(renderPanel(url)));
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(frame.style.width).toBe('100%');
+    expect(frame.style.transform).toBe('');
+  });
+
   it('mounts the preview iframe immediately outside the desktop shell', async () => {
     container = document.createElement('div');
     document.body.append(container);
@@ -700,9 +731,50 @@ describe('WebPreviewPanel', () => {
     });
     await act(async () => {
       input.dispatchEvent(emptyEscape);
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
     expect(emptyEscape.defaultPrevented).toBe(true);
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('lets an open viewport popover dismiss before cancelling inspection on Escape', async () => {
+    const { onInsertContext } = await openBridge('Inspect');
+    const trigger = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) =>
+      button.getAttribute('aria-label')?.startsWith('Viewport'),
+    )!;
+    await act(async () => {
+      trigger.click();
+    });
+    const popover = document.querySelector<HTMLElement>(
+      '[data-slot="popover-content"]',
+    );
+    expect(popover).not.toBeNull();
+    const input = popover!.querySelector<HTMLInputElement>(
+      'input[name="width"]',
+    )!;
+    expect(input).not.toBeNull();
+
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
+    expect(onInsertContext).not.toHaveBeenCalled();
   });
 
   it('drops bridge messages whose payload does not match the declared shape', async () => {

@@ -5,10 +5,8 @@ import {
   CircleStopIcon,
   CrosshairIcon,
   GlobeIcon,
-  MonitorIcon,
   RotateCwIcon,
   SendIcon,
-  SmartphoneIcon,
   Trash2Icon,
 } from 'lucide-react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -16,7 +14,14 @@ import { isLocalDaemon } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
-import { isImeComposingEscape } from '../overlays/overlay-stack';
+import {
+  dispatchOverlayEscape,
+  hasOpenOverlay,
+  isImeComposingEscape,
+  useOverlayLayer,
+} from '../overlays/overlay-stack';
+import { useWebShellPortalRoot } from '../../portalRoot';
+import { hasOpenOverlaySurface, isEditableTarget } from '../../utils/dom';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
 import type { PreviewSources } from './web-preview-services';
@@ -39,6 +44,10 @@ import {
   webPreviewDocument,
   type WebPreviewState,
 } from './web-preview';
+import {
+  useWebPreviewViewport,
+  WebPreviewViewport,
+} from './WebPreviewViewport';
 
 function invokeDesktopPreviewOrigin(
   id: string,
@@ -74,6 +83,28 @@ function mapProxyHrefToTarget(
 }
 
 const emptyHistory = { routes: [] as string[], index: -1 };
+
+function previewEscapeTarget(event: KeyboardEvent): EventTarget | null {
+  return event.composedPath?.()[0] ?? event.target;
+}
+
+function isPreviewAddressDraftTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLInputElement &&
+    target.dataset.webPreviewAddress === 'true' &&
+    target.dataset.webPreviewDraft === 'true'
+  );
+}
+
+function panelEscapeAvailable(panel: HTMLElement | null): boolean {
+  return Boolean(panel && !panel.closest('[hidden]'));
+}
+
+function panelInOpenDrawer(panel: HTMLElement): boolean {
+  return (
+    panel.closest('[data-slot="drawer-content"][data-state="open"]') !== null
+  );
+}
 
 function recordRoute(history: typeof emptyHistory, href: string) {
   if (history.routes[history.index] === href) return history;
@@ -117,6 +148,7 @@ export function WebPreviewPanel({
   const currentRouteHref = history.routes[history.index];
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const url = parseWebPreviewUrl(state.url, window.location.href, baseUrl);
+  const layout = useWebPreviewViewport(state.viewport, !!url);
   const urlHref = url?.href;
   const targetOrigin = url?.origin;
   // The proxy listens on the daemon's loopback, but the frame resolves
@@ -293,29 +325,95 @@ export function WebPreviewPanel({
 
   // The frame's own Escape handler only fires while the frame holds focus, and
   // focus leaves it on every pick and on a toolbar click, so the host cancels
-  // here too; the effect above re-syncs the frame.
+  // here too; the effect above re-syncs the frame. This listens on window
+  // bubble so closer Escape consumers run first, and defers editable targets a
+  // macrotask for delayed keyboard-scope listeners.
+  const panelRef = useRef<HTMLElement | null>(null);
+  const portalRoot = useWebShellPortalRoot();
+  const [panelVisible, setPanelVisible] = useState(true);
+  const canPanelHandleEscape = useCallback(
+    (event: KeyboardEvent) => {
+      const panel = panelRef.current;
+      if (!panelEscapeAvailable(panel)) return false;
+      if (hasOpenOverlay('popup') || hasOpenOverlay('modal')) return false;
+      const target = previewEscapeTarget(event);
+      if (isPreviewAddressDraftTarget(target)) return false;
+      if (hasOpenOverlaySurface(portalRoot, target, panel)) return false;
+      if (isEditableTarget(target) && !panelInOpenDrawer(panel!)) return false;
+      return true;
+    },
+    [portalRoot],
+  );
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return undefined;
+    const updateVisibility = () => setPanelVisible(!panel.closest('[hidden]'));
+    updateVisibility();
+    if (typeof MutationObserver === 'undefined') return undefined;
+    const observer = new MutationObserver(updateVisibility);
+    let current: Element | null = panel;
+    while (current) {
+      observer.observe(current, {
+        attributes: true,
+        attributeFilter: ['hidden'],
+      });
+      current = current.parentElement;
+    }
+    return () => observer.disconnect();
+  }, []);
+
+  useOverlayLayer({
+    band: 'drawer',
+    active: inspecting && panelVisible,
+    canHandleEscape: canPanelHandleEscape,
+    onEscape: () => setInspecting(false),
+  });
+
   useEffect(() => {
     if (!inspecting) return undefined;
+    let disposed = false;
+    const cancelTimers = new Set<number>();
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.composedPath()[0];
-      const addressHasDraft =
-        target instanceof HTMLInputElement &&
-        target.dataset.webPreviewAddress === 'true' &&
-        target.dataset.webPreviewDraft === 'true';
+      const panel = panelRef.current;
+      const target = previewEscapeTarget(event);
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
         isImeComposingEscape(event) ||
-        addressHasDraft
+        isPreviewAddressDraftTarget(target) ||
+        !panelEscapeAvailable(panel)
       ) {
         return;
       }
-      event.preventDefault();
-      setInspecting(false);
+      if (hasOpenOverlaySurface(portalRoot, target, panel)) return;
+      const cancelInspect = () => {
+        if (disposed || event.defaultPrevented) return;
+        event.preventDefault();
+        setInspecting(false);
+      };
+      if (isEditableTarget(target) && !panelInOpenDrawer(panel!)) {
+        const timer = window.setTimeout(() => {
+          cancelTimers.delete(timer);
+          cancelInspect();
+        }, 0);
+        cancelTimers.add(timer);
+        return;
+      }
+      if (hasOpenOverlay()) {
+        if (dispatchOverlayEscape(event)) return;
+        if (!canPanelHandleEscape(event)) return;
+      }
+      cancelInspect();
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [inspecting]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      disposed = true;
+      for (const timer of cancelTimers) window.clearTimeout(timer);
+      cancelTimers.clear();
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [inspecting, portalRoot, canPanelHandleEscape]);
 
   useEffect(() => {
     if (!bridgeSession || !targetOrigin) return;
@@ -387,6 +485,7 @@ export function WebPreviewPanel({
 
   return (
     <section
+      ref={panelRef}
       className="flex h-full min-h-0 flex-col gap-3 bg-background text-foreground"
       data-web-shell-web-preview
       aria-label={t('webPreview.title')}
@@ -429,20 +528,11 @@ export function WebPreviewPanel({
         >
           <RotateCwIcon />
         </Button>
-        {(['desktop', 'mobile'] as const).map((viewport) => (
-          <Button
-            key={viewport}
-            type="button"
-            variant={state.viewport === viewport ? 'secondary' : 'ghost'}
-            size="icon"
-            aria-pressed={state.viewport === viewport}
-            title={t(`webPreview.${viewport}`)}
-            aria-label={t(`webPreview.${viewport}`)}
-            onClick={() => onChange({ ...state, viewport })}
-          >
-            {viewport === 'desktop' ? <MonitorIcon /> : <SmartphoneIcon />}
-          </Button>
-        ))}
+        <WebPreviewViewport
+          fixed={layout.fixed}
+          label={layout.label}
+          onChange={(viewport) => onChange({ ...state, viewport })}
+        />
         {url && (
           <>
             <Button
@@ -599,43 +689,52 @@ export function WebPreviewPanel({
         </div>
       ) : null}
       {url ? (
-        <div className="min-h-40 flex-1 overflow-auto rounded-lg border border-border bg-muted">
-          {iframeReady && (!bridgeEnabled || bridgeSession) && (
-            <iframe
-              key={
-                bridgeEnabled
-                  ? `bridge:${bridgeSession?.bridgeId}:${revision}`
-                  : `${url.href}:${revision}`
-              }
-              title={t('webPreview.frame')}
-              className="mx-auto block h-full border-0 bg-white"
-              style={{ width: state.viewport === 'mobile' ? 390 : '100%' }}
-              referrerPolicy="no-referrer"
-              {...(bridgeEnabled && bridgeSession
-                ? {
-                    ref: iframeRef,
-                    inert: !bridgeReady,
-                    onLoad: () => {
-                      // A new document can reuse the frame without the injected script.
-                      setReadySession(undefined);
-                      iframeRef.current?.contentWindow?.postMessage(
-                        {
-                          channel: PREVIEW_BRIDGE_CHANNEL,
-                          nonce: bridgeSession.nonce,
-                          type: 'check-ready',
-                        },
-                        bridgeSession.proxyOrigin,
-                      );
-                    },
-                    sandbox: 'allow-scripts allow-same-origin allow-forms',
-                    src: bridgeSession.proxyUrl,
-                  }
-                : {
-                    srcDoc: webPreviewDocument(url, t('webPreview.page')),
-                    onLoad: () => setDirectLoaded(true),
-                  })}
-            />
-          )}
+        <div
+          ref={layout.ref}
+          className="min-h-40 min-w-0 flex-1 overflow-auto rounded-lg border border-border bg-muted"
+          dir="ltr"
+        >
+          <div
+            className="mx-auto h-full overflow-clip"
+            style={layout.footprint}
+          >
+            {iframeReady && (!bridgeEnabled || bridgeSession) && (
+              <iframe
+                key={
+                  bridgeEnabled
+                    ? `bridge:${bridgeSession?.bridgeId}:${revision}`
+                    : `${url.href}:${revision}`
+                }
+                title={t('webPreview.frame')}
+                className="block h-full origin-top-left border-0 bg-white"
+                style={layout.style}
+                referrerPolicy="no-referrer"
+                {...(bridgeEnabled && bridgeSession
+                  ? {
+                      ref: iframeRef,
+                      inert: !bridgeReady,
+                      onLoad: () => {
+                        // A new document can reuse the frame without the injected script.
+                        setReadySession(undefined);
+                        iframeRef.current?.contentWindow?.postMessage(
+                          {
+                            channel: PREVIEW_BRIDGE_CHANNEL,
+                            nonce: bridgeSession.nonce,
+                            type: 'check-ready',
+                          },
+                          bridgeSession.proxyOrigin,
+                        );
+                      },
+                      sandbox: 'allow-scripts allow-same-origin allow-forms',
+                      src: bridgeSession.proxyUrl,
+                    }
+                  : {
+                      srcDoc: webPreviewDocument(url, t('webPreview.page')),
+                      onLoad: () => setDirectLoaded(true),
+                    })}
+              />
+            )}
+          </div>
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 overflow-y-auto rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">

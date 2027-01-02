@@ -91,6 +91,7 @@ import {
 } from './components/preview/web-preview';
 import {
   blankPreviewTab,
+  isTabViewport,
   livePreviewTab,
   removePendingPreviews,
   restoreArtifactPanelTabs,
@@ -2690,10 +2691,7 @@ function parsePersistedArtifactPanelTab(
         workspaceCwd: tab['workspaceCwd'],
       } as PersistedArtifactPanelTab;
     case 'web_preview':
-      if (
-        typeof tab['url'] !== 'string' ||
-        (tab['viewport'] !== 'desktop' && tab['viewport'] !== 'mobile')
-      ) {
+      if (typeof tab['url'] !== 'string' || !isTabViewport(tab['viewport'])) {
         return;
       }
       return {
@@ -11960,7 +11958,7 @@ export function App({
   const artifactFullscreenLayerActive =
     !managedMode && artifactPanelOpen && artifactPanelFullscreen;
   const artifactDrawerLayerId = useOverlayLayer({
-    band: 'drawer',
+    band: floatingArtifactLayerActive ? 'drawer' : 'page',
     active: floatingArtifactLayerActive || artifactFullscreenLayerActive,
     preserveImeEscape: floatingArtifactLayerActive,
     canHandleEscape: artifactFullscreenLayerActive

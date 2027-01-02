@@ -2,6 +2,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type ViteDevServer } from 'vite';
+import { buildPreviewBridgeScript } from '@qwen-code/serve/preview-bridge.js';
 import { expect, test, type Page } from './utils/test';
 import {
   assistantTextEvent,
@@ -220,6 +221,41 @@ function appFrame(page: Page) {
     .frameLocator('iframe[title="Application preview"]');
 }
 
+async function mockPreviewBridge(page: Page) {
+  const nonce = 'viewport-preview-nonce';
+  const proxyOrigin = 'http://localhost:55432';
+  let hostOrigin = '';
+  await page.route(
+    /\/api\/preview-bridge\/sessions(?:\/[^/?#]+)?$/,
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST') {
+        await route.fulfill({ status: 204 });
+        return;
+      }
+      hostOrigin =
+        (request.postDataJSON() as { hostOrigin?: string }).hostOrigin ?? '';
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          bridgeId: 'bridge-1',
+          proxyUrl: `${proxyOrigin}/`,
+          proxyOrigin,
+          nonce,
+        }),
+      });
+    },
+  );
+  await page.route(new RegExp(`^${proxyOrigin}/`), async (route) => {
+    const script = buildPreviewBridgeScript(hostOrigin, nonce);
+    await route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><html><body style="margin:0"><button id="scaled-target" style="position:absolute;left:300px;top:120px;width:100px;height:60px;padding:0;border:0;box-sizing:border-box">Scaled target</button><script>${script}</script></body></html>`,
+    });
+  });
+}
+
 test('keeps the preview interactive with Console open in landscape', async ({
   page,
 }) => {
@@ -332,15 +368,162 @@ test('@smoke keeps a live preview and its viewport across turns', async ({
   await first.click();
   await expect(frames).toHaveCount(1);
   await expect(frames).toHaveCSS('width', '390px');
+
+  const viewport = page.getByRole('button', { name: /^Viewport/ });
+  await viewport.click();
+  const width = page.getByRole('spinbutton', { name: 'Custom width' });
+  await width.fill('960');
+  await width.press('Enter');
+  await page.getByRole('button', { name: '50%', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await input.fill('custom viewport');
+  await second.click();
+  await expect(frames).toHaveCount(1);
+  await expect(input).toHaveValue('custom viewport');
+  await expect(viewport).toHaveText(/960 × 844 · 50%/);
+  await page.reload();
+  await expect(input).toBeVisible();
+  await first.click();
+  await expect(frames).toHaveCount(1);
+  await expect(viewport).toHaveText(/960 × 844 · 50%/);
+  expect(await input.evaluate(() => innerWidth)).toBe(960);
+  expect((await frames.boundingBox())?.width).toBe(480);
   await page.getByRole('button', { name: 'Close Historical webpage' }).click();
   await expect(frames).toHaveCount(0);
   await second.click();
   await expect(input).toHaveValue('');
   await expect(frames).not.toHaveCSS('width', '390px');
+  await expect(frames).not.toHaveCSS('width', '960px');
   await openPreview(page, `${fixtureUrl}/?manual`);
   await openPreview(page, fixtureUrl);
   await first.click();
   await expect(frames).toHaveCount(2);
+});
+
+test('keeps the viewport trigger width stable across digit changes @smoke', async ({
+  page,
+}) => {
+  await openPreview(page, fixtureUrl);
+  const viewport = page.getByRole('button', { name: /^Viewport/ });
+  const width = () =>
+    viewport.evaluate((node) => node.getBoundingClientRect().width);
+  await expect(viewport).toHaveText(/× \d{3} · 100%$/);
+  const adaptiveWidth = await width();
+  await page.setViewportSize({ width: 1440, height: 1500 });
+  await expect(viewport).toHaveText(/× \d{4} · 100%$/);
+  expect(await width()).toBe(adaptiveWidth);
+
+  await page.getByRole('button', { name: 'Mobile width (390 px)' }).click();
+  await expect(viewport).toHaveText('390 × 844 · 100%');
+  const fitWidth = await width();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(viewport).toHaveText(/390 × 844 · \d{2}%$/);
+  expect(await width()).toBe(fitWidth);
+});
+
+test('keeps the mobile preview reachable in a short drawer @smoke', async ({
+  page,
+}) => {
+  await openPreview(page, fixtureUrl);
+  await page.getByRole('button', { name: 'Mobile width (390 px)' }).click();
+  await page.setViewportSize({ width: 667, height: 320 });
+  const frame = page.locator(
+    '[data-slot="drawer-content"] iframe[title="Web preview frame"]',
+  );
+  await expect(frame).toBeVisible();
+  await frame.scrollIntoViewIfNeeded();
+  await expect(frame).toBeInViewport({ ratio: 0.9 });
+  const input = appFrame(page).getByRole('textbox');
+  await input.click();
+  await expect(input).toBeFocused();
+});
+
+test('dismisses the viewport popover before cancelling inspection on Escape @smoke', async ({
+  page,
+}) => {
+  await mockPreviewBridge(page);
+  await page
+    .locator('[data-web-shell-message-list]')
+    .locator('[title="Historical webpage"] > button')
+    .click();
+  const panel = page.locator('[data-web-shell-web-preview]:visible');
+  const inspect = panel.getByRole('button', { name: 'Inspect', exact: true });
+  await inspect.click();
+  await expect(
+    page.getByText('Inspect mode active', { exact: false }),
+  ).toBeVisible();
+  await panel.getByRole('button', { name: /^Viewport/ }).click();
+  const rotate = page.getByRole('button', { name: 'Rotate', exact: true });
+  await expect(rotate).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(rotate).toHaveCount(0);
+  await expect(inspect).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(inspect).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('maps scaled pointer coordinates through the bridge frame once @smoke', async ({
+  page,
+}) => {
+  await mockPreviewBridge(page);
+  await page
+    .locator('[data-web-shell-message-list]')
+    .locator('[title="Historical webpage"] > button')
+    .click();
+  const panel = page.locator('[data-web-shell-web-preview]:visible');
+  const frame = panel.locator('iframe[title="Web preview frame"]');
+  await expect(frame).toBeVisible();
+
+  await panel.getByRole('button', { name: /^Viewport/ }).click();
+  await page.getByRole('button', { name: '1280 px', exact: true }).click();
+  await page.getByRole('button', { name: '50%', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(
+    page.getByRole('button', { name: 'Rotate', exact: true }),
+  ).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Inspect', exact: true }).click();
+  await expect(
+    page.getByText('Inspect mode active', { exact: false }),
+  ).toBeVisible();
+
+  const bridge = frame.contentFrame();
+  await expect(bridge.locator('#scaled-target')).toBeVisible();
+  const rect = await frame.boundingBox();
+  expect(rect).not.toBeNull();
+  const clickX = rect!.x + 175;
+  const clickY = rect!.y + 75;
+  await page.mouse.move(clickX, clickY);
+  const overlay = bridge.locator('[data-qwen-preview-overlay="box"]');
+  await expect(overlay).toBeVisible();
+  const metrics = await bridge.locator('#scaled-target').evaluate((el) => {
+    const box = document.querySelector('[data-qwen-preview-overlay="box"]')!;
+    return {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      target: el.getBoundingClientRect().toJSON(),
+      overlay: box.getBoundingClientRect().toJSON(),
+    };
+  });
+  expect(metrics.innerWidth).toBe(1280);
+  expect(metrics.innerHeight).toBe(720);
+  expect(rect!.width).toBeCloseTo(metrics.innerWidth / 2, 0);
+  expect(rect!.height).toBeCloseTo(metrics.innerHeight / 2, 0);
+  expect(metrics.overlay).toEqual(metrics.target);
+  expect(metrics.target).toMatchObject({
+    x: 300,
+    y: 120,
+    width: 100,
+    height: 60,
+  });
+
+  await page.mouse.click(clickX, clickY);
+  const composer = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await expect(composer).toContainText('[Web Preview Element]');
+  await expect(composer).toContainText('#scaled-target');
+  await expect(composer).toContainText('bounds=300,120 100x60');
+  await expect(
+    panel.getByRole('button', { name: 'Inspect', exact: true }),
+  ).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('runs modules, storage and HMR, preserves tabs, and restores settings', async ({
@@ -398,7 +581,7 @@ test('runs modules, storage and HMR, preserves tabs, and restores settings', asy
     page.waitForEvent('popup'),
     page.getByRole('link', { name: 'Open externally' }).first().click(),
   ]);
-  await external.waitForLoadState();
+  await external.waitForURL(`${fixtureUrl}/`);
   expect(external.url()).toBe(`${fixtureUrl}/`);
   expect(await external.evaluate(() => window.opener)).toBeNull();
   await external.close();
@@ -543,4 +726,66 @@ test('opens recorded links in a new page instead of a panel tab', async ({
     page.getByRole('tab', { name: 'Recorded link', exact: true }),
   ).toHaveCount(0);
   await popup.close();
+});
+
+test('defers keyboard-scoped Escape to a later window listener in Chromium @smoke', async ({
+  page,
+}) => {
+  await mockPreviewBridge(page);
+  await page
+    .locator('[data-web-shell-message-list]')
+    .locator('[title="Historical webpage"] > button')
+    .click();
+  const panel = page.locator('[data-web-shell-web-preview]:visible');
+  const inspect = panel.getByRole('button', { name: 'Inspect', exact: true });
+  await inspect.click();
+  await expect(
+    page.getByText('Inspect mode active', { exact: false }),
+  ).toBeVisible();
+
+  await page.evaluate(() => {
+    const scope = document.createElement('div');
+    scope.setAttribute('data-keyboard-scope', '');
+    const button = document.createElement('button');
+    button.id = 'late-keyboard-scope';
+    button.type = 'button';
+    button.textContent = 'Scope action';
+    scope.append(button);
+    document.body.append(scope);
+    button.focus();
+    const state = { late: 0, preventedBeforeLate: false };
+    (window as unknown as { __lateEscape: typeof state }).__lateEscape = state;
+    window.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      state.preventedBeforeLate = event.defaultPrevented;
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      state.late += 1;
+    });
+  });
+
+  await page.keyboard.press('Escape');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __lateEscape: { late: number; preventedBeforeLate: boolean };
+            }
+          ).__lateEscape.late,
+      ),
+    )
+    .toBe(1);
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __lateEscape: { late: number; preventedBeforeLate: boolean };
+          }
+        ).__lateEscape.preventedBeforeLate,
+    ),
+  ).toBe(false);
+  await expect(inspect).toHaveAttribute('aria-pressed', 'true');
 });
