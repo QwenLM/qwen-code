@@ -53,6 +53,8 @@ export interface ToolOutputProvenance {
   shellReadKey?: string;
   /** Executed unknown-effect foreground command and complete exit-0 output (never writes). */
   shellUnknownKey?: string;
+  /** Active execution duration (ms) of the verified read-only shell command(s), excluding approval waits. */
+  shellReadDurationMs?: number;
 }
 
 const provenanceKey = Symbol('tool-output-provenance');

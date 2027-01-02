@@ -155,6 +155,59 @@ it('keeps the selected workspace across a retained open and manual restore from 
   expect(header()).toContain('project');
   expect(getSessionTranscriptPage).toHaveBeenCalledOnce();
 
+  expect(
+    container.querySelector('[data-testid="retained-worktree"]'),
+  ).toBeNull();
+  expect(mockSessionActions.restoreWorktreeSession).not.toHaveBeenCalled();
+  mockSessionActions.restoreWorktreeSession.mockRejectedValueOnce(
+    new DaemonHttpError(
+      409,
+      { code: 'worktree_restore_active' },
+      'private detail',
+    ),
+  );
+  const lookup = vi.fn().mockResolvedValue({
+    sessions: [
+      {
+        sessionId: target.sessionId,
+        workspaceCwd: target.workspaceCwd,
+        isArchived: false,
+        worktree: {
+          path: `${target.workspaceCwd}/.qwen/worktrees/reclaimed`,
+          slug: 'reclaimed',
+          branch: '',
+          worktreeRemoved: { archiveKey: 'archive-key' },
+          canRestore: true,
+        },
+      },
+    ],
+  });
+  Object.assign(mockWorkspace.client, { listWorkspaceSessionsPage: lookup });
+  await act(async () => {
+    testState.latestChatEditorProps!.onSubmit(
+      'draft',
+      undefined,
+      undefined,
+      vi.fn(),
+      {
+        isCurrentDraft: () => true,
+      },
+    );
+  });
+  for (
+    let i = 0;
+    i < 20 &&
+    !container.querySelector('[data-testid="retained-worktree"] button');
+    i++
+  ) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+  expect(lookup).toHaveBeenCalledWith(target.workspaceCwd, {
+    cursor: undefined,
+  });
+  expect(mockSessionActions.restoreWorktreeSession).toHaveBeenCalledOnce();
   const restoredSession = { ...target, restoreStrategy: { kind: 'workspace' } };
   mockSessionActions.restoreWorktreeSession.mockResolvedValueOnce(
     restoredSession,

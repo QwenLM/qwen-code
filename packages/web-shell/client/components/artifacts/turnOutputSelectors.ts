@@ -4,7 +4,7 @@ import type {
   WebShellSessionArtifact,
 } from './session-artifact-contract';
 import type { ACPToolCall, Message } from '../../adapters/types';
-import { parseUnifiedDiff } from '../../utils/unifiedDiff';
+import { buildUnifiedDiff, parseUnifiedDiff } from '../../utils/unifiedDiff';
 import type {
   TurnOutputFileChange,
   TurnOutputScheduledTask,
@@ -610,6 +610,10 @@ function collectFileChanges(
   }
 }
 
+function isWriteFileToolName(toolName: string): boolean {
+  return toolName === 'write_file' || toolName === 'write';
+}
+
 function getFileChange(
   tool: ACPToolCall,
   artifactPaths: ReadonlySet<string>,
@@ -617,7 +621,7 @@ function getFileChange(
 ): TurnOutputFileChange | null {
   if (tool.status !== 'completed') return null;
   const toolName = tool.toolName.toLowerCase();
-  if (toolName !== 'write_file' && toolName !== 'edit') return null;
+  if (!isWriteFileToolName(toolName) && toolName !== 'edit') return null;
   const filePath = getToolFilePath(tool);
   if (!filePath) return null;
   const normalizedPath = normalizePath(filePath);
@@ -679,8 +683,30 @@ function getStringContentField(
 function inferFileChangeStatus(
   tool: ACPToolCall,
 ): TurnOutputFileChange['status'] {
-  if (tool.toolName.toLowerCase() === 'write_file') return 'created';
+  const toolName = tool.toolName.toLowerCase();
+  if (toolName === 'write_file') return 'created';
   const raw = getRawOutputRecord(tool);
+  if (toolName === 'write') {
+    if (
+      raw?.isNewFile === false ||
+      raw?.type === 'update' ||
+      (typeof raw?.originalContent === 'string' &&
+        raw.originalContent.length > 0) ||
+      (typeof raw?.originalFile === 'string' && raw.originalFile.length > 0)
+    ) {
+      return 'modified';
+    }
+    for (const content of tool.content ?? []) {
+      if (
+        content.type === 'diff' &&
+        typeof content.oldText === 'string' &&
+        content.oldText.length > 0
+      ) {
+        return 'modified';
+      }
+    }
+    return 'created';
+  }
   const output = (getStringField(raw, 'returnDisplay') ?? '').toLowerCase();
   if (
     output.includes('created new file') ||
@@ -732,20 +758,39 @@ function getFileChangeDiffs(tool: ACPToolCall): TurnOutputFileChange['diffs'] {
   const fileDiff = getStringField(raw, 'fileDiff');
   if (fileDiff) return [{ oldText: '', newText: '', fileDiff }];
 
+  const toolName = tool.toolName.toLowerCase();
+  const isWriteTool = isWriteFileToolName(toolName);
   const diffs = [];
   for (const content of tool.content ?? []) {
     if (content.type !== 'diff') continue;
     diffs.push({
       oldText: content.oldText ?? '',
       newText: content.newText ?? '',
+      ...(isWriteTool ? { fullContent: true } : {}),
     });
   }
   if (diffs.length > 0) return diffs;
-  if (tool.toolName.toLowerCase() === 'write_file') {
+  if (isWriteTool) {
     const newText = getStringContentField(tool.args, 'content', 'newText');
     return newText !== undefined
       ? [{ oldText: '', newText, fullContent: true }]
       : [];
+  }
+  if (toolName === 'edit') {
+    const oldText = getStringContentField(tool.args, 'old_string', 'oldString');
+    const newText = getStringContentField(tool.args, 'new_string', 'newString');
+    if (oldText !== undefined || newText !== undefined) {
+      const resolvedOld = oldText ?? '';
+      const resolvedNew = newText ?? '';
+      const fileDiff = buildUnifiedDiff(resolvedOld, resolvedNew);
+      return [
+        {
+          oldText: resolvedOld,
+          newText: resolvedNew,
+          ...(fileDiff ? { fileDiff } : {}),
+        },
+      ];
+    }
   }
   return [];
 }

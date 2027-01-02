@@ -17726,6 +17726,13 @@ export class Session implements SessionContext {
                   : { shellReadKey: toolResult.shellReadKey };
               if (shellStallKeys.shellReadKey) {
                 source.shellReadKey = shellStallKeys.shellReadKey;
+                const shellReadDurationMs =
+                  policyToolName === ToolNames.SHELL
+                    ? lifecycleExecutionDurationMs
+                    : toolResult.shellReadDurationMs;
+                if (shellReadDurationMs !== undefined) {
+                  source.shellReadDurationMs = shellReadDurationMs;
+                }
               }
               if (shellStallKeys.shellUnknownKey) {
                 source.shellUnknownKey = shellStallKeys.shellUnknownKey;
