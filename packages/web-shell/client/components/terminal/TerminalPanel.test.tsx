@@ -1499,6 +1499,7 @@ describe('TerminalPanel', () => {
     expect(terminal.getSelection).toHaveBeenCalled();
     await act(async () => {});
     expect(writeText).toHaveBeenCalledWith('selected\r\nonly');
+    expect(copy.textContent).toBe('code.copied');
     expect(document.activeElement).toBe(copy);
     expect(terminal.focus).not.toHaveBeenCalled();
     const findEvent = new KeyboardEvent('keydown', {
@@ -1547,11 +1548,13 @@ describe('TerminalPanel', () => {
     await render(true, { ...stageBridge('echo two'), revision: 2 });
     const restaged = container.querySelector('textarea')!;
     expect(restaged.value).toBe('echo two');
-    Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      'value',
-    )!.set!.call(restaged, 'echo edited');
-    restaged.dispatchEvent(new Event('input', { bubbles: true }));
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!.call(restaged, 'echo edited');
+      restaged.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     expect(restaged.value).toBe('echo edited');
     await render(true, { ...stageBridge('echo two'), revision: 3 });
     expect(container.querySelector('textarea')!.value).toBe('echo two');

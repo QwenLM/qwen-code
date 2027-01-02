@@ -165,6 +165,7 @@ export function TerminalPanel({
   const [exitCode, setExitCode] = useState('?');
   const [checkingAvailability, setCheckingAvailability] = useState(false);
   const [term, setTerm] = useState<Terminal | null>(null);
+  const [overlayCopiedSignal, setOverlayCopiedSignal] = useState(0);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
@@ -532,6 +533,7 @@ export function TerminalPanel({
           active={active}
           status={status}
           scopeRef={panelRef}
+          onOverlayCopied={() => setOverlayCopiedSignal((value) => value + 1)}
         >
           <span role="status" data-terminal-status={status}>
             {status === 'exited'
@@ -630,7 +632,11 @@ export function TerminalPanel({
               />
             ) : (
               term && (
-                <TerminalSelection term={term} composer={bridge.composer} />
+                <TerminalSelection
+                  term={term}
+                  composer={bridge.composer}
+                  copiedSignal={overlayCopiedSignal}
+                />
               )
             )}
           </div>

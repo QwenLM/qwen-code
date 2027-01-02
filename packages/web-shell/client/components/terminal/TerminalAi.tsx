@@ -7,6 +7,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -15,6 +16,7 @@ import type { Terminal } from '@xterm/xterm';
 import { useI18n } from '../../i18n';
 import { terminalAi } from '../../i18n/terminal-ai';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
+import type { ShellKind } from '../../hooks/shell-path-escape';
 import {
   warnClipboardWriteFailure,
   writeClipboardText,
@@ -52,8 +54,19 @@ export function isSafeTerminalCommand(text: string): boolean {
   return !!text.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text);
 }
 
-export function normalizeTerminalCommand(text: string): string {
-  return text.replace(/^[ \t]*(?:PS[^>\r\n]*>|[$>%])[ \t]+/, '');
+const SHELL_PROMPT_PATTERNS: Record<ShellKind | 'fish', RegExp> = {
+  bash: /^(?:\[[^\]\r\n]+\][#$%]|[^\s@]+@[^\s:]+(?::[^\s]*)?[#$%]|[$%])(?:[ \t]+|$)/,
+  fish: /^(?:[^\s@]+@[^\s]+[ \t]+[^\s>]+[>#]|\[[^\]\r\n]+\][#$%]|[^\s@]+@[^\s:]+(?::[^\s]*)?[#$%]|[$%])(?:[ \t]+|$)/,
+  powershell:
+    /^PS(?:[ \t](?:[A-Za-z]:|\\\\|~|\/)(?:[^\s.>|&;"'\r\n])*)?>[ \t]*/,
+  cmd: /^[A-Za-z]:(?:[^\s.>|&;"'\r\n])+>(?:[ \t]+|$|(?=\S+[ \t]+))/,
+};
+
+export function normalizeTerminalCommand(
+  text: string,
+  shell: ShellKind | 'fish',
+): string {
+  return text.trim().replace(SHELL_PROMPT_PATTERNS[shell], '');
 }
 
 const TERMINAL_KEY_CODES: Record<string, number> = {
@@ -69,27 +82,52 @@ const TERMINAL_KEY_CODES: Record<string, number> = {
   Insert: 45,
   PageUp: 33,
   PageDown: 34,
+  F1: 112,
+  F2: 113,
+  F3: 114,
+  F4: 115,
+  F5: 116,
+  F6: 117,
+  F7: 118,
+  F8: 119,
+  F9: 120,
+  F10: 121,
+  F11: 122,
+  F12: 123,
 };
 const TERMINAL_FORWARD_KEYS = new Set(Object.keys(TERMINAL_KEY_CODES));
 
 function forwardTerminalKey(term: Terminal, native: KeyboardEvent): boolean {
   const textarea = term.textarea;
   if (!textarea || native.isComposing) return false;
-  const ctrlC =
+  const codeKey =
+    native.code.length === 4 && native.code.startsWith('Key')
+      ? native.code.charCodeAt(3)
+      : 0;
+  const letterKey =
+    native.key.length === 1 && /^[a-z]$/i.test(native.key)
+      ? native.key.toUpperCase().charCodeAt(0)
+      : 0;
+  const ctrlLetter =
     native.ctrlKey &&
     !native.shiftKey &&
     !native.altKey &&
     !native.metaKey &&
-    native.key.toLowerCase() === 'c';
-  const plain =
+    (letterKey > 0 || codeKey > 0);
+  const plainPrintable =
+    native.key.length === 1 &&
     !native.ctrlKey &&
-    !native.metaKey &&
     !native.altKey &&
-    (native.key.length === 1 || TERMINAL_FORWARD_KEYS.has(native.key));
-  if (!plain && !ctrlC) return false;
+    !native.metaKey;
+  const specialKey = TERMINAL_FORWARD_KEYS.has(native.key) && !native.metaKey;
+  const altGraphChar =
+    native.key.length === 1 && native.altKey && !native.metaKey;
+  if (!plainPrintable && !specialKey && !ctrlLetter && !altGraphChar)
+    return false;
   const keyCode =
     native.keyCode ||
     TERMINAL_KEY_CODES[native.key] ||
+    (ctrlLetter ? codeKey || letterKey : 0) ||
     (native.key.length === 1 ? native.key.toUpperCase().charCodeAt(0) : 0);
   if (!keyCode) return false;
   const init: KeyboardEventInit = {
@@ -109,13 +147,15 @@ function forwardTerminalKey(term: Terminal, native: KeyboardEvent): boolean {
   textarea.dispatchEvent(down);
   if (
     !down.defaultPrevented &&
-    plain &&
-    !native.ctrlKey &&
-    native.key.length === 1
+    native.key.length === 1 &&
+    !native.metaKey &&
+    (!native.ctrlKey || native.altKey)
   ) {
     const press = new KeyboardEvent('keypress', init);
+    const pressCode = native.key.charCodeAt(0);
     for (const prop of ['keyCode', 'which', 'charCode'] as const) {
-      Object.defineProperty(press, prop, { get: () => keyCode });
+      const value = prop === 'charCode' ? pressCode : keyCode;
+      Object.defineProperty(press, prop, { get: () => value });
     }
     textarea.dispatchEvent(press);
   }
@@ -322,6 +362,7 @@ export function TerminalPreview({
         }
       }}
       onKeyDown={(event) => {
+        if (event.key === 'Tab') return;
         event.stopPropagation();
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.preventDefault();
@@ -367,9 +408,11 @@ export function TerminalPreview({
 export function TerminalSelection({
   term,
   composer,
+  copiedSignal = 0,
 }: {
   term: Terminal;
   composer: TableComposer;
+  copiedSignal?: number;
 }) {
   const { language, t } = useI18n();
   const m = terminalAi[language];
@@ -378,8 +421,21 @@ export function TerminalSelection({
     'draft' | 'prefix' | 'unavailable' | undefined
   >(undefined);
   const [copied, flash] = useCopiedFlash();
+  const [copiedSelection, setCopiedSelection] = useState<string>();
   const sectionRef = useRef<HTMLElement>(null);
   const copyButtonRef = useRef<HTMLButtonElement>(null);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const lastCopiedSignal = useRef(copiedSignal);
+  useEffect(() => {
+    setCopiedSelection(undefined);
+  }, [selection]);
+  useEffect(() => {
+    if (copiedSignal === lastCopiedSignal.current) return;
+    lastCopiedSignal.current = copiedSignal;
+    setCopiedSelection(selectionRef.current);
+    flash();
+  }, [copiedSignal, flash]);
   useLayoutEffect(() => {
     let hadSelection = false;
     const update = () => {
@@ -477,6 +533,7 @@ export function TerminalSelection({
       aria-label={m['terminal.ai.warning']}
       className={`absolute inset-x-2 z-10 max-h-[40%] overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md ${above ? 'top-2' : 'bottom-2'}`}
       onKeyDown={(event) => {
+        if (event.key === 'Tab') return;
         event.stopPropagation();
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.preventDefault();
@@ -486,11 +543,11 @@ export function TerminalSelection({
           term.focus();
           return;
         }
-        if (event.key === 'Tab' || event.nativeEvent.isComposing) return;
+        if (event.nativeEvent.isComposing) return;
         const target = event.target;
         const onButton =
           target instanceof HTMLElement && target.closest('button') !== null;
-        if (onButton && event.key === ' ') return;
+        if (onButton && (event.key === ' ' || event.key === 'Enter')) return;
         if (forwardTerminalKey(term, event.nativeEvent)) {
           event.preventDefault();
           event.stopPropagation();
@@ -513,11 +570,16 @@ export function TerminalSelection({
           size="sm"
           onClick={() =>
             void writeClipboardText(selection)
-              .then(() => flash())
+              .then(() => {
+                setCopiedSelection(selection);
+                flash();
+              })
               .catch(warnClipboardWriteFailure)
           }
         >
-          {t(copied ? 'code.copied' : 'code.copy')}
+          {copied && copiedSelection === selection
+            ? t('code.copied')
+            : t('code.copy')}
         </Button>
         <Button
           type="button"

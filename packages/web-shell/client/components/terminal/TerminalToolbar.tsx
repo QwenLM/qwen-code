@@ -39,6 +39,7 @@ interface Props {
   active: boolean;
   status: string;
   scopeRef?: React.RefObject<HTMLElement | null>;
+  onOverlayCopied?: () => void;
   children: ReactNode;
 }
 
@@ -73,6 +74,7 @@ export function TerminalToolbar({
   active,
   status,
   scopeRef,
+  onOverlayCopied,
   children,
 }: Props) {
   const { t } = useI18n();
@@ -135,6 +137,7 @@ export function TerminalToolbar({
     try {
       await write;
       if (options.feedback !== false) notifyFeedback('terminal.surface.copied');
+      else onOverlayCopied?.();
     } catch {
       notifyFeedback('terminal.surface.clipboard');
     }
