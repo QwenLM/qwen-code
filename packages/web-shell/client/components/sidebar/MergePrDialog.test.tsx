@@ -151,6 +151,23 @@ describe('MergePrDialog', () => {
     return { portalRoot, handlers, onOpenChange, onActionCompleted, render };
   }
 
+  it('still identifies a safe merge destination when the head is unsafe', async () => {
+    const { portalRoot } = renderDialog({
+      mergeInfo: makeMergeInfo({
+        headRefName: 'feat/\u200bchild',
+        baseRefName: 'main',
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const summary = portalRoot.querySelector(
+      '[data-web-shell-merge-pr-summary]',
+    )?.textContent;
+    expect(summary).toContain('→ main');
+    expect(summary).not.toContain('child');
+  });
+
   it('does not render a misleading ref summary with directional marks', async () => {
     const { portalRoot } = renderDialog({
       mergeInfo: makeMergeInfo({ baseRefName: 'feat/\u200fparent' }),

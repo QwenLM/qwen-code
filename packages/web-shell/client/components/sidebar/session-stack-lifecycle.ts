@@ -16,6 +16,7 @@ import {
   isStackTrunkBranch,
   prBindingIdentity,
   prRepoKey,
+  trimmedBranch,
 } from './session-stack';
 
 /**
@@ -85,12 +86,6 @@ function shortBranchName(value: string): string {
   return value.startsWith('origin/') ? value.slice('origin/'.length) : value;
 }
 
-function nonEmpty(value: unknown): string | undefined {
-  if (typeof value !== 'string' || /\p{Cf}/u.test(value)) return undefined;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : undefined;
-}
-
 /**
  * A stack edge must come from a binding that is this session's own delivery
  * unit. Review and verification bindings belong to somebody else's PR, so
@@ -111,13 +106,16 @@ function stackPr(session: StackSession): StackPrInfo | undefined {
 }
 
 function ownBranch(session: StackSession): string | undefined {
-  return nonEmpty(session.worktree?.branch) ?? nonEmpty(session.branch?.name);
+  return (
+    trimmedBranch(session.worktree?.branch) ??
+    trimmedBranch(session.branch?.name)
+  );
 }
 
 function baseBranch(session: StackSession): string | undefined {
   return (
-    nonEmpty(session.worktree?.baseBranch) ??
-    nonEmpty(session.branch?.baseBranch)
+    trimmedBranch(session.worktree?.baseBranch) ??
+    trimmedBranch(session.branch?.baseBranch)
   );
 }
 
@@ -127,9 +125,10 @@ function baseCommit(session: StackSession): string | undefined {
   // marks it live-only for plain sessions (not restored across a daemon
   // restart), so a cold plain row has none and stays unknown.
   return (
-    nonEmpty(session.worktree?.baseCommit) ??
-    nonEmpty(session.branch?.baseCommit) ??
-    nonEmpty(session.baseCommit)
+    session.worktree?.baseCommit?.trim() ||
+    session.branch?.baseCommit?.trim() ||
+    session.baseCommit?.trim() ||
+    undefined
   );
 }
 
@@ -166,15 +165,15 @@ export function conflictingUpstreamPrs(matches: StackPrInfo[]): boolean {
   // A merged PR's checks and declarations can drift between refreshes without
   // changing the retarget destination. Active PRs still need the full snapshot.
   const identity = prBindingIdentity(first)?.url ?? first.url;
-  const head = shortBranchName(nonEmpty(first.headRefName) ?? '');
-  const base = shortBranchName(nonEmpty(first.baseRefName) ?? '');
+  const head = shortBranchName(trimmedBranch(first.headRefName) ?? '');
+  const base = shortBranchName(trimmedBranch(first.baseRefName) ?? '');
   return matches.some(
     (pr) =>
       pr.state !== 'merged' ||
       pr.number !== first.number ||
       (prBindingIdentity(pr)?.url ?? pr.url) !== identity ||
-      shortBranchName(nonEmpty(pr.headRefName) ?? '') !== head ||
-      shortBranchName(nonEmpty(pr.baseRefName) ?? '') !== base,
+      shortBranchName(trimmedBranch(pr.headRefName) ?? '') !== head ||
+      shortBranchName(trimmedBranch(pr.baseRefName) ?? '') !== base,
   );
 }
 
@@ -209,7 +208,7 @@ function matchingUpstreamPrs(
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    const head = nonEmpty(pr.headRefName);
+    const head = trimmedBranch(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
     if (targetRepo && prRepoKey(pr) !== targetRepo) continue;
@@ -329,7 +328,7 @@ export function conflictingBranchUpstreamSnapshots(
       const list = byIdentity.get(identity) ?? [];
       list.push(pr);
       byIdentity.set(identity, list);
-      const head = nonEmpty(pr.headRefName);
+      const head = trimmedBranch(pr.headRefName);
       if (
         head &&
         shortBranchName(head) === branch &&
@@ -356,7 +355,7 @@ function baseNamingPr(session: StackSession): StackPrInfo | undefined {
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    if (!nonEmpty(pr.baseRefName)) continue;
+    if (!trimmedBranch(pr.baseRefName)) continue;
     if (!prRepoKey(pr)) return undefined;
     return pr;
   }
@@ -369,8 +368,8 @@ function explicitEdgeHasGitEvidence(
 ): boolean {
   const targetRepo = prRepoKey(targetPr);
   if (!targetRepo || targetRepo !== prRepoKey(upstreamPr)) return false;
-  const base = nonEmpty(targetPr.baseRefName);
-  const head = nonEmpty(upstreamPr.headRefName);
+  const base = trimmedBranch(targetPr.baseRefName);
+  const head = trimmedBranch(upstreamPr.headRefName);
   if (!base || !head) return false;
   const shortBase = shortBranchName(base);
   const shortHead = shortBranchName(head);
@@ -393,7 +392,7 @@ function activeTargetPr(
 // A checkout or a sibling delivery can identify a session, but only the
 // selected delivery's own declaration can disambiguate a reused PR head.
 function ambiguousHead(candidates: readonly StackSession[], pr: StackPrInfo) {
-  const head = nonEmpty(pr.headRefName);
+  const head = trimmedBranch(pr.headRefName);
   const repo = prRepoKey(pr);
   if (!head || !repo) return false;
   return inferredEdge(candidates, shortBranchName(head), repo)
@@ -542,7 +541,7 @@ function resolveUpstreamEdge(
   target: StackSession,
 ): UpstreamEdge | undefined {
   const targetPr = baseNamingPr(target);
-  const targetBase = nonEmpty(targetPr?.baseRefName);
+  const targetBase = trimmedBranch(targetPr?.baseRefName);
   const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
   const candidates = sessions
     .filter(isStackSession)
@@ -699,8 +698,8 @@ export function deriveStackLifecycle(
   // A retarget request is satisfied once the downstream PR no longer targets
   // the upstream branch. Without this the merged prompt keeps asking for a
   // retarget the operator already performed.
-  const downstreamBase = nonEmpty(targetPr?.baseRefName);
-  const upstreamHead = nonEmpty(upstreamPr?.headRefName);
+  const downstreamBase = trimmedBranch(targetPr?.baseRefName);
+  const upstreamHead = trimmedBranch(upstreamPr?.headRefName);
   // An absent upstream head removes this evidence tier; it must not make the
   // request permanent. A merged binding never re-enters the refresh sweep, so
   // its head ref can stay absent forever.
@@ -834,7 +833,7 @@ function refToken(value: string | undefined): string {
 export function branchRefToken(value: string | undefined): string {
   if (typeof value !== 'string' || value.search(CONTROL_OR_BACKTICK) >= 0)
     return '';
-  const trimmed = nonEmpty(value);
+  const trimmed = trimmedBranch(value);
   return trimmed ? refToken(shortBranchName(trimmed)) : '';
 }
 
@@ -864,12 +863,50 @@ export function upstreamChainCycles(
   return [...direct].some(reachesTarget);
 }
 
+export interface PendingStackRetarget {
+  lifecycle: StackLifecycle;
+  from: string;
+  to: string;
+  repo: string;
+  upstreamPr: StackPrInfo;
+  targetPr: StackPrInfo;
+}
+
+function deliveryPrIdentity(pr: { number: number; url: string }): string {
+  return prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+}
+
+function hasUniqueDeliveryOwner(
+  sessions: readonly StackSession[],
+  target: StackSession,
+  targetPr: StackPrInfo,
+): boolean {
+  const targetIdentity = deliveryPrIdentity(targetPr);
+  const owners = new Set<string>([target.sessionId]);
+  for (const session of sessions.filter(isStackSession)) {
+    if (
+      session.sessionId === target.sessionId ||
+      session.workspaceCwd !== target.workspaceCwd
+    ) {
+      continue;
+    }
+    if (
+      sessionPrs(session).some(
+        (pr) => isDelivery(pr) && deliveryPrIdentity(pr) === targetIdentity,
+      )
+    ) {
+      owners.add(session.sessionId);
+    }
+  }
+  return owners.size === 1;
+}
+
 export function pendingRetarget(
   sessions: readonly StackSession[],
   target: StackSession,
-) {
+): PendingStackRetarget | undefined {
   if (
-    !target.prs?.some(
+    !sessionPrs(target).some(
       (pr) => isDelivery(pr) && isActivePr(pr) && pr.baseRefName,
     )
   )
@@ -894,7 +931,22 @@ export function pendingRetarget(
     upstreamChainCycles(sessions, target, lifecycle.upstream)
   )
     return;
-  return { lifecycle, from, to, repo, upstreamPr, targetPr };
+  const pending = { lifecycle, from, to, repo, upstreamPr, targetPr };
+  if (!hasUniqueDeliveryOwner(sessions, target, targetPr)) return;
+  return pending;
+}
+
+export function buildStackRetargetInstructionHeader(
+  retarget: PendingStackRetarget,
+): string {
+  return `First verify ${retarget.repo} PR #${retarget.targetPr.number} is open on this checkout, still targets ${retarget.from}, and #${retarget.upstreamPr.number} merged into ${retarget.to}. Stop on mismatch or uncertainty. Preserve only this PR's changes even after a squash merge. Check downstream dependencies. Do not merge or delete branches. Verify the final remote base, diff and CI.`;
+}
+
+export function buildStackRetargetInstruction(
+  retarget: PendingStackRetarget,
+  prompt: string,
+): string {
+  return `${buildStackRetargetInstructionHeader(retarget)}\n\n${prompt}`;
 }
 
 function shortId(sessionId: unknown): string {

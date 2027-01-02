@@ -253,6 +253,59 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       qh('[data-web-shell-session-pr-stack-hint="non-default-base"]'),
     ).not.toBeNull();
   });
+  it('keeps the popover unresolved when the default branch contains a BOM', async () => {
+    const { child, childPr } = stackPair();
+    const getRetargetInfo = vi.fn(async () =>
+      makeRetargetInfo({ defaultBranch: '\ufeffmain' }),
+    );
+    await renderDetails({
+      session: child,
+      label: 'Child',
+      stackSessions: [child],
+      prActions: { retarget: { getRetargetInfo, retarget: vi.fn() } },
+    });
+    await flushMicrotasks();
+    expect(getRetargetInfo).toHaveBeenCalledOnce();
+    expect(hint()).toBeNull();
+    expect(retargetFor(childPr.url)).toBeNull();
+  });
+  it.each(['feat/\u200fparent', '\u00a0feat/parent', 'feat/修复\u3000问题'])(
+    'checks the raw live ref and filters candidates: %j',
+    async (baseRefName) => {
+      const { parent, child, childPr } = stackPair({ state: 'open' });
+      const getRetargetInfo = vi.fn(async () =>
+        makeRetargetInfo({
+          baseRefName,
+          branches: [
+            'main',
+            'feat/\u200fevil',
+            '\u3000spoof',
+            '功能/修复\u3000问题',
+          ],
+        }),
+      );
+      await renderStacked(parent, child, {
+        prActions: { retarget: { getRetargetInfo, retarget: vi.fn() } },
+      });
+      await click(retargetFor(childPr.url));
+      const select = q(
+        '[data-web-shell-retarget-branch-select]',
+      ) as HTMLSelectElement | null;
+      const submit = qBtn('[data-web-shell-retarget-submit-direct]');
+      if (baseRefName === 'feat/修复\u3000问题') {
+        expect(q('[data-web-shell-retarget-load-error]')).toBeNull();
+        expect(Array.from(select!.options, (item) => item.value)).toEqual([
+          'main',
+          '功能/修复\u3000问题',
+        ]);
+        expect(submit?.disabled).toBe(false);
+      } else {
+        expect(q('[data-web-shell-retarget-load-error]')).not.toBeNull();
+        expect(select).toBeNull();
+        expect(submit?.disabled ?? true).toBe(true);
+      }
+    },
+  );
   it('resolves default branch via workspace retarget-info only with capability', async () => {
     const { parent, child } = stackPair(
       { headRefName: 'stable', baseRefName: 'production' },

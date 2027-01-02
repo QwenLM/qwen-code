@@ -294,7 +294,13 @@ describe('sync prompt ref honesty', () => {
     expect(retargetIndex).toBeGreaterThan(confirmIndex);
   });
 
-  it.each(['release/#7-hotfix', '\ufeffrelease', 'feat/\u200fbase'])(
+  it.each([
+    'release/#7-hotfix',
+    '\ufeffrelease',
+    'feat/\u200fbase',
+    '\u00a0release',
+    'release\u3000',
+  ])(
     'drops the merged base clause for an unusable binding ref %s',
     (baseRefName) => {
       const upstream = session('up', {
@@ -384,6 +390,19 @@ describe('retargeting a reused branch', () => {
   });
   const child = pr(42, { source: 'create', baseRefName: 'feat/up' });
   const target = session('child', { prs: [child], baseCommit: OTHER_SHA });
+
+  it('tolerates malformed session rows and PR containers', () => {
+    const old = session('old', { prs: [merged] });
+    const malformed = { ...target, sessionId: 'bad', prs: {} as never };
+    for (const sessions of [
+      [null as never, old, target],
+      [old, malformed, target],
+    ]) {
+      expect(pendingRetarget(sessions, target)?.targetPr).toBe(child);
+    }
+    expect(pendingRetarget([], malformed)).toBeUndefined();
+    expect(pendingRetarget([null as never], malformed)).toBeUndefined();
+  });
 
   it('does not borrow a sibling declaration to disambiguate a reused branch', () => {
     const old = session('old', { prs: [merged] });

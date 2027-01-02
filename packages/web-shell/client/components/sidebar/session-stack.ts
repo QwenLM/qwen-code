@@ -328,14 +328,14 @@ export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
   return `${canonicalPrHost(parsed.host)}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }
 
-function isBranchName(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0;
-}
-
+// Only ASCII space is padding. Git permits other space characters in refs.
 export function trimmedBranch(value: unknown): string | undefined {
-  if (typeof value !== 'string' || /\p{Cf}/u.test(value)) return undefined;
-  const trimmed = value.trim();
-  return isBranchName(trimmed) ? trimmed : undefined;
+  if (
+    typeof value !== 'string' ||
+    /[\p{Cc}\p{Cf}\u2028\u2029]|^ *[^\S ]|[^\S ] *$/u.test(value)
+  )
+    return undefined;
+  return value.trim() || undefined;
 }
 
 function isActivePrState(pr: DaemonSessionPrInfo): boolean {
@@ -366,9 +366,8 @@ function sameDeclarationSnapshot(
 
 function normalizedSnapshotBranch(value: unknown): string {
   if (typeof value !== 'string') return '';
-  if (/\p{Cf}/u.test(value)) return value;
-  const trimmed = value.trim();
-  return trimmed ? trimmed.replace(/^origin\//, '') : '';
+  const branch = trimmedBranch(value);
+  return branch ? branch.replace(/^origin\//, '') : value;
 }
 
 function normalizedSnapshotSha(value: unknown): string | undefined {

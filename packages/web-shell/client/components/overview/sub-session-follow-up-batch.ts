@@ -20,6 +20,33 @@ function canonicalSessionId(value: string): string {
   return CALLER_UUID.test(value) ? value.toLowerCase() : value;
 }
 
+export function matchesFollowUpTarget(
+  actual: unknown,
+  target: string,
+): boolean {
+  return (
+    typeof actual === 'string' &&
+    canonicalSessionId(actual) === canonicalSessionId(target)
+  );
+}
+
+export function isFollowUpRefused(error: unknown, linked: boolean): boolean {
+  // A generic 409 can include a timeout after dispatch. Linked sends also
+  // preflight /capabilities, so their HTTP errors are ambiguous.
+  return (
+    error instanceof DaemonCapabilityMissingError ||
+    isDaemonUnavailableError(error) ||
+    (!linked &&
+      error instanceof DaemonHttpError &&
+      ([400, 401, 403, 404, 413, 422, 429, 501].includes(error.status) ||
+        (error.status === 409 &&
+          typeof error.body === 'object' &&
+          error.body !== null &&
+          'code' in error.body &&
+          error.body.code === 'managed_sub_session_binding_mismatch')))
+  );
+}
+
 export async function sendFollowUpBatch(
   targets: readonly {
     row: { key: string; label: string };
@@ -56,23 +83,13 @@ export async function sendFollowUpBatch(
         items[index] = {
           ...item,
           status:
-            typeof result?.sessionId === 'string' &&
             typeof request.targetSessionId === 'string' &&
-            canonicalSessionId(result.sessionId) ===
-              canonicalSessionId(request.targetSessionId)
+            matchesFollowUpTarget(result?.sessionId, request.targetSessionId)
               ? 'success'
               : 'unknown',
         };
       } catch (error) {
-        // 409 sub_session_send_refused also covers timeouts after dispatch.
-        // Linked sends preflight GET /capabilities, so HTTP errors may precede
-        // dispatch and cannot be distinguished from post-dispatch failures.
-        const refused =
-          error instanceof DaemonCapabilityMissingError ||
-          isDaemonUnavailableError(error) ||
-          (request.daemon === undefined &&
-            error instanceof DaemonHttpError &&
-            [400, 401, 403, 404, 413, 422, 429, 501].includes(error.status));
+        const refused = isFollowUpRefused(error, request.daemon !== undefined);
         items[index] = {
           ...item,
           status: refused ? 'failure' : 'unknown',

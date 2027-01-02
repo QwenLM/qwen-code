@@ -13,6 +13,7 @@ import {
   ghHostDispatch,
   GITHUB_API_HEADERS,
   parseGitHubPullRequestTarget,
+  trimGitHubRef,
   type GitHubPrActionFailureReason,
 } from './github-pr-actions.js';
 import {
@@ -79,6 +80,12 @@ export type RetargetGitHubPullRequestBaseResult =
     };
 
 const INVALID_REF_CHARS = /[\p{Cc}\p{Cf} \u2028\u2029~^:?*[\\]/u;
+const UNSUPPORTED_BASE = {
+  kind: 'error',
+  reason: 'unprocessable',
+  message:
+    'The current GitHub base branch cannot be represented safely. Check the branch on GitHub.',
+} as const;
 
 function hasAnyControlChar(value: string): boolean {
   for (const ch of value) {
@@ -92,6 +99,7 @@ export function isValidGitHubBaseBranchName(value: string): boolean {
   if (
     value.length === 0 ||
     value.length > GITHUB_PR_BASE_REF_MAX ||
+    value !== value.trim() ||
     INVALID_REF_CHARS.test(value)
   ) {
     return false;
@@ -137,9 +145,8 @@ function parsePrState(raw: unknown): SessionPrState | undefined {
 export function normalizeGitHubBaseBranchName(
   raw: unknown,
 ): string | undefined {
-  if (typeof raw !== 'string' || /\p{Cf}/u.test(raw)) return undefined;
-  const trimmed = raw.trim();
-  return isValidGitHubBaseBranchName(trimmed) ? trimmed : undefined;
+  const trimmed = trimGitHubRef(raw);
+  return trimmed && isValidGitHubBaseBranchName(trimmed) ? trimmed : undefined;
 }
 
 function normalizeLogin(raw: unknown): string | undefined {
@@ -323,6 +330,8 @@ function parseRetargetInfoResponse(stdout: string):
       : undefined;
   const headRefName = normalizeGitHubBaseBranchName(pr['headRefName']);
   const baseRefName = normalizeGitHubBaseBranchName(pr['baseRefName']);
+  if (state === 'open' && !baseRefName && pr['baseRefName'])
+    return UNSUPPORTED_BASE;
   const title =
     typeof pr['title'] === 'string'
       ? sanitizeBoundedText(pr['title'], TITLE_MAX) || undefined
@@ -625,13 +634,12 @@ export async function retargetGitHubPullRequestBase(
       message: 'Merged or closed pull requests cannot be retargeted.',
     };
   }
+  if (!precheck.baseRefName) return UNSUPPORTED_BASE;
   if (precheck.baseRefName !== expectedBaseRefName) {
     return {
       kind: 'error',
       reason: 'base_mismatch',
-      message: precheck.baseRefName
-        ? `Pull request base branch changed on GitHub (expected "${expectedBaseRefName}", currently "${precheck.baseRefName}"). Reload and try again.`
-        : 'Pull request base branch changed on GitHub. Reload and try again.',
+      message: `Pull request base branch changed on GitHub (expected "${expectedBaseRefName}", currently "${precheck.baseRefName}"). Reload and try again.`,
     };
   }
   if (
@@ -670,6 +678,8 @@ export async function retargetGitHubPullRequestBase(
         const parsed = JSON.parse(stdout) as Record<string, unknown>;
         const baseObj = parsed['base'] as Record<string, unknown> | undefined;
         const reportedBase = normalizeGitHubBaseBranchName(baseObj?.['ref']);
+        if (baseObj?.['ref'] !== undefined && !reportedBase)
+          return UNSUPPORTED_BASE;
         if (reportedBase) confirmedBase = reportedBase;
       } catch {
         // Non-JSON response on HTTP 200 still indicates accepted PATCH.

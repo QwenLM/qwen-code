@@ -78,11 +78,17 @@ function mount(stackSessions?: readonly DaemonSessionSummary[]) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  showPr(108, stackSessions);
+}
+function showPr(
+  number: number,
+  stackSessions?: readonly DaemonSessionSummary[],
+) {
   const view = (
     <PrPanelView
       workspaceCwd="/repo"
-      prNumber={108}
-      prUrl={SAMPLE_PR_URL}
+      prNumber={number}
+      prUrl={SAMPLE_PR_URL.replace('/108', `/${number}`)}
       repo="org/repo"
       now={SAMPLE_NOW_SECONDS}
     />
@@ -121,6 +127,7 @@ function stubRetargetRoutes(
   options: {
     baseRefName?: string;
     defaultBranch?: string;
+    number?: number;
     retargetInfo?: () => Promise<unknown>;
   } = {},
 ) {
@@ -170,10 +177,16 @@ function stubRetargetRoutes(
           headRefName: 'feat/child',
         });
       }
+      const number = options.number ?? 108;
       return Promise.resolve(
         makeSampleDecisionResponse(
           {},
-          { headRefName: 'feat/child', baseRefName },
+          {
+            number,
+            url: SAMPLE_PR_URL.replace('/108', `/${number}`),
+            headRefName: number === 109 ? 'feat/next' : 'feat/child',
+            baseRefName,
+          },
         ),
       );
     },
@@ -350,6 +363,67 @@ describe('PrPanelView retarget support', () => {
         ?.textContent,
     ).toContain('#101');
   });
+  it('recovers the recommended merged destination with the live Change base read', async () => {
+    const sessions = makeStackedPrSessions();
+    Object.assign(sessions[0]!.prs![0]!, {
+      state: 'merged',
+      baseRefName: 'release/2',
+    });
+    const retargetInfo = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({
+        ...retargetInfoResponse(),
+        branches: ['main', 'release/2'],
+      });
+    stubRetargetRoutes({ retargetInfo });
+    mount(sessions);
+    await flush();
+    expect(retargetInfo).toHaveBeenCalledTimes(1);
+    await openOverflowMenu();
+    await act(async () =>
+      qdBtn('[data-testid="pr-panel-menu-retarget"]')!.click(),
+    );
+    await flush();
+    expect(retargetInfo).toHaveBeenCalledTimes(2);
+    expect(
+      qd('[data-web-shell-retarget-upstream-merged-banner]')?.textContent,
+    ).toContain('#101');
+    const select = document.querySelector<HTMLSelectElement>(
+      '[data-web-shell-retarget-branch-select]',
+    )!;
+    expect(select.value).toBe('release/2');
+    expect(select.selectedOptions[0]?.textContent).toContain('Recommended');
+  });
+  it('keeps the second PR lookup when the first one resolves last', async () => {
+    const sessions = makeStackedPrSessions();
+    const old =
+      Promise.withResolvers<ReturnType<typeof retargetInfoResponse>>();
+    const retargetInfo = vi
+      .fn()
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue(retargetInfoResponse('main', 'feat/child'));
+    stubRetargetRoutes({ retargetInfo });
+    mount(sessions);
+    await flush();
+    expect(retargetInfo).toHaveBeenCalledOnce();
+    stubRetargetRoutes({
+      retargetInfo,
+      baseRefName: 'feat/child',
+      number: 109,
+    });
+    showPr(109, sessions);
+    await flush();
+    expect(retargetInfo).toHaveBeenCalledTimes(2);
+    await act(async () => old.resolve(retargetInfoResponse('feat/child')));
+    await act(async () => byId('pr-panel-merge-btn')!.click());
+    await flush();
+    expect(
+      qd('[data-web-shell-merge-pr-stack-warning="open-upstream"]')
+        ?.textContent,
+    ).toContain('#108');
+    expect(retargetInfo).toHaveBeenCalledTimes(2);
+  });
   it('hides the open-upstream warning until fallback retarget-info resolves', async () => {
     let resolveInfo!: (value: unknown) => void;
     stubRetargetRoutes({
@@ -363,6 +437,11 @@ describe('PrPanelView retarget support', () => {
     await act(async () => byId('pr-panel-merge-btn')!.click());
     await flush();
     expect(qd('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
+    expect(
+      workspaceJsonRequest.mock.calls.filter(([, path]) =>
+        path.includes('/retarget-info'),
+      ),
+    ).toHaveLength(1);
     await act(async () => resolveInfo(retargetInfoResponse()));
     await flush();
     expect(

@@ -96,7 +96,7 @@ export function RetargetPrDialog({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<{ detail?: string }>();
   const [data, setData] = useState<DaemonSessionPrRetargetInfo>();
-  const [selectedBranch, setSelectedBranch] = useState('');
+  const [selectedBranch, setSelectedBranch] = useState<string>();
   const [useCustomBranch, setUseCustomBranch] = useState(false);
   const [customBranch, setCustomBranch] = useState('');
   const [busyAction, setBusyAction] = useState<'direct' | 'sync' | null>(null);
@@ -110,8 +110,6 @@ export function RetargetPrDialog({
   retargetActionsRef.current = retargetActions;
   const prRef = useRef(pr);
   prRef.current = pr;
-  const recommendedRef = useRef(stackContextProp?.recommendedBaseBranch);
-  recommendedRef.current = stackContextProp?.recommendedBaseBranch;
   const canDirectApiRef = useRef(canDirectApi);
   canDirectApiRef.current = canDirectApi;
   const initialModeRef = useRef(initialMode);
@@ -181,31 +179,8 @@ export function RetargetPrDialog({
       setBaseMismatch(false);
       setData(result);
       if (keepSelection) return;
-      const currentBase = result.baseRefName;
-      const sameRepoHead =
-        result.isCrossRepository === false
-          ? (result.headRefName ?? prRef.current.headRefName)
-          : undefined;
-      const liveBranches = new Set(result.branches);
-      const recommended = recommendedRef.current;
-      const preferredCandidates = [
-        recommended,
-        result.defaultBranch,
-        ...result.branches,
-      ].filter(
-        (item): item is string =>
-          typeof item === 'string' &&
-          item.trim().length > 0 &&
-          isValidTargetBranchName(item) &&
-          (item === recommended ||
-            liveBranches.has(item) ||
-            item === result.defaultBranch) &&
-          item !== currentBase &&
-          (!sameRepoHead || item !== sameRepoHead),
-      );
-      const initialChoice = preferredCandidates[0] ?? '';
-      setSelectedBranch(initialChoice);
-      setUseCustomBranch(initialChoice === '');
+      setSelectedBranch(undefined);
+      setUseCustomBranch(false);
     } catch (error) {
       if (requestGenRef.current !== generation) return;
       setData(undefined);
@@ -269,10 +244,17 @@ export function RetargetPrDialog({
     }
     return stackContextProp;
   }, [currentBase, data?.defaultBranch, stackContextProp]);
+  // The live read also resolves the parent's recommendation. Snapshot it once
+  // after render so a later catalog change cannot redirect an existing choice.
+  useEffect(() => {
+    if (!data || selectedBranch !== undefined) return;
+    setSelectedBranch(candidateBranches[0] ?? '');
+    setUseCustomBranch(candidateBranches.length === 0);
+  }, [data, selectedBranch, candidateBranches]);
   const showCustomBranch = useCustomBranch || candidateBranches.length === 0;
   const targetBranch = showCustomBranch
     ? customBranch.trim()
-    : candidateBranches.includes(selectedBranch)
+    : selectedBranch && candidateBranches.includes(selectedBranch)
       ? selectedBranch
       : '';
 

@@ -13,6 +13,7 @@ import {
   isValidGitHubHeadSha,
   isValidGitHubReviewId,
   parseGitHubPullRequestTarget,
+  trimGitHubRef,
   type GitHubPrActionFailureReason,
   type GitHubPullRequestBlockingReview,
 } from './github-pr-actions.js';
@@ -423,16 +424,10 @@ function normalizeLogin(raw: unknown): string | undefined {
 }
 
 function normalizeRefName(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > DECISION_REF_NAME_MAX ||
-    hasControlChar(trimmed)
-  ) {
-    return undefined;
-  }
-  return trimmed;
+  const trimmed = trimGitHubRef(raw);
+  return trimmed && trimmed.length <= DECISION_REF_NAME_MAX
+    ? trimmed
+    : undefined;
 }
 
 function normalizeIsoTimestamp(raw: unknown): string | undefined {

@@ -8,6 +8,8 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Duplex } from 'node:stream';
 import express, { type Request, type Response } from 'express';
 import { createTeamAudit } from './managed-team-audit.js';
+import { createTeamChat } from './managed-team-chat.js';
+import type { TeamTextModel } from './managed-team-text-model.js';
 import {
   reachesPasswordComparison,
   type TeamUser,
@@ -49,8 +51,11 @@ export function createTeamAuth(
   users: TeamUsers,
   bootstrapToken: string,
   workspace?: TeamWorkspaceConfig,
+  model?: TeamTextModel,
 ) {
   const router: express.Router = express.Router();
+  const chat =
+    workspace && model ? createTeamChat(model, resolve, workspace) : undefined;
   const sessions = new Map<
     string,
     {
@@ -106,6 +111,7 @@ export function createTeamAuth(
     const session = sessions.get(token);
     if (!session) return;
     sessions.delete(token);
+    chat?.logout(token);
     clearTimeout(session.timer);
     for (const socket of session.sockets) socket.destroy();
   }
@@ -153,6 +159,7 @@ export function createTeamAuth(
   const audit = createTeamAudit();
   router.use(audit.observe);
   const json = express.json({ limit: '8kb', inflate: false });
+  const chatJson = express.json({ limit: '32kb', inflate: false });
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const origin = req.headers.origin;
@@ -175,15 +182,19 @@ export function createTeamAuth(
       return;
     }
     const length = Number(req.headers['content-length'] ?? 0);
+    const parser =
+      chat && /^\/workspaces\/sessions\/chat\/?$/iu.test(req.path)
+        ? chatJson
+        : json;
     if (
-      length > 8192 ||
+      length > (parser === chatJson ? 32768 : 8192) ||
       ((length || req.headers['transfer-encoding']) &&
         !req.is('application/json'))
     ) {
       res.status(400).json({ error: 'invalid_input' });
       return;
     }
-    json(req, res, (error) => {
+    parser(req, res, (error) => {
       if (error) res.status(400).json({ error: 'invalid_input' });
       else next();
     });
@@ -363,7 +374,9 @@ export function createTeamAuth(
       res.json({ records: audit.recent() });
     }, true),
   );
-  if (workspace) mountTeamWorkspaces(router, users, resolve, workspace);
+  if (workspace)
+    mountTeamWorkspaces(router, users, resolve, workspace, chat?.revoke);
+  if (chat) router.use(chat.router);
   router.use((_req, res) => {
     res.status(404).json({ error: 'not_found' });
   });
@@ -378,7 +391,12 @@ export function createTeamAuth(
     res.status(status ?? 500).json({ error: status ? code : 'internal_error' });
   };
   router.use(handleError);
-  return { router, resolve, trackSocket };
+  return {
+    router,
+    resolve,
+    trackSocket,
+    ...(chat ? { closeChat: chat.close } : {}),
+  };
 }
 
 export type TeamAuth = ReturnType<typeof createTeamAuth>;

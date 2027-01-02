@@ -111,10 +111,9 @@ export function useStackCatalogSessions(
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/+@#-]{1,255}$/;
 
 export function isValidTargetBranchName(raw: string): boolean {
-  const value = raw.trim();
-  if (!value || value.length > 255 || /[\p{Cc}\p{Cf}]/u.test(raw)) return false;
+  const value = trimmedBranch(raw);
+  if (!value || value.length > 255 || value.includes(' ')) return false;
   if (
-    /\s/.test(value) ||
     value === '@' ||
     value === 'HEAD' ||
     value.startsWith('-') ||

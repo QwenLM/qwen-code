@@ -118,6 +118,18 @@ describe('session-pr-stack-context', () => {
     );
     expect(parentCtx.downstreamOpenPrs).toEqual([]);
   });
+  it('does not infer a stack for an open child with an unsafe head even on a known upstream base', () => {
+    const { parent, child, downstreamPr } = stackPair('open');
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      { ...downstreamPr, headRefName: '\ufefffeat/child' },
+      'main',
+    );
+    expect(ctx.targetsOpenUpstreamPr).toBe(false);
+    expect(ctx.isStackedTarget).toBe(false);
+    expect(ctx.upstreamPr).toBeUndefined();
+  });
   it('detects open upstream target and lists open downstream PRs', () => {
     const { upstreamPr, downstreamPr, parent, child } = stackPair('open');
     const childCtx = deriveSessionPrStackRetargetContext(

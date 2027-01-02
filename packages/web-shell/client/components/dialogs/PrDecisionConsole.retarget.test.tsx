@@ -162,12 +162,19 @@ describe('PrDecisionConsole retarget support', () => {
     document.body.appendChild(host);
     document.body.appendChild(portal);
     root = createRoot(host);
+    return showPr(samplePr(), stackSessions, onDecisionMutated);
+  }
+  async function showPr(
+    pr: DaemonGitHubPullRequest,
+    stackSessions?: readonly DaemonSessionSummary[],
+    onDecisionMutated = vi.fn(),
+  ) {
     await act(async () => {
       root.render(
         <I18nProvider language="en">
           <WebShellPortalRootContext.Provider value={portal}>
             <PrDecisionConsole
-              pr={samplePr()}
+              pr={pr}
               workspaceCwd="/repo"
               now={1_800_000_000}
               stackSessions={stackSessions}
@@ -331,6 +338,92 @@ describe('PrDecisionConsole retarget support', () => {
     ).toContain('#101');
     expect(retargetInfo).not.toHaveBeenCalled();
   });
+  it('uses the resolved default without a second merge-time lookup', async () => {
+    const lookup = vi.fn(async () => ({
+      ...retargetInfoResponse(),
+      defaultBranch: 'feat/parent',
+    }));
+    workspaceJsonRequest.mockImplementation(async (_ws, path) => {
+      if (path.includes('/decision')) return sampleDecisionResponse();
+      if (path.includes('/retarget-info')) return lookup();
+      if (path.includes('/merge-info')) return mergeInfoResponse('feat/parent');
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    await renderConsole(vi.fn(), makeStackedPrSessions());
+    await act(async () =>
+      qhBtn('[data-testid="pr-decision-merge-btn"]')!.click(),
+    );
+    expect(q('[data-web-shell-merge-pr-summary]')).not.toBeNull();
+    expect(q('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+  it('recovers the merged upstream and selects its destination on direct Change base', async () => {
+    const sessions = makeStackedPrSessions();
+    Object.assign(sessions[0]!.prs![0]!, {
+      state: 'merged',
+      baseRefName: 'release/2',
+    });
+    const lookup = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({
+        ...retargetInfoResponse(),
+        branches: ['main', 'release/2'],
+      });
+    workspaceJsonRequest.mockImplementation(async (_ws, path) => {
+      if (path.includes('/decision')) return sampleDecisionResponse();
+      if (path.includes('/retarget-info')) return lookup();
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    await renderConsole(vi.fn(), sessions);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      qhBtn('[data-testid="pr-decision-retarget-btn"]')!.click(),
+    );
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(
+      q('[data-web-shell-retarget-upstream-merged-banner]')?.textContent,
+    ).toContain('#101');
+    const select = portal.querySelector<HTMLSelectElement>(
+      '[data-web-shell-retarget-branch-select]',
+    )!;
+    expect(select.value).toBe('release/2');
+    expect(select.selectedOptions[0]?.textContent).toContain('Recommended');
+  });
+  it('ignores the previous PR lookup even when it resolves after the new one', async () => {
+    const sessions = makeStackedPrSessions();
+    const next = sessions[2]!.prs![0]!;
+    const old =
+      Promise.withResolvers<ReturnType<typeof retargetInfoResponse>>();
+    const lookup = vi
+      .fn()
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue(retargetInfoResponse());
+    workspaceJsonRequest.mockImplementation(async (_ws, path) => {
+      if (path.includes('/decision')) {
+        const response = sampleDecisionResponse();
+        if (path.includes('/109/')) Object.assign(response.decision, next);
+        return response;
+      }
+      if (path.includes('/retarget-info')) return lookup();
+      if (path.includes('/merge-info')) return mergeInfoResponse('feat/child');
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    await renderConsole(vi.fn(), sessions);
+    expect(lookup).toHaveBeenCalledOnce();
+    await showPr({ ...samplePr(), number: 109, url: next.url }, sessions);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    await act(async () =>
+      old.resolve({ ...retargetInfoResponse(), defaultBranch: 'feat/child' }),
+    );
+    await act(async () =>
+      qhBtn('[data-testid="pr-decision-merge-btn"]')!.click(),
+    );
+    expect(
+      q('[data-web-shell-merge-pr-stack-warning="open-upstream"]')?.textContent,
+    ).toContain('#108');
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
   it('hides the open-upstream warning until fallback retarget-info resolves', async () => {
     let resolveInfo!: (value: unknown) => void;
     workspaceJsonRequest.mockImplementation(async (_ws, path) => {
@@ -349,6 +442,11 @@ describe('PrDecisionConsole retarget support', () => {
       qhBtn('[data-testid="pr-decision-merge-btn"]')?.click(),
     );
     expect(q('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
+    expect(
+      workspaceJsonRequest.mock.calls.filter(([, path]) =>
+        path.includes('/retarget-info'),
+      ),
+    ).toHaveLength(1);
     await act(async () => {
       resolveInfo(retargetInfoResponse());
       await Promise.resolve();

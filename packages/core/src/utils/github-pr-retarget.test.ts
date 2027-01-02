@@ -94,6 +94,7 @@ describe('github-pr-retarget', () => {
       expect(isValidGitHubBaseBranchName('main')).toBe(true);
       expect(isValidGitHubBaseBranchName('release/2.0')).toBe(true);
       expect(isValidGitHubBaseBranchName('功能/中文')).toBe(true);
+      expect(isValidGitHubBaseBranchName('feat/修复\u3000问题')).toBe(true);
       expect(isValidGitHubBaseBranchName('feat/stack-a_1+fix')).toBe(true);
     });
 
@@ -178,6 +179,59 @@ describe('github-pr-retarget', () => {
         viewerCanUpdate: true,
       });
     });
+
+    it('drops unsafe head, default and candidate refs without aliasing a different branch', async () => {
+      mockExecOnce({
+        stdout: pullInfo(
+          {
+            state: 'OPEN',
+            headRefName: '\ufefffeat/child',
+            baseRefName: 'feat/修复\u3000问题',
+          },
+          {
+            defaultBranch: '\ufeffmain',
+            branches: ['\u00a0release', 'release\u3000', '功能/中文'],
+          },
+        ),
+      });
+      const result = await fetchGitHubPullRequestRetargetInfo(INFO_URL, tmpDir);
+      expect(result).toMatchObject({
+        kind: 'ok',
+        baseRefName: 'feat/修复\u3000问题',
+        branches: ['功能/中文'],
+      });
+      expect(result).not.toHaveProperty('headRefName');
+      expect(result).not.toHaveProperty('defaultBranch');
+    });
+
+    it.each([
+      '\ufeffmain',
+      'feat/copy\u00adpaste',
+      '\u00a0main',
+      'main\u3000',
+      'main\u2028',
+    ])(
+      'reports an unsupported live base %j instead of claiming a race',
+      async (baseRefName) => {
+        const pr = { state: 'OPEN', baseRefName };
+        mockExecOnce({ stdout: pullInfo(pr) });
+        mockExecOnce({ stdout: precheck(pr) });
+        for (const result of [
+          await fetchGitHubPullRequestRetargetInfo(INFO_URL, tmpDir),
+          await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
+            baseBranch: 'stable',
+            expectedBaseRefName: 'main',
+          }),
+        ]) {
+          expect(result).toMatchObject({
+            kind: 'error',
+            reason: 'unprocessable',
+            message: expect.stringContaining('base branch'),
+          });
+        }
+        expect(execFile).toHaveBeenCalledTimes(2);
+      },
+    );
 
     it('keeps a matching branch name when the pull request is cross-repository', async () => {
       mockExecOnce({
@@ -276,6 +330,19 @@ describe('github-pr-retarget', () => {
   });
 
   describe('retargetGitHubPullRequestBase', () => {
+    it('does not report an unsafe PATCH ref as a successful change to the trimmed name', async () => {
+      mockExecOnce({
+        stdout: precheck({ state: 'OPEN', baseRefName: 'feat/upstream' }),
+      });
+      mockExecOnce({ stdout: JSON.stringify({ base: { ref: '\ufeffmain' } }) });
+      const result = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
+        baseBranch: 'main',
+        expectedBaseRefName: 'feat/upstream',
+      });
+      expect(result).toMatchObject({ kind: 'error', reason: 'unprocessable' });
+      expect(execFile).toHaveBeenCalledTimes(2);
+    });
+
     it('verifies live base branch and patches base via gh api', async () => {
       mockExecOnce({
         stdout: precheck({
@@ -348,6 +415,10 @@ describe('github-pr-retarget', () => {
       for (const options of [
         { baseBranch: '\ufeffmain', expectedBaseRefName: 'feat/upstream' },
         { baseBranch: 'main', expectedBaseRefName: 'feat/upstream\ufeff' },
+        { baseBranch: '\u00a0main', expectedBaseRefName: 'feat/upstream' },
+        { baseBranch: ' \u3000main', expectedBaseRefName: 'feat/upstream' },
+        { baseBranch: 'main', expectedBaseRefName: 'feat/upstream\u3000' },
+        { baseBranch: 'main', expectedBaseRefName: 'feat/upstream\u2028' },
       ]) {
         expect(
           await retargetGitHubPullRequestBase(INFO_URL, tmpDir, options),

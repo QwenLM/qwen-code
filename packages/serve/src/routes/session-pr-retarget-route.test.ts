@@ -392,11 +392,24 @@ describe('session-pr-retarget-route', () => {
       .post(`${base}/102/retarget`)
       .send({ baseBranch: '--bad', expectedBaseRefName: 'feat/parent' });
     expect(badRef.status).toBe(400);
-    const hiddenRef = await request(app)
-      .post(`${base}/102/retarget`)
-      .send({ baseBranch: '\ufeffmain', expectedBaseRefName: 'feat/parent' })
-      .expect(400);
-    expect(hiddenRef.body.code).toBe('invalid_pr_action');
+    for (const field of ['baseBranch', 'expectedBaseRefName']) {
+      for (const ref of [
+        '\ufeffrelease',
+        'release\ufeff',
+        '\u00a0release',
+        'release\u3000',
+      ]) {
+        const hiddenRef = await request(app)
+          .post(`${base}/102/retarget`)
+          .send({
+            baseBranch: 'main',
+            expectedBaseRefName: 'feat/parent',
+            [field]: ref,
+          })
+          .expect(400);
+        expect(hiddenRef.body.code).toBe('invalid_pr_action');
+      }
+    }
 
     const merged = await request(app)
       .post(`${base}/101/retarget`)

@@ -23,6 +23,10 @@ public interface SessionWorktreeOperations extends AutoCloseable {
 
     public Source source(Path root, String cwd, String baseRef);
 
+    public default Source sourceForStack(Path root, String cwd, String baseCommit, List<String> requiredCommits) {
+        throw new UnsupportedOperationException("Stacked worktree source inspection is unavailable");
+    }
+
     public String currentBranch(Path root, String cwd);
 
     public String prepare(Plan plan);

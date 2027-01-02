@@ -301,6 +301,23 @@ describe('github-pr-decision', () => {
         expect(decision.viewerPermission).toBe(expected);
       }
     });
+    it.each([
+      '\ufeffmain',
+      '\u00a0main',
+      'main\u3000',
+      'ma\u200ein',
+      'main\u2028',
+    ])('omits unsafe branch refs without trimming them to main: %j', (ref) => {
+      const decision = parseDecision(
+        decisionPayload({
+          repoOverrides: { defaultBranchRef: { name: ref } },
+          pullRequest: { headRefName: ref, baseRefName: ref },
+        }),
+      );
+      expect(decision.headRefName).toBeUndefined();
+      expect(decision.baseRefName).toBeUndefined();
+      expect(decision.defaultBranch).toBeUndefined();
+    });
     it('omits invalid optional identity fields and bounds labels', () => {
       const labels = Array.from({ length: 60 }, (_, index) => ({
         name: `label-${index}${index === 0 ? '\u0000' : ''}`,

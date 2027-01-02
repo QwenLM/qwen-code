@@ -68,10 +68,14 @@ retargeting:
 ### 1. Core GitHub Primitive (`packages/core/src/utils/github-pr-retarget.ts`)
 
 - `isValidGitHubBaseBranchName(raw)`: validates ref syntax (`1..255` chars, no
-  control chars, whitespace, Unicode format characters (`Cf`), `~ ^ : ? * [ \`,
+  control chars, ASCII spaces, line/paragraph separators, Unicode format characters (`Cf`), `~ ^ : ? * [ \`,
   `..`, `@{`, leading `-`/`.`/`/`, trailing `.`/`/`/`.lock`, `//`, `@`, or `HEAD`).
-  Reject `Cf` before trimming either the requested or expected base so that
-  `U+FEFF` cannot turn one ref into another. Ordinary Chinese names remain valid.
+  Only surrounding ASCII spaces are padding. Reject `Cf` and non-ASCII edge
+  whitespace before trimming so two refs cannot collapse into one. Ordinary
+  Chinese names and internal full-width spaces remain valid. Merge info and
+  decisions omit unsafe refs independently, preserving a safe destination.
+  An unrepresentable live base or PATCH ref returns `unprocessable`, not a
+  base-change conflict or a fabricated confirmation.
 - `fetchGitHubPullRequestRetargetInfo(url, cwd, options)`: single bounded
   GraphQL query returning `state`, `title`, `headRefName`, `baseRefName`,
   `defaultBranch`, up to 50 repository branch names (alphabetical with
@@ -161,8 +165,11 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     `decision.defaultBranch` first and hide cues while the initial fallback
     `retarget-info` request is pending. If it fails or returns no default,
     retain the old-daemon open-upstream warning, never infer a merged upstream,
-    and retry once when the merge dialog is open. A successful read replaces
-    this fallback, even if it removes the warning. Console/panel derivation
+    and retry once when the merge dialog is open. Opening Change base uses
+    the dialog's live read instead of firing a second background request.
+    Both entry points ignore late responses for a previous PR or superseded
+    request. A successful read replaces the fallback and selects the recovered
+    recommendation before the repository default. Console/panel derivation
     remembers recently observed workspace sessions (bounded LRU that ignores
     PR-less entries) so an archived or evicted upstream session still
     contributes its PR edge instead of silently dropping the merge guardrail.
@@ -173,10 +180,12 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     Sync leaves the editor draft untouched. It reports success only after the
     daemon accepts the prompt or the active session queues it. Refusal,
     delivery-unknown (admission started but outcome lost), and accepted are
-    distinct outcomes. After a refusal, the stack sync card allows another
-    attempt. For unknown delivery it asks the user to check the session and
-    hides confirmation until the user dismisses the warning and reopens the
-    card. A result that arrives while closed is shown on the next open.
+    distinct outcomes. Only pre-dispatch refusals and explicit rejections are
+    retryable. A lost or mismatched acknowledgement, including an ambiguous
+    downstream `409`, is unknown. The overview retains this receipt. The sync
+    card asks the user to check the session and hides confirmation until they
+    explicitly click Close and reopen it. Escape or clicking outside does not
+    clear the warning. A result arriving while closed appears on the next open.
   - The interactive entry supplies cached session pages through
     `StackCatalogSessionsContext` using `peekSessionCatalogWorkspaceSessions`
     and `subscribeCatalog`, so opening a popover never mints a new query key or

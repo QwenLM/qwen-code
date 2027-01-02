@@ -111,6 +111,16 @@ export type DismissGitHubPullRequestReviewResult =
       binary?: string;
     };
 
+// Only ASCII space is padding. Git permits other space characters in refs.
+export function trimGitHubRef(raw: unknown): string | undefined {
+  if (
+    typeof raw !== 'string' ||
+    /[\p{Cc}\p{Cf}\u2028\u2029]|^ *[^\S ]|[^\S ] *$/u.test(raw)
+  )
+    return undefined;
+  return raw.trim() || undefined;
+}
+
 export function isValidGitHubHeadSha(value: string): boolean {
   return HEAD_SHA_RE.test(value);
 }

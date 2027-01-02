@@ -208,11 +208,24 @@ describe('workspace-github-pr-retarget route', () => {
         unexpected: 1,
       });
     expect(badBody.status).toBe(400);
-    const hiddenRef = await request(app)
-      .post(`/workspaces/${primary.workspaceId}/github/prs/102/retarget`)
-      .send({ baseBranch: 'main', expectedBaseRefName: 'feat/parent\ufeff' })
-      .expect(400);
-    expect(hiddenRef.body.code).toBe('invalid_pr_action');
+    for (const field of ['baseBranch', 'expectedBaseRefName']) {
+      for (const ref of [
+        '\ufeffrelease',
+        'release\ufeff',
+        '\u00a0release',
+        'release\u3000',
+      ]) {
+        const hiddenRef = await request(app)
+          .post(`/workspaces/${primary.workspaceId}/github/prs/102/retarget`)
+          .send({
+            baseBranch: 'main',
+            expectedBaseRefName: 'feat/parent',
+            [field]: ref,
+          })
+          .expect(400);
+        expect(hiddenRef.body.code).toBe('invalid_pr_action');
+      }
+    }
     expect(retargetPr).not.toHaveBeenCalled();
   });
 

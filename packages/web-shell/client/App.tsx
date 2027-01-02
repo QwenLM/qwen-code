@@ -24,6 +24,10 @@ import { ProjectHooksApprovalCard } from './components/ProjectHooksApprovalCard.
 import { useDaemonAvailability } from './daemon/availability-context.js';
 import { isDaemonUnavailableError } from './daemon/availability.js';
 import {
+  isFollowUpRefused,
+  matchesFollowUpTarget,
+} from './components/overview/sub-session-follow-up-batch.js';
+import {
   beginLocalCommand,
   finishLocalCommand,
   clearPendingLocalCommands,
@@ -459,6 +463,7 @@ import {
   ChatContextHeader,
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
+import { canOfferOverviewStackRetarget } from './components/overview/retarget-eligibility';
 import {
   renderSessionPrHeaderStatus,
   useHeaderPrSession,
@@ -906,9 +911,12 @@ import {
   isScheduledTaskDrop,
   isTaggedAbortError,
 } from './utils/scheduledTaskManualRun';
+import { managedSendBinding } from './daemon/managed-send-binding';
 import {
   getSendWorkspace,
+  isReservedSendOptions,
   parseSendCommand,
+  shouldRefuseManagedDraft,
   resolveSendWorkspace,
   type SendCommand,
 } from './utils/sendCommand';
@@ -6568,6 +6576,20 @@ export function App({
     },
     [],
   );
+  const restartTerminalTab = useCallback((oldId: string) => {
+    const id = `terminal:${randomUUID()}`;
+    releaseWebTerminal(oldId);
+    setArtifactPanelTabs((tabs) =>
+      tabs.map((tab) =>
+        tab.kind === 'terminal' && tab.id === oldId
+          ? { ...tab, id, initialized: true, unavailable: false }
+          : tab,
+      ),
+    );
+    setActiveArtifactPanelTabId((current) =>
+      current === oldId ? id : current,
+    );
+  }, []);
   const sideTaskCreationPromisesRef = useRef(
     new Map<string, Promise<{ sessionId: string; displayName?: string }>>(),
   );
@@ -13266,16 +13288,30 @@ export function App({
       command: SendCommand,
       commitAccepted?: ComposerSubmitCommit,
       isCurrentDraft?: ComposerSubmitMetadata['isCurrentDraft'],
-    ) => {
+    ): Promise<boolean | 'uncertain'> => {
       const callerSessionId = connection.sessionId;
       const callerCwd = connection.workspaceCwd;
       if (!callerSessionId || !callerCwd) return false;
       const linked = command.daemon !== undefined;
-      const workspaceCwd = linked
-        ? command.workspace
-        : command.workspace === undefined
-          ? callerCwd
-          : resolveSendWorkspace(sendWorkspaces, command.workspace);
+      const managed = command.workspace?.startsWith('managed:');
+      const managedSubSessionBinding =
+        managed && sendCommandAvailable && !linked
+          ? managedSendBinding(
+              managedAgentProvider,
+              connection.capabilities,
+              workspace.client,
+            )
+          : undefined;
+      if (managed && !managedSubSessionBinding) {
+        pushToast('error', t('managed.unavailable'));
+        return false;
+      }
+      const workspaceCwd =
+        linked || managed
+          ? command.workspace
+          : command.workspace === undefined
+            ? callerCwd
+            : resolveSendWorkspace(sendWorkspaces, command.workspace);
       if (
         lockedWorkspaceCwd &&
         (linked || workspaceCwd !== lockedWorkspaceCwd)
@@ -13291,6 +13327,7 @@ export function App({
       const key = JSON.stringify([callerCwd, callerSessionId]);
       if (sendsInFlight.current.has(key)) return false;
       sendsInFlight.current.add(key);
+      let dispatchStarted = false;
       try {
         if (onSubmitBefore) {
           await onSubmitBefore({
@@ -13318,12 +13355,14 @@ export function App({
           );
           return false;
         }
+        dispatchStarted = true;
         const result = await workspace.client.sendToSubSession(
           callerSessionId,
           {
             prompt: command.message,
             ...(linked ? { daemon: command.daemon } : {}),
-            ...(linked || workspaceCwd !== callerCwd
+            ...(managedSubSessionBinding ? { managedSubSessionBinding } : {}),
+            ...(linked || managed || workspaceCwd !== callerCwd
               ? { workspace: workspaceCwd }
               : {}),
             ...(command.sessionId
@@ -13332,8 +13371,15 @@ export function App({
           },
           connection.clientId,
         );
+        if (
+          command.sessionId &&
+          !matchesFollowUpTarget(result?.sessionId, command.sessionId)
+        ) {
+          pushToast('warning', t('sidebar.stackSync.deliveryUncertain'));
+          return 'uncertain';
+        }
         commitAccepted?.();
-        if (!linked) {
+        if (!linked && !managed) {
           sessionCatalogController.sessionCreated(
             result.workspaceCwd ?? callerCwd,
             result.sessionId,
@@ -13353,6 +13399,15 @@ export function App({
           pushToast('warning', message);
           return false;
         }
+        if (
+          dispatchStarted &&
+          command.sessionId &&
+          !isFollowUpRefused(error, linked)
+        ) {
+          if (appMountedRef.current)
+            pushToast('warning', t('sidebar.stackSync.deliveryUncertain'));
+          return 'uncertain';
+        }
         if (appMountedRef.current)
           pushToast('error', extractErrorDetail(error));
         return false;
@@ -13367,6 +13422,9 @@ export function App({
       lockedWorkspaceCwd,
       onSubmitBefore,
       pushToast,
+      connection.capabilities,
+      managedAgentProvider,
+      sendCommandAvailable,
       sendDaemonAvailable,
       sendWorkspaces,
       sessionCatalogController,
@@ -24883,9 +24941,11 @@ export function App({
             return true;
           }
           if (
-            cmd === 'send' &&
-            (sendCommandAvailable ||
-              getSendWorkspace(text.slice(match[0].length)) === null)
+            (cmd === 'send' &&
+              (sendCommandAvailable ||
+                getSendWorkspace(text.slice(match[0].length)) === null)) ||
+            (cmd.toLowerCase() === 'send' &&
+              isReservedSendOptions(text.slice(match[0].length)))
           ) {
             if (!requireActiveSessionForLocalCommand()) return false;
             if (images?.length || files?.length) {
@@ -27665,6 +27725,10 @@ export function App({
       if (refuseStaleLocalFile(metadata?.inputAnnotations)) return false;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
+      if (shouldRefuseManagedDraft(text, metadata, hiddenCommands)) {
+        pushToast('error', t('managed.unavailable'));
+        return false;
+      }
       const shellSubmission =
         metadata?.shellMode === true ||
         (command ? startsWithShellBang(command.text) : false);
@@ -27683,9 +27747,12 @@ export function App({
     [
       collaborationAvailable,
       handleEditorSubmit,
+      hiddenCommands,
+      pushToast,
       refuseStaleLocalFile,
       sendCommandAvailable,
       submitAgentChat,
+      t,
     ],
   );
   restoredSubmitRef.current = submitComposerInput;
@@ -28766,6 +28833,7 @@ export function App({
     onSelectTab: selectArtifactPanelTab,
     onCloseTab: closeArtifactPanelTab,
     onTerminalUnavailable: setTerminalUnavailable,
+    onRestartTerminal: webTerminalAvailable ? restartTerminalTab : undefined,
     onTerminalLive: confirmTerminalLive,
     onOpenTerminal: webTerminalAvailable
       ? () =>
@@ -29501,6 +29569,23 @@ export function App({
       case 'sessions':
         return (
           <SessionOverviewPanel
+            onSendStackRetarget={
+              canOfferOverviewStackRetarget({
+                sendAvailable: sendCommandAvailable,
+                managedMode,
+                sessionWriteBlocked,
+                sidebarSwitchingSession: Boolean(sidebarSwitchingSessionId),
+                missingSessionState: missingSession,
+                connectionStatus: connection.status,
+                runtimeStopped: Boolean(connection.runtimeStopped),
+                goalBlocked: isGoalGateBlocked(),
+                lockedWorkspaceTrusted:
+                  !lockedWorkspaceCapability ||
+                  lockedWorkspaceCapability.trusted === true,
+              })
+                ? sendStackSync
+                : undefined
+            }
             onOpenSession={handleOpenSessionFromOverview}
             onOpenSessionInPanel={openSubSessionInPanel}
             // Split view cannot exist below the breakpoint; the
@@ -31012,7 +31097,7 @@ export function App({
                       client={workspace.client} session={retargetSession} queuedPrompts={queuedPrompts}
                       sessionWriteBlocked={sessionWriteBlocked} sidebarSwitchingSessionId={sidebarSwitchingSessionId}
                       showMissingSessionState={showMissingSessionState} connection={connection}
-                      connectionRef={connectionRef} canSync={canSync} queueBlocked={Boolean(onSubmitBeforeRef.current)}
+                      connectionRef={connectionRef} canSync={canSync} workspaces={workspaces} lockedWorkspaceCwd={lockedWorkspaceCwd} queueBlocked={Boolean(onSubmitBeforeRef.current)}
                       streamingStateRef={streamingStateRef} sessionHasActivePromptRef={sessionHasActivePromptRef}
                       enqueuePrompt={rawEnqueuePrompt} sendPrompt={sendPrompt}
                       sentKeys={retargetSentKeys} setSentKeys={setRetargetSentKeys}

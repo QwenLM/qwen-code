@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Att
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -16,6 +17,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -36,6 +39,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -274,6 +278,38 @@ class HarnessCoordinatorPullHeldTest {
 
         verify(harness).cancelOriginalTurn("tenant", "session", "prompt");
         verify(harness).recoverManagedCancellation("tenant", "session");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"turn_blocked, true", "writes_stopped, true", "not_runnable, false"})
+    void marksATurnWhoseContinuationMeetsABlock(String reason, boolean marked) {
+        // The report came with an earlier load, so the Harness never told of the block.
+        var running = Optional.of(turn("RUNNING", "epoch-1", 7L, "previous-owner", null));
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"), anyString(), any(Duration.class)))
+                .thenReturn(running);
+        when(store.findTurn("tenant", "session", "turn")).thenReturn(running);
+        when(store.requireSession("tenant", "session")).thenReturn(new SessionRecord("tenant", "session",
+                "qwen-code", null, "ACTIVE", "boot-1", "epoch-1", 7, 0, 0, 0, null, 1));
+        when(store.bindRecoveredHarness(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("boot-1"),
+                eq("boot-1"))).thenReturn(true);
+        when(store.markTurnRecoveryBlocked(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString())).thenReturn(true);
+        HarnessRuntimeRecovery report = mock(HarnessRuntimeRecovery.class);
+        when(report.isContinuationReady()).thenReturn(true);
+        when(report.getCheckpointId()).thenReturn("checkpoint-1");
+        when(report.getActivationId()).thenReturn("activation-1");
+        when(harness.recoverManagedRuntime("tenant", "session", false))
+                .thenReturn(new Attachment("boot-1", report, 7L, "epoch-1"));
+        when(harness.continueManagedRuntime("tenant", "session", "prompt", "checkpoint-1", "activation-1"))
+                .thenThrow(new HarnessHttpFailure("refused", null, 409, "{}",
+                        Map.of("code", "hosted_turn_recovery_required", "reason", reason)));
+
+        dispatch();
+
+        verify(store, times(marked ? 1 : 0)).markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), anyString());
+        verify(store, times(marked ? 0 : 1)).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"), anyString(),
+                anyLong(), eq(false));
     }
 
     private void admitted() {

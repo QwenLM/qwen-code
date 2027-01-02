@@ -28,6 +28,7 @@ import {
 } from './session-pr-actions';
 import {
   isSameStackBranchRef,
+  isValidTargetBranchName,
   type SessionPrStackRetargetContext,
 } from './session-pr-stack-context';
 
@@ -453,12 +454,13 @@ export function MergePrDialog({
     }
   };
 
+  const safeHead =
+    data?.headRefName && isValidTargetBranchName(data.headRefName)
+      ? `${data.headRefName} `
+      : '';
   const refSummary =
-    data?.headRefName &&
-    data?.baseRefName &&
-    !/\p{Cf}/u.test(data.headRefName) &&
-    !/\p{Cf}/u.test(data.baseRefName)
-      ? `${data.headRefName} → ${data.baseRefName}`
+    data?.baseRefName && isValidTargetBranchName(data.baseRefName)
+      ? `${safeHead}→ ${data.baseRefName}`
       : undefined;
 
   return (

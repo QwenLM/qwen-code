@@ -1825,9 +1825,24 @@ describe('createServeApp session side-task and fork topology', () => {
   describe('POST /session/:id/sub-sessions', () => {
     const appWithLauncher = (
       launchForPerson: SubSessionLauncher['launchForPerson'] | undefined,
+      managedSubSessionBinding?: string,
     ) => {
-      const app = createServeApp(baseOpts, undefined, {
+      const opts = managedSubSessionBinding
+        ? { ...baseOpts, requireAuth: true, token: 'test-send' }
+        : baseOpts;
+      const app = createServeApp(opts, undefined, {
         bridge: fakeBridge(),
+        managedSubSessionBinding,
+        managedLocalWeb: managedSubSessionBinding
+          ? {
+              javaUrl: 'http://127.0.0.1:18080',
+              signingKey: 'test',
+              tenantId: 'tenant',
+              actorId: 'actor',
+              agentId: 'qwen-code',
+              productScope: 'local',
+            }
+          : undefined,
       });
       (
         app.locals as {
@@ -1840,6 +1855,7 @@ describe('createServeApp session side-task and fork topology', () => {
     const post = (app: ReturnType<typeof createServeApp>, body: object) =>
       request(app)
         .post('/session/session-A/sub-sessions')
+        .set('Authorization', 'Bearer test-send')
         .set('Host', `127.0.0.1:${baseOpts.port}`)
         .send(body);
 
@@ -1888,31 +1904,65 @@ describe('createServeApp session side-task and fork topology', () => {
       expect(res.body).toEqual({ code, error: 'unavailable' });
     });
 
-    it('202 forwards managed workspace fields for managed:<workspaceId> targets', async () => {
-      const launchForPerson = vi.fn(async () => ({
-        sessionId: 'ms_1',
-        taskId: 'ms_1:mt_1',
-        managedWorkspaceId: 'ws_alpha',
-        managedWorkspaceDisplayName: 'Alpha',
-        managedTurnId: 'mt_1',
-      }));
-      const res = await post(appWithLauncher(launchForPerson), {
-        prompt: 'run managed',
-        workspace: 'managed:ws_alpha',
-        idempotencyKey: 'send-1',
-      });
-      expect(launchForPerson).toHaveBeenCalledWith(
-        expect.objectContaining({ idempotencyKey: 'send-1' }),
-      );
-      expect(res.status).toBe(202);
-      expect(res.body).toEqual({
-        sessionId: 'ms_1',
-        taskId: 'ms_1:mt_1',
-        managedWorkspaceId: 'ws_alpha',
-        managedWorkspaceDisplayName: 'Alpha',
-        managedTurnId: 'mt_1',
-      });
-    });
+    it.each([undefined, 'current'])(
+      'rejects a stale binding without launching locally (%s)',
+      async (binding) => {
+        const launch = vi.fn();
+        const res = await post(appWithLauncher(launch, binding), {
+          prompt: 'run',
+          workspace: 'managed:ws',
+          managedSubSessionBinding: 'other',
+        });
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('managed_sub_session_binding_mismatch');
+        expect(launch).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['managed:', 'managed:../docs', 'managed:two words', 'local'])(
+      'rejects malformed bound target %s before launch',
+      async (workspace) => {
+        const launch = vi.fn();
+        const res = await post(appWithLauncher(launch, 'current'), {
+          prompt: 'run',
+          workspace,
+          managedSubSessionBinding: 'current',
+        });
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe('invalid_sub_session_workspace');
+        expect(launch).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([undefined, 'current'])(
+      '202 forwards managed workspace fields for managed:<workspaceId> targets (binding %s)',
+      async (managedSubSessionBinding) => {
+        const launchForPerson = vi.fn(async () => ({
+          sessionId: 'ms_1',
+          taskId: 'ms_1:mt_1',
+          managedWorkspaceId: 'ws_alpha',
+          managedWorkspaceDisplayName: 'Alpha',
+          managedTurnId: 'mt_1',
+        }));
+        const res = await post(appWithLauncher(launchForPerson, 'current'), {
+          managedSubSessionBinding,
+          prompt: 'run managed',
+          workspace: 'managed:ws_alpha',
+          idempotencyKey: 'send-1',
+        });
+        expect(launchForPerson).toHaveBeenCalledWith(
+          expect.objectContaining({ idempotencyKey: 'send-1' }),
+        );
+        expect(res.status).toBe(202);
+        expect(res.body).toEqual({
+          sessionId: 'ms_1',
+          taskId: 'ms_1:mt_1',
+          managedWorkspaceId: 'ws_alpha',
+          managedWorkspaceDisplayName: 'Alpha',
+          managedTurnId: 'mt_1',
+        });
+      },
+    );
 
     it.each([
       [{}, 'invalid_sub_session_prompt'],
