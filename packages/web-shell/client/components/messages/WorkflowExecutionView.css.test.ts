@@ -6,6 +6,7 @@
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
 import postcss, { type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
 
@@ -28,36 +29,16 @@ function hoverRules(relativePath: string, fragment: string): Rule[] {
 }
 
 it('keeps the workflow ring at 9px and freezes it in documents', () => {
-  const root = postcss.parse(
-    readFileSync(
-      new URL('./WorkflowExecutionView.module.css', import.meta.url),
-      'utf8',
-    ),
+  const source = readFileSync(
+    new URL('./WorkflowExecutionView.module.css', import.meta.url),
+    'utf8',
   );
-  const declarations: Array<{
-    selector: string;
-    prop: string;
-    value: string;
-    topLevel: boolean;
-  }> = [];
-  root.walkRules((rule) => {
-    for (const selector of rule.selectors) {
-      if (!selector.includes('.runningRing')) continue;
-      rule.walkDecls((decl) => {
-        declarations.push({
-          selector,
-          prop: decl.prop,
-          value: decl.value,
-          topLevel: rule.parent === root,
-        });
-      });
-    }
-  });
-  const sizes = declarations.filter(
-    (decl) => decl.prop === 'width' || decl.prop === 'height',
-  );
-  expect(sizes.length).toBeGreaterThan(0);
-  expect(sizes.every((decl) => decl.value === '9px')).toBe(true);
+  const root = postcss.parse(source);
+  const normalized = (selector: string) =>
+    selector
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/:global\(([^()]*)\)/g, '$1');
   const topLevelRule = (selector: string) => {
     const values: Record<string, string> = {};
     root.walkRules((rule) => {
@@ -72,16 +53,76 @@ it('keeps the workflow ring at 9px and freezes it in documents', () => {
     width: '9px',
     height: '9px',
   });
-  const animations = declarations.filter(
-    (decl) => decl.prop === 'animation' || decl.prop === 'animation-name',
-  );
-  expect(animations.length).toBeGreaterThan(0);
-  expect(animations.every((decl) => decl.value === 'none')).toBe(true);
   expect(
     topLevelRule(
       ":global([data-transcript-render-mode='document']) .runningRing",
     ).animation,
   ).toBe('none');
+
+  const dom = new JSDOM(
+    '<!doctype html><html><head></head><body></body></html>',
+  );
+  const { document } = dom.window;
+  const getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
+  const style = document.createElement('style');
+  style.textContent = `.animate-spin { animation: spin 1s linear infinite; }\n${source.replace(/:global\(([^()]*)\)/g, '$1')}`;
+  document.head.appendChild(style);
+  const mount = (mode: 'interactive' | 'document') => {
+    const host = document.createElement('div');
+    host.setAttribute('data-transcript-render-mode', mode);
+    host.innerHTML =
+      '<button class="node" data-status="running"><span class="nodeState"><svg class="animate-spin runningRing" data-running-ring="" aria-hidden="true"><circle></circle><path></path></svg></span></button>';
+    document.body.appendChild(host);
+    return { host, ring: host.querySelector('svg')! };
+  };
+  const documentView = mount('document');
+  const interactiveView = mount('interactive');
+  try {
+    expect(getComputedStyle(documentView.ring).width).toBe('9px');
+    expect(getComputedStyle(documentView.ring).height).toBe('9px');
+    expect(getComputedStyle(documentView.ring).animation).toBe('none');
+    expect(getComputedStyle(interactiveView.ring).width).toBe('9px');
+    expect(getComputedStyle(interactiveView.ring).height).toBe('9px');
+    expect(getComputedStyle(interactiveView.ring).animation).toBe(
+      'spin 1s linear infinite',
+    );
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors) {
+        const normalizedSelector = normalized(selector);
+        const mentionsRing =
+          normalizedSelector.includes('runningRing') ||
+          normalizedSelector.includes('data-running-ring');
+        let matches = false;
+        try {
+          matches =
+            documentView.ring.matches(normalizedSelector) ||
+            interactiveView.ring.matches(normalizedSelector);
+        } catch {
+          matches = false;
+        }
+        if (!mentionsRing && !matches) continue;
+        rule.walkDecls((decl) => {
+          if (decl.prop === 'width' || decl.prop === 'height') {
+            if (
+              normalizedSelector === '.nodeState svg' &&
+              decl.value === '12px'
+            ) {
+              return;
+            }
+            expect(decl.value).toBe('9px');
+          }
+          if (decl.prop === 'animation' || decl.prop === 'animation-name') {
+            expect(decl.value).toBe('none');
+          }
+        });
+      }
+    });
+  } finally {
+    documentView.host.remove();
+    interactiveView.host.remove();
+    style.remove();
+    dom.window.close();
+  }
 });
 
 describe('Workflow toolbar disabled hover contracts', () => {

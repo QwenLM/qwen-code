@@ -202,7 +202,11 @@ describe('SessionStatusIcon glyphs', () => {
       if (modifierClass) {
         expect(el!.classList.contains(modifierClass)).toBe(true);
       }
-      expect(el!.querySelector('svg') !== null).toBe(expectsSvg);
+      const glyph =
+        kind === 'running'
+          ? el!.querySelector('[data-running-ring]')
+          : el!.querySelector('svg');
+      expect(glyph !== null).toBe(expectsSvg);
     },
   );
 

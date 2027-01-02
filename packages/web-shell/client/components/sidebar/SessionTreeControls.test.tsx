@@ -1045,7 +1045,7 @@ describe('SessionTreeToggleButton collapsed status indicator', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('renders the dual-track running ring svg for collapsed running children and a plain dot for other statuses', () => {
+  it('renders a running ring for collapsed running children and a plain dot for other statuses', () => {
     mount(
       <>
         <SessionTreeToggleButton
@@ -1078,6 +1078,7 @@ describe('SessionTreeToggleButton collapsed status indicator', () => {
     const runningDot = container!.querySelector(
       '[data-child-status="running"] .dot',
     );
+    expect(runningDot).not.toBeNull();
     expect(runningDot?.querySelector('[data-running-ring]')).not.toBeNull();
 
     const errorDot = container!.querySelector(

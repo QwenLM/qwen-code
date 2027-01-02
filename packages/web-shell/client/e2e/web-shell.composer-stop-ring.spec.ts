@@ -83,6 +83,7 @@ test('desktop stop ring stays centered on the button @smoke', async ({
   );
   await expect(icon).not.toHaveCSS('background-color', buttonBackground);
   const forcedStrokes = await strokeColors();
+  expect(forcedStrokes.length).toBeGreaterThan(0);
   expect(
     forcedStrokes.every(
       (stroke) => stroke !== buttonBackground && stroke !== 'rgba(0, 0, 0, 0)',
