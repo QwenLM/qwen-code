@@ -537,7 +537,13 @@ export function ManagedSessionActions({
           title={t('sidebar.moreActions')}
         />
       </DropdownMenuTrigger>
-      <SidebarActionMenuContent {...menuHandoff.menuProps}>
+      <SidebarActionMenuContent
+        {...menuHandoff.menuProps}
+        // Keep the menu under the dialog layer it can open from a row.
+        style={{
+          zIndex: 'calc(var(--web-shell-dialog-backdrop-z-index, 50) - 1)',
+        }}
+      >
         <SidebarActionMenuItems
           actionGroups={menuGroups}
           subContentProps={{

@@ -169,6 +169,47 @@ it('opens an inline subpage from subActionGroups with descriptions and separator
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
 
+it('returns focus to the owning action after leaving a custom subpage', async () => {
+  render(
+    <I18nProvider initialLanguage="en">
+      <SidebarActionSheet
+        open
+        onOpenChange={vi.fn()}
+        label="Task"
+        actions={[]}
+        subpages={{
+          group: {
+            title: 'Group',
+            render: () => <div>group body</div>,
+          },
+        }}
+        actionGroups={[
+          [
+            { id: 'copy', label: 'Copy link', icon: null, onSelect: vi.fn() },
+            {
+              id: 'group',
+              label: 'Group',
+              icon: null,
+              opensSubpage: true,
+              subpageId: 'group',
+              onSelect: vi.fn(),
+            },
+          ],
+        ]}
+      />
+    </I18nProvider>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Group' }));
+  fireEvent.click(screen.getByRole('button', { name: /back/i }));
+  await new Promise<void>((resolve) =>
+    window.requestAnimationFrame(() => resolve()),
+  );
+  expect(document.activeElement).toBe(
+    document.querySelector('[data-web-shell-action-id="group"]'),
+  );
+});
+
 it('returns focus to the owning action when leaving an inline subpage', async () => {
   render(
     <I18nProvider initialLanguage="en">

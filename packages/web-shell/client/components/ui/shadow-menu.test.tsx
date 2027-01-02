@@ -125,6 +125,14 @@ it('keeps arrow keys inside an open submenu instead of yanking focus to the pare
   });
   await nextFrame();
 
+  const menus = Array.from(
+    shadow.querySelectorAll<HTMLElement>('[role="menu"]'),
+  );
+  expect(menus).toHaveLength(2);
+  expect(
+    menus[1]!.querySelector('[data-web-shell-submenu-probe]'),
+  ).not.toBeNull();
+
   const first = item('Export HTML');
   const second = item('Export Markdown');
   act(() => {

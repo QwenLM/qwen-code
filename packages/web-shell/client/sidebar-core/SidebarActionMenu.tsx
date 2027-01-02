@@ -127,20 +127,34 @@ export function SidebarActionMenuContent({
   );
 }
 
-function SidebarActionSubContent({
-  subContentProps,
-  ...props
-}: ComponentProps<typeof DropdownMenuSubContent> & {
-  subContentProps?: ComponentProps<typeof DropdownMenuSubContent>;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
+// Radix exposes no mount hook on SubContent and it does not forward refs, so a
+// zero-size probe child is the only reliable "submenu mounted" signal.
+function SubmenuFocusProbe() {
+  const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    const menu = ref.current;
+    const menu = ref.current?.closest<HTMLElement>('[role="menu"]');
     if (!menu) return;
     const raf = requestAnimationFrame(() => focusFirstSubmenuItem(menu));
     return () => cancelAnimationFrame(raf);
   }, []);
-  return <DropdownMenuSubContent ref={ref} {...subContentProps} {...props} />;
+  return (
+    <span ref={ref} hidden aria-hidden="true" data-web-shell-submenu-probe="" />
+  );
+}
+
+function SidebarActionSubContent({
+  subContentProps,
+  children,
+  ...props
+}: ComponentProps<typeof DropdownMenuSubContent> & {
+  subContentProps?: ComponentProps<typeof DropdownMenuSubContent>;
+}) {
+  return (
+    <DropdownMenuSubContent {...subContentProps} {...props}>
+      <SubmenuFocusProbe />
+      {children}
+    </DropdownMenuSubContent>
+  );
 }
 
 export function SidebarActionMenuItems({

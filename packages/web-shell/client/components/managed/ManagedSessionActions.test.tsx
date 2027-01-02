@@ -296,6 +296,12 @@ describe('Managed session actions sidebar trigger', () => {
     await act(async () => click(triggerRef.current!));
     const menu = portal.querySelector<HTMLElement>('[role="menu"]')!;
     expect(menu.className).toContain('min-w-48');
+    const wrapper = menu.closest<HTMLElement>(
+      '[data-radix-popper-content-wrapper]',
+    );
+    expect((wrapper ?? menu).style.zIndex).toContain(
+      'var(--web-shell-dialog-backdrop-z-index',
+    );
     expect(menu.className).toContain('max-w-80');
     expect(menu.className).not.toContain('w-72');
     expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(2);

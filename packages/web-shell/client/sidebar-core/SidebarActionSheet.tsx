@@ -82,6 +82,7 @@ export function SidebarActionSheet({
   const returnFocusOnCloseRef = useRef(true);
   const lastReturnFocusElRef = useRef<HTMLElement | null>(null);
   const loadRequestRef = useRef(0);
+  const subpageOwnerIdRef = useRef<string | undefined>(undefined);
 
   const allActions = actionGroups ? actionGroups.flat() : actions;
 
@@ -189,6 +190,7 @@ export function SidebarActionSheet({
     if (item.disabled) return;
     const targetSubpageId = inSubpage ? undefined : resolveItemSubpageId(item);
     if (targetSubpageId !== undefined && hasSubpageForId(targetSubpageId)) {
+      subpageOwnerIdRef.current = item.id;
       const targetSubpage = getCustomSubpage(targetSubpageId);
       const requestId = ++loadRequestRef.current;
       if (!targetSubpage?.onLoad) {
@@ -355,7 +357,8 @@ export function SidebarActionSheet({
               className="size-11 shrink-0"
               aria-label={t('common.back')}
               onClick={() => {
-                const ownerId = activeInlineSubpageOwner?.id;
+                const ownerId =
+                  activeInlineSubpageOwner?.id ?? subpageOwnerIdRef.current;
                 setActiveSubpageId(null);
                 window.requestAnimationFrame(() => {
                   const candidates = Array.from(
@@ -396,23 +399,25 @@ export function SidebarActionSheet({
           {activeCustomSubpage ? (
             activeCustomSubpage.render(closeAndRun)
           ) : activeInlineSubpageOwner && inlineSubpageGroups ? (
-            <div
-              className="flex flex-col gap-0.5"
-              role="menu"
-              aria-label={activeInlineSubpageOwner.label}
-            >
+            <>
               {typeof details === 'function'
                 ? details(dismissForHandoff)
                 : details}
-              {inlineSubpageGroups.map((group, index) => (
-                <Fragment key={group[0]?.key ?? group[0]?.id ?? index}>
-                  {index > 0 && (
-                    <div className="my-1 h-px bg-border" role="separator" />
-                  )}
-                  {group.map((subItem) => renderAction(subItem, true))}
-                </Fragment>
-              ))}
-            </div>
+              <div
+                className="flex flex-col gap-0.5"
+                role="menu"
+                aria-label={activeInlineSubpageOwner.label}
+              >
+                {inlineSubpageGroups.map((group, index) => (
+                  <Fragment key={group[0]?.key ?? group[0]?.id ?? index}>
+                    {index > 0 && (
+                      <div className="my-1 h-px bg-border" role="separator" />
+                    )}
+                    {group.map((subItem) => renderAction(subItem, true))}
+                  </Fragment>
+                ))}
+              </div>
+            </>
           ) : (
             <div className="flex flex-col gap-2">
               {typeof details === 'function'
