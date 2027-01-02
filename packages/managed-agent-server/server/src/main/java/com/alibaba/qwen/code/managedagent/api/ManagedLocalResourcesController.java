@@ -51,9 +51,14 @@ public class ManagedLocalResourcesController {
         var items = resources.inventory(tenantId,
                 broker == null ? (request, handle) -> null : broker::registeredLocalPid);
         for (var item : items) {
-            if (item.containsKey("pid") && "unknown".equals(item.get("state"))
+            boolean external = Boolean.TRUE.equals(item.get("external"));
+            if ((item.containsKey("pid") || external) && "unknown".equals(item.get("state"))
                     && isIdle((String) item.get("id"))) {
-                item.put("state", "idle");
+                if (external) {
+                    item.put("canReleaseExternal", true);
+                } else {
+                    item.put("state", "idle");
+                }
             }
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("items", items));
@@ -99,6 +104,9 @@ public class ManagedLocalResourcesController {
                 || ids.stream().anyMatch(id -> !(id instanceof String value) || value.isBlank())
                 || new HashSet<>(ids).size() != ids.size()) {
             throw new ManagedAgentException(400, "invalid_resources", "Expected 1 to 1024 distinct resource IDs.");
+        }
+        if (ids.size() > 1 && ids.stream().anyMatch(id -> ((String) id).startsWith("external/"))) {
+            throw new ManagedAgentException(400, "invalid_resources", "Release external runtimes individually.");
         }
         long deadline = System.nanoTime() + RELEASE_BUDGET_NANOS;
         List<Map<String, Object>> results = new ArrayList<>();

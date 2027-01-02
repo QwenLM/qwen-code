@@ -103,6 +103,7 @@ export function markdownSelection(
   return {
     source: 'Markdown',
     totalRows: table.rows.length,
+    totalColumns: table.columnCount,
     filteredRows: hasFilter ? rows.length : undefined,
     startRow: start,
     viewRevision: () =>

@@ -487,16 +487,6 @@ button.row:disabled {
   opacity: 0.45;
 }
 
-.statusRunning {
-  animation: environment-panel-spin 1s linear infinite;
-}
-
-@keyframes environment-panel-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .attachmentFiles {
   display: flex;
   flex-direction: column;

@@ -268,6 +268,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/headless-managed-memory-write.test.ts',
       './cli/headless-unattended-write.test.ts',
       './cli/headless-subagents-and-skills.test.ts',
+      './cli/headless-repository-programs.test.ts',
       './cli/auto-edit-starts-programs.test.ts',
       './cli/one-shot-run-end.test.ts',
       './cli/agent-loop-parity.test.ts',

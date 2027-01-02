@@ -72,6 +72,24 @@ class ManagedLocalResourcesTest {
     }
 
     @Test
+    void externalIdleResourcesAreIndividualOnly() {
+        var settings = new ManagedAgentProperties();
+        settings.getHarness().setToken("secret");
+        var broker = mock(RuntimeBrokerService.class);
+        var resources = mock(ManagedLocalResources.class);
+        Map<String, Object> item = new java.util.HashMap<>(Map.of("id", "ext:1", "state", "unknown", "external", true));
+        when(resources.inventory(org.mockito.ArgumentMatchers.eq("tenant"), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(item));
+        when(broker.isIdleBinding("tenant", "ext", 1)).thenReturn(true);
+        var controller = new ManagedLocalResourcesController(settings, resources, broker, "tenant");
+        controller.inventory("Bearer secret");
+        assertThat(item).containsEntry("canReleaseExternal", true).containsEntry("state", "unknown");
+        assertThatThrownBy(() -> controller.release("Bearer secret", Map.of("ids", List.of("external/ext:1", "other:1"))))
+                .isInstanceOf(ManagedAgentException.class);
+        verify(broker, never()).releaseIdleBinding("tenant", "ext", 1);
+    }
+
+    @Test
     void returnsCompletedResultsAndStopsSubmittingDrainsAfterTimeout() {
         var settings = new ManagedAgentProperties();
         settings.getHarness().setToken("secret");

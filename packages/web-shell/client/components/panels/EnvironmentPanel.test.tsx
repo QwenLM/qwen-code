@@ -428,7 +428,7 @@ describe('EnvironmentPanel', () => {
     ).not.toBeNull();
     expect(
       monitorItem?.querySelector(
-        '[data-status="running"] svg.lucide-loader-circle',
+        '[data-status="running"] svg[aria-hidden="true"] circle[stroke-opacity]',
       ),
     ).not.toBeNull();
     const settledToggle = view.querySelector<HTMLButtonElement>(
@@ -1996,5 +1996,20 @@ describe('EnvironmentPanel sub-sessions', () => {
     const view = mount({ subSessions: [launch()] });
 
     expect(subSessionRows(view)[0]?.disabled).toBe(true);
+  });
+
+  it('exposes the Session Overview shortcut in the sub-sessions header when available', () => {
+    const onOpenSubSessionsOverview = vi.fn();
+    const view = mount({
+      subSessions: [launch()],
+      onOpenSubSessionsOverview,
+    });
+
+    const button = view.querySelector<HTMLButtonElement>(
+      '[data-testid="environment-sub-sessions-open-overview"]',
+    );
+    expect(button).not.toBeNull();
+    act(() => button!.click());
+    expect(onOpenSubSessionsOverview).toHaveBeenCalledWith(button);
   });
 });

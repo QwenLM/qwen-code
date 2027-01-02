@@ -152,32 +152,6 @@
   background: var(--agent-purple-600);
 }
 
-.attention {
-  color: var(--warning-color);
-}
-
-.errorText {
-  color: var(--destructive);
-}
-
-.loading {
-  width: 12px;
-  height: 12px;
-  flex: 0 0 12px;
-  display: inline-flex;
-  border: 1.5px solid
-    color-mix(in srgb, var(--muted-foreground) 28%, transparent);
-  border-top-color: var(--muted-foreground);
-  border-radius: 999px;
-  animation: mobileOverviewSpin 0.8s linear infinite;
-}
-
-@keyframes mobileOverviewSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .titleWrap {
   display: flex;
   flex: 1 1 auto;

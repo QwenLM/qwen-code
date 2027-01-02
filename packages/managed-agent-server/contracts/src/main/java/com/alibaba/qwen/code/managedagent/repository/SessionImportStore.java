@@ -28,6 +28,19 @@ public interface SessionImportStore {
 
     List<ClaimedImport> claimDueImports(String claimOwner, long leaseDurationMs, int limit);
 
+    /** Fast non-locking probe used by work-poll ticks to wake pollers with free import slots. */
+    default boolean hasDueImports() {
+        return false;
+    }
+
+    /**
+     * Verifies the target storage alias is open for admission (not migration-fenced or unmounted)
+     * and returns whether it is backed by {@code SSH_LOCAL} storage.
+     */
+    default boolean verifyStorageOpenForAdmission(String tenantId, String storageId) {
+        return false;
+    }
+
     HeartbeatResult heartbeat(String tenantId, String importId, long claimGeneration,
             HeartbeatCommand command, long leaseDurationMs);
 

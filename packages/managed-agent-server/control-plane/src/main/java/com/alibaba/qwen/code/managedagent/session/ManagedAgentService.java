@@ -172,6 +172,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired(required = false)
     private WorkspaceGitCapabilities gitCapabilities;
     private ManagedSessionPrStore sessionPrStore;
+    private SessionImportService sessionImports;
     private ExtensionPackages extensionPackages;
 
     @Autowired(required = false)
@@ -282,9 +283,23 @@ public class ManagedAgentService implements UserMessagePolicy {
         this.sessionWorktrees = value;
     }
 
+    void verifyLocalStackCommits(String tenantId, String actorId, WorkspaceSelection selection,
+            ContextBinding project, DelegationOrigin.LocalStack stack) {
+        if (sessionWorktrees == null) {
+            throw new ManagedAgentException(409, "delegation_base_unavailable",
+                    "Session worktrees are unavailable.");
+        }
+        sessionWorktrees.verifyStackCommits(tenantId, actorId, selection, project, stack);
+    }
+
     @Autowired(required = false)
     public void setSessionPrStore(ManagedSessionPrStore value) {
         this.sessionPrStore = value;
+    }
+
+    @Autowired(required = false)
+    public void setSessionImports(SessionImportService value) {
+        this.sessionImports = value;
     }
 
     @Autowired
@@ -521,36 +536,44 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     public WebShellSessionOptions queryWebShellSessionOptions(
             String tenantId, String actorId, String agentId) {
+        return queryWebShellSessionOptions(tenantId, actorId, agentId, null);
+    }
+
+    public WebShellSessionOptions queryWebShellSessionOptions(
+            String tenantId, String actorId, String agentId, String workspaceId) {
         requireModelActor(actorId);
         var options = store.workspaceSessionOptions(tenantId, agentId);
         List<WebShellModelOption> catalog = store.modelOptions(
                 tenantId, actorId, harness.supportsHostModelCatalog(), harness.supportsModelReasoning());
-        if (externalFilesConfiguration && !externalExecutionConfiguration) {
-            boolean modelSelection = (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
-                    && !catalog.isEmpty() && harness.supportsModelSelection();
-            return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
-                    false, false, harness.supportsSessionSkills(), modelSelection,
-                    modelSelection && harness.supportsReasoningEffort(),
-                    modelSelection ? catalog : List.of());
-        }
-        if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
-            List<String> available = WorkspaceToolProfiles.creationApprovalModes(
+        boolean sessionImportSupported = sessionImports != null && sessionImports.isAvailable();
+        boolean builtIn = "qwen-code".equals(agentId);
+        boolean external = externalFilesConfiguration || externalWorkspaceEnabled;
+        String profile = builtIn && workspaceId != null && external
+                ? workspaces.externalCreationProfile(tenantId, actorId, workspaceId, store.workspaceShellEnabled())
+                : null;
+        boolean externalProfile = WorkspaceToolProfiles.isExternal(profile);
+        boolean externalOnly = externalProfile || (externalFilesConfiguration && !externalExecutionConfiguration);
+        boolean localShell = !externalOnly && builtIn && store.workspaceShellEnabled() && harness.supportsApprovalSelection();
+        // Older clients can still pick either lane after querying without a Workspace.
+        boolean unscopedShell = builtIn && workspaceId == null && external && workspaces.externalShellAvailable();
+        List<String> available = options.availableApprovalModes();
+        if (externalProfile || unscopedShell) {
+            available = WorkspaceToolProfiles.creationApprovalModes(
+                    unscopedShell ? WorkspaceToolProfiles.EXTERNAL_SHELL : profile,
+                    false, options.approvalMode(), harness.supportsExternalShellApprovalSelection());
+        } else if (localShell) {
+            available = WorkspaceToolProfiles.creationApprovalModes(
                     WorkspaceToolProfiles.SHELL, false, options.approvalMode(), true);
-            boolean modelSelection = store.workspaceFilesEnabled() && !catalog.isEmpty()
-                    && harness.supportsModelSelection();
-            return new WebShellSessionOptions(options.approvalMode(), available,
-                    harness.supportsPlanMode(), harness.supportsInputAttachments(), harness.supportsSessionSkills(),
-                    modelSelection, modelSelection && harness.supportsReasoningEffort(),
-                    modelSelection ? catalog : List.of());
         }
-        boolean modelSelection = store.workspaceFilesEnabled()
-                && !catalog.isEmpty() && harness.supportsModelSelection();
-        return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
-                harness.supportsPlanMode() && harness.supportsAgentDefinitionApprovalSelection()
-                        && options.planModeSupported(),
-                harness.supportsInputAttachments(), harness.supportsSessionSkills(),
+        boolean files = externalOnly ? workspaces.externalFilesAvailable() || workspaces.externalShellAvailable()
+                : store.workspaceFilesEnabled();
+        boolean modelSelection = files && !catalog.isEmpty() && harness.supportsModelSelection();
+        boolean plan = !externalOnly && harness.supportsPlanMode()
+                && (localShell || harness.supportsAgentDefinitionApprovalSelection() && options.planModeSupported());
+        return new WebShellSessionOptions(options.approvalMode(), available, plan,
+                !externalOnly && harness.supportsInputAttachments(), harness.supportsSessionSkills(),
                 modelSelection, modelSelection && harness.supportsReasoningEffort(),
-                modelSelection ? catalog : List.of());
+                modelSelection ? catalog : List.of(), sessionImportSupported);
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,
@@ -624,7 +647,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                 new WebShellApprovalSelection(summary.approvalMode(), summary.approvalRevision() == null ? 0 : summary.approvalRevision(), summary.planMode()));
         return new WebShellSessionApproval(selected.mode(), selected.revision(),
                 WorkspaceToolProfiles.sessionApprovalModes(session.toolProfile(), supported,
-                        harness.supportsAutoApproval(), selected.mode()), supported,
+                        harness.supportsAutoApproval(), harness.supportsExternalShellApprovalSelection(),
+                        selected.mode()), supported,
                 selected.planMode(), summary.planModeSupported(), supported && harness.supportsLiveApprovalSelection(),
                 supported && harness.supportsPermissionRules(), selected.permissionRules());
     }
@@ -661,7 +685,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         return store.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode,
                 expectedRevision, harness.supportsApprovalSelection(), harness.supportsAgentDefinitionApprovalSelection(),
                 planMode, harness.supportsPlanMode(), harness.supportsLiveApprovalSelection(), rules,
-                harness.supportsPermissionRules(), harness.supportsAutoApproval());
+                harness.supportsPermissionRules(), harness.supportsAutoApproval(),
+                harness.supportsExternalShellApprovalSelection());
     }
 
     private static void requireModelActor(String actorId) {
@@ -932,12 +957,13 @@ public class ManagedAgentService implements UserMessagePolicy {
      * the approval mode, and its transaction records the delegation's answer.
      */
     public CommandAdmission createDelegatedSession(String tenantId, String actorId, DelegationOrigin origin,
-            String workspaceId, String title, String prompt, String approvalMode) {
+            WorkspaceSelection selection, String title, String prompt, String approvalMode) {
         return createWorkspaceSession(tenantId, actorId,
                 ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
                 "qwen-code", null, title, null, List.of(new InputBlock("input_text", prompt)),
-                new WorkspaceSelection(workspaceId, "."), approvalMode, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, origin);
+                Objects.requireNonNull(selection), approvalMode, null, null, null, null,
+                origin.localProject() == null ? null : new SessionWorktreeService.Request(null),
+                null, null, null, null, null, null, null, null, null, null, origin);
     }
 
     /**
@@ -1042,7 +1068,18 @@ public class ManagedAgentService implements UserMessagePolicy {
             semantic.put("extensionPins", extensionPins);
         }
         if (worktree != null) {
-            semantic.put("worktree", worktree.baseRef() == null ? Map.of() : Map.of("baseRef", worktree.baseRef()));
+            if (delegation != null && delegation.localStack() != null) {
+                Map<String, Object> stacked = new LinkedHashMap<>();
+                if (delegation.localStack().baseSessionId() != null) {
+                    stacked.put("baseSessionId", delegation.localStack().baseSessionId());
+                }
+                if (delegation.localStack().requestedDependsOn() != null) {
+                    stacked.put("dependsOnSessionIds", delegation.localStack().requestedDependsOn());
+                }
+                semantic.put("worktree", stacked);
+            } else {
+                semantic.put("worktree", worktree.baseRef() == null ? Map.of() : Map.of("baseRef", worktree.baseRef()));
+            }
         }
         if (sessionId != null) {
             semantic.put("sessionId", sessionId);
@@ -1160,7 +1197,9 @@ public class ManagedAgentService implements UserMessagePolicy {
             throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
         }
         SessionWorktreeStore.Plan worktreePlan = worktree == null ? null
-                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree);
+                : delegation == null ? sessionWorktrees.preflight(tenantId, actorId, selection, worktree)
+                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree, delegation.localProject(),
+                        delegation.localStack());
         ExtensionPackages.Selection extensionSelection = null;
         if (extensionPins != null) {
             if (extensionPackages == null) {
@@ -1208,6 +1247,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .selection(selection)
                     .requestedApprovalMode(approvalMode)
                     .approvalSelectionSupported(approvalSelectionSupported)
+                    .externalShellApprovalSelectionSupported(harness.supportsExternalShellApprovalSelection())
                     .requestedPlanMode(planMode)
                     .planModeSupported(harness.supportsPlanMode())
                     .skills(additions)
@@ -1471,6 +1511,9 @@ public class ManagedAgentService implements UserMessagePolicy {
      */
     public CommandAdmission submitDelegatedTurn(String tenantId, String actorId, DelegationOrigin origin,
             String sessionId, String prompt, Function<Supplier<Admission>, Admission> admit) {
+        if (origin.localProject() != null && (sessionWorktrees == null || !sessionWorktrees.enabled())) {
+            throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
+        }
         return submitTurn(tenantId, actorId,
                 ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
                 sessionId, List.of(new InputBlock("input_text", prompt)), null, null, null, admit);
@@ -1554,15 +1597,21 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireReadyWorktree(session);
         enforceTenantThrottle(tenantId);
         requireHarness();
+        if (WorkspaceToolProfiles.isExternalShell(session.toolProfile())
+                && !externalShellApprovalAvailable(session,
+                        store.findApprovalSelections(tenantId, List.of(sessionId)).get(sessionId))) {
+            throw new ManagedAgentException(409, "workspace_unavailable",
+                    "The external Shell approval policy is unavailable.");
+        }
         requireShellEnvironmentSupport(shellEnvironment);
         requireHostInstructionsSupport(hostInstructions);
         requireDisabledSkillsSupport(disabledSkills);
         String payloadDigest = harnessRules.payloadDigest(input);
         Admission admission;
         try {
-            admission = admit.apply(() -> store.insertTurnCommand(tenantId, SUBMIT,
+            admission = store.insertTurnCommand(tenantId, SUBMIT,
                     idempotencyKey, requestDigest, sessionId, input,
-                    payloadDigest, actorId, new TurnOverrides(shellEnvironment, hostInstructions, disabledSkills)));
+                    payloadDigest, actorId, new TurnOverrides(shellEnvironment, hostInstructions, disabledSkills), admit);
         } catch (DuplicateKeyException error) {
             admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
@@ -2218,6 +2267,11 @@ public class ManagedAgentService implements UserMessagePolicy {
                 .toList();
         Map<String, TurnSummary> activeTurns = store.findActiveTurns(tenantId,
                 ids);
+        List<String> externalShellIds = sessions.stream()
+                .filter(session -> WorkspaceToolProfiles.isExternalShell(session.toolProfile()))
+                .map(SessionRecord::sessionId).toList();
+        Map<String, WebShellApprovalSelection> approvals = externalShellIds.isEmpty()
+                ? Map.of() : store.findApprovalSelections(tenantId, externalShellIds);
         Map<String, Long> coveredSequences = store
                 .findMessageCoveredSequences(tenantId, ids);
         Set<String> closed = completedWorkspaceCloses(tenantId, sessions);
@@ -2239,7 +2293,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         Map<ContextBinding, Boolean> externalPackageAllowed =
                 externalPackageAllowed(sessions, externalPackageAdmissions);
         return sessions.stream()
-                .map(session -> publicSession(session,
+                .map(session -> publicSession(session, approvals.get(session.sessionId()),
                         activeTurns.get(session.sessionId()),
                         coveredSequences.getOrDefault(session.sessionId(), 0L),
                         retention(session, closed), compressions.getOrDefault(session.sessionId(),
@@ -2274,7 +2328,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         return publicSessions(List.of(session)).getFirst();
     }
 
-    private PublicSession publicSession(SessionRecord session,
+    private PublicSession publicSession(SessionRecord session, WebShellApprovalSelection approval,
             TurnSummary activeTurn, long snapshotCoveredSequence,
             boolean retention, AgentStateStore.ContextCompressionState compression, SessionWorktreeStore.Descriptor worktree,
             boolean publicChildAgentsSupported, boolean childSession, boolean externalPackageChildAdmission,
@@ -2316,7 +2370,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         visible,
                         hasActions(session), close, keep, keep,
                         visible && supportsDelete(session, retention),
-                        foregroundShell(session, worktree),
+                        foregroundShell(session, worktree, approval),
                         visible && "ACTIVE".equals(session.status()) && session.workspace() != null
                                 && ready(worktree) && store.workspaceFilesEnabled() && compression.available() && harness.supportsContextCompression(),
                         childAgentsCapability(session, worktree, publicChildAgentsSupported, childSession,
@@ -2355,7 +2409,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         List<String> boundIds = sessions.stream().filter(session -> session.workspace() != null)
                 .map(SessionRecord::sessionId).toList();
         Set<String> lifecycleOwners = store.findApprovalOwners(tenantId, actorId, boundIds);
-        Set<String> unsupportedStorages = workspaces.unsupportedFileStorageIds(tenantId,
+        var nonLocalFilePreviews = workspaces.nonLocalFilePreviews(tenantId, actorId,
                 sessions.stream().map(SessionRecord::workspace)
                         .filter(Objects::nonNull)
                         .map(ContextBinding::getStorageId)
@@ -2496,7 +2550,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         childLineages.containsKey(session.sessionId()),
                         externalPackageAdmissions.contains(session.sessionId()),
                         planModeSupported.contains(session.sessionId()),
-                        externalPackageAllowed, unsupportedStorages)
+                        externalPackageAllowed, nonLocalFilePreviews)
                         .withPrs(sessionPrs.get(session.sessionId())))
                 .toList();
     }
@@ -2528,7 +2582,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             WebShellApprovalSelection approvalSelection, boolean approvalSupported, SessionWorktreeStore.Descriptor worktree,
             boolean publicChildAgentsSupported, boolean childSession, boolean externalPackageChildAdmission,
             boolean planModeSupported, Map<ContextBinding, Boolean> externalPackageAllowed,
-            Set<String> unsupportedStorages) {
+            Map<String, Boolean> nonLocalFilePreviews) {
         boolean visible = session.deletedAt() == null;
         boolean publicChild = session.publicChildAgentsVersion() == 1 && childSession;
         maySubmit = maySubmit && !publicChild;
@@ -2542,7 +2596,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         approvalExecutable = approvalExecutable && (approvalSelection == null
                 || (!"auto".equals(approvalSelection.mode()) || harness.supportsAutoApproval())
                 && (approvalSelection.permissionRules() == null || harness.supportsPermissionRules()));
-        Boolean foregroundShell = foregroundShell(session, worktree);
+        Boolean foregroundShell = foregroundShell(session, worktree, approvalSelection);
+        if (WorkspaceToolProfiles.isExternalShell(session.toolProfile())) {
+            approvalExecutable = approvalExecutable && Boolean.TRUE.equals(foregroundShell);
+        }
         boolean shellAllowed = maySubmit && Boolean.TRUE.equals(foregroundShell);
         boolean localTerminalOn = webTerminalEnabled.getAsBoolean();
         boolean extTerminalOn = externalWebTerminalEnabled.getAsBoolean();
@@ -2592,7 +2649,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 latestTurn == null ? null : webShellTurn(latestTurn),
                 environment,
                 session.lastSequence(),
-                webShellWorkspace(session, worktree, unsupportedStorages),
+                webShellWorkspace(session, worktree, nonLocalFilePreviews, maySubmit),
                 // Every Session serves its task list and detail; the tasks come from the
                 // Stage H records its Session store holds (H0c). The
                 // tombstone gate matches publicSession: every route these
@@ -2603,7 +2660,13 @@ public class ManagedAgentService implements UserMessagePolicy {
                         visible && lifecycleOwner && supportsDelete(session, retention, local),
                         false, foregroundShell,
                         visible && session.modelConfigDigest() == null && modelSelectionSupported && mayChangeContext,
-                        visible && approvalSupported && mayChangeContext && !Boolean.FALSE.equals(foregroundShell),
+                        visible && approvalSupported && mayChangeContext
+                                && (!Boolean.FALSE.equals(foregroundShell)
+                                        // A withdrawn external-Shell mode must stay switchable
+                                        // so Sessions created asking can recover by switching
+                                        // back to default; a Session created with yolo still
+                                        // needs the capability restored.
+                                        || WorkspaceToolProfiles.isExternalShell(session.toolProfile())),
                         // Unbound Turns skip the Workspace admission conjuncts
                         // (requireSubmitterFacts only enforces them when bound),
                         // so an ACTIVE unbound Session advertises attachments
@@ -2667,17 +2730,37 @@ public class ManagedAgentService implements UserMessagePolicy {
                 : workspaces.externalPackageChildrenAllowed(bindings);
     }
 
+    private boolean externalShellApprovalAvailable(SessionRecord session, WebShellApprovalSelection selected) {
+        // Dispatch rebuilds the Harness Session from the immutable initial policy before applying overrides.
+        String profile = session.toolProfile();
+        String mode = selected == null ? session.approvalMode() : selected.mode();
+        boolean extended = WorkspaceToolProfiles.requiresExternalShellApprovalSelection(profile, session.approvalMode())
+                || WorkspaceToolProfiles.requiresExternalShellApprovalSelection(profile, mode);
+        boolean override = selected != null && selected.revision() > 0;
+        return WorkspaceToolProfiles.admitsExternalApprovalMode(profile, mode)
+                && (!extended || harness.supportsExternalShellApprovalSelection())
+                && (!"auto".equals(mode) || harness.supportsAutoApproval())
+                && (selected == null || selected.permissionRules() == null || harness.supportsPermissionRules())
+                && ((!override && !extended) || supportsApprovalSelection(session));
+    }
+
+    /**
+     * Server-side terminal admission and local terminal hint candidates use the Session's initial approval mode
+     * because a human terminal is independent of model tool approvals. Web Shell readback also checks the live
+     * selection for fresh Turns, so it can report both {@code foregroundShell} and {@code terminal} as false
+     * even when {@code admitTerminalSession} succeeds.
+     */
     private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {
-        // The external Shell lane answers on its own negotiation and its own
-        // registered-storage eligibility, never on the local Shell switch:
-        // an operator that enabled local Shell must not thereby advertise it
-        // here, and vice versa.
+        return foregroundShell(session, worktree, null);
+    }
+
+    private Boolean foregroundShell(SessionRecord session, SessionWorktreeStore.Descriptor worktree,
+            WebShellApprovalSelection selected) {
         if (session.workspace() != null && WorkspaceToolProfiles.isExternalShell(session.toolProfile())) {
             return session.deletedAt() == null && ready(worktree)
                     && externalContextShapeAllowed(session)
                     && harness.supportsSavedLifecycle(session.toolProfile())
-                    && WorkspaceToolProfiles.admitsExternalApprovalMode(
-                            session.toolProfile(), session.approvalMode());
+                    && externalShellApprovalAvailable(session, selected);
         }
         if (session.workspace() == null || !WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())) {
             return null;
@@ -2688,14 +2771,16 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private WebShellWorkspace webShellWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree,
-            Set<String> unsupportedStorages) {
-        return session.workspace() == null ? null
-                : new WebShellWorkspace(session.workspace().getWorkspaceId(),
-                        session.workspace().getCwdRelative(),
-                        session.workspace().getContextRevision(),
-                        workspaceState(worktree),
-                        !WorkspaceToolProfiles.isExternal(session.toolProfile())
-                                && !unsupportedStorages.contains(session.workspace().getStorageId()));
+            Map<String, Boolean> nonLocalFilePreviews, boolean maySubmit) {
+        if (session.workspace() == null) {
+            return null;
+        }
+        String storage = session.workspace().getStorageId();
+        boolean preview = maySubmit && worktree == null && Boolean.TRUE.equals(nonLocalFilePreviews.get(storage));
+        return new WebShellWorkspace(session.workspace().getWorkspaceId(), session.workspace().getCwdRelative(),
+                session.workspace().getContextRevision(), workspaceState(worktree),
+                !WorkspaceToolProfiles.isExternal(session.toolProfile()) && !nonLocalFilePreviews.containsKey(storage),
+                preview ? Boolean.TRUE : null);
     }
 
     private static PublicWorkspace publicWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {

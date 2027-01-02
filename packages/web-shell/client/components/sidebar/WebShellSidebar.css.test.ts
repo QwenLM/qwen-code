@@ -58,15 +58,17 @@ function mediaText(query: RegExp): string {
  * declaration it names is deleted.
  */
 function declsOf(selector: string, css = sidebarCss): Map<string, string> {
-  const decls = new Map<string, string>();
+  const rootDecls = new Map<string, string>();
+  const nestedDecls = new Map<string, string>();
   postcss.parse(css).walkRules((rule) => {
     if (!rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === selector))
       return;
+    const target = rule.parent?.type === 'root' ? rootDecls : nestedDecls;
     rule.walkDecls((decl) => {
-      if (decl.parent === rule) decls.set(decl.prop, decl.value);
+      if (decl.parent === rule) target.set(decl.prop, decl.value);
     });
   });
-  return decls;
+  return rootDecls.size > 0 ? rootDecls : nestedDecls;
 }
 
 // The touch row layout applies to the drawer OR a coarse pointer; one attribute
@@ -1037,6 +1039,67 @@ describe('detailed row branch badge truncation', () => {
   });
 });
 
+describe('compact desktop PR row contract', () => {
+  it('pins the title minimum width and wrapped marker cluster', () => {
+    const row = declsOf('.sessionRow:has(> .compactPrMarkers)');
+    expect(row.get('container')).toBe('compact-pr-row / inline-size');
+    expect(row.get('flex-wrap')).toBe('wrap');
+    expect(row.get('--compact-pr-title-min')).toBe('48px');
+    expect(
+      declsOf('.sessionRow:has(> .compactPrMarkers) > .sessionText').get(
+        'min-width',
+      ),
+    ).toBe('var(--compact-pr-title-min)');
+    const cluster = declsOf('.compactPrMarkers');
+    expect(cluster.get('display')).toBe('flex');
+    expect(cluster.get('flex-wrap')).toBe('wrap');
+    expect(cluster.get('flex')).toBe('1 0 100%');
+    expect(cluster.get('order')).toBe('1');
+    expect(cluster.get('padding-block-end')).toBe('4px');
+    expect(cluster.get('min-width')).toBe('0');
+    expect(
+      declsOf('.sessionRow:not(.compactTreeRow) > .compactPrMarkers').get(
+        'margin-inline-start',
+      ),
+    ).toBe('-20px');
+    expect(
+      declsOf('.sessionRow.compactTreeRow > .compactPrMarkers').get(
+        'margin-inline-start',
+      ),
+    ).toBe('-4px');
+    expect(
+      declsOf(
+        '.sessionRow:not(.sessionRowTwoLine):has(> .compactPrMarkers) .sessionStatusSlot',
+      ).get('top'),
+    ).toBe('17px');
+    const inlineRule = declsOf(
+      ".sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline']) > .compactPrMarkers",
+    );
+    expect(inlineRule.get('flex')).toBe('0 1 auto');
+    expect(inlineRule.get('order')).toBe('0');
+    expect(inlineRule.get('padding-block-end')).toBe('0');
+    expect(inlineRule.get('max-inline-size')).toBe(
+      'var(--compact-pr-marker-limit, none)',
+    );
+    expect(inlineRule.get('margin-inline-start')).toBe(
+      'var(--compact-pr-inline-margin, 0px)',
+    );
+    expect(
+      declsOf(
+        ".sessionRow:not(.sessionRowTwoLine):has(> [data-compact-pr-mode='inline']) .sessionStatusSlot",
+      ).get('top'),
+    ).toBe('50%');
+  });
+
+  it('prefers top-level rules but still resolves at-rule-only selectors', () => {
+    const css =
+      '.probe { flex: 0 1 auto } @media (min-width: 1px) { .probe { order: 1 } .scoped { order: 2 } }';
+    expect(declsOf('.probe', css).get('flex')).toBe('0 1 auto');
+    expect(declsOf('.probe', css).has('order')).toBe(false);
+    expect(declsOf('.scoped', css).get('order')).toBe('2');
+  });
+});
+
 describe('background status tag stylesheet contract', () => {
   it('pins the trailing grid column rules for :has(.sessionBackgroundTag)', () => {
     expect(
@@ -1059,14 +1122,13 @@ describe('background status tag stylesheet contract', () => {
     );
   });
 
-  it('derives the warning pill text and tint from one bare token', () => {
-    // Two different fallbacks for the same token let the text and its tint
-    // diverge once a host omits --warning-color. The sibling card pill uses the
-    // bare token, so this rule follows it rather than a second convention.
+  it('mixes background work teal with the sidebar foreground for readable text', () => {
     const tag = declsOf('.sessionBackgroundTag');
-    expect(tag.get('color')).toBe('var(--warning-color)');
-    expect(tag.get('background')).toBe(
-      'color-mix(in srgb, var(--warning-color) 15%, transparent)',
+    expect(tag.get('color')?.replace(/\s+/g, ' ')).toBe(
+      'color-mix( in srgb, var(--session-background-color) 45%, var(--sidebar-foreground) )',
+    );
+    expect(tag.get('background')?.replace(/\s+/g, ' ')).toBe(
+      'color-mix( in srgb, var(--session-background-color) 10%, transparent )',
     );
   });
 });

@@ -183,7 +183,7 @@ it.each(['channels', 'mcp'] as const)(
         : testState.latestPluginManagerProps;
     expect(page).toBeTruthy();
     expect(page!.initialWorkspaceCwd).toBeUndefined();
-    expect(page!.navigationRequest).toBeUndefined();
+    expect(page!.navigationRequest).toBe(target === 'mcp' ? 1 : undefined);
   },
 );
 
@@ -197,7 +197,8 @@ it.each([true, false])(
       .mockReturnValue(true);
     const panel = inbox.mock.lastCall![0];
     act(() => panel.onSettingsDirtyChange!(true));
-    act(() => panel.onOpenModelSettings!());
+    const onClick: (event: MouseEvent) => void = panel.onOpenModelSettings!;
+    act(() => onClick(new MouseEvent('click')));
     expect(confirm).toHaveBeenCalledTimes(1);
     if (!accept) {
       expect(
@@ -214,3 +215,118 @@ it.each([true, false])(
     );
   },
 );
+
+it('keeps the mobile drawer open when sidebar Settings departure is cancelled', async () => {
+  const originalWidth = window.innerWidth;
+  Object.defineProperty(window, 'innerWidth', {
+    configurable: true,
+    value: 390,
+  });
+  try {
+    const { container, inbox, actions } = await openInbox();
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    act(() => inbox.mock.lastCall![0].onSettingsDirtyChange!(true));
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'b',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(
+      container.querySelector('[data-sidebar-shell][role="dialog"]'),
+    ).not.toBeNull();
+    let deniedResult: unknown;
+    act(() => {
+      deniedResult = actions().onOpenSettings();
+    });
+    expect(deniedResult).toBe(false);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-sidebar-shell][role="dialog"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="settings-message"]'),
+    ).toBeNull();
+    act(() => {
+      actions().onOpenSettings();
+    });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(
+      container.querySelector('[data-sidebar-shell][role="dialog"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="settings-message"]'),
+    ).not.toBeNull();
+  } finally {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: originalWidth,
+    });
+  }
+});
+
+it('keeps the expanded sidebar preference when leaving the split fold band in the same event', async () => {
+  const observers = new Map<Element, ResizeObserverCallback>();
+  const originalResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(element: Element) {
+      observers.set(element, this.callback);
+    }
+    unobserve(element: Element) {
+      observers.delete(element);
+    }
+    disconnect() {}
+  } as typeof ResizeObserver;
+  try {
+    window.localStorage.setItem(
+      'qwen-code-web-shell-sidebar-collapsed',
+      'true',
+    );
+    const view = vi.spyOn(sidebar, 'WebShellSidebar');
+    const { container } = renderApp();
+    await flush();
+    const actions = () => view.mock.lastCall![0];
+    const layout = container.querySelector(
+      '[data-sidebar-shell]',
+    )!.parentElement!;
+    Object.defineProperty(layout, 'clientWidth', {
+      configurable: true,
+      value: 1100,
+    });
+    const resize = observers.get(layout);
+    expect(resize).toBeDefined();
+    await act(async () => {
+      resize!([], {} as ResizeObserver);
+    });
+    await act(async () => {
+      actions().onOpenSplitView!();
+      await Promise.resolve();
+    });
+    expect(actions().containerWidth).toBe(1100);
+    expect(
+      container.querySelector('[data-testid="split-view-page"]'),
+    ).not.toBeNull();
+    expect(actions().collapsed).toBe(true);
+    // Real WebShellSidebar.openNavigation(onOpenHome, true) calls onOpenHome
+    // (exitFoldBand: true) and then onCollapsedChange(false) in the same event.
+    await act(async () => {
+      expect(actions().onOpenHome!()).not.toBe(false);
+      actions().onCollapsedChange(false);
+    });
+    expect(actions().collapsed).toBe(false);
+    expect(
+      window.localStorage.getItem('qwen-code-web-shell-sidebar-collapsed'),
+    ).toBe('false');
+  } finally {
+    window.localStorage.removeItem('qwen-code-web-shell-sidebar-collapsed');
+    globalThis.ResizeObserver = originalResizeObserver;
+  }
+});

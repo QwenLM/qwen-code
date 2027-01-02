@@ -9,6 +9,9 @@ import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Argv, CommandModule } from 'yargs';
 import {
+  isValidOssBucket,
+  isValidOssPrefix,
+  isValidOssRegion,
   MAX_OSS_PREFIX_BYTES,
   OssBackupStorage,
   ossCredentialsSchema,
@@ -28,14 +31,25 @@ import {
   isGlobalContextBackupPath,
   isSessionBackupPath,
   streamBackupFiles,
+  type BackupSource,
 } from '@qwen-code/serve/backup/sources.js';
 import { assertManagedLocalH2PathShape } from '@qwen-code/serve/managed-local-state.js';
 import { openNoFollowRegularFileForRead } from '@qwen-code/serve/no-follow-open.js';
 import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-runtime-base-dir.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { diagnoseBackup } from './backup-doctor.js';
+import {
+  PreviewPolicyError,
+  previewPrune,
+  type PruneRetentionPolicy,
+} from './backup-prune.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
-import { backupStatus, configuredStatus } from './backup-status.js';
+import {
+  backupStatus,
+  configuredStatus,
+  isHealthyBackupStatus,
+  type BackupStatusResult,
+} from './backup-status.js';
 import { commandMetadata } from './command-metadata.js';
 
 async function sourceRoots(needsContext: boolean) {
@@ -309,7 +323,8 @@ type Options = {
       includeSessions?: boolean;
       managedDataDir?: string;
     }
-  | { action: 'list'; from: string }
+  | { action: 'list'; from: string; stats?: boolean }
+  | { action: 'prune'; from: string; policy: PruneRetentionPolicy }
   | { action: 'status'; from: string }
   | { action: 'doctor'; from: string; restoreParent?: string }
   | {
@@ -329,11 +344,13 @@ function writeResult(result: unknown) {
   );
 }
 
-async function run(options: Exclude<Options, { action: 'status' }>) {
-  await execute(options);
+function statusReport(targets: readonly BackupStatusResult[]) {
+  if (targets.some(({ status }) => !isHealthyBackupStatus(status)))
+    process.exitCode = 1;
+  return { verification: 'manifests-only' as const, targets };
 }
 
-async function execute(options: Options) {
+async function run(options: Options) {
   const { action, repositoryId, keyFile, ossRegion, ossCredentialsFile } =
     options;
   const target = 'from' in options ? options.from : options.to;
@@ -345,6 +362,7 @@ async function execute(options: Options) {
     );
   }
   let step = 'validate repository ID and target';
+  let statusTarget = false;
   try {
     step = 'validate --key-file';
     if (typeof keyFile !== 'string' || !keyFile) {
@@ -493,6 +511,15 @@ async function execute(options: Options) {
         step = `validate OSS prefix length (max ${MAX_OSS_PREFIX_BYTES} bytes)`;
         throw new Error();
       }
+      if (
+        !isValidOssBucket(oss[1]) ||
+        !isValidOssRegion(ossRegion) ||
+        !isValidOssPrefix(oss[2])
+      ) {
+        step = 'validate OSS bucket, --oss-region and prefix format';
+        throw new Error();
+      }
+      statusTarget = action === 'status';
       step =
         'validate OSS location, --oss-region and private --oss-credentials-file';
       const bytes = await privateFile(ossCredentialsFile, excluded, true);
@@ -511,6 +538,7 @@ async function execute(options: Options) {
         bytes.fill(0);
       }
     }
+    statusTarget = action === 'status';
     step = 'read private 32-byte key file outside data and backup directories';
     const generate = action === 'init' && options.generateKey === true;
     const key = generate
@@ -580,7 +608,7 @@ async function execute(options: Options) {
           ...snapshot,
           excluded: managed
             ? ['context', 'memories', 'sessions']
-            : snapshot.sources.includes('sessions')
+            : snapshot.sources.includes('sessions' satisfies BackupSource)
               ? ['Managed']
               : ['Managed', 'sessions'],
         };
@@ -595,9 +623,19 @@ async function execute(options: Options) {
         );
         if (!result.ok) process.exitCode = 1;
         break;
+      case 'prune':
+        step = 'preview retention from all listed manifests';
+        result = await previewPrune(service, options.policy);
+        break;
       case 'status':
-        return backupStatus(service);
+        result = statusReport([await backupStatus(service)]);
+        break;
       case 'list':
+        if (options.stats === true) {
+          step = 'compute logical bytes from all listed manifests';
+          result = await service.listStats();
+          break;
+        }
         step = 'list snapshots';
         result = await service.list((id) => {
           process.stderr.write(`Skipping unreadable backup manifest: ${id}\n`);
@@ -617,10 +655,13 @@ async function execute(options: Options) {
             if (
               !managed &&
               !(
-                (source === 'global' && isGlobalContextBackupPath(path)) ||
-                (source === 'sessions' && isSessionBackupPath(path)) ||
-                (source === 'user-memory' && path.startsWith('memories/')) ||
-                (source === 'project-memory' &&
+                (source === ('global' satisfies BackupSource) &&
+                  isGlobalContextBackupPath(path)) ||
+                (source === ('sessions' satisfies BackupSource) &&
+                  isSessionBackupPath(path)) ||
+                (source === ('user-memory' satisfies BackupSource) &&
+                  path.startsWith('memories/')) ||
+                (source === ('project-memory' satisfies BackupSource) &&
                   (/^projects\/[^/]+\/memory\//.test(path) ||
                     /^imported-project-memory\/[0-9a-f]{64}\//.test(path)))
               )
@@ -647,19 +688,54 @@ async function execute(options: Options) {
       default:
         throw new Error('Unknown backup action');
     }
+    statusTarget = false;
     step = 'write result';
-    return await writeResult(result);
+    await writeResult(result);
   } catch (cause) {
+    if (statusTarget) {
+      await writeResult(statusReport([{ status: 'unavailable' }]));
+      return;
+    }
     // OSS hides transport diagnostics, which is the only thing that can carry
     // a credential or provider text. Argument validation is composed here from
     // the operator's own flags, so hiding it leaves them with no reason at all
     // — and the documented OSS command line is exactly that case.
-    if (oss && step !== 'validate --restore-parent')
+    if (
+      oss &&
+      step !== 'validate --restore-parent' &&
+      !(cause instanceof PreviewPolicyError)
+    )
       throw new Error(`Backup failed to ${step}.`);
+    if (
+      action === 'status' &&
+      step === 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)'
+    ) {
+      const hint = process.env['QWEN_RUNTIME_DIR']
+        ? ''
+        : ' (set QWEN_RUNTIME_DIR if needed)';
+      throw new Error(`Backup failed to resolve Qwen data roots${hint}.`, {
+        cause,
+      });
+    }
     const detail =
       cause instanceof Error && cause.message ? ` (${cause.message})` : '';
     throw new Error(`Backup failed to ${step}.${detail}`, { cause });
   }
+}
+
+function parsePositiveSafeInt(
+  flag: string,
+  value: unknown,
+): number | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    !/^[1-9]\d*$/.test(value) ||
+    !Number.isSafeInteger(Number(value))
+  ) {
+    throw new Error(`Pass ${flag} once with a positive safe integer`);
+  }
+  return Number(value);
 }
 
 const location = {
@@ -717,8 +793,97 @@ export const backupCommand: CommandModule = {
       .command(
         'list',
         'List authenticated snapshots',
-        (y) => common(y).option('from', location),
+        (y) =>
+          common(y).option('from', location).option('stats', {
+            type: 'boolean',
+            describe:
+              'Report logical bytes, growth and total from all listed manifests; no block verification, physical usage or OSS billing estimate',
+          }),
         (argv) => run({ ...argv, action: 'list' }),
+      )
+      .command(
+        'prune',
+        'Preview retention from manifests only; never delete or verify data blocks',
+        (y) =>
+          common(y)
+            .parserConfiguration({
+              'camel-case-expansion': false,
+              'boolean-negation': false,
+              'dot-notation': false,
+            })
+            .option('from', location)
+            // A yargs boolean silently overwrites earlier occurrences.
+            .option('dry-run', {
+              demandOption: true,
+              describe: 'Required once; preview only',
+            })
+            .option('keep-last', {
+              type: 'string',
+              describe:
+                'Keep at least this many recent snapshots, including ties and the latest per source',
+            })
+            .option('keep-daily', {
+              type: 'string',
+              describe:
+                'Keep the latest snapshot and ties in each of the N most recent populated UTC days (YYYY-MM-DD)',
+            })
+            .option('keep-weekly', {
+              type: 'string',
+              describe:
+                'Keep the latest snapshot and ties in each of the N most recent populated UTC ISO weeks (YYYY-Www)',
+            })
+            .option('keep-monthly', {
+              type: 'string',
+              describe:
+                'Keep the latest snapshot and ties in each of the N most recent populated UTC months (YYYY-MM)',
+            }),
+        (argv) => {
+          if (argv._.length !== 2)
+            throw new Error('Unexpected prune arguments');
+          const dryRun = argv['dry-run'];
+          if (dryRun !== true && dryRun !== 'true')
+            throw new Error('Pass --dry-run once and only as true');
+          const keepLast = parsePositiveSafeInt(
+            '--keep-last',
+            argv['keep-last'],
+          );
+          const keepDaily = parsePositiveSafeInt(
+            '--keep-daily',
+            argv['keep-daily'],
+          );
+          const keepWeekly = parsePositiveSafeInt(
+            '--keep-weekly',
+            argv['keep-weekly'],
+          );
+          const keepMonthly = parsePositiveSafeInt(
+            '--keep-monthly',
+            argv['keep-monthly'],
+          );
+          if (
+            keepLast === undefined &&
+            keepDaily === undefined &&
+            keepWeekly === undefined &&
+            keepMonthly === undefined
+          )
+            throw new Error(
+              'Pass at least one of --keep-last, --keep-daily, --keep-weekly or --keep-monthly',
+            );
+          const policy: PruneRetentionPolicy = {
+            ...(keepLast !== undefined ? { keepLast } : {}),
+            ...(keepDaily !== undefined ? { keepDaily } : {}),
+            ...(keepWeekly !== undefined ? { keepWeekly } : {}),
+            ...(keepMonthly !== undefined ? { keepMonthly } : {}),
+          };
+          return run({
+            action: 'prune',
+            from: argv.from,
+            repositoryId: argv['repository-id'],
+            keyFile: argv['key-file'],
+            ossRegion: argv['oss-region'],
+            ossCredentialsFile: argv['oss-credentials-file'],
+            policy,
+          });
+        },
       )
       .command(
         'status',
@@ -739,8 +904,8 @@ export const backupCommand: CommandModule = {
               'oss-credentials-file',
             ]),
         async ({ backupConfig, from, repositoryId, keyFile, ...args }) => {
-          let targets;
           if (backupConfig !== undefined) {
+            let targets: BackupStatusResult[];
             try {
               const { roots } = await sourceRoots(false);
               targets = await configuredStatus(backupConfig, [
@@ -750,27 +915,20 @@ export const backupCommand: CommandModule = {
             } catch {
               throw new Error('Cannot load private --backup-config');
             }
-          } else {
-            if (!from || !repositoryId || !keyFile)
-              throw new Error(
-                'Specify --from, --repository-id and --key-file or --backup-config',
-              );
-            const result = await execute({
-              ...args,
-              action: 'status',
-              from,
-              repositoryId,
-              keyFile,
-            }).catch(() => undefined);
-            targets = [result ?? { status: 'unavailable' }];
+            await writeResult(statusReport(targets));
+            return;
           }
-          if (
-            targets.some(
-              ({ status }) => !['available', 'fresh'].includes(status),
-            )
-          )
-            process.exitCode = 1;
-          await writeResult({ verification: 'manifests-only', targets });
+          if (!from || !repositoryId || !keyFile)
+            throw new Error(
+              'Specify --from, --repository-id and --key-file or --backup-config',
+            );
+          await run({
+            ...args,
+            action: 'status',
+            from,
+            repositoryId,
+            keyFile,
+          });
         },
       )
       .command(

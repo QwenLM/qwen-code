@@ -75,7 +75,6 @@ import {
   isSystemOverloadedError,
 } from './httpErrors.js';
 import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
-import { savedWorkflowNotice, startSavedWorkflow } from './actions-workflow.js';
 import { classifyWorkflowStartError } from './workflow-start-error.js';
 import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
@@ -146,6 +145,7 @@ import {
 } from '../timing.js';
 import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { createTeamSessionActions } from './actions-team.js';
+import { savedWorkflowNotice, startSavedWorkflow } from './actions-workflow.js';
 import { createSwarmSessionActions } from './actions-swarm.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
@@ -3333,23 +3333,7 @@ export function createDaemonSessionActions({
     },
 
     async restoreWorktreeSession(sessionId, options) {
-      try {
-        return await restoreDetachedWorktreeSession(
-          sessionId,
-          options.workspaceCwd,
-        );
-      } catch (error) {
-        if (isSystemOverloadedError(error)) {
-          dispatchActionError(
-            addNotice,
-            'Restore worktree session failed',
-            error,
-            'load_session',
-            { code: 'system_overloaded' },
-          );
-        }
-        throw error;
-      }
+      return restoreDetachedWorktreeSession(sessionId, options.workspaceCwd);
     },
 
     async reloadSession(signal, options) {
@@ -4609,7 +4593,14 @@ export function createDaemonSessionActions({
       taskId: string,
       kind: DaemonSessionCancelableTaskKind,
       source?: 'cron' | 'wakeup',
+      expectedSessionId?: string,
     ) {
+      if (
+        expectedSessionId !== undefined &&
+        sessionRef.current?.sessionId !== expectedSessionId
+      ) {
+        return { cancelled: false };
+      }
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -4643,7 +4634,14 @@ export function createDaemonSessionActions({
     async controlWorkflowTask(
       taskId: string,
       action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
+      expectedSessionId?: string,
     ) {
+      if (
+        expectedSessionId !== undefined &&
+        sessionRef.current?.sessionId !== expectedSessionId
+      ) {
+        return { changed: false };
+      }
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -4665,7 +4663,13 @@ export function createDaemonSessionActions({
       }
     },
 
-    async runSavedWorkflow(name: string, args?: unknown) {
+    async runSavedWorkflow(name, args, budget, expectedSessionId) {
+      if (
+        expectedSessionId !== undefined &&
+        sessionRef.current?.sessionId !== expectedSessionId
+      ) {
+        return { started: false };
+      }
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -4673,13 +4677,9 @@ export function createDaemonSessionActions({
         'run_saved_workflow',
       );
       try {
+        const commands = getConnection().supportedCommands;
         const { changed, ...result } = await withActionTimeout(
-          startSavedWorkflow(
-            session,
-            getConnection().supportedCommands,
-            name,
-            args,
-          ),
+          startSavedWorkflow(session, commands, name, args, budget),
           'Run saved workflow timed out',
         );
         return { started: changed, ...result };

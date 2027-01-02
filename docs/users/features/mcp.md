@@ -58,6 +58,12 @@ Then enter:
   connect it. To approve it from a shell, run
   `qwen mcp approve <name>` in that project and start a new interactive session,
   or use `qwen mcp reject <name>` to deny it.
+- Outside the Docker and Podman whole-CLI sandboxes, unattended runs
+  (`qwen -p`, a piped prompt and stream-JSON input) start such a server
+  without approval. Only a server that you
+  rejected for the folder stays off, also when its entry changed since. Folder
+  trust is the boundary for these runs and is **off by default**; see
+  [What the repository can start](./headless.md#what-the-repository-can-start).
 - With `--bare` or `--safe-mode`, Qwen Code ignores servers from `settings.json`
   and the project's `.mcp.json`. Pass servers at startup with `--mcp-config`.
 - The [Linux tool execution sandbox](./sandbox.md#linux-tool-execution-sandbox)

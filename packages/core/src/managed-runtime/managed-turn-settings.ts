@@ -37,6 +37,14 @@ export interface ManagedTurnSettings {
   readonly disabledSkills?: readonly string[];
 }
 
+/** What the Store answers for a Turn the Harness started itself. */
+export interface ManagedWakeTurnSettings extends ManagedTurnSettings {
+  /** The Session's model selection, as a prompt would carry it. */
+  readonly modelSelection?: unknown;
+  /** The Session selected a model that the Turn may not use. */
+  readonly modelUnavailable?: boolean;
+}
+
 /** The reference to a text of 1 to 65,536 bytes; an empty text has none. */
 export function parseManagedHostInstructionsRef(
   value: unknown,

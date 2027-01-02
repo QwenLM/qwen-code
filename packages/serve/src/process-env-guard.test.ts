@@ -484,7 +484,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown. The launcher also resolves the opt-in worker-gateway deployment configuration from that same environment before any destructive local-storage reset and again after opening state, and scrubs worker-gateway variables from child-process environments. At startup it also reads QWEN_MANAGED_AGENT_SECURITY_PROFILE and enumerates process.env keys to reject non-canonical spellings and shared security profiles. Before opening state, the launcher reads QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB for operator consent to use the shared MySQL catalog with a development or unpinned custom runtime. It also consumes the one-shot QWEN_MANAGED_UPDATE_RECOVERY handoff before preflight and copies the remaining process environment when relaunching the previous installation after a preflight failure.',
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown. The launcher also resolves the opt-in worker-gateway deployment configuration from that same environment before any destructive local-storage reset and again after opening state, and scrubs worker-gateway variables from child-process environments. At startup it also reads QWEN_MANAGED_AGENT_SECURITY_PROFILE and enumerates process.env keys to reject non-canonical spellings and shared security profiles. Before opening state, the launcher reads QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB for operator consent to use the shared MySQL catalog with a development or unpinned custom runtime. It also reads opt-in deployment-level QWEN_TEAM_CHAT_PORT and QWEN_TEAM_CHAT_MODEL when --team is enabled to configure the isolated loopback text-only chat client. It also consumes the one-shot QWEN_MANAGED_UPDATE_RECOVERY handoff before preflight and copies the remaining process environment when relaunching the previous installation after a preflight failure.',
       accesses: {
         'computed:name': 3,
         'key:OTEL_SERVICE_NAME': 2,
@@ -492,6 +492,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB': 1,
         'key:QWEN_MANAGED_UPDATE_RECOVERY': 2,
         'key:QWEN_SERVER_TOKEN': 1,
+        'key:QWEN_TEAM_CHAT_MODEL': 1,
+        'key:QWEN_TEAM_CHAT_PORT': 1,
         whole: 7,
       },
     },
@@ -1372,6 +1374,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         'Headless safety warnings check SANDBOX and the warning opt-out in an environment argument that defaults to the process environment.',
       accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/utils/interactive-mode.ts',
+    {
+      reason:
+        'The whole-CLI sandbox launcher sets SANDBOX for the child process. Project program startup reads it to distinguish containers from local runs and Seatbelt.',
+      accesses: { 'key:SANDBOX': 1 },
     },
   ],
   [

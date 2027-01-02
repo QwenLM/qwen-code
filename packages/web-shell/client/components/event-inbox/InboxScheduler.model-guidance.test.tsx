@@ -62,6 +62,24 @@ it('keeps the draft on cancellation and only navigates after confirmation', asyn
   expect(api.updateInboxAgentSettings).not.toHaveBeenCalled();
 });
 
+it('omits Manage models when no model-settings callback is provided', async () => {
+  const api = makeClient([]);
+  api.getInboxAgentSettings.mockResolvedValue({ ...view, modelServiceIds: [] });
+  render(
+    <I18nProvider language="en">
+      <InboxScheduler
+        open
+        start="settings"
+        client={api.client}
+        onOpen={vi.fn()}
+        onEvents={vi.fn()}
+      />
+    </I18nProvider>,
+  );
+  await screen.findByRole('button', { name: 'Refresh models' });
+  expect(screen.queryByRole('button', { name: 'Manage models' })).toBeNull();
+});
+
 it('distinguishes an empty field from a missed search without clearing a stale ID', () => {
   const onChange = vi.fn();
   const picker = (ids: string[]) => (

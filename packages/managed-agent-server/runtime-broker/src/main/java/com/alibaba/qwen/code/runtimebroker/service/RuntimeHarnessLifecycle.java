@@ -58,15 +58,18 @@ final class RuntimeHarnessLifecycle {
     RuntimeBindingRecord idleBinding(String tenantId, String bindingId, long generation) {
         requireOpen(closed);
         var binding = bindingRepository.findById(bindingId);
+        boolean external = binding != null && WorkspaceExecutionProfile.supportsIndividualExternalRelease(binding.getRequest());
+        boolean resume = external && binding.getState() == RuntimeBindingRecord.State.DRAINING
+                && binding.isDrainRequested();
         if (binding == null || binding.getGeneration() != generation || !binding.getBindingId().equals(bindingId)
-                || binding.getState() != RuntimeBindingRecord.State.READY || binding.isDrainRequested()
-                || binding.getOperationOwner() != null || binding.getLease() == null
+                || !resume && (binding.getState() != RuntimeBindingRecord.State.READY || binding.isDrainRequested())
+                || !external && binding.getOperationOwner() != null || binding.getLease() == null
                 || !binding.getRequest().getScope().getTenantId().equals(tenantId)
                 || !"session".equals(binding.getRequest().getScope().getIsolationClass())
-                || !RuntimeProviderKinds.LOCAL_PROCESS.equals(binding.getRequest().getProvisionerKind())
+                || !external && !RuntimeProviderKinds.LOCAL_PROCESS.equals(binding.getRequest().getProvisionerKind())
                 || !provisioner.supportsDrainedStop(binding)
                 || !bindingRepository.isIdleBinding(binding)
-                || provisioner.registeredLocalPid(binding.getProvisionSeed().getProvisionRequestId(),
+                || !external && provisioner.registeredLocalPid(binding.getProvisionSeed().getProvisionRequestId(),
                         binding.getResourceHandle().toJson()) == null) {
             return null;
         }
@@ -74,8 +77,11 @@ final class RuntimeHarnessLifecycle {
     }
 
     CompletionStage<Boolean> releaseIdleBinding(String tenantId, String bindingId, long generation) {
-        var binding = idleBinding(tenantId, bindingId, generation);
-        return binding == null ? CompletableFuture.completedFuture(false)
+        boolean external = bindingId.startsWith("external/");
+        String id = external ? bindingId.substring("external/".length()) : bindingId;
+        var binding = idleBinding(tenantId, id, generation);
+        return binding == null || external != WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
+                ? CompletableFuture.completedFuture(false)
                 : drainCoordinator.drainBinding(binding, null, null, null, true).thenApply(ignored -> true);
     }
 

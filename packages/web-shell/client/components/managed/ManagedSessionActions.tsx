@@ -10,7 +10,17 @@ import {
   SidebarActionSheet,
   type SidebarSheetAction,
 } from '../../sidebar-core/SidebarActionSheet';
-import { ManagedSheetContext } from './ManagedStandaloneSidebar';
+import { StandaloneContext } from '../../config/standalone';
+import { useWebShellNavigation } from '../../navigation';
+import { useWebShellPortalRoot } from '../../portalRoot';
+import { writeClipboardText } from '../../utils/clipboard';
+import { hasManagedAppMarker } from '../../utils/managed-app-marker';
+import { requestToast } from '../ToastHost';
+import {
+  ManagedGatewayContext,
+  ManagedSheetContext,
+} from './ManagedStandaloneSidebar';
+import { buildManagedSessionLink } from './managed-session-storage';
 import { useManagedGitMenu } from './use-managed-git-menu';
 import { useI18n } from '../../i18n';
 import { SessionMenuTrigger } from '../../sidebar-core/SessionActions';
@@ -23,9 +33,10 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { DialogShell } from '../dialogs/DialogShell';
-import type {
-  ManagedAgentSessionSummary,
-  ManagedLifecycleAction,
+import {
+  canRetryManagedLifecycleOperation,
+  type ManagedAgentSessionSummary,
+  type ManagedLifecycleAction,
 } from './managed-agent-provider';
 import type { ManagedLifecycleState } from './use-managed-session-lifecycle';
 
@@ -116,12 +127,34 @@ export function ManagedSessionActions({
   const menuHandoff = useManagedGitMenu();
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
-  const canManage = Object.entries(session.capabilities).some(
-    ([key, value]) => key.startsWith('session') && value === true,
-  );
   const sheet = useContext(ManagedSheetContext);
+  const gateway = useContext(ManagedGatewayContext);
+  const standalone = useContext(StandaloneContext);
+  const basePath = useWebShellNavigation()?.basePath;
+  const toastScope = useWebShellPortalRoot();
+  const link =
+    sidebar &&
+    typeof window !== 'undefined' &&
+    (gateway || (standalone && basePath !== undefined && hasManagedAppMarker()))
+      ? buildManagedSessionLink(window.location, session.sessionId, basePath)
+      : undefined;
+  const copyLink = link
+    ? () => {
+        void writeClipboardText(link).then(
+          () =>
+            requestToast('success', t('sidebar.sessionLinkCopied'), toastScope),
+          () =>
+            requestToast(
+              'error',
+              t('sidebar.sessionLinkCopyFailed'),
+              toastScope,
+            ),
+        );
+      }
+    : undefined;
   const hasSessionItems = Boolean(
     actions.length ||
+      copyLink ||
       onExport ||
       state ||
       onRename ||
@@ -147,7 +180,10 @@ export function ManagedSessionActions({
   );
   const disabled = Boolean(state?.canConfirm || state?.busy);
   const confirm =
-    state?.canConfirm && !state.busy && (canManage || state.status !== 'failed')
+    state?.canConfirm &&
+    !state.busy &&
+    (state.status !== 'failed' ||
+      canRetryManagedLifecycleOperation(session, state))
       ? t(
           state.status === 'failed'
             ? 'managed.lifecycle.retry'
@@ -156,6 +192,13 @@ export function ManagedSessionActions({
       : undefined;
   if (sheet) {
     const items: SidebarSheetAction[] = [];
+    if (copyLink)
+      items.push({
+        id: 'copyLink',
+        icon: null,
+        label: t('sidebar.copySessionLink'),
+        onSelect: copyLink,
+      });
     if (onRename)
       items.push({
         id: 'rename',
@@ -303,6 +346,11 @@ export function ManagedSessionActions({
         className={onExport ? 'w-72 max-w-[calc(100vw-1rem)]' : undefined}
         {...(hasDialogHandoff && menuHandoff.menuProps)}
       >
+        {copyLink && (
+          <DropdownMenuItem onSelect={copyLink}>
+            {t('sidebar.copySessionLink')}
+          </DropdownMenuItem>
+        )}
         {onRename && (
           <DropdownMenuItem
             disabled={disabled}

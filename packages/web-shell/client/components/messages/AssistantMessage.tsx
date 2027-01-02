@@ -15,6 +15,7 @@ import {
   ThumbsUpIcon,
 } from 'lucide-react';
 import { Markdown } from './Markdown';
+import { pagedTableText } from './PagedMarkdownTable';
 import { SelectionCopyMenu } from './SelectionCopyMenu';
 import type { ReplyQuote } from '../../utils/reply-quote';
 import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
@@ -60,6 +61,8 @@ import styles from './AssistantMessage.module.css';
 import { HookStatistics } from './HookStatistics';
 import type { HookStatisticsTurn } from './hook-statistics-context';
 import { ReadAloudButton } from '../../read-aloud/ReadAloudButton';
+
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 export interface AssistantMessageProps {
   sourceRecordIds?: readonly string[];
@@ -172,10 +175,18 @@ export const AssistantMessage = memo(function AssistantMessage({
       if (format === 'text') {
         const body = (copySource ?? contentRef).current;
         if (!body) return;
-        const range = body.ownerDocument.createRange();
-        range.selectNodeContents(body);
-        const extracted = getSelectedReplyText(body, range);
-        value = extracted && extracted.trim() ? extracted : content;
+        const tableText =
+          typeof __QWEN_HTML_EXPORT__ === 'undefined'
+            ? pagedTableText(body)
+            : undefined;
+        if (tableText !== undefined) {
+          value = tableText;
+        } else {
+          const range = body.ownerDocument.createRange();
+          range.selectNodeContents(body);
+          const extracted = getSelectedReplyText(body, range);
+          value = extracted && extracted.trim() ? extracted : content;
+        }
       }
       void writeClipboardText(value)
         .then(format === 'text' ? flashCopied : flashMarkdownCopied)

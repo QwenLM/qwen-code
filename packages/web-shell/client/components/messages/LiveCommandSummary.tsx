@@ -1,4 +1,12 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildTailBytes,
+  isWorkspaceBuild,
+  workspaceBuildProgress,
+} from './workspace-build-progress';
+import { testRunProgress } from './test-run-progress';
 import type { ACPToolCall } from '../../adapters/types';
+import { useShellDetails } from '../../shellDetailsContext';
 import { isBackgroundSubAgentToolCall } from '../../adapters/toolClassification';
 import { useSharedNow } from '../../hooks/useSharedNow';
 import { useI18n } from '../../i18n';
@@ -8,6 +16,7 @@ import {
   getWaitReason,
   isActiveToolStatus,
   isShellToolName,
+  parseTimedWaitCommand,
   sanitizeControlChars,
   truncateText,
 } from './toolFormatting';
@@ -30,26 +39,17 @@ export function liveCommands(tools: ACPToolCall[]) {
         !tool.args?.is_background &&
         !tool.args?.run_in_background,
     )
-    ? active.map((tool) => ({ tool, ...describeCommand(tool) }))
+    ? active.map((tool) => ({ tool, ...describeCommand(tool.args?.command) }))
     : undefined;
 }
 
-function describeCommand(tool: ACPToolCall) {
-  const command =
-    typeof tool.args?.command === 'string' ? tool.args.command : '';
-  const sleep =
-    /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/.exec(
-      command,
-    );
-  if (sleep) {
-    const [, value, unit] = sleep;
-    const seconds =
-      Number(value) *
-      (unit === 'd' ? 86400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
-    if (Number.isSafeInteger(Math.ceil(seconds)) && value.length <= 16) {
-      return { core: `sleep ${value}${unit}`, seconds };
-    }
-  }
+function describeCommand(command: unknown): {
+  core: string;
+  seconds?: number;
+} {
+  if (typeof command !== 'string') return { core: 'Shell' };
+  const timedWait = parseTimedWaitCommand(command);
+  if (timedWait) return timedWait;
   // Never echo arbitrary arguments, inline scripts, assignments or URL credentials.
   const head = command.slice(0, 256).replace(/^[ \t]+/, '');
   const raw =
@@ -106,6 +106,213 @@ function clock(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
+function WaitTrack({ fraction }: { fraction: number }) {
+  return (
+    <span className={styles.track} aria-hidden="true">
+      <span style={{ width: `${fraction * 100}%` }} />
+    </span>
+  );
+}
+
+function WaitActivity({
+  reason,
+  now,
+  fraction,
+  enabled,
+}: {
+  reason?: string;
+  now: number;
+  fraction: number;
+  enabled: boolean;
+}) {
+  const { t } = useI18n();
+  const context = useShellDetails();
+  const details = enabled ? context : undefined;
+  const {
+    sessionId,
+    getTaskRuntime,
+    runningShells = [],
+    snapshotAt,
+  } = details ?? {};
+  const matched = reason?.match(/\bbg_[0-9a-f]{8}\b/g);
+  const ids = matched ? [...new Set(matched)] : undefined;
+  const task = ids
+    ? ids.length === 1
+      ? details?.getTask(ids[0])
+      : undefined
+    : runningShells.length === 1
+      ? runningShells[0]
+      : undefined;
+  const running =
+    task && task.isBackgrounded !== false && task.status === 'running'
+      ? task
+      : undefined;
+  const { id, startTime, command } = running ?? {};
+  const source = useMemo(
+    () => ({
+      sessionId,
+      id,
+      startTime,
+      parse:
+        command && isWorkspaceBuild(command)
+          ? workspaceBuildProgress()
+          : testRunProgress(command ?? ''),
+    }),
+    [command, id, startTime, sessionId],
+  );
+  const targetKey = `${sessionId ?? ''}:${id ?? ''}:${startTime ?? ''}:${command ?? ''}`;
+  const lastTargetRef = useRef(targetKey);
+  const epochRef = useRef(0);
+  if (lastTargetRef.current !== targetKey) {
+    lastTargetRef.current = targetKey;
+    epochRef.current += 1;
+  }
+  const [sample, setSample] = useState<{
+    at: number;
+    source: typeof source;
+    progress?: {
+      done: number;
+      total: number;
+      failed?: number;
+      current?: boolean;
+    };
+    epoch: number;
+  }>();
+  const requestRef = useRef(0);
+  const settledRef = useRef(0);
+  const mountedRef = useRef(false);
+  const [visible, setVisible] = useState(() => !document.hidden);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const update = () => {
+      const hidden = document.hidden;
+      setVisible(!hidden);
+      if (hidden) {
+        epochRef.current += 1;
+        setSample(undefined);
+      }
+    };
+    document.addEventListener('visibilitychange', update);
+    update();
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+
+  useEffect(() => {
+    setSample(undefined);
+  }, [targetKey]);
+
+  useEffect(() => {
+    if (!running || !sessionId || !getTaskRuntime || !visible) return;
+    const taskId = running.id;
+    const epoch = epochRef.current;
+    const requestedAt = Date.now();
+    const requestId = ++requestRef.current;
+    const isCurrent = () =>
+      mountedRef.current &&
+      !document.hidden &&
+      epochRef.current === epoch &&
+      lastTargetRef.current === targetKey;
+    void getTaskRuntime(taskId, {
+      tailBytes: source.parse ? buildTailBytes : 1,
+    })
+      .then((result) => {
+        if (!isCurrent() || requestId < settledRef.current) return;
+        settledRef.current = requestId;
+        const { runtime } = result;
+        if (
+          result.sessionId !== sessionId ||
+          result.taskId !== taskId ||
+          !runtime?.outputBytes ||
+          runtime.outputAgeMs === undefined
+        ) {
+          setSample(undefined);
+          return;
+        }
+        const at = requestedAt - runtime.outputAgeMs;
+        const progress = source.parse?.(runtime);
+        setSample({ source, progress, at, epoch });
+      })
+      .catch(() => {
+        if (!isCurrent() || requestId < settledRef.current) return;
+        settledRef.current = requestId;
+        setSample(undefined);
+      });
+  }, [
+    getTaskRuntime,
+    running,
+    sessionId,
+    snapshotAt,
+    source,
+    targetKey,
+    visible,
+  ]);
+
+  const timer = <WaitTrack fraction={fraction} />;
+
+  // Session polling pauses while the tasks panel owns refreshes.
+  if (
+    (!task || running) &&
+    details?.snapshotAt !== undefined &&
+    now - details.snapshotAt > 10000
+  )
+    return timer;
+  const background = t('runningCommands.live.background');
+  const current =
+    sample && sample.epoch === epochRef.current && sample.source === source
+      ? sample
+      : undefined;
+  const progress = current?.progress;
+  const count = progress && (
+    <>
+      {t(
+        progress.current
+          ? 'runningCommands.live.currentTest'
+          : progress.failed !== undefined
+            ? 'runningCommands.live.tests'
+            : 'runningCommands.live.packages',
+      )}{' '}
+      <bdi dir="ltr">
+        {progress.done}/{progress.total}
+      </bdi>
+      {!!progress.failed &&
+        ` · ${t('runningCommands.live.failed', { count: progress.failed })}`}
+    </>
+  );
+  return (
+    <>
+      {ids && progress && !progress.current ? (
+        <WaitTrack fraction={progress.done / progress.total} />
+      ) : (
+        timer
+      )}
+      {task && task.isBackgrounded !== false ? (
+        <span className={styles.activity}>
+          {!ids && `${background} · `}
+          <MachineText>{describeCommand(task.command).core}</MachineText>
+          {' · '}
+          {count ?? t(`tasks.${task.status}`)}
+          {current &&
+            ` · ${t('runningCommands.live.outputAge', { time: formatLiveElapsed(now - current.at) })}`}
+        </span>
+      ) : (
+        !ids &&
+        runningShells.length > 1 && (
+          <span className={styles.activity}>
+            {background} · {t('tasks.running')} × {runningShells.length}
+          </span>
+        )
+      )}
+    </>
+  );
+}
+
 export function LiveCommandSummary({
   commands,
 }: {
@@ -122,8 +329,11 @@ export function LiveCommandSummary({
           seconds === undefined
             ? getShellToolSemanticDescription(tool)
             : getWaitReason(tool);
-        const formattedDescription = description
-          ? sanitizeControlChars(truncateText(description, 120))
+        const truncatedDescription = description
+          ? truncateText(description, 120)
+          : undefined;
+        const formattedDescription = truncatedDescription
+          ? sanitizeControlChars(truncatedDescription)
           : undefined;
         const inlineCommand = !formattedDescription && seconds === undefined;
         const showSecondaryRow =
@@ -177,18 +387,20 @@ export function LiveCommandSummary({
             )}
             {elapsed !== undefined && seconds !== undefined && (
               <>
-                <span className={styles.track} aria-hidden="true">
-                  <span
-                    style={{
-                      width: `${seconds ? Math.min(1, elapsed / seconds) * 100 : 100}%`,
-                    }}
-                  />
-                </span>
                 <span>
                   {t('runningCommands.live.remaining', {
                     time: clock(Math.max(0, Math.ceil(seconds - elapsed))),
                   })}
                 </span>
+                <WaitActivity
+                  reason={description}
+                  enabled={
+                    commands.length === 1 &&
+                    truncatedDescription === description
+                  }
+                  now={now}
+                  fraction={seconds ? Math.min(1, elapsed / seconds) : 1}
+                />
               </>
             )}
           </span>
