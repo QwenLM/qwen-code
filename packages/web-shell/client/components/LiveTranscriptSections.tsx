@@ -36,6 +36,7 @@ import {
   type TranscriptViewportProps,
 } from './TranscriptViewport';
 import { RewindDialog } from './dialogs/RewindDialog';
+import { ToolDetailsDrawerScope } from './messages/tools/ToolDetailsDrawer';
 
 export interface LocalAnchoredMessage {
   anchorAfterId?: string;
@@ -316,13 +317,18 @@ export const LiveMessageList = memo(
     if (preview) return preview;
     return (
       <TodoContextsProvider timeline={todoTimeline} details={todoDetails}>
-        <TranscriptViewport
-          {...props}
-          ref={ref}
-          sessionViewportComponent={DaemonTranscriptViewport}
-          messages={displayMessages}
-          transcriptBlockCount={live.blocks.length}
-        />
+        <ToolDetailsDrawerScope
+          sessionId={props.loadingTranscript ? undefined : props.sessionKey}
+          workspaceCwd={props.workspaceCwd}
+        >
+          <TranscriptViewport
+            {...props}
+            ref={ref}
+            sessionViewportComponent={DaemonTranscriptViewport}
+            messages={displayMessages}
+            transcriptBlockCount={live.blocks.length}
+          />
+        </ToolDetailsDrawerScope>
       </TodoContextsProvider>
     );
   }),

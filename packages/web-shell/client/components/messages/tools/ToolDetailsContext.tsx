@@ -1,14 +1,89 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useState,
+  type ComponentType,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { isShellResultDisplay } from '../../../utils/shell-result-display';
 import type { ACPToolCall } from '../../../adapters/types';
+import type { TurnOutputOpenRequest } from '../../artifacts/TurnOutputs';
 import { isActiveToolStatus } from '../toolFormatting';
 import { useI18n } from '../../../i18n';
+import { TrajectoryLink } from '../../../trajectory/TrajectoryLink';
+import styles from './ToolChrome.module.css';
+
+export interface ToolDetailsActionProps {
+  tool: ACPToolCall;
+  groupSummary?: RefObject<HTMLElement | null>;
+  grouped?: boolean;
+  target: { callId: string; records?: readonly string[] };
+  onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
+}
+
+export const ToolTurnContext = createContext<string | null>(null);
+
+export const ToolDetailsActionContext = createContext<
+  | {
+      owner: string;
+      workspaceCwd?: string;
+      collapsedTurns: Map<string, HTMLElement>;
+      Action: ComponentType<ToolDetailsActionProps>;
+    }
+  | undefined
+>(undefined);
+
+export const useCollapsedTurnRef =
+  import.meta.env.MODE === 'transcript'
+    ? () => undefined
+    : function useInteractiveTurnRef(turnId: string) {
+        const scope = useContext(ToolDetailsActionContext);
+        const register = useCallback(
+          (node: HTMLDivElement | null) => {
+            if (node) scope?.collapsedTurns.set(turnId, node);
+            else scope?.collapsedTurns.delete(turnId);
+          },
+          [scope, turnId],
+        );
+        return scope ? register : undefined;
+      };
+
+export function ToolRowActions({
+  tool,
+  sourceRecordIds,
+  groupSummary,
+  grouped,
+  onTurnOutputOpen,
+}: Omit<ToolDetailsActionProps, 'target'> & {
+  sourceRecordIds?: readonly string[];
+}) {
+  const scope = useContext(ToolDetailsActionContext);
+  const loader = useContext(ToolDetailsContext);
+  const target = {
+    callId: tool.toolCallId?.trim() || tool.callId,
+    records: tool.sourceRecordIds ?? sourceRecordIds,
+  };
+  return (
+    <>
+      {!grouped && (
+        <TrajectoryLink target={target} className={styles.trajectoryLink} />
+      )}
+      {scope && !loader && (
+        <scope.Action
+          key={JSON.stringify([scope.owner, tool.callId, tool.toolName])}
+          tool={tool}
+          groupSummary={groupSummary}
+          grouped={grouped}
+          target={target}
+          onTurnOutputOpen={onTurnOutputOpen}
+        />
+      )}
+    </>
+  );
+}
 
 export type ToolDetailsNote =
   | 'input_too_large'

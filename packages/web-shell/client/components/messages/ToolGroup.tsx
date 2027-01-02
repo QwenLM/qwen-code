@@ -128,7 +128,6 @@ import {
   type ToolHeaderKind,
   useWebShellCustomization,
 } from '../../customization';
-import { TrajectoryLink } from '../../trajectory/TrajectoryLink';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './tools/ToolChrome.module.css';
 import {
@@ -147,7 +146,7 @@ import {
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ToolFilePreviewButton } from './ToolFilePreviewButton';
 import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
-import { ToolDetailsContext } from './tools/ToolDetailsContext';
+import { ToolDetailsContext, ToolRowActions } from './tools/ToolDetailsContext';
 import { acpDataResult } from './data-result';
 import { DataResultCard } from './DataResultCard';
 import { getAutofixPrToolView } from './autofix-pr-tool';
@@ -209,7 +208,7 @@ function openMonitorDetailsOnce(
 // ToolLine's lineDetail block below. Tools NOT in this set render the call's
 // own arguments and recorded output in their expanded card; the collapsed row
 // still shows the one-line summary from getToolResultSummary.
-function hasDetailView(tool: ACPToolCall): boolean {
+export function hasDetailView(tool: ACPToolCall): boolean {
   const name = tool.toolName.toLowerCase();
   return (
     isShellToolName(name) ||
@@ -649,7 +648,7 @@ function cancelledOutputText(rawOutput: unknown): string {
   return '';
 }
 
-function GenericToolDetails({
+export function GenericToolDetails({
   tool,
   pending,
   cancelled,
@@ -801,6 +800,7 @@ function TodoToolBody({
 }
 
 interface ToolLineProps {
+  groupSummary?: React.RefObject<HTMLElement | null>;
   tool: ACPToolCall;
   sourceRecordIds?: readonly string[];
   approval?: PermissionRequest | null;
@@ -1598,6 +1598,10 @@ function areToolLinePropsEqual(
   const b = next.tool;
   return (
     a.callId === b.callId &&
+    (import.meta.env.MODE === 'transcript' ||
+      (a.toolCallId === b.toolCallId &&
+        a.sourceRecordIds === b.sourceRecordIds &&
+        prev.sourceRecordIds === next.sourceRecordIds)) &&
     a.generatedUiToolCallId === b.generatedUiToolCallId &&
     a.toolName === b.toolName &&
     a.status === b.status &&
@@ -1707,6 +1711,7 @@ function renderWithSessionLinks(
 
 export const ToolLine = memo(function ToolLine({
   tool,
+  groupSummary,
   sourceRecordIds,
   approval,
   workspaceCwd,
@@ -2143,15 +2148,15 @@ export const ToolLine = memo(function ToolLine({
   return (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
       {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+        import.meta.env.MODE !== 'transcript' &&
         !hideHeader &&
         summaryOnly &&
         transcriptRenderMode === 'interactive' && (
-          <TrajectoryLink
-            target={{
-              callId: tool.toolCallId?.trim() || tool.callId,
-              records: tool.sourceRecordIds ?? sourceRecordIds,
-            }}
-            className={styles.trajectoryLink}
+          <ToolRowActions
+            tool={tool}
+            groupSummary={groupSummary}
+            sourceRecordIds={sourceRecordIds}
+            onTurnOutputOpen={onTurnOutputOpen}
           />
         )}
       {hideHeader && isRunningTool && elapsed && (
@@ -2814,15 +2819,16 @@ export const ToolGroup = memo(function ToolGroup({
         className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
         {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
-          singleTool &&
+          import.meta.env.MODE !== 'transcript' &&
+          tools[0] &&
           !compactToolLines &&
           !documentMode && (
-            <TrajectoryLink
-              target={{
-                callId: singleTool.toolCallId?.trim() || singleTool.callId,
-                records: singleTool.sourceRecordIds ?? sourceRecordIds,
-              }}
-              className={styles.trajectoryLink}
+            <ToolRowActions
+              tool={tools[0]}
+              groupSummary={revealTargetRef}
+              grouped={!singleTool}
+              sourceRecordIds={sourceRecordIds}
+              onTurnOutputOpen={onTurnOutputOpen}
             />
           )}
         <button
@@ -3015,6 +3021,7 @@ export const ToolGroup = memo(function ToolGroup({
                       <ToolLine
                         key={`tool:${tool.callId}`}
                         tool={tool}
+                        groupSummary={revealTargetRef}
                         sourceRecordIds={sourceRecordIds}
                         approval={pendingApproval}
                         workspaceCwd={workspaceCwd}

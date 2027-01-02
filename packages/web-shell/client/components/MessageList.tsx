@@ -80,6 +80,10 @@ import {
   type ChartLanguageRegistry,
 } from './messages/MarkdownChartRenderer';
 import { MessageItem } from './MessageItem';
+import {
+  useCollapsedTurnRef,
+  ToolTurnContext,
+} from './messages/tools/ToolDetailsContext';
 import { useReadAloudTranscriptTeardown } from '../read-aloud/read-aloud-controller';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 import {
@@ -2997,6 +3001,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   const narrow = layout === 'phone';
   const { t, language } = useI18n();
   const hasToggle = turnCollapse.hiddenCount > 0;
+  const registerCollapsedTurn = useCollapsedTurnRef(turnCollapse.turnId);
   const liveStartedAt = turnCollapse.liveStartedAt;
   const showMetadataRow = hasTurnMetadataRow(turnCollapse);
 
@@ -3051,6 +3056,9 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
         hasToggle
           ? `${turnCollapseStyles.collapseRow} ${turnCollapseStyles.collapseRowClickable}`
           : turnCollapseStyles.collapseRow
+      }
+      ref={
+        hasToggle && turnCollapse.collapsed ? registerCollapsedTurn : undefined
       }
       role={hasToggle ? 'button' : undefined}
       tabIndex={hasToggle ? 0 : undefined}
@@ -7095,9 +7103,23 @@ export const MessageList = memo(
         const item = visibleItems[itemIndex];
         if (!item) return null;
 
+        if (
+          import.meta.env.MODE !== 'transcript' &&
+          item.type === 'message' &&
+          item.message.role === 'tool_group'
+        ) {
+          return (
+            <ToolTurnContext.Provider
+              value={visibleTurnIdByDisplayIndex[itemIndex]}
+            >
+              {renderDisplayItem(item)}
+            </ToolTurnContext.Provider>
+          );
+        }
         return renderDisplayItem(item);
       },
       [
+        visibleTurnIdByDisplayIndex,
         renderWatch,
         hasHeader,
         welcomeHeader,

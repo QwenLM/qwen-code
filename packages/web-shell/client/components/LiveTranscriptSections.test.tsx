@@ -3,7 +3,8 @@
  * Pins the leaf half of the transcript-subscription split: the App root stops
  * subscribing structurally, and these wrappers must be the ones that do.
  */
-import { act, useSyncExternalStore } from 'react';
+import { act, useContext, useSyncExternalStore } from 'react';
+import { ToolDetailsActionContext } from './messages/tools/ToolDetailsContext';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
@@ -15,6 +16,7 @@ const live = vi.hoisted(() => ({
   blocks: [] as readonly DaemonTranscriptBlock[],
   listeners: new Set<() => void>(),
   options: [] as Array<{ structuralOnly?: boolean } | undefined>,
+  detailsAvailable: false,
   viewportMessages: [] as readonly unknown[],
   rewindBlocks: [] as readonly DaemonTranscriptBlock[],
 }));
@@ -48,6 +50,7 @@ vi.mock('../hooks/useMessages', () => ({
 
 vi.mock('./TranscriptViewport', () => ({
   TranscriptViewport: (props: { messages: readonly unknown[] }) => {
+    live.detailsAvailable = Boolean(useContext(ToolDetailsActionContext));
     live.viewportMessages = props.messages;
     return null;
   },
@@ -102,6 +105,18 @@ describe('Live transcript wrappers', () => {
     root = createRoot(container);
     act(() => root!.render(node));
   }
+
+  it('withdraws tool details while loading another transcript', () => {
+    const props = { recapMessage: null, messagesRef: { current: [] }, t };
+    mount(<LiveMessageList {...props} sessionKey="s1" />);
+    expect(live.detailsAvailable).toBe(true);
+    act(() =>
+      root!.render(
+        <LiveMessageList {...props} sessionKey="s2" loadingTranscript />,
+      ),
+    );
+    expect(live.detailsAvailable).toBe(false);
+  });
 
   it('LiveMessageList subscribes to the full live transcript (never structuralOnly) and renders its blocks', () => {
     mount(
