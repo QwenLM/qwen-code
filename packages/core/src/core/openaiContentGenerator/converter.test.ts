@@ -1603,7 +1603,7 @@ describe('OpenAIContentConverter', () => {
 
       expect(toolMessage).toBeDefined();
       expect(typeof toolMessage?.content === 'string').toBe(true);
-      expect(toolMessage?.content).toContain('Image content');
+      expect(toolMessage?.content).toBe('Image content');
       expect(userMessage).toBeDefined();
       const userContent = wireParts(userMessage);
       expect(Array.isArray(userContent)).toBe(true);
@@ -1794,6 +1794,7 @@ describe('OpenAIContentConverter', () => {
       const toolMessages = byRole(messages, 'tool');
       expect(toolMessages).toHaveLength(2);
       expect(byRole(messages, 'user')).toHaveLength(0);
+      expect(textsOf(wireParts(toolMessages[0]))).toEqual(['r1']);
       expect(imageUrlOf(wireParts(toolMessages[0]))).toBe(
         'data:image/png;base64,aaa',
       );
