@@ -154,7 +154,6 @@ function collectPromptEvent(
       Object.hasOwn(meta, 'subagentType'))
   ) {
     if (collector.legacyBlockingResponse && !collector.legacyAnswerReady) {
-      collector.legacyHasMainText = false;
       collector.legacyAnswerReady = false;
     }
     return;

@@ -62,7 +62,13 @@ function start(
       | 'live'
       | 'disconnect'
       | 'cleanup';
-    legacyAnswer?: 'plain' | 'combined' | 'partial' | 'empty';
+    legacyAnswer?:
+      | 'plain'
+      | 'combined'
+      | 'partial'
+      | 'empty'
+      | 'interleaved'
+      | 'delegate-only';
     trailer?: 'goal' | 'attribution';
     foreignTerminal?: boolean;
     acceptAfterTerminal?: boolean;
@@ -135,7 +141,15 @@ function start(
           options.legacyMode === 'cancel'
         ) {
           const meta = { usage: { output: 2 } };
-          if (options.legacyAnswer === 'combined') {
+          if (
+            options.legacyAnswer === 'interleaved' ||
+            options.legacyAnswer === 'delegate-only'
+          ) {
+            if (options.legacyAnswer === 'interleaved')
+              yield textFrame('round one');
+            yield textFrame('subagent text', { parentToolCallId: 'child' });
+            yield textFrame('', meta);
+          } else if (options.legacyAnswer === 'combined') {
             yield textFrame('round one', meta);
           } else {
             if (options.legacyAnswer !== 'empty') yield textFrame('round one');
@@ -527,6 +541,26 @@ it.each(['eof', 'error'] as const)(
   },
 );
 
+it.each(['eof', 'cleanup'] as const)(
+  'remembers main text across an attributed chunk before usage on %s',
+  async (legacyMode) => {
+    for (const legacyAnswer of ['interleaved', 'delegate-only'] as const) {
+      const run = start({ blocking: true, legacyMode, legacyAnswer });
+      try {
+        await expectBlockingReply(
+          run,
+          legacyAnswer === 'interleaved'
+            ? 'round onesubagent text'
+            : 'subagent text',
+          legacyAnswer === 'delegate-only',
+        );
+      } finally {
+        stopEventStream(run.state, 'session');
+      }
+    }
+  },
+);
+
 it('preserves the blocking answer during a late cancel on a live stream', async () => {
   const run = start({ blocking: true, legacyMode: 'live' });
   try {
@@ -595,10 +629,17 @@ it('times out when a legacy response receives no collection signal', async () =>
   }
 });
 
-it('cancels before SSE acceptance without posting the prompt', async () => {
+it('rejects a concurrent prompt and keeps the first cancellable before SSE acceptance', async () => {
   const run = start({ holdConnection: true });
   try {
     await new Promise<void>((resolve) => setImmediate(resolve));
+    const second = await agentTools(run.state)
+      .find((entry) => entry.name === 'prompt')!
+      .handler({ prompt: 'second turn' }, undefined);
+    expect(second.isError).toBe(true);
+    expect(second.content[0]!.text).toContain(
+      'Another prompt is already in progress',
+    );
     await agentTools(run.state)
       .find((entry) => entry.name === 'prompt_cancel')!
       .handler({}, undefined);
