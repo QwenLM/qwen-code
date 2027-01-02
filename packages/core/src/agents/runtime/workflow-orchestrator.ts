@@ -47,6 +47,7 @@ import {
   WorkflowAgentFailedError,
 } from './workflow-agent-failure.js';
 import { resolveStallMs, runStallResilient } from './workflow-stall.js';
+import { formatWorkflowErrorMessage } from '../workflow-result-format.js';
 import {
   prepareWorkflowSchema,
   validateStructuredResult,
@@ -2728,7 +2729,7 @@ export class WorkflowOrchestrator {
               );
             } else {
               debugLogger.warn(
-                `[Workflow] agent settled to null: ${extractErrorMessage(err)}`,
+                `[Workflow] agent settled to null: ${formatWorkflowErrorMessage(err)}`,
               );
             }
             return null;
@@ -2895,7 +2896,7 @@ export class WorkflowOrchestrator {
       // so duck-type on `.message` instead. `String(vmError)` would coerce
       // to "Error: <msg>" which is the wrong shape for a clean message.
       throw new WorkflowExecutionError(
-        extractErrorMessage(err),
+        formatWorkflowErrorMessage(err),
         sandbox.getPhases(),
         sandbox.getLogs(),
         sandbox.getMeta(),
@@ -3198,20 +3199,4 @@ async function runPipelineChain(
     prev = await stage(prev, item, idx);
   }
   return prev;
-}
-
-/**
- * Duck-typed message extraction. `instanceof Error` is realm-local; vm-realm
- * Errors raised inside the sandbox are NOT instances of host Error from the
- * orchestrator's perspective, so the standard `err instanceof Error ?
- * err.message : String(err)` pattern produces "Error: msg" via toString().
- * This helper falls back to the .message property regardless of realm.
- */
-function extractErrorMessage(err: unknown): string {
-  if (err && typeof err === 'object' && 'message' in err) {
-    const m = (err as { message: unknown }).message;
-    if (typeof m === 'string') return m;
-    return String(m);
-  }
-  return String(err);
 }
