@@ -246,6 +246,16 @@ describe('supported language resolution', () => {
     },
   );
 
+  it.each(SUPPORTED_LANGUAGES)(
+    'defines labels whose localized form can match English in $code',
+    async ({ code }) => {
+      const catalog = await loadCatalog(code);
+      for (const key of ['Auto', 'total', 'source']) {
+        expect(catalog[key], `${code}: ${key}`).toMatch(/\S/);
+      }
+    },
+  );
+
   // A merge can add English keys without touching ar.js, and only check-i18n
   // would notice, so pin the shipped catalog here too.
   it('keeps the shipped Arabic catalog key-for-key with en.js', async () => {

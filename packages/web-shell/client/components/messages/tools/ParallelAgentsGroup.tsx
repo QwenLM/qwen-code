@@ -474,6 +474,8 @@ export function ParallelAgentsGroup({
                   const desc = getAgentDescription(agent);
                   const unavailableReason =
                     getSubagentDetailsUnavailableReason(agent);
+                  const detailsDrawerAvailable =
+                    !!subagentDetails && !documentMode && !unavailableReason;
                   const toolHint = getAgentCurrentToolHint(agent, t);
                   const stats = getAgentStats(agent, now);
                   const activity = toolHint || stats.cancellationReason;
@@ -616,7 +618,7 @@ export function ParallelAgentsGroup({
                       )}
                       {import.meta.env.MODE !== 'transcript' &&
                         !approvalPending &&
-                        !subagentDetails &&
+                        !detailsDrawerAvailable &&
                         rowApproval && (
                           <AutoApprovalDisclosure snapshot={rowApproval} />
                         )}

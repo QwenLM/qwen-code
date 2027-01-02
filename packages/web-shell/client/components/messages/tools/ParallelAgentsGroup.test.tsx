@@ -1679,6 +1679,47 @@ describe('ParallelAgentsGroup activity rendering', () => {
     expect(onOpen).toHaveBeenCalledWith(nested);
   });
 
+  it('shows the Auto approval disclosure when the details drawer cannot open', () => {
+    const onOpen = vi.fn();
+    const failed = agent({
+      callId: 'failed-details',
+      status: 'failed',
+      subagentSessionReady: false,
+      autoApproval: {
+        id: 'failed-review',
+        source: 'classifier',
+        result: 'blocked',
+        stages: [],
+      },
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SubagentDetailsProvider onOpen={onOpen}>
+            <ParallelAgentsGroup agents={[failed]} />
+          </SubagentDetailsProvider>
+        </I18nProvider>,
+      ),
+    );
+    mounted.push({ root, container });
+    act(() =>
+      (container.querySelector('[aria-expanded]') as HTMLElement).click(),
+    );
+
+    const row = container.querySelector<HTMLButtonElement>(
+      'button[data-detail-mode="panel"]',
+    )!;
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(
+      container.querySelector('[data-testid="auto-approval-details"]'),
+    ).not.toBeNull();
+    act(() => row.click());
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it('leaves the Auto approval disclosure to the details drawer when available', () => {
     const onOpen = vi.fn();
     const inspected = agent({
