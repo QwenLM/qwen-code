@@ -86,6 +86,7 @@ import {
 } from './managed-local-worker-gateway.js';
 import {
   ManagedLocalPersonalWorker,
+  matchesBundledOrigin,
   readCliEntryPackageVersion,
 } from './managed-local-personal-worker.js';
 import { isManagedLocalWorkerManagementUrl } from './managed-local-worker-management.js';
@@ -2199,6 +2200,7 @@ export async function runManagedLocalServe(
         workerGatewayConfig.mode === 'disabled' || !spawnedGatewayAlive
           ? null
           : new URL(workerGatewayConfig.publicUrl).origin;
+      const activeUrl = activeOrigin ? new URL(activeOrigin) : undefined;
       const inactiveOrigins = [
         state.bundledGateway?.origin,
         state.bundledGateway?.previousOrigin,
@@ -2208,9 +2210,11 @@ export async function runManagedLocalServe(
         ...(!spawnedGatewayAlive && workerGatewayConfig.mode === 'spawn'
           ? [new URL(workerGatewayConfig.publicUrl).origin]
           : []),
-      ].filter(
-        (origin): origin is string => !!origin && origin !== activeOrigin,
-      );
+      ].filter((origin): origin is string => {
+        if (!origin) return false;
+        if (!activeUrl) return true;
+        return !matchesBundledOrigin(new URL(origin), activeUrl);
+      });
       void personalWorker.resume(inactiveOrigins, activeOrigin).catch(() => {
         writeStderrLine(
           'qwen serve --managed: could not resume personal worker.',

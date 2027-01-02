@@ -41,14 +41,34 @@ function isLoopbackUrlHost(hostname: string): boolean {
   );
 }
 
-function canonicalInactiveOrigin(url: URL): string {
-  const mapped = canonicalMappedIpv4Host(url.hostname);
-  if (mapped)
-    return `${url.protocol}//${mapped}${url.port ? `:${url.port}` : ''}`;
-  if (url.hostname.toLowerCase() === 'localhost') {
-    return `${url.protocol}//127.0.0.1${url.port ? `:${url.port}` : ''}`;
+function normalizedBundledHost(hostname: string): string {
+  const mapped = canonicalMappedIpv4Host(hostname);
+  if (mapped) return mapped;
+  return hostname.toLowerCase();
+}
+
+/**
+ * Symmetric loopback origin match used across inactive-origin gating, dead
+ * bundled-gateway guards, and pairing migration. `localhost` matches both
+ * `127.0.0.1` and `[::1]` (since OS resolution can hit either stack), and
+ * IPv4-mapped IPv6 (`[::ffff:127.x.x.x]`) normalizes to IPv4, while `[::1]`,
+ * `127.0.0.2`, and `127.0.0.1` remain distinct hosts.
+ */
+export function matchesBundledOrigin(a: URL, b: URL): boolean {
+  if (a.protocol !== 'http:' || b.protocol !== 'http:') {
+    return a.origin === b.origin;
   }
-  return url.origin;
+  if ((a.port || '80') !== (b.port || '80')) return false;
+  const hostA = normalizedBundledHost(a.hostname);
+  const hostB = normalizedBundledHost(b.hostname);
+  if (hostA === hostB) return true;
+  if (hostA === 'localhost' && (hostB === '127.0.0.1' || hostB === '[::1]')) {
+    return true;
+  }
+  if (hostB === 'localhost' && (hostA === '127.0.0.1' || hostA === '[::1]')) {
+    return true;
+  }
+  return false;
 }
 const MAX_VERSION_LENGTH = 64;
 const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
@@ -154,6 +174,7 @@ export class ManagedLocalPersonalWorker {
   private gatewayState: GatewayState = 'offline';
   private gatewayEventAt = 0;
   private pairing?: ChildProcess;
+  private pairingTarget?: string;
   private queue = Promise.resolve();
   private closed = false;
 
@@ -351,6 +372,20 @@ export class ManagedLocalPersonalWorker {
       if (this.closed || !input.allowedRoots.length || !input.token.trim()) {
         throw new Error('Cannot pair personal worker.');
       }
+      if (this.bundledGateway && !this.bundledGateway.isAlive()) {
+        let targetUrl: URL | undefined;
+        try {
+          targetUrl = new URL(input.serverUrl);
+        } catch {
+          targetUrl = undefined;
+        }
+        if (
+          targetUrl &&
+          matchesBundledOrigin(targetUrl, new URL(this.bundledGateway.origin))
+        ) {
+          throw new Error('Bundled Worker Gateway is not running.');
+        }
+      }
       mkdirSync(this.home, { recursive: true, mode: 0o700 });
       rmSync(this.enabled, { force: true });
       const child = this.launch(
@@ -364,10 +399,12 @@ export class ManagedLocalPersonalWorker {
         input.token,
       );
       this.pairing = child;
+      this.pairingTarget = input.serverUrl;
       const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
       try {
         const [code] = await once(child, 'close');
         this.pairing = undefined;
+        this.pairingTarget = undefined;
         const result = await this.status();
         if (this.closed || code !== 0 || !result.paired) throw new Error();
         return result;
@@ -377,6 +414,7 @@ export class ManagedLocalPersonalWorker {
       } finally {
         clearTimeout(timer);
         this.pairing = undefined;
+        this.pairingTarget = undefined;
       }
     });
   }
@@ -398,13 +436,7 @@ export class ManagedLocalPersonalWorker {
     ) {
       const url = new URL(status.serverUrl);
       const bundled = new URL(this.bundledGateway.origin);
-      if (
-        url.protocol === 'http:' &&
-        isLoopbackUrlHost(url.hostname) &&
-        bundled.protocol === 'http:' &&
-        isLoopbackUrlHost(bundled.hostname) &&
-        (url.port || '80') === (bundled.port || '80')
-      ) {
+      if (matchesBundledOrigin(url, bundled)) {
         if (resume) return status;
         throw new Error('Bundled Worker Gateway is not running.');
       }
@@ -412,11 +444,14 @@ export class ManagedLocalPersonalWorker {
     if (resume) {
       if (!status.enabled || !status.serverUrl) return status;
       const url = new URL(status.serverUrl);
-      const effectiveOrigin = canonicalInactiveOrigin(url);
       if (
-        resume.inactiveOrigins.some(
-          (origin) => url.origin === origin || effectiveOrigin === origin,
-        )
+        resume.inactiveOrigins.some((origin) => {
+          try {
+            return matchesBundledOrigin(url, new URL(origin));
+          } catch {
+            return url.origin === origin;
+          }
+        })
       ) {
         return status;
       }
@@ -740,6 +775,17 @@ export class ManagedLocalPersonalWorker {
   }
 
   async stopIfPairedTo(origin: string): Promise<void> {
+    if (this.pairing && this.pairingTarget) {
+      try {
+        if (
+          matchesBundledOrigin(new URL(this.pairingTarget), new URL(origin))
+        ) {
+          this.pairing.kill('SIGKILL');
+        }
+      } catch {
+        // Ignore unparseable URLs.
+      }
+    }
     await this.serialize(async () => {
       if (!this.child) return;
       const status = await this.status().catch(() => undefined);
@@ -752,13 +798,7 @@ export class ManagedLocalPersonalWorker {
       } catch {
         return;
       }
-      if (
-        url.protocol === 'http:' &&
-        isLoopbackUrlHost(url.hostname) &&
-        target.protocol === 'http:' &&
-        isLoopbackUrlHost(target.hostname) &&
-        (url.port || '80') === (target.port || '80')
-      ) {
+      if (matchesBundledOrigin(url, target)) {
         // The bundled gateway already exited; terminate immediately instead of
         // waiting up to 50s in drainFiles() while the worker reconnects.
         await this.terminate();

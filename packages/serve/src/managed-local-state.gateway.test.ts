@@ -369,6 +369,15 @@ describe.skipIf(process.platform === 'win32')(
         expect(
           (await readManagedLocalStateFile(directory))!.bundledGateway,
         ).toEqual({ origin: second, previousOrigin: first });
+        // A second hop before config is repaired must keep the original
+        // previousOrigin (first), not evict it with second.
+        const third = origin(local.state.workerGatewayPorts!.publicPort! + 2);
+        await expect(
+          local.syncBundledGateway(third, worker, async () => true),
+        ).rejects.toThrow(/Invalid personal worker configuration\./);
+        expect(
+          (await readManagedLocalStateFile(directory))!.bundledGateway,
+        ).toEqual({ origin: third, previousOrigin: first });
       } finally {
         await local.release();
       }

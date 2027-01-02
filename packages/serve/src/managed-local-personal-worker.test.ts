@@ -595,7 +595,7 @@ if (action === 'connect') {
     expect((await worker.status()).running).toBe(false);
   });
 
-  it('refuses manual start() when paired to a dead bundled gateway port', async () => {
+  it('refuses manual start() and pair() for a dead bundled gateway without blocking distinct loopback hosts', async () => {
     let alive = false;
     const guarded = new ManagedLocalPersonalWorker(
       directory,
@@ -606,12 +606,26 @@ if (action === 'connect') {
       { origin: 'http://127.0.0.1:8780', isAlive: () => alive },
     );
     try {
+      await expect(
+        guarded.pair({ ...input, serverUrl: 'http://localhost:8780' }),
+      ).rejects.toThrow(/Bundled Worker Gateway is not running/);
+      alive = true;
       await guarded.pair({ ...input, serverUrl: 'http://localhost:8780' });
+      alive = false;
       await expect(guarded.start()).rejects.toThrow(
         /Bundled Worker Gateway is not running/,
       );
       alive = true;
       expect((await guarded.start()).running).toBe(true);
+      await guarded.disconnect();
+
+      // An independent gateway on [::1]:8780 must not be killed or blocked when
+      // 127.0.0.1:8780 exits.
+      await guarded.pair({ ...input, serverUrl: 'http://[::1]:8780' });
+      expect((await guarded.start()).running).toBe(true);
+      alive = false;
+      await guarded.stopIfPairedTo('http://127.0.0.1:8780');
+      expect((await guarded.status()).running).toBe(true);
     } finally {
       await guarded.close();
     }
