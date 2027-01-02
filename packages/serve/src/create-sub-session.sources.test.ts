@@ -5,7 +5,7 @@
  */
 
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateSessionSourceInput } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import {
   expectLocalSource,
@@ -13,9 +13,14 @@ import {
 } from './__tests__/create-sub-session-fakes.js';
 import { createSubSessionLauncher } from './create-sub-session.js';
 import { createSessionSourceRegistrar } from './create-sub-session-source.js';
+import * as linkClient from './daemon-link-client.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 
 describe('sub-session sources', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   const WS = '/tmp/ws';
   const followUp = {
     callerSessionId: 'caller',
@@ -54,6 +59,323 @@ describe('sub-session sources', () => {
     registrar.linked({ type: 'dispatched' }, 'Review', 'devbox', false);
     registrar.linked({ type: 'dispatched' }, 'Review', 'devbox', false);
     expect(fake.registerSessionSource).toHaveBeenCalledOnce();
+  });
+
+  it.each(['end_turn', 'max_tokens', 'max_turn_requests'] as const)(
+    'registers a linked first turn once on %s without dispatched and ignores duplicate confirmations',
+    (stopReason) => {
+      const fake = makeFakeBridge();
+      const registrar = createSessionSourceRegistrar(
+        'parent',
+        { getBridge: () => fake.bridge },
+        new AbortController().signal,
+        () => {},
+      );
+      registrar.linked(
+        {
+          type: 'accepted',
+          sessionId: 'child',
+          workspaceId: 'ws',
+          workspaceGeneration: 'gen',
+          workspaceCwd: WS,
+        },
+        'Review',
+        'devbox',
+        false,
+      );
+      expect(fake.registerSessionSource).not.toHaveBeenCalled();
+
+      registrar.linked(
+        { type: 'first_turn', stopReason, result: 'partial' },
+        'Review',
+        'devbox',
+        false,
+      );
+      expect(fake.registerSessionSource).toHaveBeenCalledExactlyOnceWith(
+        'parent',
+        {
+          title: 'Review',
+          description: 'devbox',
+          locator: {
+            type: 'session',
+            scope: 'remote',
+            daemonLink: 'devbox',
+            sessionId: 'child',
+            workspaceId: 'ws',
+            workspaceGeneration: 'gen',
+          },
+          acceptedAt: expect.any(String),
+        },
+      );
+
+      registrar.linked(
+        { type: 'first_turn', stopReason, result: 'partial' },
+        'Review',
+        'devbox',
+        false,
+      );
+      registrar.linked(
+        { type: 'settled', status: 'completed' },
+        'Review',
+        'devbox',
+        false,
+      );
+      registrar.linked({ type: 'dispatched' }, 'Review', 'devbox', false);
+      expect(fake.registerSessionSource).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['blocked', 'error', 'shutdown', 'incomplete', 'cancelled'] as const)(
+    'does not register a linked first turn on unconfirmed stop reason %s without dispatched',
+    (stopReason) => {
+      const fake = makeFakeBridge();
+      const registrar = createSessionSourceRegistrar(
+        'parent',
+        { getBridge: () => fake.bridge },
+        new AbortController().signal,
+        () => {},
+      );
+      registrar.linked(
+        {
+          type: 'accepted',
+          sessionId: 'child',
+          workspaceId: 'ws',
+          workspaceGeneration: 'gen',
+          workspaceCwd: WS,
+        },
+        'Review',
+        'devbox',
+        false,
+      );
+      registrar.linked(
+        { type: 'first_turn', stopReason, result: '' },
+        'Review',
+        'devbox',
+        false,
+      );
+      registrar.linked(
+        { type: 'settled', status: 'failed' },
+        'Review',
+        'devbox',
+        false,
+      );
+      expect(fake.registerSessionSource).not.toHaveBeenCalled();
+    },
+  );
+
+  it('registers a timed-out older linked first turn only when settled completed arrives', () => {
+    const accepted = {
+      type: 'accepted',
+      sessionId: 'child',
+      workspaceId: 'ws',
+      workspaceGeneration: 'gen',
+      workspaceCwd: WS,
+    } as const;
+
+    for (const status of ['failed', 'cancelled'] as const) {
+      const fake = makeFakeBridge();
+      const registrar = createSessionSourceRegistrar(
+        'parent',
+        { getBridge: () => fake.bridge },
+        new AbortController().signal,
+        () => {},
+      );
+      registrar.linked(accepted, 'Review', 'devbox', false);
+      registrar.linked(
+        { type: 'first_turn', stopReason: 'timeout', result: '' },
+        'Review',
+        'devbox',
+        false,
+      );
+      registrar.linked({ type: 'settled', status }, 'Review', 'devbox', false);
+      expect(fake.registerSessionSource).not.toHaveBeenCalled();
+    }
+
+    const fake = makeFakeBridge();
+    const registrar = createSessionSourceRegistrar(
+      'parent',
+      { getBridge: () => fake.bridge },
+      new AbortController().signal,
+      () => {},
+    );
+    registrar.linked(accepted, 'Review', 'devbox', false);
+    registrar.linked(
+      { type: 'first_turn', stopReason: 'timeout', result: '' },
+      'Review',
+      'devbox',
+      false,
+    );
+    expect(fake.registerSessionSource).not.toHaveBeenCalled();
+
+    registrar.linked(
+      { type: 'settled', status: 'completed' },
+      'Review',
+      'devbox',
+      false,
+    );
+    expect(fake.registerSessionSource).toHaveBeenCalledExactlyOnceWith(
+      'parent',
+      {
+        title: 'Review',
+        description: 'devbox',
+        locator: {
+          type: 'session',
+          scope: 'remote',
+          daemonLink: 'devbox',
+          sessionId: 'child',
+          workspaceId: 'ws',
+          workspaceGeneration: 'gen',
+        },
+        acceptedAt: expect.any(String),
+      },
+    );
+    registrar.linked(
+      { type: 'settled', status: 'completed' },
+      'Review',
+      'devbox',
+      false,
+    );
+    registrar.linked({ type: 'dispatched' }, 'Review', 'devbox', false);
+    expect(fake.registerSessionSource).toHaveBeenCalledOnce();
+  });
+
+  it('keeps accepted-only and sent registration semantics unchanged for linked launches', () => {
+    const accepted = {
+      type: 'accepted',
+      sessionId: 'child',
+      workspaceId: 'ws',
+      workspaceGeneration: 'gen',
+      workspaceCwd: WS,
+    } as const;
+
+    // A bare accepted receipt without confirmation never registers a first-turn launch.
+    const acceptedOnlyFake = makeFakeBridge();
+    const acceptedOnlyRegistrar = createSessionSourceRegistrar(
+      'parent',
+      { getBridge: () => acceptedOnlyFake.bridge },
+      new AbortController().signal,
+      () => {},
+    );
+    acceptedOnlyRegistrar.linked(accepted, 'Review', 'devbox', false);
+    expect(acceptedOnlyFake.registerSessionSource).not.toHaveBeenCalled();
+
+    // Events arriving before an accepted receipt do not retroactively register on accepted.
+    const outOfOrderFake = makeFakeBridge();
+    const outOfOrderRegistrar = createSessionSourceRegistrar(
+      'parent',
+      { getBridge: () => outOfOrderFake.bridge },
+      new AbortController().signal,
+      () => {},
+    );
+    outOfOrderRegistrar.linked(
+      { type: 'first_turn', stopReason: 'end_turn', result: 'ok' },
+      'Review',
+      'devbox',
+      false,
+    );
+    outOfOrderRegistrar.linked(
+      { type: 'settled', status: 'completed' },
+      'Review',
+      'devbox',
+      false,
+    );
+    outOfOrderRegistrar.linked(accepted, 'Review', 'devbox', false);
+    expect(outOfOrderFake.registerSessionSource).not.toHaveBeenCalled();
+
+    // A sent launch registers immediately on accepted even if no settled event ever follows.
+    const sentFake = makeFakeBridge();
+    const sentRegistrar = createSessionSourceRegistrar(
+      'parent',
+      { getBridge: () => sentFake.bridge },
+      new AbortController().signal,
+      () => {},
+    );
+    sentRegistrar.linked(accepted, 'Review', 'devbox', true);
+    expect(sentFake.registerSessionSource).toHaveBeenCalledOnce();
+    sentRegistrar.linked(
+      { type: 'settled', status: 'completed' },
+      'Review',
+      'devbox',
+      true,
+    );
+    expect(sentFake.registerSessionSource).toHaveBeenCalledOnce();
+  });
+
+  it('registers a listed linked first turn when an older daemon settles completed after timeout without resending', async () => {
+    const fake = makeFakeBridge({ approvalModes: { caller: 'default' } });
+    const link = {
+      name: 'devbox',
+      url: 'https://devbox.example',
+      secret: 'test',
+      createdAt: '',
+    };
+    const binding = {
+      workspaceId: 'ws-b',
+      workspaceGeneration: 'gen-b',
+      workspaceCwd: '/srv/ws-b',
+    };
+    vi.spyOn(linkClient, 'resolveLinkedWorkspace').mockResolvedValue(binding);
+
+    let finishStream!: () => void;
+    let emitEvent!: (event: linkClient.LinkedLaunchEvent) => void;
+    const streamOpen = new Promise<void>((resolve) => {
+      finishStream = resolve;
+    });
+    const streamSpy = vi
+      .spyOn(linkClient, 'streamLinkedLaunch')
+      .mockImplementation(async (_link, _request, emit) => {
+        emitEvent = emit;
+        emit({ type: 'accepted', ...binding, sessionId: 'remote-child' });
+        emit({ type: 'first_turn', stopReason: 'timeout', result: '' });
+        await streamOpen;
+      });
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      isTrusted: () => true,
+      readDaemonLinks: () => [link],
+    });
+    try {
+      const result = await launcher.launch({
+        callerSessionId: 'caller',
+        daemon: link.name,
+        workspace: 'ws-b',
+        workspaceGeneration: 'gen-b',
+        completion: 'first-turn',
+        prompt: 'review',
+        name: 'Review',
+      });
+      expect(result.stopReason).toBe('timeout');
+      expect(fake.registerSessionSource).not.toHaveBeenCalled();
+
+      emitEvent({ type: 'settled', status: 'completed' });
+      emitEvent({ type: 'settled', status: 'completed' });
+      finishStream();
+
+      await vi.waitFor(() =>
+        expect(fake.registerSessionSource).toHaveBeenCalledExactlyOnceWith(
+          'caller',
+          {
+            title: 'Review',
+            description: 'devbox',
+            locator: {
+              type: 'session',
+              scope: 'remote',
+              daemonLink: 'devbox',
+              sessionId: 'remote-child',
+              workspaceId: 'ws-b',
+              workspaceGeneration: 'gen-b',
+            },
+            acceptedAt: expect.any(String),
+          },
+        ),
+      );
+      expect(streamSpy).toHaveBeenCalledOnce();
+    } finally {
+      finishStream();
+      await launcher.stop();
+    }
   });
 
   it('skips the source when a queued first-turn follow-up loses approval', async () => {

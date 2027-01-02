@@ -4249,7 +4249,7 @@ The TypeScript daemon SDK exposes the plural route through `workspaceById(...)` 
 
 When `session_source_sessions` is advertised, the daemon records accepted workspace delegations on the calling session. Use `GET /session/:id/sources?includeSessions=true` or the TypeScript SDK's `session.listSources({ includeSessions: true })` and refresh on `source_changed` or reconnect. The default list keeps the same revision and only returns files, attachments and URLs.
 
-For linked first turns, the `accepted` event opens the stream even if the prompt is still queued. The caller records the source after the target sends `dispatched` on write confirmation. With an older target, a completed first turn also confirms the write. A `sent` follow-up is accepted on enqueue.
+For linked first turns, the `accepted` event opens the stream even if the prompt is still queued. The caller records the source on `dispatched` (write confirmation), or with an older target on a completed `first_turn` (`end_turn`, `max_tokens`, `max_turn_requests`). For a listed launch, `settled` with `status: "completed"` also records it if the first turn was not confirmed earlier. A `sent` follow-up is accepted on enqueue.
 
 Session entries have `kind: "session"` and a `locator` with `type: "session"`, a target `sessionId` and one of the following scopes.
 
