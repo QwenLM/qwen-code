@@ -242,8 +242,8 @@ export const MANAGED_EXTENSION_MESSAGES_ZH: Record<
   keyof typeof MANAGED_EXTENSION_MESSAGES_EN,
   string
 > = {
-  'managed.install.skillsTitle': 'Managed Skills',
-  'managed.extensions.title': 'Managed 扩展',
+  'managed.install.skillsTitle': '托管技能',
+  'managed.extensions.title': '托管扩展',
   'managed.extensions.description':
     '发布固定版本的包，选择版本后，在会话空闲时显式应用。',
   'managed.extensions.selectSession': '请选择 Workspace 和会话以管理扩展。',

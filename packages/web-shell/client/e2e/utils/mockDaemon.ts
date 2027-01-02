@@ -18,6 +18,7 @@ import {
   type DaemonSessionPrInfo,
   type DaemonSessionState,
   type DaemonSessionSummary,
+  type DaemonSessionSubSessionTaskStatus,
   type DaemonRestoredStandaloneSession,
   type DaemonStandaloneSession,
   type DaemonStandaloneSessionSummary,
@@ -84,6 +85,8 @@ export interface WebShellDaemonScenario {
   supportedCommands?: Record<string, unknown>;
   /** Tasks returned by `GET /session/:id/tasks` (workflow snapshots included). */
   workflowTasks?: unknown[];
+  /** Sent sub-session launches returned when `includeSubSessions=true`. */
+  subSessions?: DaemonSessionSubSessionTaskStatus[];
   /** Definitions served by `GET /session/:id/saved-workflows/:name`, keyed by name. */
   savedWorkflowDetails?: Record<string, Record<string, unknown>>;
   providers: DaemonWorkspaceProvidersStatus;
@@ -210,6 +213,12 @@ export interface WebShellDaemonScenario {
     snapshot: GoalSnapshotV2;
   }>;
   midTurnMessages: Array<{ messageId: string; text: string }>;
+  pendingPrompts: Array<{
+    promptId: string;
+    text: string;
+    state: 'queued' | 'running' | 'submitted';
+  }>;
+  queueSubmittedPrompts: boolean;
   /** Stateful response and replay used by historical branch E2E flows. */
   branch?: {
     sessionId: string;
@@ -544,6 +553,9 @@ export function createWebShellDaemonScenario(
     contextDelayMs: overrides.contextDelayMs,
     supportedCommands: overrides.supportedCommands,
     workflowTasks: overrides.workflowTasks,
+    subSessions: overrides.subSessions
+      ? structuredClone(overrides.subSessions)
+      : undefined,
     savedWorkflowDetails: overrides.savedWorkflowDetails,
     providersDelayMs: overrides.providersDelayMs,
     artifacts: overrides.artifacts ?? [],
@@ -571,6 +583,8 @@ export function createWebShellDaemonScenario(
       : undefined,
     allocatedSessions: [],
     midTurnMessages: structuredClone(overrides.midTurnMessages ?? []),
+    pendingPrompts: structuredClone(overrides.pendingPrompts ?? []),
+    queueSubmittedPrompts: overrides.queueSubmittedPrompts ?? false,
     branch: overrides.branch,
   };
 }
@@ -935,7 +949,7 @@ const DAEMON_PATH_SEGMENTS: readonly string[] = [
   '/workspaces/[^/?#]+/(?:voice|providers|settings(?:/vision-bridge)?|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata|models(?:/test)?)/?',
   '/workspaces/[^?#]+/git(?:/(?:branches|checkout|branch|push|pull|commit|conflict-preflight|diff|log|remotes|remote(?:/remove)?))?/?',
   '/workspaces/[^?#]+/github/(?:prs(?:/(?:resolve|create))?|default-branch)/?',
-  '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',
+  '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context(?:-usage)?|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',
 ];
 
 const DAEMON_PATH_BODY = DAEMON_PATH_SEGMENTS.join('|');
@@ -1251,7 +1265,9 @@ function isDaemonRoute(method: string, path: string): boolean {
   }
   return (
     (method === 'GET' &&
-      /^\/session\/[^/]+\/(context|supported-commands|tasks)\/?$/.test(path)) ||
+      /^\/session\/[^/]+\/(context(?:-usage)?|supported-commands|tasks)\/?$/.test(
+        path,
+      )) ||
     (method === 'GET' &&
       /^\/session\/[^/]+\/saved-workflows\/[^/]+\/?$/.test(path))
   );
@@ -3224,10 +3240,17 @@ export async function handleDaemonRoute(
         await badRequest(route, 'Invalid prompt request.');
         return;
       }
+      const promptId = promptIdFor(body);
+      if (scenario.queueSubmittedPrompts) {
+        const text = body.prompt
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('');
+        scenario.pendingPrompts.push({ promptId, text, state: 'queued' });
+      }
       await json(
         route,
         {
-          promptId: promptIdFor(body),
+          promptId,
           lastEventId: maxEventId(scenario.events),
         },
         202,
@@ -3236,10 +3259,20 @@ export async function handleDaemonRoute(
     }
     if (action === 'pending-prompts') {
       if (method === 'DELETE') {
-        await json(route, { removed: true });
+        if (scenario.pendingPrompts.length === 0) {
+          await json(route, { removed: true });
+          return;
+        }
+        const before = scenario.pendingPrompts.length;
+        scenario.pendingPrompts = scenario.pendingPrompts.filter(
+          (prompt) => prompt.promptId !== extra,
+        );
+        await json(route, {
+          removed: scenario.pendingPrompts.length !== before,
+        });
         return;
       }
-      await json(route, { pendingPrompts: [] });
+      await json(route, { pendingPrompts: scenario.pendingPrompts });
       return;
     }
     if (action === 'permission') {
@@ -3260,6 +3293,54 @@ export async function handleDaemonRoute(
       });
       return;
     }
+    if (action === 'context-usage') {
+      const detail = searchParams.get('detail') === 'true';
+      const modelsState = scenario.state.models as
+        | {
+            currentModelId?: string;
+            availableModels?: ReadonlyArray<{
+              modelId?: string;
+              name?: string;
+              contextLimit?: number;
+              _meta?: { contextLimit?: number };
+            }>;
+          }
+        | undefined;
+      const currentModelId =
+        modelsState?.currentModelId ?? scenario.currentModel;
+      const matchedModel = modelsState?.availableModels?.find(
+        (candidate) => candidate.modelId === currentModelId,
+      );
+      const contextWindowSize =
+        matchedModel?.contextLimit ?? matchedModel?._meta?.contextLimit ?? 0;
+      await json(route, {
+        v: 1,
+        sessionId,
+        workspaceCwd: scenario.workspaceCwd,
+        formattedText: '',
+        usage: {
+          modelName: matchedModel?.name ?? currentModelId,
+          totalTokens: 0,
+          contextWindowSize,
+          breakdown: {
+            systemPrompt: 0,
+            builtinTools: 0,
+            mcpTools: 0,
+            memoryFiles: 0,
+            skills: 0,
+            messages: 0,
+            freeSpace: contextWindowSize,
+            autocompactBuffer: 0,
+          },
+          builtinTools: [],
+          mcpTools: [],
+          memoryFiles: [],
+          skills: [],
+          showDetails: detail,
+        },
+      });
+      return;
+    }
     if (action === 'supported-commands') {
       await json(route, {
         v: 1,
@@ -3271,11 +3352,21 @@ export async function handleDaemonRoute(
       return;
     }
     if (action === 'tasks') {
+      const includeSubSessions =
+        searchParams?.get('includeSubSessions') === 'true';
+      const includeRemoteSubSessions =
+        searchParams?.get('includeRemoteSubSessions') === 'true';
+      const subSessions = includeSubSessions
+        ? (scenario.subSessions ?? []).filter(
+            (task) => includeRemoteSubSessions || !task.daemonLink,
+          )
+        : undefined;
       await json(route, {
         v: 1,
         sessionId,
         now: Date.now(),
         tasks: scenario.workflowTasks ?? [],
+        ...(subSessions !== undefined ? { subSessions } : {}),
       });
       return;
     }
@@ -3451,7 +3542,15 @@ export async function handleDaemonRoute(
       return;
     }
     if (action === 'cancel') {
-      await json(route, {});
+      const task = scenario.subSessions?.find(
+        (candidate) =>
+          candidate.sessionId === sessionId && candidate.status === 'running',
+      );
+      if (task) {
+        task.status = 'cancelled';
+        task.endTime = Date.now();
+      }
+      await route.fulfill({ status: 204, body: '' });
       return;
     }
     if (action === 'detach') {

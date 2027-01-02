@@ -120,7 +120,8 @@ export function normalizeDaemonEvent(
     case 'model_switched':
       if (
         isRecord(event.data) &&
-        (event.data['subscriptionSignedOut'] === true ||
+        (event.data['initialSelection'] === true ||
+          event.data['subscriptionSignedOut'] === true ||
           event.data['reconciled'] === true)
       )
         return [];
@@ -519,6 +520,34 @@ export function normalizeDaemonEvent(
         Number.isInteger(revision) &&
         revision >= 0
         ? [{ ...base, type: 'session.source.changed', sessionId, revision }]
+        : [];
+    }
+
+    case 'swarm_updated': {
+      const sessionId = getString(event.data, 'sessionId');
+      const swarmId = getString(event.data, 'swarmId');
+      const head = isRecord(event.data) ? event.data['head'] : undefined;
+      const revision = isRecord(event.data)
+        ? event.data['revision']
+        : undefined;
+      return sessionId &&
+        swarmId &&
+        typeof head === 'number' &&
+        Number.isSafeInteger(head) &&
+        head >= 0 &&
+        typeof revision === 'number' &&
+        Number.isSafeInteger(revision) &&
+        revision >= 0
+        ? [
+            {
+              ...base,
+              type: 'session.swarm.updated',
+              sessionId,
+              swarmId,
+              head,
+              revision,
+            },
+          ]
         : [];
     }
 
@@ -1296,6 +1325,7 @@ function normalizeSessionUpdate(
       return [normalizePlanUpdate(update, base)];
     case 'config_option_update': {
       const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
+      if (meta?.['qwenInitialSelection'] === true) return [];
       const change = isRecord(meta?.['qwenReasoningEffortChange'])
         ? meta['qwenReasoningEffortChange']
         : undefined;

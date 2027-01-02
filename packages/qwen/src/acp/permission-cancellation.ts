@@ -11,6 +11,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
+import type { DaemonNotificationSender } from './child-protocol.js';
 import { normalizeSessionId } from './session-id.js';
 
 export interface PermissionCancellationThreadEvent {
@@ -23,10 +24,7 @@ export interface PermissionCancellationThreadEvent {
 export interface PermissionCancellationHost {
   isDaemonChild(): boolean;
   isTurnCommand?(sessionId: string, commandUuid?: string): boolean;
-  extNotification?: (
-    method: string,
-    params: Record<string, unknown>,
-  ) => Promise<void>;
+  extNotification?: DaemonNotificationSender;
 }
 
 interface PendingPermissionEntry {

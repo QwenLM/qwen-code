@@ -19,6 +19,7 @@ import {
   STATUS_LINE_DIALOG_FIXED_ROWS,
   STATUS_LINE_DIALOG_SEARCH_ROWS,
   STATUS_LINE_DIALOG_MIN_ITEMS,
+  STATUS_LINE_DIALOG_MAX_ITEMS,
 } from '../status-line-model.js';
 import type { StatusLinePresetConfig } from '../statusLinePresets.js';
 import { MessageType, type HistoryItemWithoutId } from '../types.js';
@@ -85,7 +86,7 @@ export function OpenTuiStatusLineDialog({
   const maxItemsToShow = Math.max(
     1,
     Math.min(
-      10,
+      STATUS_LINE_DIALOG_MAX_ITEMS,
       full
         ? availableTerminalHeight - STATUS_LINE_DIALOG_FIXED_ROWS
         : availableTerminalHeight -
@@ -151,25 +152,31 @@ export function OpenTuiStatusLineDialog({
   const body = (
     <>
       {full && (
-        <>
+        <box flexDirection="row" justifyContent="space-between" width="100%">
           <text fg={C.text} attributes={1}>
-            {truncateToWidth('Configure Status Line', budget)}
+            {truncateToWidth('Configure Status Line', Math.max(0, budget - 12))}
           </text>
-          <text fg={C.dim}>
-            {truncateToWidth(
-              'Select which items to display in the status line.',
-              budget,
-            )}
-          </text>
-        </>
-      )}
-      {hasSearch && (
-        <box marginTop={1} flexDirection="column">
-          <text fg={C.dim}>{truncateToWidth('Type to search', budget)}</text>
-          <text>{truncateToWidth(query ? `> ${query}` : '>', budget)}</text>
+          <text fg={C.dim}>{`${selected.length} active`}</text>
         </box>
       )}
-      <box marginTop={full ? 1 : 0} flexDirection="column">
+      {hasSearch && (
+        <box marginBottom={full ? 1 : 0}>
+          {query ? (
+            <text fg={C.accent}>
+              {'/ '}
+              <span fg={C.text}>
+                {truncateToWidth(query, Math.max(0, budget - 4))}
+              </span>
+              <span fg={C.accent}>{'▌'}</span>
+            </text>
+          ) : (
+            <text fg={C.dim}>
+              {truncateToWidth('/ Search status items…', budget)}
+            </text>
+          )}
+        </box>
+      )}
+      <box flexDirection="column">
         {items.length ? (
           <DialogSelect
             items={items}
@@ -177,6 +184,7 @@ export function OpenTuiStatusLineDialog({
             scrollOffset={list.scrollOffset}
             maxItemsToShow={maxItemsToShow}
             showNumbers={false}
+            highlightStyle="palette"
             onHover={list.highlightIndex}
             onSelectIndex={(index) => {
               list.highlightIndex(index);
@@ -193,22 +201,32 @@ export function OpenTuiStatusLineDialog({
                 ),
               )
             }
-            renderLabel={(item, { isSelected, titleColor }) => (
-              <text
-                fg={
-                  !isSelected && !item.disabled && selected.includes(item.key)
-                    ? C.accent
-                    : titleColor
-                }
-              >
-                {truncateToWidth(
-                  item.separator
-                    ? `    ${item.label}`
-                    : `${selected.includes(item.key) ? '[x]' : '[ ]'} ${item.label}`,
-                  Math.max(0, budget - 2),
-                )}
-              </text>
-            )}
+            renderLabel={(item, { isSelected }) => {
+              const isChecked = selected.includes(item.key);
+              if (item.separator) {
+                return (
+                  <text fg={C.dim}>
+                    {truncateToWidth(
+                      `    ${item.label}`,
+                      Math.max(0, budget - 2),
+                    )}
+                  </text>
+                );
+              }
+              return (
+                <box flexDirection="row">
+                  <text fg={isChecked ? C.green : C.dim}>
+                    {`${isChecked ? '[x]' : '[ ]'} `}
+                  </text>
+                  <text
+                    fg={item.disabled ? C.dim : C.text}
+                    attributes={isSelected ? 1 : 0}
+                  >
+                    {truncateToWidth(item.label, Math.max(0, budget - 6))}
+                  </text>
+                </box>
+              );
+            }}
           />
         ) : (
           <text fg={C.dim}>
@@ -217,16 +235,14 @@ export function OpenTuiStatusLineDialog({
         )}
       </box>
       {full && (
-        <>
-          <box marginTop={1}>
-            <text fg={C.dim}>
-              {truncateToWidth(
-                'Use up/down to navigate, space to select, enter to confirm, esc to cancel.',
-                budget,
-              )}
-            </text>
-          </box>
-        </>
+        <box marginTop={1}>
+          <text fg={C.dim}>
+            {truncateToWidth(
+              '↑↓ navigate · Space toggle · Enter save · Esc close',
+              budget,
+            )}
+          </text>
+        </box>
       )}
     </>
   );

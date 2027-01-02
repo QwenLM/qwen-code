@@ -130,7 +130,7 @@ interface ValidatedMergeRequestBody {
   commitMessage?: string;
 }
 
-function sendInvalidAction(
+export function sendInvalidAction(
   res: Response,
   message: string,
   code = 'invalid_pr_action',
@@ -138,7 +138,7 @@ function sendInvalidAction(
   res.status(400).json({ error: message, code });
 }
 
-function parseObjectBody(
+export function parseObjectBody(
   req: Request,
   res: Response,
 ): Record<string, unknown> | null {
@@ -154,7 +154,7 @@ function parseObjectBody(
   return safeBody(req);
 }
 
-function rejectUnknownKeys(
+export function rejectUnknownKeys(
   body: Record<string, unknown>,
   allowed: ReadonlySet<string>,
   res: Response,
@@ -170,7 +170,7 @@ function rejectUnknownKeys(
   return true;
 }
 
-function parseRepoSelector(
+export function parseRepoSelector(
   req: Request,
   body: Record<string, unknown> | undefined,
   res: Response,
@@ -189,7 +189,7 @@ function parseRepoSelector(
   return { kind: 'ok', repo: raw };
 }
 
-function resolveTrustedRuntimeOrRespond(
+export function resolveTrustedRuntimeOrRespond(
   deps: WorkspaceGitHubPrActionsRouteDeps,
   req: Request,
   res: Response,
@@ -213,7 +213,7 @@ function resolveTrustedRuntimeOrRespond(
   return runtime;
 }
 
-function assertRuntimeOpenOrRespond(
+export function assertRuntimeOpenOrRespond(
   deps: WorkspaceGitHubPrActionsRouteDeps,
   runtime: WorkspaceRuntime,
   res: Response,
@@ -229,7 +229,7 @@ function assertRuntimeOpenOrRespond(
   return true;
 }
 
-function sendMappedActionFailure(
+export function sendMappedActionFailure(
   res: Response,
   runtime: WorkspaceRuntime,
   reason: Parameters<typeof mapActionFailureToHttp>[0],
@@ -264,6 +264,7 @@ async function resolvePrUrlForAction(
     runtime,
     route,
     deps.sendBridgeError,
+    { materialize: false },
   );
   if (cwd === undefined) return null;
   if (signal.aborted || res.writableEnded || res.destroyed) return null;
@@ -354,7 +355,7 @@ async function resolvePrUrlForAction(
   return { cwd, url: resolved.url };
 }
 
-async function executeResolvedPrAction(
+export async function executeResolvedPrAction(
   deps: WorkspaceGitHubPrActionsRouteDeps,
   resolvePullRequestUrl: typeof resolveWorkspacePullRequestUrl,
   isAllowedHost: typeof isAllowedPrSelectorHost,

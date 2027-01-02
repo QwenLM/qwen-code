@@ -26,6 +26,7 @@ const modelPools = [
     name: 'Flash maintenance',
     purpose: 'pr-review',
     costTier: 'flash' as const,
+    allowFallback: false,
     members: [
       {
         modelServiceId: 'm',
@@ -98,6 +99,12 @@ const item = {
   createdAt: 1,
   updatedAt: 2,
   decision,
+  modelRouting: {
+    outcome: 'paused' as const,
+    poolId: 'flash',
+    pauseReason: 'no-available-candidate' as const,
+    skipped: [{ modelServiceId: 'm', reason: 'quota' as const }],
+  },
 };
 const query = { state: item.state, cursor: 'x+&=/#', limit: 5 };
 const history = { at: 2, state: item.state, reason: 'Review', decisionId: 'd' };
@@ -243,6 +250,12 @@ const routes: Array<{
       { items: [{ ...item, eventRefs: [] }] },
       { items: [{ ...item, eventRefs: [ref, ref] }] },
       { items: [{ ...item, state: 'unknown' }] },
+      { items: [{ ...item, modelRouting: { outcome: 'unknown' } }] },
+      {
+        items: [
+          { ...item, modelRouting: { outcome: 'selected', apiKey: 'invalid' } },
+        ],
+      },
     ],
   },
   {
@@ -260,7 +273,17 @@ const routes: Array<{
     path: `${casePath}/decision`,
     body: accept,
     call: (c, s) => c.decideInboxCase(item.id, accept, s),
-    response: { ...item, revision: 4, state: 'ready' },
+    response: {
+      ...item,
+      revision: 4,
+      state: 'ready',
+      modelRouting: {
+        outcome: 'selected',
+        modelServiceId: 'm',
+        reasoningEffort: 'low',
+        fallbackReason: 'rate-limit',
+      },
+    },
     invalid: [
       { ...item, decision: { ...decision, action: 'unknown' } },
       { ...item, id: 'other-case' },

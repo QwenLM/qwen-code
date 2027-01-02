@@ -49,7 +49,7 @@ const CI_META_TEST_BASENAME_PATTERNS = [
   /^get-release-version/,
   /^hosted-process-ci\.test\./,
   /^install-pool-jdk\.test\./,
-  /^install-script\.test\./,
+  /^install-script\.(?:dist-entries\.)?test\./,
   /^keep-manifest-layout\.test\./,
   /^legacy-filenames-config\.test\./,
   /^lint(?:-scope)?\.test\./,
@@ -95,6 +95,7 @@ const CI_META_TEST_BASENAME_PATTERNS = [
   /^verify-capture\.test\./,
   /^verify-pr-/,
   /^vitest-global-setup\.test\./,
+  /^worker-preflight\.test\./,
   /^workflow-size\.test\./,
   /^workspaces\.test\./,
 ];

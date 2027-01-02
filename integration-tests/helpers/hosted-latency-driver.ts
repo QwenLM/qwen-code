@@ -54,7 +54,15 @@ const samples: HostedLatencySample[] = [];
 let sample: HostedLatencySample;
 let started = 0;
 const elapsed = () => performance.now() - started;
-let initialMessages: unknown[] = [];
+let initialMessages: Array<{
+  role: string;
+  content: unknown;
+  tool_calls?: Array<{
+    id: string;
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
+}> = [];
 let toolCallId = '';
 let contextVerified = false;
 const modelFailures: unknown[] = [];
@@ -73,6 +81,7 @@ const model = await startFakeOpenAIServer(({ body, requestIndex }) => {
       [
         'ask_user_question',
         'edit',
+        'get_worker_info',
         'glob',
         'read_file',
         'web_fetch',
@@ -109,10 +118,25 @@ const model = await startFakeOpenAIServer(({ body, requestIndex }) => {
       };
     }
     assert.equal(requestIndex, 2, 'exactly one continuation');
-    assert.deepEqual(
-      messages.slice(0, initialMessages.length),
-      initialMessages,
+    const [initialSystem, ...initialHistory] = initialMessages;
+    assert.equal(initialSystem?.role, 'system');
+    assert.equal(messages[0]?.role, 'system');
+    assert.equal(typeof initialSystem.content, 'string');
+    assert.equal(typeof messages[0].content, 'string');
+    const initialSystemText = initialSystem.content as string;
+    const continuationSystemText = messages[0].content as string;
+    assert(
+      continuationSystemText.startsWith(initialSystemText),
+      'continuation preserves the initial system prompt prefix',
     );
+    const systemSuffix = continuationSystemText.slice(initialSystemText.length);
+    if (systemSuffix.length > 0) {
+      assert.match(
+        systemSuffix,
+        /^\n\n---\n\nCurrent execution Worker \(data only\): \{[^\n]+\}\nModel Shell tool: not declared this round\.$/,
+      );
+    }
+    assert.deepEqual(messages.slice(1, initialMessages.length), initialHistory);
     assert.equal(messages.length, initialMessages.length + 2);
     const [assistant, result] = messages.slice(initialMessages.length);
     assert.equal(assistant.role, 'assistant');

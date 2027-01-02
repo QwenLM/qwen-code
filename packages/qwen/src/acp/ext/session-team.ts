@@ -8,6 +8,19 @@ import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type {
+  ServeSessionTeamLifecycleState,
+  ServeSessionTeamMember,
+  ServeSessionTeamMemberStatus,
+  ServeSessionTeamSnapshot,
+  ServeSessionTeamStatus,
+  ServeSessionTeamTask,
+  ServeSessionTeamTaskStatus,
+  ServeSessionTeamTaskSubmissionState,
+  ServeSessionTeamTaskVerificationState,
+  SessionTeamParams,
+} from '@qwen-code/acp-protocol/child/families/agents.js';
+import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-protocol/child/families/context-status.js';
 import {
   deriveSessionTeamName,
   getConfigHomeDir,
@@ -18,88 +31,23 @@ import {
   type TaskListItem,
   type TaskRegistry,
 } from '@qwen-code/core';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
-const STATUS_SCHEMA_VERSION = 1 as const;
 const MAX_TEAM_NAME_LENGTH = 128;
 const TEAM_LEAD_NAME = 'team-lead';
 
-export type SessionTeamLifecycleState =
-  | 'live'
-  | 'persisted'
-  | 'ended'
-  | 'replaced'
-  | 'not_found';
-
-export type SessionTeamMemberStatus =
-  | 'running'
-  | 'idle'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
-
-export interface SessionTeamMember {
-  agentId: string;
-  name: string;
-  isLead: boolean;
-  status: SessionTeamMemberStatus;
-  agentType?: string;
-  model?: string;
-  color?: string;
-  currentActivity?: string;
-  joinedAt?: number;
-  lastActivityAt?: number;
-  readOnly?: boolean;
-  planModeRequired?: boolean;
-  sessionId?: string;
-}
-
-export type SessionTeamTaskStatus = 'pending' | 'in_progress' | 'completed';
-
+export type SessionTeamLifecycleState = ServeSessionTeamLifecycleState;
+export type SessionTeamMemberStatus = ServeSessionTeamMemberStatus;
+export type SessionTeamMember = ServeSessionTeamMember;
+export type SessionTeamTaskStatus = ServeSessionTeamTaskStatus;
 export type SessionTeamTaskSubmissionState =
-  | 'not_submitted'
-  | 'submitted'
-  | 'rejected';
-
+  ServeSessionTeamTaskSubmissionState;
 export type SessionTeamTaskVerificationState =
-  | 'unverified'
-  | 'pending'
-  | 'in_progress'
-  | 'passed'
-  | 'failed';
-
-export interface SessionTeamTask {
-  id: string;
-  subject: string;
-  description: string;
-  activeForm?: string;
-  owner?: string;
-  status: SessionTeamTaskStatus;
-  blocks: string[];
-  blockedBy: string[];
-  submissionState?: SessionTeamTaskSubmissionState;
-  verificationState?: SessionTeamTaskVerificationState;
-  submissionSummary?: string;
-  verificationSummary?: string;
-}
-
-export interface SessionTeamSnapshot {
-  name: string;
-  description?: string;
-  createdAt: number;
-  leadAgentId: string;
-  leadSessionId?: string;
-  members: SessionTeamMember[];
-  tasks: SessionTeamTask[];
-  updatedAt: number;
-}
-
-export interface SessionTeamStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  state: SessionTeamLifecycleState;
-  team: SessionTeamSnapshot | null;
-}
+  ServeSessionTeamTaskVerificationState;
+export type SessionTeamTask = ServeSessionTeamTask;
+export type SessionTeamSnapshot = ServeSessionTeamSnapshot;
+export type SessionTeamStatus = ServeSessionTeamStatus;
 
 export interface PersistedAgentTeamMember {
   name: string;
@@ -429,12 +377,13 @@ function liveTaskActivity(task: AgentUnifiedTask): string | undefined {
 }
 
 export async function handleSessionTeam(
-  params: Record<string, unknown>,
+  params: SessionTeamParams,
   host: SessionTeamHost,
-): Promise<Record<string, unknown>> {
-  const rawSessionId = params['sessionId'];
-  const rawTeamName = params['teamName'];
-  const rawCreatedAt = params['createdAt'];
+): Promise<ServeSessionTeamStatus> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
+  const rawTeamName = raw['teamName'];
+  const rawCreatedAt = raw['createdAt'];
 
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
@@ -506,7 +455,7 @@ export async function handleSessionTeam(
       state: emptyState,
       team: null,
     };
-    return result as unknown as Record<string, unknown>;
+    return result;
   }
 
   let earliestTaskStart: number | undefined;
@@ -529,7 +478,7 @@ export async function handleSessionTeam(
       state: 'replaced',
       team: null,
     };
-    return result as unknown as Record<string, unknown>;
+    return result;
   }
 
   let rawTaskList: readonly TaskListItem[] = [];
@@ -715,5 +664,5 @@ export async function handleSessionTeam(
     state,
     team: snapshot,
   };
-  return result as unknown as Record<string, unknown>;
+  return result;
 }

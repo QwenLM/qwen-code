@@ -76,7 +76,6 @@ describe('session-rewind ext handler', () => {
       scope: 'both',
     });
     expect(result).toEqual({
-      success: true,
       targetTurnIndex: 1,
       filesChanged: ['a.ts', 'b.ts'],
       filesFailed: [],
@@ -101,7 +100,6 @@ describe('session-rewind ext handler', () => {
       scope: 'conversation',
     });
     expect(result).toEqual({
-      success: true,
       targetTurnIndex: 0,
       filesChanged: [],
       filesFailed: [],
@@ -126,7 +124,6 @@ describe('session-rewind ext handler', () => {
       scope: 'both',
     });
     expect(result).toMatchObject({
-      success: true,
       targetTurnIndex: 1,
     });
   });
@@ -152,7 +149,6 @@ describe('session-rewind ext handler', () => {
     });
 
     expect(result).toEqual({
-      success: true,
       targetTurnIndex: 0,
       filesChanged: ['ok.ts'],
       filesFailed: ['locked.ts: EACCES', 'missing.ts'],
@@ -177,7 +173,6 @@ describe('session-rewind ext handler', () => {
     });
 
     expect(result).toEqual({
-      success: true,
       targetTurnIndex: 0,
       filesChanged: [],
       filesFailed: [

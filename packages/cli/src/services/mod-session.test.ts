@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { ModToolRunner } from '@qwen-code/qwen-code-core/mods/tool-events.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import type { ModToolCall } from '@qwen-code/qwen-code-core/mods/tool-events.js';
 import { convertClaudePluginPackage } from '@qwen-code/qwen-code-core/extension/claude-converter.js';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import {
@@ -115,7 +115,8 @@ describe('Mod session ownership', () => {
     const adapter = { emitSystemMessage: vi.fn() };
     const runtime = {
       hasToolHooks: false,
-      runTool: vi.fn<ModToolCall>(async (input, next, signal) =>
+      hearsTool: () => true,
+      runTool: vi.fn<ModToolRunner>(async (input, next, signal) =>
         next(input, signal, async (_input, verdict) => verdict),
       ),
       getCommands: vi.fn<() => ModCommand[]>(() => [
@@ -125,6 +126,7 @@ describe('Mod session ownership', () => {
       end: vi.fn().mockResolvedValue(undefined),
       dispose: vi.fn().mockResolvedValue(undefined),
       failed: new Map<string, string>(),
+      skipped: new Map<string, string[]>(),
       turnHooks: { start: false, complete: [] as string[] },
       promptHooks: [] as string[],
       submitPrompt:
@@ -762,6 +764,7 @@ describe('Mod session ownership', () => {
     uiTelemetryService.setLastPromptTokenCount(304);
     expect(facts()).toEqual({
       id: 'session-1',
+      generation: 0,
       cwd: '/workspace',
       root: '/project',
       model: 'qwen-max',
@@ -800,6 +803,7 @@ describe('Mod session ownership', () => {
     await session.syncSession('clear');
     expect(ending).toMatchObject({
       id: 'session-1',
+      generation: 0,
       turns: 2,
       usage: {
         startedAt: Date.parse('2026-10-20T08:00:00.000Z'),
@@ -809,6 +813,7 @@ describe('Mod session ownership', () => {
     const next = facts();
     expect(next).toMatchObject({
       id: 'session-2',
+      generation: 1,
       turns: 0,
       usage: { context: { tokens: 0, window: 1_000, percent: 0 } },
     });

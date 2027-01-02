@@ -6,6 +6,7 @@
 
 import * as path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
+import type { CompiledIndexReloadResult } from '@qwen-code/acp-protocol/child/families/extensions.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   CompiledExtensionCatalogError,
@@ -30,7 +31,7 @@ export interface AcpCompiledIndexRuntime {
   handleReloadRpc(
     params: Record<string, unknown>,
     latestSettings?: LoadedSettings,
-  ): Record<string, unknown>;
+  ): CompiledIndexReloadResult;
 }
 
 const runtimeByCache = new WeakMap<
@@ -94,7 +95,7 @@ export function createAcpCompiledIndexRuntime(params: {
     handleReloadRpc(
       rpcParams: Record<string, unknown>,
       latestSettings?: LoadedSettings,
-    ): Record<string, unknown> {
+    ): CompiledIndexReloadResult {
       if (latestSettings) {
         currentSettings = latestSettings;
       }
@@ -183,7 +184,7 @@ export function reloadCompiledIndex(
   settings: LoadedSettings,
   params: Record<string, unknown>,
   debugLogger: Pick<DebugLogger, 'warn'> = defaultDebugLogger,
-): Record<string, unknown> {
+): CompiledIndexReloadResult {
   const runtime =
     runtimeByCache.get(cache) ??
     createAcpCompiledIndexRuntime({

@@ -16,6 +16,7 @@ import {
   validatePortableManagedH2,
 } from '../managed-local-storage-doctor.js';
 import type { BackupFile, BackupStreamFile } from './engine.js';
+import type { BackupSource } from './sources.js';
 
 export async function* exportManagedBackupStream(
   dataDirectory: string,
@@ -46,7 +47,7 @@ export async function exportManagedBackup(
   const files = await snapshotManagedLocalH2(dataDirectory);
   validateManagedLocalState(validatePortableManagedH2(files));
   return Array.from(files, ([name, data]) => ({
-    source: 'managed',
+    source: 'managed' satisfies BackupSource,
     path: `managed/${name}`,
     data,
   }));
@@ -58,7 +59,10 @@ export async function importManagedBackup(
 ): Promise<void> {
   const snapshot = new Map<string, Uint8Array>();
   for (const { source, path, data } of files) {
-    if (source !== 'managed' || !path.startsWith('managed/')) {
+    if (
+      source !== ('managed' satisfies BackupSource) ||
+      !path.startsWith('managed/')
+    ) {
       throw new Error('Invalid managed backup source or path');
     }
     const name = path.slice('managed/'.length);

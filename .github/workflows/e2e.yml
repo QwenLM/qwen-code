@@ -49,6 +49,9 @@ concurrency:
   cancel-in-progress: |-
     ${{ github.event_name == 'push' && github.ref_name != 'main' }}
 
+env:
+  QWEN_USAGE_STATISTICS_ENABLED: 'false'
+
 jobs:
   # One build feeds every leg. Each of the eleven legs used to build and
   # bundle on its own runner: 4–8 minutes on a hosted VM, 10–17 on a busy

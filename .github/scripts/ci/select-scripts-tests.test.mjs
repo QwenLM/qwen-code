@@ -35,6 +35,7 @@ describe('select-scripts-tests', () => {
       'scripts/tests/workspaces.test.js',
       'scripts/tests/ci-platform-lanes.test.js',
       'scripts/tests/bench-transcript-index.test.js',
+      'scripts/tests/worker-preflight.test.js',
     ]) {
       assert.equal(isCiMetaScriptTest(meta), true, meta);
     }
@@ -78,6 +79,9 @@ describe('select-scripts-tests', () => {
     assert.ok(!ciMeta.has('scripts/tests/bench-transcript-index.test.js'));
     assert.ok(!ciMeta.has('scripts/tests/install-script.test.js'));
     assert.ok(!ciMeta.has('scripts/tests/acp-serve-boundary-guard.test.js'));
+    // The dist-entries sibling builds its own fixture dist, so it belongs in
+    // the ci_meta_only lane rather than DIST_REQUIRED_CI_META_TESTS.
+    assert.ok(ciMeta.has('scripts/tests/install-script.dist-entries.test.js'));
   });
 
   it('selects matching CI-meta scripts/tests for changed files', () => {

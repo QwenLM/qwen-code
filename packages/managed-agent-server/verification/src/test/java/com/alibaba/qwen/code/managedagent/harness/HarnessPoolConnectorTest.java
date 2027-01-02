@@ -739,6 +739,19 @@ class HarnessPoolConnectorTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void modelReasoningFollowsItsOwnFeature(boolean supported) {
+        String boot = UUID.randomUUID().toString();
+        String feature = supported ? "model-reasoning/1" : "reasoning-effort/1";
+        try (var pool = pool(placementStore(), leaf())) {
+            pool.recordHolderPoller("a", boot, capabilities("a", boot, "event-ingest/1", "model-selection/1",
+                    feature));
+            assertThat(pool.awaitsContract()).isFalse();
+            assertThat(pool.supportsModelReasoning()).isEqualTo(supported);
+        }
+    }
+
     @Test
     void rejectsPollersMissingLifecycleProfileOrMatchingProtocolVersion() {
         String bootA = UUID.randomUUID().toString();

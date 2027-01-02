@@ -42,6 +42,7 @@ import {
   type AuthType,
   type Config,
   type FileSystemService,
+  type InterTurnDrainScope,
 } from '@qwen-code/core';
 import { getAcpErrorMessage } from './acpErrors.js';
 import {
@@ -908,6 +909,7 @@ export class AcpServer {
       clientCapabilities: this.clientCapabilities,
       ensureAuthReady: () => this.ensureAuthReady(),
       prepareInference: (input) => this.prepareInference(input),
+      beforeInterTurnDrain: this.beforeInterTurnDrain?.bind(this),
       resolveConfig: (sessionId) =>
         this.manager.requireSession(sessionId).requireConfig(),
       setModeForExitPlan: async (sessionId, modeId) => {
@@ -1193,6 +1195,14 @@ export class AcpServer {
    * Errors are logged and do not affect projection.
    */
   protected onThreadEvent(_sessionId: string, _event: ThreadEvent): void {}
+
+  /**
+   * Awaited once per tool batch, before the queued messages of the session are
+   * read for the next model request; `manager.submitMessage` calls made here
+   * join that request. Subagents trigger it too: check `scope.isSubagent`.
+   * Do not submit once `scope.signal` is aborted, and bound the wait yourself.
+   */
+  protected beforeInterTurnDrain?(scope: InterTurnDrainScope): Promise<void>;
 
   private requireSessionState(sessionId: string): AcpSessionState {
     const state = this.sessions.get(sessionId);

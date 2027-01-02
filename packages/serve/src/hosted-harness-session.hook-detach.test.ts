@@ -16,7 +16,7 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
 } from './hosted-workspace-broker.js';
-import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
+import { MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import {
   SESSION_ID,
   app,
@@ -35,7 +35,7 @@ function hookWorkspace() {
     HostedWorkspaceBroker.prototype,
     'capabilityDigest',
     'get',
-  ).mockReturnValue(MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST);
+  ).mockReturnValue(MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST);
   // A Broker that refuses to re-acquire a terminally released owner, exactly
   // as acquireNewSession refuses any non-ACQUIRING row. The released set is
   // the durable RELEASED tombstone: it survives the reload.
@@ -71,7 +71,7 @@ function hookWorkspace() {
   vi.spyOn(
     HostedWorkspaceBroker.prototype,
     'listStagedDeliveries',
-  ).mockResolvedValue([]);
+  ).mockResolvedValue({ entries: [], givenUp: [] });
   const catalog: ManagedHookCatalog = {
     ...hookPin,
     hooks: [
@@ -114,7 +114,7 @@ function hookWorkspace() {
   ).mockImplementation(async (operation) => {
     const common = {
       operationId: operation.operationId,
-      executionMode: 'developer-process-group',
+      executionMode: 'linux-cgroup',
     };
     if (operation.kind === 'extension-prepare') {
       runtimeStates.set(operation.operationId, 'prepared');

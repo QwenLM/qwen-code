@@ -189,10 +189,14 @@ function renderScheduler({
   client,
   cases,
   events,
+  onEvents = vi.fn(),
+  onRefreshModels,
 }: {
   client: ReturnType<typeof makeClient>;
   cases: DaemonInboxCase[];
   events?: DaemonInboxEvent[];
+  onEvents?: ReturnType<typeof vi.fn>;
+  onRefreshModels?: () => Promise<void>;
 }) {
   const decisions: InboxDecisionSnapshot = {
     available: true,
@@ -206,13 +210,15 @@ function renderScheduler({
         client={client as unknown as DaemonClient}
         open
         onOpen={vi.fn()}
-        onEvents={vi.fn()}
+        onEvents={onEvents}
+        onRefreshModels={onRefreshModels}
         start="decisions"
         decisions={decisions}
         events={events}
       />
     </I18nProvider>,
   );
+  return { onEvents };
 }
 
 async function approveCase(client: ReturnType<typeof makeClient>) {
@@ -231,6 +237,7 @@ describe('InboxScheduler preference suggestions', () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     resetPreferenceStorage();
   });
 
@@ -448,6 +455,36 @@ describe('InboxScheduler preference suggestions', () => {
     expect(storedEvents()).toEqual([]);
   });
 
+  it('does not carry a discarded save error into another review draft', async () => {
+    seedApprovals();
+    const client = makeClient();
+    client.updateInboxAgentSettings.mockRejectedValueOnce({ status: 503 });
+    renderScheduler({ client, cases: [] });
+    const review = () => screen.findByRole('button', { name: 'Review draft' });
+    fireEvent.click(await review());
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await screen.findByText(/Service temporarily unavailable/);
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: /Needs my decision/ }));
+    const next = await review();
+    expect(screen.queryByText(/Service temporarily unavailable/)).toBeNull();
+    fireEvent.click(next);
+    expect(screen.getByLabelText('Policy ID')).toBeTruthy();
+    expect(screen.queryByText(/Service temporarily unavailable/)).toBeNull();
+  });
+
+  it('clears a previous save confirmation when opening a new review draft', async () => {
+    seedApprovals();
+    renderScheduler({ client: makeClient(), cases: [] });
+    const review = () => screen.findByRole('button', { name: 'Review draft' });
+    fireEvent.click(await review());
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await screen.findByText('Settings saved');
+    fireEvent.click(await review());
+    expect(screen.getByLabelText('Policy ID')).toBeTruthy();
+    expect(screen.queryByText('Settings saved')).toBeNull();
+  });
+
   it('keeps unsaved edits when Settings is clicked again from the review draft', async () => {
     seedApprovals();
     const client = makeClient();
@@ -474,7 +511,93 @@ describe('InboxScheduler preference suggestions', () => {
     );
   });
 
+  it.each([false, true])(
+    'discards only after a successful same-revision refresh (prefill: %s)',
+    async (prefill) => {
+      seedApprovals();
+      const client = makeClient();
+      renderScheduler({ client, cases: [] });
+      const review = await screen.findByRole('button', {
+        name: 'Review draft',
+      });
+      fireEvent.click(
+        prefill ? review : screen.getByRole('button', { name: 'Settings' }),
+      );
+      const instructions = () =>
+        screen.getAllByLabelText<HTMLTextAreaElement>('Instructions')[0]!;
+      fireEvent.change(instructions(), { target: { value: 'draft' } });
+      const refresh = screen.getByRole('button', { name: 'Refresh' });
+      const confirm = vi
+        .spyOn(window, 'confirm')
+        .mockReturnValueOnce(false)
+        .mockReturnValue(true);
+      fireEvent.click(refresh);
+      expect(client.getInboxAgentSettings).toHaveBeenCalledOnce();
+      expect(instructions().value).toBe('draft');
+      client.getInboxAgentSettings.mockRejectedValueOnce(
+        prefill ? { status: 409 } : new Error('offline'),
+      );
+      fireEvent.click(refresh);
+      await screen.findByText(/Request failed/);
+      expect(instructions().value).toBe('draft');
+      if (prefill) expect(screen.getByLabelText('Policy ID')).toBeTruthy();
+      fireEvent.click(refresh);
+      await waitFor(() => expect(instructions().value).toBe(''));
+      expect(confirm).toHaveBeenCalledTimes(3);
+      expect(screen.queryByLabelText('Policy ID')).toBeNull();
+      expect(
+        screen.getByRole<HTMLButtonElement>('button', { name: 'Save settings' })
+          .disabled,
+      ).toBe(true);
+      expect(client.updateInboxAgentSettings).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the draft and original revision on cancelled or failed conflict reload', async () => {
+    seedApprovals();
+    const client = makeClient();
+    client.updateInboxAgentSettings.mockRejectedValue({ status: 409 });
+    renderScheduler({ client, cases: [] });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review draft' }),
+    );
+    fireEvent.change(screen.getByLabelText('Concurrent tasks'), {
+      target: { value: '7' },
+    });
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+    const save = () =>
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    save();
+    await waitFor(() =>
+      expect(confirm).toHaveBeenCalledWith(
+        expect.stringMatching(/discard.*reload.*cancel.*keep/i),
+      ),
+    );
+    expect(client.getInboxAgentSettings).toHaveBeenCalledOnce();
+    expect(client.updateInboxAgentSettings).toHaveBeenCalledOnce();
+    client.getInboxAgentSettings.mockResolvedValue(makeView(2));
+    client.getInboxAgentStatus.mockRejectedValueOnce(new Error('offline'));
+    save();
+    await screen.findByText(/Request failed/);
+    expect(
+      screen.getByLabelText<HTMLInputElement>('Concurrent tasks').value,
+    ).toBe('7');
+    expect(screen.getByLabelText('Policy ID')).toBeTruthy();
+    save();
+    await screen.findByText(/Changed elsewhere/);
+    expect(client.updateInboxAgentSettings).toHaveBeenCalledTimes(3);
+    expect(client.updateInboxAgentSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ revision: 1 }),
+      expect.any(AbortSignal),
+    );
+    expect(screen.queryByLabelText('Policy ID')).toBeNull();
+  });
+
   it('reloads the latest settings without re-appending the draft after a 409 conflict', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
     seedApprovals();
     const client = makeClient();
     const draftPolicy = buildDraftPolicyFromSuggestion(
@@ -514,7 +637,8 @@ describe('InboxScheduler preference suggestions', () => {
           name: 'Save settings',
         }) as HTMLButtonElement
       ).disabled,
-    ).toBe(false);
+    ).toBe(true);
+    expect(screen.queryByText(/Unsaved changes/)).toBeNull();
   });
 
   it('keeps the review draft and edits across manual reanalysis after a stale preview', async () => {
@@ -876,6 +1000,259 @@ describe('InboxScheduler preference suggestions', () => {
     } finally {
       window.history.replaceState(null, '', originalHref);
     }
+  });
+
+  it('guards Events and Learning tabs from a dirty settings draft', async () => {
+    const client = makeClient();
+    (client as unknown as { inboxLearning: unknown }).inboxLearning = {
+      listInboxProposals: vi.fn(async () => ({ items: [] })),
+    };
+    const { onEvents } = renderScheduler({ client, cases: [] });
+    const settings = await screen.findByRole('button', {
+      name: 'Settings',
+      exact: true,
+    });
+    await waitFor(() => expect(settings.matches(':disabled')).toBe(false));
+    fireEvent.click(settings);
+    const instructions = () =>
+      screen.getByLabelText<HTMLTextAreaElement>('Instructions');
+    fireEvent.change(instructions(), { target: { value: 'draft' } });
+    await waitFor(() =>
+      expect(screen.getByText(/Unsaved changes/)).toBeTruthy(),
+    );
+    const learning = await screen.findByTestId('inbox-scheduler-tab-learning');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(screen.getByTestId('event-inbox-view-events'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(onEvents).not.toHaveBeenCalled();
+    expect(instructions().value).toBe('draft');
+    fireEvent.click(learning);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(instructions().value).toBe('draft');
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByTestId('event-inbox-view-events'));
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(onEvents).toHaveBeenCalledOnce();
+    fireEvent.click(learning);
+    expect(confirm).toHaveBeenCalledTimes(4);
+    await waitFor(() =>
+      expect(screen.queryByTestId('inbox-scheduler-settings-panel')).toBeNull(),
+    );
+  });
+
+  it('reloads settings without confirmation when Pause hits a 409 conflict', async () => {
+    const client = makeClient();
+    let settingsCalls = 0;
+    client.getInboxAgentSettings.mockImplementation(async () => {
+      settingsCalls += 1;
+      return makeView(settingsCalls);
+    });
+    client.updateInboxAgentSettings.mockRejectedValueOnce({ status: 409 });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderScheduler({ client, cases: [] });
+    const pause = await screen.findByRole('button', { name: 'Pause' });
+    await waitFor(() => expect(pause.matches(':disabled')).toBe(false));
+    await act(async () => {
+      fireEvent.click(pause);
+    });
+    await screen.findByText(
+      'Changed elsewhere. Review the latest state before deciding.',
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes models before reloading settings from the daemon', async () => {
+    const client = makeClient();
+    let settingsCalls = 0;
+    client.getInboxAgentSettings.mockImplementation(async () => {
+      settingsCalls += 1;
+      return settingsCalls === 1
+        ? makeView()
+        : {
+            ...makeView(2),
+            settings: makeSettings({ instructions: 'refreshed' }),
+          };
+    });
+    const gate = deferred<void>();
+    const onRefreshModels = vi.fn(() => gate.promise);
+    renderScheduler({ client, cases: [], onRefreshModels });
+    const settings = await screen.findByRole('button', {
+      name: 'Settings',
+      exact: true,
+    });
+    await waitFor(() => expect(settings.matches(':disabled')).toBe(false));
+    fireEvent.click(settings);
+    await waitFor(() =>
+      expect(screen.getByLabelText('Instructions')).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByText('Can’t find a model?'));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh models' }));
+      await Promise.resolve();
+    });
+    expect(onRefreshModels).toHaveBeenCalledOnce();
+    expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      gate.resolve();
+    });
+    await waitFor(() =>
+      expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2),
+    );
+    fireEvent.mouseDown(
+      screen.getByRole('tab', { name: 'Project access and instructions' }),
+      { button: 0 },
+    );
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText('Instructions') as HTMLTextAreaElement).value,
+      ).toBe('refreshed'),
+    );
+  });
+
+  it('clears a discarded prefill so Refresh applies settings without discardDraft', async () => {
+    seedApprovals();
+    const client = makeClient();
+    let settingsCalls = 0;
+    client.getInboxAgentSettings.mockImplementation(async () => {
+      settingsCalls += 1;
+      return settingsCalls === 1
+        ? makeView(1, [])
+        : {
+            ...makeView(2),
+            settings: makeSettings({ instructions: 'server update' }),
+          };
+    });
+    renderScheduler({ client, cases: [] });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Review draft' }),
+    );
+    expect((screen.getByLabelText('Policy ID') as HTMLInputElement).value).toBe(
+      'pref-alpha-turn-errored-create-session',
+    );
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(confirm).toHaveBeenCalledWith('Discard unsaved settings?');
+    expect(screen.queryByLabelText('Policy ID')).toBeNull();
+    fireEvent.mouseDown(
+      screen.getByRole('tab', { name: 'Project access and instructions' }),
+      { button: 0 },
+    );
+    const statusGate =
+      deferred<Awaited<ReturnType<typeof client.getInboxAgentStatus>>>();
+    client.getInboxAgentStatus.mockImplementationOnce(() => statusGate.promise);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2),
+    );
+    expect(
+      (screen.getByLabelText('Instructions') as HTMLTextAreaElement).value,
+    ).toBe('server update');
+    await act(async () => {
+      statusGate.resolve({
+        mode: 'assist',
+        queued: 0,
+        running: 0,
+        callsLastHour: 0,
+        createdLastDay: 0,
+      });
+    });
+    await waitFor(() =>
+      expect(client.getInboxAgentStatus).toHaveBeenCalledTimes(2),
+    );
+  });
+
+  it('keeps the selected settings section after a confirmed Refresh discard', async () => {
+    const client = makeClient();
+    renderScheduler({ client, cases: [] });
+    const settings = await screen.findByRole('button', {
+      name: 'Settings',
+      exact: true,
+    });
+    await waitFor(() => expect(settings.matches(':disabled')).toBe(false));
+    fireEvent.click(settings);
+    fireEvent.mouseDown(
+      screen.getByRole('tab', { name: 'Sessions and limits' }),
+      { button: 0 },
+    );
+    fireEvent.change(screen.getByLabelText('Concurrent tasks'), {
+      target: { value: '7' },
+    });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText<HTMLInputElement>('Concurrent tasks').value,
+      ).toBe('3'),
+    );
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe(
+      'Sessions and limits',
+    );
+    expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it('guards dirty drafts on Refresh models across same and newer revisions', async () => {
+    const client = makeClient();
+    client.getInboxAgentSettings
+      .mockResolvedValueOnce(makeView(1))
+      .mockResolvedValueOnce(makeView(1))
+      .mockResolvedValue(makeView(2));
+    const onRefreshModels = vi.fn(async () => {});
+    renderScheduler({ client, cases: [], onRefreshModels });
+    const settings = await screen.findByRole('button', {
+      name: 'Settings',
+      exact: true,
+    });
+    await waitFor(() => expect(settings.matches(':disabled')).toBe(false));
+    fireEvent.click(settings);
+    fireEvent.click(await screen.findByRole('radio', { name: 'Off' }));
+    const checkedMode = (name: string) =>
+      screen.getByRole('radio', { name, checked: true });
+    fireEvent.click(screen.getByText('Can’t find a model?'));
+    const refreshModels = () =>
+      screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Refresh models',
+      });
+    const ready = () =>
+      waitFor(() => expect(refreshModels().matches(':disabled')).toBe(false));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(refreshModels());
+    await ready();
+    expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2);
+    expect(checkedMode('Off')).toBeTruthy();
+    expect(confirm).not.toHaveBeenCalled();
+    client.getInboxAgentSettings.mockRejectedValueOnce({ status: 409 });
+    fireEvent.click(refreshModels());
+    await screen.findByText(/Request failed/);
+    await ready();
+    expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(3);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(checkedMode('Off')).toBeTruthy();
+    fireEvent.click(refreshModels());
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    await ready();
+    expect(confirm).toHaveBeenCalledWith('Discard unsaved settings?');
+    expect(checkedMode('Off')).toBeTruthy();
+    expect(
+      await screen.findByText(
+        'Changed elsewhere. Review the latest state before deciding.',
+      ),
+    ).toBeTruthy();
+    confirm.mockReturnValue(true);
+    client.getInboxAgentStatus.mockRejectedValueOnce({ status: 503 });
+    fireEvent.click(refreshModels());
+    await screen.findByText(/Request failed/);
+    await ready();
+    expect(checkedMode('Off')).toBeTruthy();
+    expect(screen.getByText(/Unsaved changes/)).toBeTruthy();
+    fireEvent.click(refreshModels());
+    await waitFor(() =>
+      expect(checkedMode('Require confirmation')).toBeTruthy(),
+    );
+    expect(screen.queryByText(/Unsaved changes/)).toBeNull();
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(onRefreshModels).toHaveBeenCalledTimes(5);
+    expect(client.updateInboxAgentSettings).not.toHaveBeenCalled();
   });
 
   it('scopes embedded-shell signals to the workspace provider baseUrl without a daemon target provider', async () => {

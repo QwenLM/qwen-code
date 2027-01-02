@@ -1,9 +1,9 @@
-import { openSidebarSettings } from './utils/sidebar';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
+import { openSidebarSettings } from './utils/sidebar';
 
 import { submitLocalCommand } from './visuals/harness';
 
@@ -185,6 +185,9 @@ test('click opens Home and functional pages while collapse retains the draft @sm
   await page.keyboard.press('ControlOrMeta+b');
   await expect(page.locator(homeColumn)).toBeHidden();
   await openSidebarSettings(page);
+  await expect(
+    page.locator('[data-web-shell-rail-more-trigger]'),
+  ).toHaveAttribute('aria-current', 'page');
   await expect(page.getByTestId('inline-panel')).toHaveAttribute(
     'aria-label',
     'Settings',
@@ -275,7 +278,14 @@ test('Home hover supports search and dismissal without persisting expansion', as
   await rail.getByRole('button', { name: 'Collapse', exact: true }).click();
   await home.hover();
   await expect(preview).toBeVisible();
+  await preview.getByText('Workspaces', { exact: true }).hover();
   await page.mouse.move(1000, 500);
+  // Check the first frame back in the rail, before a display transition can finish.
+  const display = await page.waitForFunction((selector) => {
+    const column = document.querySelector(selector);
+    return column && getComputedStyle(column).display;
+  }, `${homeColumn}[hidden]`);
+  expect(await display.jsonValue()).toBe('none');
   await expect(preview).toHaveCount(0);
   await home.hover();
   await expect(preview).toBeVisible();
@@ -435,7 +445,18 @@ test('Home-only hosts retain secondary collapse and collapsed session switcher',
   page,
   baseURL,
 }) => {
-  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  const scenario = createWebShellDaemonScenario();
+  const session = scenario.sessions[0]!;
+  session.hasRunningBackgroundTasks = true;
+  session.prs = [
+    {
+      number: 23377,
+      url: 'https://github.com/QwenLM/qwen-code/pull/23377',
+      state: 'open',
+      activity: { observedAt: new Date().toISOString(), checks: 'pending' },
+    },
+  ];
+  await installMockDaemon(page, scenario, { baseURL });
   await page.goto(
     '/e2e/navigation-rail-harness.html?single&custom&locked&light',
   );
@@ -458,9 +479,16 @@ test('Home-only hosts retain secondary collapse and collapsed session switcher',
   await sidebar.getByRole('button', { name: 'Collapse', exact: true }).click();
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(56);
   await sidebar.locator('[data-web-shell-collapsed-session-trigger]').hover();
-  await expect(
-    page.locator('[data-web-shell-collapsed-session-switcher]'),
-  ).toBeVisible();
+  const switcher = page.locator('[data-web-shell-collapsed-session-switcher]');
+  await expect(switcher).toBeVisible();
+  const badge = switcher.locator(
+    '[data-web-shell-session-background-tag] + [data-web-shell-pr-badge]',
+  );
+  await expect(badge).toHaveCSS('margin-inline-start', '2px');
+  await expect(badge.locator('[data-web-shell-pr-attention]')).toHaveCSS(
+    'padding-inline-start',
+    '3px',
+  );
   await sidebar.getByRole('button', { name: 'Expand', exact: true }).click();
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(300);
 });

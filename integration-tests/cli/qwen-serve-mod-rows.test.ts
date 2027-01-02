@@ -53,6 +53,7 @@ describe('Mod rows through the daemon', () => {
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
       model: { skipNextSpeakerCheck: true },
       ui: { enableFollowupSuggestions: false },
+      privacy: { usageStatisticsEnabled: false },
       telemetry: { enabled: false },
       security: {
         folderTrust: { enabled: false },
@@ -115,6 +116,7 @@ describe('Mod rows through the daemon', () => {
       QWEN_SANDBOX: 'false',
       QWEN_CODE_NO_RELAUNCH: 'true',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
       OPENAI_API_KEY: 'fake-key',
       OPENAI_BASE_URL: fakeModel.baseUrl,
       OPENAI_MODEL: 'fake-model',
@@ -365,6 +367,7 @@ describe('Mod rows through the daemon', () => {
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
       model: { skipNextSpeakerCheck: true },
       ui: { enableFollowupSuggestions: false },
+      privacy: { usageStatisticsEnabled: false },
       telemetry: { enabled: false },
       security: {
         folderTrust: { enabled: false },
@@ -434,6 +437,7 @@ describe('Mod rows through the daemon', () => {
       QWEN_SANDBOX: 'false',
       QWEN_CODE_NO_RELAUNCH: 'true',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
       OPENAI_API_KEY: 'fake-key',
       OPENAI_BASE_URL: fakeModel.baseUrl,
       OPENAI_MODEL: 'fake-model',
@@ -697,6 +701,7 @@ describe('Mod rows through the daemon', () => {
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
       model: { skipNextSpeakerCheck: true },
       ui: { enableFollowupSuggestions: false },
+      privacy: { usageStatisticsEnabled: false },
       telemetry: { enabled: false },
       security: {
         folderTrust: { enabled: false },
@@ -727,6 +732,7 @@ describe('Mod rows through the daemon', () => {
           QWEN_HOME: qwenHome,
           QWEN_SANDBOX: 'false',
           QWEN_CODE_NO_RELAUNCH: 'true',
+          QWEN_USAGE_STATISTICS_ENABLED: 'false',
           OPENAI_API_KEY: 'fake-key',
           OPENAI_BASE_URL: fakeModel.baseUrl,
           OPENAI_MODEL: 'fake-model',

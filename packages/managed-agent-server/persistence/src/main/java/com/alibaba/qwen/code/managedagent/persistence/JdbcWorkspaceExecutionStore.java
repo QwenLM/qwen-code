@@ -607,11 +607,11 @@ public class JdbcWorkspaceExecutionStore
     }
 
     /** Releases a maintenance hold, and only the one this claim took. */
-    public void releaseMaintenance(ContextBinding binding, String maintenanceId,
-            long claimGeneration, String executionId) {
+    public void releaseMaintenance(ContextBinding binding, String maintenanceId, long claimGeneration, String executionId) {
         transaction.executeWithoutResult(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, binding.getTenantId());
             String key = storageKey(binding);
+            StorageOwnerMembership.rejectGitHolder(jdbc, key, " FOR UPDATE");
             if (!WorkspaceMaintenanceRecovery.recordReturned(jdbc, binding, maintenanceId, claimGeneration, executionId)) {
                 return;
             }
@@ -657,7 +657,7 @@ public class JdbcWorkspaceExecutionStore
                 if (shared && !owner.fenced()) {
                     return false;
                 }
-                JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);
+                JdbcExternalWorkspaceOwnership.requireStopMembers(connection, owner, current);
                 return noActiveExecutions(current);
             });
     }

@@ -2493,6 +2493,22 @@ describe('Gemini Client (client.ts)', () => {
           );
       },
     );
+    it('records the submitted skill separately from the expanded model input', async () => {
+      const skillInvocation = {
+        displayText: '/probe sample',
+        skillActivation: { trigger: 'manual', source: 'user' },
+      } as const;
+      await run([{ text: 'expanded body' }], 'skill-turn', {
+        type: SendMessageType.UserQuery,
+        skillInvocation,
+      });
+      expect(recorder.recordUserMessage).toHaveBeenCalledExactlyOnceWith(
+        [{ text: 'expanded body' }],
+        undefined,
+        { ...skillInvocation, hookContext: '' },
+        'skill-turn',
+      );
+    });
     it('uses each Goal permit identity even when the foreground prompt id is reused', async () => {
       recorder.recordGoalRuntimeMessage = vi.fn();
       for (const turnId of ['goal-one', 'goal-two']) {
@@ -3344,6 +3360,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(await refreshOver(currentHistory, [])).toHaveBeenCalledWith(
         currentHistory.slice(1),
         undefined,
+        { preserveCountedPrompt: true },
       );
     });
 
@@ -3367,6 +3384,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(setHistory).toHaveBeenCalledWith(
         [newPrelude, ...currentHistory.slice(2)],
         undefined,
+        { preserveCountedPrompt: true },
       );
       const reinstalled = vi.mocked(setHistory).mock.calls[0]![0] as Content[];
       expect(findApiHistoryPromptIndex(reinstalled, 'S########1')).toBe(1);
@@ -3556,6 +3574,7 @@ describe('Gemini Client (client.ts)', () => {
     it('keeps a restorable question last when refreshing its working directory', async () => {
       vi.mocked(mockConfig.getRestoreAskUserQuestion).mockReturnValue(true);
       await resumeDanglingQuestion();
+      const setHistory = vi.spyOn(client.getChat(), 'setHistory');
       const before = client.getChat().peekLastHistoryEntry();
       const call = before?.parts?.find(
         (part) => part.functionCall,
@@ -3563,6 +3582,9 @@ describe('Gemini Client (client.ts)', () => {
 
       await client.addWorkingDirectoryChangedContext('/old', '/new');
 
+      expect(setHistory.mock.calls.at(-1)?.[2]).toEqual({
+        preserveCountedPrompt: true,
+      });
       const history = client.getChat().getHistoryShallow();
       expect(
         history.at(-1)?.parts?.find((part) => part.functionCall)?.functionCall,

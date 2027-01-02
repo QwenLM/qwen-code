@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/qwen-code",
   "private": true,
-  "version": "0.34.0",
+  "version": "0.36.1",
   "description": "Qwen Code",
   "repository": {
     "type": "git",
@@ -38,7 +38,7 @@
     "dist"
   ],
   "config": {
-    "sandboxImageUri": "ghcr.io/qwenlm/qwen-code:0.34.0"
+    "sandboxImageUri": "ghcr.io/qwenlm/qwen-code:0.36.1"
   },
   "dependencies": {
     "@a2a-js/sdk": "^1.1.0",
@@ -46,6 +46,7 @@
     "@alcalzone/ansi-tokenize": "0.3.0",
     "@google/genai": "2.6.0",
     "@iarna/toml": "^2.2.5",
+    "@lenml/tokenizer-qwen3": "3.7.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@opentelemetry/api": "^1.9.0",
     "@qwen-code/acp-bridge": "file:../acp-bridge",
@@ -109,11 +110,11 @@
     "string-width": "^7.1.0",
     "strip-ansi": "^7.1.0",
     "strip-json-comments": "^3.1.1",
-    "tar": "^8.0.2",
+    "tar": "^8.1.5",
     "undici": "^7.30.2",
     "unified": "^11.0.0",
     "wrap-ansi": "^10.0.0",
-    "ws": "^8.23.0",
+    "ws": "^8.23.4",
     "yaml": "^2.8.1",
     "yargs": "^17.7.2",
     "yauzl": "^3.4.0",

@@ -12,6 +12,7 @@ import {
 } from 'node:crypto';
 import { z } from 'zod';
 import { checkBackupHealth } from './health.js';
+import { spaceStats } from './space-stats.js';
 import type { BackupStorage } from './storage.js';
 
 const HEADER = 'repository.json';
@@ -404,12 +405,17 @@ export class BackupService {
     }
   }
 
-  private async *snapshotIds() {
+  /** Unauthenticated candidates only; restoreStream authenticates each one. */
+  async *snapshotIds(candidatesOnly = false) {
     const snapshots = new Set<string>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
     do {
-      const page = await this.storage.list('snapshots/', cursor);
+      const page = await this.storage.list(
+        'snapshots/',
+        cursor,
+        candidatesOnly,
+      );
       for (const key of page.keys) {
         const match = /^snapshots\/([0-9a-f]{32})\.enc$/.exec(key);
         if (!match) throw new Error('Invalid snapshot key');
@@ -440,6 +446,18 @@ export class BackupService {
     if (unreadable && !snapshots.length)
       throw new Error('No readable backup manifests');
     return snapshots;
+  }
+
+  async listStats() {
+    const rows = [];
+    for await (const id of this.snapshotIds()) {
+      const metadata = await this.readManifest(id);
+      rows.push({
+        ...info(id, metadata),
+        logicalBytes: metadata.files.reduce((sum, file) => sum + file.size, 0),
+      });
+    }
+    return spaceStats(rows);
   }
 
   async restore(snapshotId: string): Promise<BackupFile[]> {

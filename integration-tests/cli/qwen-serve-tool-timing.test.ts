@@ -46,6 +46,7 @@ describe.skipIf(
           memory: E2E_MEMORY_SETTINGS_DEFAULTS,
           model: { skipNextSpeakerCheck: true },
           ui: { enableFollowupSuggestions: false },
+          privacy: { usageStatisticsEnabled: false },
           security: {
             folderTrust: { enabled: false },
             auth: { selectedType: 'openai' },
@@ -161,6 +162,7 @@ describe.skipIf(
             QWEN_CODE_NO_RELAUNCH: 'true',
             QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
             QWEN_SANDBOX: 'false',
+            QWEN_USAGE_STATISTICS_ENABLED: 'false',
             OPENAI_API_KEY: 'local-fixture',
             OPENAI_BASE_URL: model.baseUrl,
             OPENAI_MODEL: 'fixture',

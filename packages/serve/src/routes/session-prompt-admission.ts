@@ -13,8 +13,10 @@ import {
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
+  DAEMON_TURN_MODEL_OVERRIDE_META_KEY,
   DAEMON_USER_PROMPT_META_KEY,
   SUBMITTED_PROMPT_META_KEY,
+  type TurnModelOverride,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   readChannelAttendance,
@@ -24,6 +26,7 @@ import {
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
 } from '@qwen-code/channel-base/channel-agent-bridge';
+import type { InboxModelRoutingAudit } from '../inbox/model-pool-runtime.js';
 import type { parseChannelDelivery } from '../support/runtime/channel-delivery.js';
 import {
   InvalidClientIdError,
@@ -65,8 +68,10 @@ export const PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH = 200;
 const PROMPT_IDEMPOTENCY_KEYS_PER_SESSION = 128;
 const PROMPT_IDEMPOTENCY_MAX_SESSIONS = 1024;
 interface PromptReceipt {
+  callerAssigned?: boolean;
+  modelRouting?: InboxModelRoutingAudit;
   promptId: string;
-  extensionPromptHash?: string;
+  promptHash?: string;
   extensionGeneration?: number;
   replayCursor?: { lastEventId: number; eventEpoch: string };
 }
@@ -198,6 +203,7 @@ export function classifyPromptRequest(
   delete forwardedBody['deadlineMs'];
   delete forwardedBody['delivery'];
   delete forwardedBody['idempotencyKey'];
+  delete forwardedBody['promptId'];
   delete forwardedBody['suppressInputHistory'];
   delete forwardedBody['promptLinkId'];
   delete forwardedBody['promptLinkEdited'];
@@ -223,6 +229,7 @@ export function classifyPromptRequest(
     delete forwardedMeta[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY];
     delete forwardedMeta[SUBMITTED_PROMPT_META_KEY];
     delete forwardedMeta[DAEMON_SUBMITTED_PROMPT_META_KEY];
+    delete forwardedMeta[DAEMON_TURN_MODEL_OVERRIDE_META_KEY];
     delete forwardedMeta[DAEMON_USER_PROMPT_META_KEY];
     delete forwardedMeta[CHANNEL_PROMPT_META_KEY];
     delete forwardedMeta[CHANNEL_ATTENDANCE_META_KEY];
@@ -320,10 +327,14 @@ export interface SessionPromptAdmissionInput {
    */
   onPromptId?: (promptId: string) => void;
   turnSkillLease?: string;
-  extensionPromptHash?: string;
+  turnModelOverride?: TurnModelOverride;
+  modelRouting?: InboxModelRoutingAudit;
+  promptHash?: string;
   extensionGeneration?: number;
   onPromptAdmitted?: (promptId: string) => void;
   onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
+  onTurnCancelled?: () => void;
+  onTurnError?: (error: unknown) => void;
 }
 
 export type SessionPromptAdmission = {
@@ -331,6 +342,7 @@ export type SessionPromptAdmission = {
 } & (
   | {
       deduplicated: true;
+      modelRouting?: InboxModelRoutingAudit;
       promptId: string;
       lastEventId: ReturnType<AcpSessionBridge['getSessionLastEventId']>;
       eventEpoch: ReturnType<AcpSessionBridge['getSessionEventEpoch']>;
@@ -342,6 +354,8 @@ export type SessionPromptAdmission = {
       eventEpoch: ReturnType<AcpSessionBridge['getSessionEventEpoch']>;
       /** Settles, never rejecting, once the turn has finished either way. */
       settled: Promise<void>;
+      /** Releases a remembered idempotency key after caller proves zero side effects. */
+      releaseIdempotencyKey?: () => void;
     }
 );
 
@@ -390,6 +404,7 @@ export function admitSessionPrompt(
       return {
         deduplicated: true,
         promptId: receipt.promptId,
+        ...(receipt.modelRouting ? { modelRouting: receipt.modelRouting } : {}),
         extensionGeneration: receipt.extensionGeneration,
         ...(receipt.replayCursor ?? {
           lastEventId: ownerBridge.getSessionLastEventId(sessionId),
@@ -457,6 +472,9 @@ export function admitSessionPrompt(
         ...(input.turnSkillLease
           ? { turnSkillLease: input.turnSkillLease }
           : {}),
+        ...(input.turnModelOverride
+          ? { turnModelOverride: input.turnModelOverride }
+          : {}),
         ...(effectiveDeadlineMs !== undefined
           ? { deadlineMs: effectiveDeadlineMs }
           : {}),
@@ -517,11 +535,17 @@ export function admitSessionPrompt(
     // slip past the check above (the whole check-admit-remember
     // sequence is synchronous). A deferred pre-admission rejection
     // forgets it again in the failure handler below.
+    // Internal callers may also mint an ID. Only explicit HTTP IDs with a
+    // request fingerprint opt into replaying the original admission cursor.
+    const callerAssigned =
+      input.promptId !== undefined && input.promptHash !== undefined;
     rememberPromptIdempotencyKey(receiptScope, idempotencyKey, {
       promptId,
       extensionGeneration: input.extensionGeneration,
-      extensionPromptHash: input.extensionPromptHash,
-      ...(input.extensionGeneration !== undefined
+      promptHash: input.promptHash,
+      callerAssigned,
+      modelRouting: input.modelRouting,
+      ...(input.extensionGeneration !== undefined || callerAssigned
         ? { replayCursor: { lastEventId, eventEpoch } }
         : {}),
     });
@@ -597,8 +621,10 @@ export function admitSessionPrompt(
   const settled = promptPromise
     .then(
       (result) => {
-        if (input.onTurnFailed && result?.stopReason === 'cancelled')
-          failTurn('cancelled');
+        if (result?.stopReason === 'cancelled') {
+          input.onTurnCancelled?.();
+          if (input.onTurnFailed) failTurn('cancelled');
+        }
         if (daemonLog) {
           daemonLog.info('prompt turn completed', {
             sessionId,
@@ -623,6 +649,7 @@ export function admitSessionPrompt(
         // already consumed by the caller and only subsequent retries
         // can be protected.
         failTurn('failed');
+        input.onTurnError?.(err);
         if (daemonLog) {
           daemonLog.warn(
             `prompt turn failed: ${describePromptTurnFailure(err)}`,
@@ -655,5 +682,11 @@ export function admitSessionPrompt(
     lastEventId,
     eventEpoch,
     settled,
+    ...(idempotencyKey !== undefined
+      ? {
+          releaseIdempotencyKey: () =>
+            forgetPromptIdempotencyKey(receiptScope, idempotencyKey, promptId),
+        }
+      : {}),
   };
 }

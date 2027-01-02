@@ -19,12 +19,15 @@ import { Button } from '../../ui/button';
 import { Field, FieldLabel } from '../../ui/field';
 import {
   formatPersonalWorkerNodeStateLabel,
+  formatWorkerPlatform,
+  formatWorkerVersionLabel,
   isPersonalWorkerNodeOnline,
   resolvePersonalWorkerNodeState,
   sortPersonalWorkerNodes,
   type PersonalWorkerNodeState,
 } from './personal-worker-workspace-meta';
 import type { WorkerGatewayNode } from './worker-gateway-client';
+import { WorkerResourceSummary } from './PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
 export type WorkspaceExecutionTarget = 'local' | 'remote-worker';
@@ -53,6 +56,8 @@ function stateBadgeVariant(
       return 'default';
     case 'DRAINING':
       return 'secondary';
+    case 'UNKNOWN':
+      return 'outline';
     case 'OFFLINE':
       return 'destructive';
     default:
@@ -94,12 +99,10 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
     () => sortedNodes.filter((node) => isPersonalWorkerNodeOnline(node)),
     [sortedNodes],
   );
-  const selectedOnlineNode = useMemo(
-    () =>
-      onlineNodes.find((node) => node.nodeId === selectedNodeId) ??
-      onlineNodes[0],
-    [onlineNodes, selectedNodeId],
-  );
+  // Never move an open directory form to another worker on a status update.
+  const selectedOnlineNode =
+    onlineNodes.find((node) => node.nodeId === selectedNodeId) ??
+    (remoteContent && selectedNodeId ? undefined : onlineNodes[0]);
 
   useEffect(() => {
     if (
@@ -271,7 +274,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
           <p role="status" className="min-w-0 flex-1">
             {copy.nodeLookupFailed}
           </p>
-          {onRefreshNodes && (
+          {onRefreshNodes && target === 'local' && (
             <Button
               type="button"
               variant="ghost"
@@ -332,7 +335,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
               const state = resolvePersonalWorkerNodeState(node);
               const online = state === 'ONLINE';
               const isSelected =
-                online && selectedOnlineNode?.nodeId === node.nodeId;
+                (selectedOnlineNode?.nodeId ?? selectedNodeId) === node.nodeId;
               const nodeName = node.displayName?.trim() || node.nodeId;
               const firstRoot = node.allowedRoots[0];
               const extraRootCount = Math.max(0, node.allowedRoots.length - 1);
@@ -350,7 +353,9 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                   type="button"
                   role="radio"
                   aria-checked={isSelected}
-                  tabIndex={isSelected ? 0 : -1}
+                  tabIndex={
+                    node === (selectedOnlineNode ?? onlineNodes[0]) ? 0 : -1
+                  }
                   disabled={disabled || !online}
                   data-testid="workspace-remote-node-option"
                   data-node-id={node.nodeId}
@@ -367,8 +372,8 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                       'cursor-not-allowed opacity-60 hover:bg-background',
                   )}
                 >
-                  <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                    <span className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-foreground">
+                  <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span className="flex min-w-0 flex-auto items-center gap-2 text-sm font-medium text-foreground">
                       <span
                         className={cn(
                           'flex size-4 shrink-0 items-center justify-center rounded-full border',
@@ -386,15 +391,38 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
                       />
                       <span className="min-w-0 truncate">{nodeName}</span>
                     </span>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                       {node.platform && (
-                        <Badge variant="outline">{node.platform}</Badge>
+                        <Badge variant="outline" className="max-w-24 truncate">
+                          {formatWorkerPlatform(node.platform)}
+                        </Badge>
                       )}
+                      {(() => {
+                        const versionLabel = formatWorkerVersionLabel(
+                          node.clientVersion,
+                        );
+                        return versionLabel ? (
+                          <Badge
+                            variant="outline"
+                            title={versionLabel}
+                            className="h-auto min-h-5 max-w-full whitespace-normal font-mono tabular-nums [overflow-wrap:anywhere]"
+                            data-testid={`workspace-remote-node-version-${node.nodeId}`}
+                          >
+                            <bdi dir="ltr">{versionLabel}</bdi>
+                          </Badge>
+                        ) : null;
+                      })()}
                       <Badge variant={stateBadgeVariant(state)}>
                         {formatPersonalWorkerNodeStateLabel(state, copy)}
                       </Badge>
                     </div>
                   </div>
+                  {node.resources && (
+                    <WorkerResourceSummary
+                      node={node}
+                      showRoot={!isSelected || !remoteContent}
+                    />
+                  )}
                   {firstRoot && (
                     <span className="block w-full truncate font-mono text-xs text-muted-foreground">
                       {firstRoot}
@@ -408,7 +436,7 @@ export const WorkspaceExecutionTargetSection = React.forwardRef<
             })}
           </div>
 
-          {onlineNodes.length === 0 && (
+          {!error && onlineNodes.length === 0 && (
             <p
               role="status"
               className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"

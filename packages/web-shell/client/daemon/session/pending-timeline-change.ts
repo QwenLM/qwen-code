@@ -12,12 +12,11 @@ import type {
 
 let nextPendingTimelineToken = 0;
 
-export function startPendingTimelineChange(
+function startPendingTimelineChange(
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
   isOwner: (current?: DaemonConnectionState) => boolean,
-  pendingChange: DaemonPendingTimelineChange | undefined,
+  pendingChange: DaemonPendingTimelineChange,
 ): () => void {
-  if (!pendingChange) return () => {};
   setConnection((current) =>
     isOwner(current)
       ? { ...current, pendingTimelineChange: pendingChange }
@@ -25,7 +24,9 @@ export function startPendingTimelineChange(
   );
   return () => {
     setConnection((current) =>
-      clearPendingTimelineChangeByToken(current, pendingChange.token),
+      current.pendingTimelineChange?.token === pendingChange.token
+        ? { ...current, pendingTimelineChange: undefined }
+        : current,
     );
   };
 }
@@ -37,16 +38,25 @@ export function beginPendingModelTimelineChange(
   sessionId: string,
   modelId: string,
 ): () => void {
-  return startPendingTimelineChange(
-    setConnection,
-    isOwner,
-    buildPendingModelTimelineChange(
-      connection,
-      sessionId,
-      modelId,
-      ++nextPendingTimelineToken,
-    ),
-  );
+  const initialModel = connection.currentModel;
+  if (!initialModel || initialModel === modelId) return () => {};
+  const models = connection.models;
+  const previousModelLabel = models?.find(
+    (candidate) => candidate.id === initialModel,
+  )?.label;
+  const modelLabel = models?.find(
+    (candidate) => candidate.id === modelId,
+  )?.label;
+  return startPendingTimelineChange(setConnection, isOwner, {
+    kind: 'model',
+    sessionId,
+    token: ++nextPendingTimelineToken,
+    startedAt: Date.now(),
+    previousModelId: initialModel,
+    ...(previousModelLabel ? { previousModelLabel } : {}),
+    modelId,
+    ...(modelLabel ? { modelLabel } : {}),
+  });
 }
 
 export function beginPendingEffortTimelineChange(
@@ -56,51 +66,6 @@ export function beginPendingEffortTimelineChange(
   sessionId: string,
   value: string,
 ): () => void {
-  return startPendingTimelineChange(
-    setConnection,
-    isOwner,
-    buildPendingEffortTimelineChange(
-      connection,
-      sessionId,
-      value,
-      ++nextPendingTimelineToken,
-    ),
-  );
-}
-
-export function buildPendingModelTimelineChange(
-  connection: DaemonConnectionState,
-  sessionId: string,
-  modelId: string,
-  token: number,
-): DaemonPendingTimelineChange | undefined {
-  const initialModel = connection.currentModel;
-  if (!initialModel || initialModel === modelId) return undefined;
-  const models = connection.models;
-  const previousModelLabel = models?.find(
-    (candidate) => candidate.id === initialModel,
-  )?.label;
-  const modelLabel = models?.find(
-    (candidate) => candidate.id === modelId,
-  )?.label;
-  return {
-    kind: 'model',
-    sessionId,
-    token,
-    startedAt: Date.now(),
-    previousModelId: initialModel,
-    ...(previousModelLabel ? { previousModelLabel } : {}),
-    modelId,
-    ...(modelLabel ? { modelLabel } : {}),
-  };
-}
-
-export function buildPendingEffortTimelineChange(
-  connection: DaemonConnectionState,
-  sessionId: string,
-  value: string,
-  token: number,
-): DaemonPendingTimelineChange | undefined {
   const prevReasoning = connection.reasoning;
   const prevEffort = prevReasoning
     ? !prevReasoning.enabled
@@ -111,23 +76,13 @@ export function buildPendingEffortTimelineChange(
     value === 'default' && prevReasoning?.defaultEffort
       ? prevReasoning.defaultEffort
       : value;
-  if (prevEffort === nextEffort) return undefined;
-  return {
+  if (prevEffort === nextEffort) return () => {};
+  return startPendingTimelineChange(setConnection, isOwner, {
     kind: 'reasoning_effort',
     sessionId,
-    token,
+    token: ++nextPendingTimelineToken,
     startedAt: Date.now(),
     ...(prevEffort ? { previous: prevEffort } : {}),
     next: nextEffort,
-  };
-}
-
-export function clearPendingTimelineChangeByToken(
-  current: DaemonConnectionState,
-  token: number | undefined,
-): DaemonConnectionState {
-  if (token === undefined || current.pendingTimelineChange?.token !== token) {
-    return current;
-  }
-  return { ...current, pendingTimelineChange: undefined };
+  });
 }

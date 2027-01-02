@@ -63,6 +63,7 @@ export async function setup() {
       TEMP: temp,
       TMP: temp,
       QWEN_CODE_MODELS_DEV_REFRESH: 'off',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
       INTEGRATION_TEST_FILE_DIR: runDir,
       QWEN_CODE_INTEGRATION_TEST: 'true',
       TELEMETRY_LOG_FILE: join(runDir, 'telemetry.log'),

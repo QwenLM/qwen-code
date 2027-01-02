@@ -165,6 +165,13 @@ public class JdbcManagedSessionStore
         lifecycleAuthorization.authorizeOrdinary(tenantId, sessionId, writerToken, request);
     }
 
+    @Transactional
+    public void authorizeResourceWrite(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request,
+            @Nullable RuntimeLifecycleAuthority authority) {
+        lifecycleAuthorization.authorizeResourceWrite(tenantId, sessionId, writerToken, request, authority);
+    }
+
     @Override
     public void authorizeOrdinaryReadOnly(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {

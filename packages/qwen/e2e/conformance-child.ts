@@ -12,16 +12,19 @@ import {
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   CHILD_NOTIFICATIONS,
+  GENERATED_UI_STATE_GET_METHOD,
+  GENERATED_UI_STATE_SET_METHOD,
   MID_TURN_GOAL_HANDOFF_METHOD,
+  MOD_LOG_NOTIFICATION,
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
   PERMISSIONS_SET_RULES_METHOD,
   PUBLISH_VIDEO_ARTIFACT_METHOD,
   RESTRICTED_TURN_METHOD,
-  RETRY_STATUS_NOTIFICATION_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
-  SKIP_RETRY_DELAY_EXT_METHOD,
+  SESSION_SOURCES_METHODS,
   TURN_SKILL_LEASE_METHOD,
+  WORKFLOW_ANCESTOR_TRUST_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import type { ChildUnderTest } from '@qwen-code/acp-protocol/conformance/child-under-test.js';
 import { fakeProviderSettings, qwen } from './helpers/run-qwen.js';
@@ -45,7 +48,7 @@ const child: ChildUnderTest = {
     );
     return {
       ...qwen('--acp'),
-      env: { ...env, QWEN_TELEMETRY_DISABLED: '1' },
+      env: { ...env, QWEN_TELEMETRY_DISABLED: '1', QWEN_AGENT_TEAMS: '1' },
     };
   },
   toolCalls: {
@@ -58,6 +61,23 @@ const child: ChildUnderTest = {
       name: 'Bash',
       input: { command: input.command, run_in_background: true },
     }),
+    promptLater: (input) => ({ name: 'CronCreate', input: { ...input } }),
+    useSkill: ({ name }) => ({ name: 'Skill', input: { skill: name } }),
+    startAgent: ({ background, ...input }) => ({
+      name: 'Agent',
+      input: { ...input, run_in_background: background },
+    }),
+    startTeammate: ({ name, prompt }) => ({
+      name: 'Agent',
+      input: { name, prompt, description: `Starts ${name}` },
+    }),
+    createSubSession: (input) => ({ name: 'create_sub_session', input }),
+    listSubSessions: () => ({ name: 'list_sub_sessions', input: {} }),
+    waitForSubSessions: (input) => ({ name: 'wait_sub_sessions', input }),
+    readSession: ({ sessionId, cursor }) => ({
+      name: 'read_session',
+      input: { session_id: sessionId, cursor },
+    }),
   },
   unsupported: {
     capabilities: {
@@ -66,12 +86,16 @@ const child: ChildUnderTest = {
     },
     daemonToChildRequests: {
       [SERVE_CONTROL_EXT_METHODS.sessionCd]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.sessionParent]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingCommit]:
+        NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingRelease]:
+        NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionSource]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceChange]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceReload]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceChange]:
+        'only handles directories and settings kinds yet',
+      [SERVE_CONTROL_EXT_METHODS.workspaceReload]:
+        'modelPreferencesOnly and generatedUiOnly shortcuts not ported yet',
       [RESTRICTED_TURN_METHOD]: NOT_YET,
-      [SKIP_RETRY_DELAY_EXT_METHOD]: NOT_YET,
       [TURN_SKILL_LEASE_METHOD]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionModelUsage]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionShellHistory]: NOT_YET,
@@ -89,10 +113,41 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionSideTask]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.retryVideoDownload]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow]: NOT_YET,
+      [SERVE_STATUS_EXT_METHODS.sessionAgents]: NOT_YET,
+      [SERVE_STATUS_EXT_METHODS.sessionAgentTrace]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceAgentGenerate]: NOT_YET,
+      [SESSION_SOURCES_METHODS.list]: NOT_YET,
+      [SESSION_SOURCES_METHODS.upsert]: NOT_YET,
+      [SESSION_SOURCES_METHODS.remove]: NOT_YET,
+      [SESSION_SOURCES_METHODS.copy]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionArtifactsPersist]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionExternalRecord]: NOT_YET,
+      [SERVE_STATUS_EXT_METHODS.sessionResources]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.compiledIndexReload]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryRememberAvailability]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryRemember]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryForget]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryDream]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionModRow]: NOT_YET,
+      [GENERATED_UI_STATE_GET_METHOD]: NOT_YET,
+      [GENERATED_UI_STATE_SET_METHOD]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionLiveConversation]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.sessionLiveTranscript]: NOT_YET,
     },
     childToDaemonRequests: {
       [MID_TURN_GOAL_HANDOFF_METHOD]: NOT_YET,
       [PUBLISH_VIDEO_ARTIFACT_METHOD]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask]: NOT_YET,
+      [WORKFLOW_ANCESTOR_TRUST_METHOD]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.updateAutofixWatch]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.liveTaskTool]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.liveSpeakToUser]: NOT_YET,
+      [SERVE_CONTROL_EXT_METHODS.channelDelivery]: NOT_YET,
     },
     childToDaemonNotifications: {
       [CHILD_NOTIFICATIONS.promptSuggestion]: NOT_YET,
@@ -101,9 +156,12 @@ const child: ChildUnderTest = {
       [CHILD_NOTIFICATIONS.terminalSequence]: NOT_YET,
       [CHILD_NOTIFICATIONS.mcpBudgetEvent]: NOT_YET,
       [CHILD_NOTIFICATIONS.workspaceGenerationEvent]: NOT_YET,
-      [RETRY_STATUS_NOTIFICATION_METHOD]:
-        'upstream harness does not emit RetryAttempt/api_retry on initial HTTP 429 retries yet',
       [MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD]: NOT_YET,
+      [CHILD_NOTIFICATIONS.sourcesChanged]: NOT_YET,
+      [CHILD_NOTIFICATIONS.artifactEvent]: NOT_YET,
+      [CHILD_NOTIFICATIONS.llmRequestDispatched]: NOT_YET,
+      [CHILD_NOTIFICATIONS.prBinding]: NOT_YET,
+      [MOD_LOG_NOTIFICATION]: NOT_YET,
     },
   },
 };

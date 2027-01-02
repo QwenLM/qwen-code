@@ -18,33 +18,55 @@ import {
   makeStandbyServeApp,
 } from './__tests__/standby-control-fixture.js';
 
+const STANDBY_FEATURE_NAMES = [
+  'standbyBind',
+  'compiledExtensionIndexV1',
+  'bootstrapAndPromptV1',
+] as const;
+
 const expectStandbyBody = (body: Record<string, unknown>, primary: object) => {
-  const f = body['features'] as Record<string, unknown>;
-  expect(Array.isArray(f)).toBe(false);
-  expect(Object.values(f).every((v) => typeof v === 'boolean')).toBe(true);
-  expect(f).toMatchObject(PR1_STANDBY_CAPABILITY_FLAGS);
-  expect(f['standbyBind']).toBe(true);
-  expect(f['compiledExtensionIndexV1']).toBe(true);
-  expect(f['bootstrapAndPromptV1']).toBe(true);
+  const f = body['features'];
+  expect(Array.isArray(f)).toBe(true);
+  const list = f as string[];
+  expect(list.every((v) => typeof v === 'string' && v.length > 0)).toBe(true);
+  expect(new Set(list).size).toBe(list.length);
+  for (const name of STANDBY_FEATURE_NAMES) {
+    expect(list).toContain(name);
+  }
   expect(body['qwenCodeVersion']).toBe('0.31.1');
   expect(body['workspaces']).toEqual([expect.objectContaining(primary)]);
   for (const k of ['error', 'errorCode', 'code', 'success'])
     expect(body).not.toHaveProperty(k);
 };
 
-describe('GET /capabilities --standby-only object mode', () => {
-  it('formats features as a strict boolean map, preserves array mode, invalidates ETag, and covers bootstrap app', async () => {
+describe('GET /capabilities --standby-only array contract', () => {
+  it('keeps features as a deduplicated string[] with standby capabilities, preserves standard mode, invalidates ETag, and covers bootstrap app', async () => {
     const raw = getAdvertisedServeFeatures();
-    const mapped = formatStandbyCapabilitiesFeatures(
+    const enabled = formatStandbyCapabilitiesFeatures(
       raw,
       PR1_STANDBY_CAPABILITY_FLAGS,
     );
-    expect(mapped).toMatchObject(PR1_STANDBY_CAPABILITY_FLAGS);
-    expect(raw.every((f) => mapped[f] === true)).toBe(true);
+    expect(Array.isArray(enabled)).toBe(true);
+    expect(enabled).toEqual(
+      expect.arrayContaining([...raw, ...STANDBY_FEATURE_NAMES]),
+    );
+    expect(new Set(enabled).size).toBe(enabled.length);
+
+    const partial = formatStandbyCapabilitiesFeatures(raw, {
+      standbyBind: true,
+      bootstrapAndPromptV1: false,
+      compiledExtensionIndexV1: false,
+    });
+    expect(partial).toContain('standbyBind');
+    expect(partial).not.toContain('bootstrapAndPromptV1');
+    expect(partial).not.toContain('compiledExtensionIndexV1');
 
     const stdApp = makeStandbyServeApp('/tmp/p-ws', {}, { standbyOnly: false });
     const std = await authed(stdApp.app, 'get', '/capabilities');
     expect([std.status, Array.isArray(std.body.features)]).toEqual([200, true]);
+    for (const name of STANDBY_FEATURE_NAMES) {
+      expect(std.body.features).not.toContain(name);
+    }
 
     const { app: sbApp, registry } = makeStandbyServeApp('/tmp/p-ws', {
       qwenCodeVersion: '0.31.1',

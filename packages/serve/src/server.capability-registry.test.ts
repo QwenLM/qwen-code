@@ -106,6 +106,8 @@ describe('createServeApp', () => {
           feature === 'session_message_deletion' ||
           feature === 'session_pr_actions' ||
           feature === 'session_pr_merge' ||
+          feature === 'session_pr_retarget' ||
+          feature === 'workspace_github_pr_retarget' ||
           feature === 'scheduled_task_webhooks'
         ) {
           expect(predicate({ hostedHarness: true })).toBe(false);
@@ -127,6 +129,15 @@ describe('createServeApp', () => {
             getAdvertisedServeFeatures(undefined, { hostedHarness: true }),
           ).toContain(feature);
           expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
+            feature,
+          );
+          continue;
+        }
+        if (feature === 'session_sub_session_send_managed') {
+          const bound = { managedSubSessionBinding: 'instance' };
+          expect(predicate({})).toBe(false);
+          expect(predicate({ ...bound, hostedHarness: true })).toBe(false);
+          expect(getAdvertisedServeFeatures(undefined, bound)).toContain(
             feature,
           );
           continue;
@@ -665,11 +676,30 @@ describe('createServeApp', () => {
           );
           continue;
         }
+        if (feature === 'workspace_git_worktree_artifact_release') {
+          expect(predicate({ worktreeArtifactReleaseAvailable: true })).toBe(
+            true,
+          );
+          expect(predicate({ worktreeArtifactReleaseAvailable: false })).toBe(
+            false,
+          );
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              worktreeArtifactReleaseAvailable: true,
+            }),
+          ).toContain(feature);
+          expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
+            feature,
+          );
+          continue;
+        }
         if (
           feature === 'workspace_runtime' ||
           feature === 'workspace_skills_config_runtime' ||
           feature === 'skill_archive_install' ||
-          feature === 'skill_zip_file_source'
+          feature === 'skill_zip_file_source' ||
+          feature === 'workspace_skill_files'
         ) {
           expect(predicate({ workspaceRuntimeAvailable: true })).toBe(true);
           expect(predicate({ workspaceRuntimeAvailable: false })).toBe(false);

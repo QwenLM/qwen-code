@@ -68,6 +68,7 @@ import {
   HostedWorkspaceBrokerRejection,
   isBrokerContention,
   isBrokerOutage,
+  isRuntimeTerminated,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -269,13 +270,15 @@ const HOOK_CLAIM_WAIT_MS = BROKER_CLAIM_WAIT_MS;
  * recomputed on every load of that configRevision, so a terminal release
  * tombstones the id a later load must re-acquire (R13-1). One builder for every
  * producer, so the predicate below cannot silently stop recognising an owner
- * the Harness still constructs.
+ * the Harness still constructs. The Broker ties an owner to one Runtime, so a
+ * bundle that `movedTo` another one names a new owner.
  */
 export function hostedConfigScopedOwnerId(
   sessionKey: ManagedSessionKey,
   configRevision: number,
+  movedTo?: string,
 ): string {
-  return `${CONFIG_SCOPED_OWNER_PREFIX}${digest([sessionKey, configRevision])}`;
+  return `${CONFIG_SCOPED_OWNER_PREFIX}${digest([sessionKey, configRevision, ...(movedTo === undefined ? [] : [movedTo])])}`;
 }
 
 /**
@@ -685,6 +688,12 @@ export class HostedHookSession {
             ? parseHookExecution(previous.record).runtimeSessionId
             : `${ACTIVATION_HOOK_OWNER_PREFIX}${digest([session.activation.activationId, session.activation.epoch])}`),
       );
+    this.broker.beforeRequest ??= () =>
+      this.session.authority.sendHeldCommits();
+  }
+
+  private get canBatchCommits(): boolean {
+    return !this.options.lifecycleAuthority?.();
   }
 
   private get key() {
@@ -715,14 +724,6 @@ export class HostedHookSession {
       this.initialPin,
       0,
       signal,
-    );
-  }
-
-  get hasOnlyPromptHooks(): boolean {
-    return (
-      this.catalog?.hooks.every(
-        (hook) => hook.config.type === HookType.Prompt,
-      ) === true
     );
   }
 
@@ -1076,13 +1077,16 @@ export class HostedHookSession {
       if (record.run.state === 'recovery_blocked') return true;
       if (record.resultRef || record.run.execution === 'not_started_proven')
         return false;
-      if (record.hookId === '__plan__') return true;
-      const marker = this.session.authority.extensionRecord(
-        'hook_execution',
-        record.occurrenceId,
-      );
-      return !marker || savedExecution(marker.record).resultRef === null;
+      return record.hookId === '__plan__' || !this.occurrenceSettled(record);
     });
+  }
+
+  private occurrenceSettled(record: HookExecution): boolean {
+    const marker = this.session.authority.extensionRecord(
+      'hook_execution',
+      record.occurrenceId,
+    );
+    return !!marker && savedExecution(marker.record).resultRef !== null;
   }
 
   /**
@@ -1254,6 +1258,7 @@ export class HostedHookSession {
     pin: ManagedHookCatalogPin,
     expectedRevision: number,
     signal?: AbortSignal,
+    preloadedCatalog?: ManagedHookCatalog,
   ): Promise<void> {
     signal?.throwIfAborted();
     const records =
@@ -1290,34 +1295,68 @@ export class HostedHookSession {
       })
     )
       throw new Error('Hook catalog revision must advance within its catalog.');
-    await waitForTurn(this.acquire(), signal);
-    const response = await waitForTurn(
-      this.broker.hookControl({
-        kind: 'hook-catalog',
-        sessionKey: this.key,
-        operationId,
-        pin,
-      }),
-      signal,
-    );
-    const catalog = response.catalog;
+    let catalog: ManagedHookCatalog | undefined;
+    if (preloadedCatalog !== undefined) {
+      if (
+        !preloadedCatalog ||
+        typeof preloadedCatalog !== 'object' ||
+        Array.isArray(preloadedCatalog) ||
+        !Array.isArray(preloadedCatalog.hooks) ||
+        preloadedCatalog.hooks.some(
+          (hook) =>
+            !hook ||
+            typeof hook !== 'object' ||
+            Array.isArray(hook) ||
+            typeof hook.hookId !== 'string' ||
+            typeof hook.eventName !== 'string' ||
+            !hook.config ||
+            typeof hook.config !== 'object' ||
+            Array.isArray(hook.config),
+        )
+      )
+        throw new Error('Hook catalog unavailable.');
+      catalog = preloadedCatalog;
+    } else {
+      await waitForTurn(this.acquire(), signal);
+      const response = await waitForTurn(
+        this.broker.hookControl({
+          kind: 'hook-catalog',
+          sessionKey: this.key,
+          operationId,
+          pin,
+        }),
+        signal,
+      );
+      if (response.state !== 'settled')
+        throw new Error('Hook catalog unavailable.');
+      catalog = response.catalog;
+    }
+    let catalogPin: ManagedHookCatalogPin;
+    try {
+      catalogPin = parseHostedHookPin({
+        catalogId: catalog?.catalogId,
+        catalogRevision: catalog?.catalogRevision,
+        definitionDigest: catalog?.definitionDigest,
+      });
+    } catch {
+      throw new Error('Hook catalog unavailable.');
+    }
     if (
-      response.state !== 'settled' ||
       !catalog ||
       catalog.hooks.some(
         (hook) => hook.async && hook.config.type === HookType.Prompt,
       ) ||
-      !isDeepStrictEqual(
-        parseHostedHookPin({
-          catalogId: catalog.catalogId,
-          catalogRevision: catalog.catalogRevision,
-          definitionDigest: catalog.definitionDigest,
-        }),
-        pin,
-      )
+      !isDeepStrictEqual(catalogPin, pin)
     )
       throw new Error('Hook catalog unavailable.');
     this.admitCatalog(catalog);
+    if (
+      preloadedCatalog !== undefined &&
+      expectedRevision > 0 &&
+      !this.lifecycleV2()
+    ) {
+      await waitForTurn(this.releaseEarlierOwners(false), signal);
+    }
     const registration: HookRegistration = {
       registrationId: operationId,
       catalogId: pin.catalogId,
@@ -1326,7 +1365,9 @@ export class HostedHookSession {
       run: { ...this.run(operationId, pin), execution: null },
     };
     signal?.throwIfAborted();
-    await this.commit('hook_registration', operationId, registration);
+    await this.commit('hook_registration', operationId, registration, {
+      batchWithNext: this.canBatchCommits,
+    });
     await this.settleRegistration(registration);
     this.registration = registration;
     this.catalog = catalog;
@@ -1344,6 +1385,7 @@ export class HostedHookSession {
         'hook_registration',
         registration.registrationId,
         registration,
+        { batchWithNext: this.canBatchCommits },
       );
     }
     if (registration.run.state === 'running')
@@ -1367,6 +1409,7 @@ export class HostedHookSession {
     prompt?: HostedPromptHookRunner,
     earlier?: HostedHookEarlierFields,
     toolInputOrder?: HostedToolInputOrder,
+    options?: { readonly batchSettled?: boolean },
   ): Promise<HookOutput | undefined> {
     const key = hostedHookOccurrenceId(event, occurrenceId);
     const input = semanticInput(fields);
@@ -1388,6 +1431,7 @@ export class HostedHookSession {
         prompt,
         earlier,
         toolInputOrder,
+        options,
       ),
     );
     this.occurrenceQueue = promise.then(
@@ -1410,8 +1454,13 @@ export class HostedHookSession {
     prompt?: HostedPromptHookRunner,
     earlier?: HostedHookEarlierFields,
     toolInputOrder?: HostedToolInputOrder,
+    options?: { readonly batchSettled?: boolean },
   ): Promise<HookOutput | undefined> {
     await this.ensureReady(signal);
+    // Only the pre-model dispatcher opts in. Tool recovery needs the child
+    // intent before dispatch and the child result before the plan settles.
+    const batchExecution =
+      options?.batchSettled === true && this.canBatchCommits;
     const previous = this.session.authority.extensionRecord(
       'hook_execution',
       occurrenceId,
@@ -1627,7 +1676,9 @@ export class HostedHookSession {
         cancelRequested: false,
         run: this.run(occurrenceId, this.catalog!),
       };
-      await this.commit('hook_execution', occurrenceId, marker);
+      await this.commit('hook_execution', occurrenceId, marker, {
+        batchWithNext: batchExecution,
+      });
     }
     if (marker.run.execution === 'intent') {
       await this.broker.authorizeLifecycle();
@@ -1635,7 +1686,9 @@ export class HostedHookSession {
         ...marker,
         run: { ...marker.run, state: 'running', execution: 'dispatch_started' },
       };
-      await this.commit('hook_execution', occurrenceId, marker);
+      await this.commit('hook_execution', occurrenceId, marker, {
+        batchWithNext: batchExecution,
+      });
     }
     const results: HookExecutionResult[] = [];
     let effectiveInput: HookInput = {
@@ -1647,6 +1700,7 @@ export class HostedHookSession {
       index: number,
       hookInput: HookInput,
       reusedInputRef?: ManagedSessionDurableRef,
+      batchSettled = false,
     ): Promise<HookExecutionResult> => {
       const result = await this.executeHook(
         marker,
@@ -1656,6 +1710,9 @@ export class HostedHookSession {
         signal,
         prompt,
         reusedInputRef,
+        batchExecution
+          ? { holdResult: !hook.async && batchSettled }
+          : undefined,
       );
       return hookExecutionResult(result, hook, event);
     };
@@ -1664,6 +1721,7 @@ export class HostedHookSession {
         const { parallel, sequentialGroups } = partitionHostedPlanHooks(
           plan.hooks,
         );
+        const serialOnly = parallel.length + sequentialGroups.length === 1;
         const reservedBytes =
           sequentialGroups.length > 0
             ? await this.messagesByteLength(plan.messagesRef)
@@ -1682,6 +1740,7 @@ export class HostedHookSession {
               index,
               planInput,
               marker.inputRef,
+              serialOnly,
             );
           }),
           ...sequentialGroups.map(async (group, groupIndex) => {
@@ -1704,6 +1763,7 @@ export class HostedHookSession {
                 index,
                 groupInput,
                 !groupInputModified ? marker.inputRef : undefined,
+                serialOnly,
               );
               orderedResults[index] = result;
               const nextInput = sequentialInput(groupInput, result, event);
@@ -1752,6 +1812,7 @@ export class HostedHookSession {
             index,
             effectiveInput,
             !inputModified ? marker.inputRef : undefined,
+            true,
           );
           results.push(result);
           const nextInput = sequentialInput(effectiveInput, result, event);
@@ -1767,7 +1828,13 @@ export class HostedHookSession {
       } else {
         const settled = await Promise.allSettled(
           plan.hooks.map((hook, index) =>
-            execute(hook, index, planInput, marker.inputRef),
+            execute(
+              hook,
+              index,
+              planInput,
+              marker.inputRef,
+              plan.hooks.length === 1,
+            ),
           ),
         );
         for (const result of settled) {
@@ -1828,16 +1895,27 @@ export class HostedHookSession {
     const resultRef = await this.publish('managed-hook-result', {
       ...(output ? { output: createHookOutput(event, output) } : {}),
     });
-    await this.commit('hook_execution', occurrenceId, {
-      ...marker,
-      resultRef,
-      run: {
-        ...marker.run,
-        state: cancelled ? 'cancelled' : 'settled',
-        execution: 'settled',
-        reason: null,
+    const batchSettled =
+      batchExecution &&
+      !cancelled &&
+      output?.continue !== false &&
+      output?.decision !== 'block' &&
+      output?.decision !== 'deny';
+    await this.commit(
+      'hook_execution',
+      occurrenceId,
+      {
+        ...marker,
+        resultRef,
+        run: {
+          ...marker.run,
+          state: cancelled ? 'cancelled' : 'settled',
+          execution: 'settled',
+          reason: null,
+        },
       },
-    });
+      batchSettled ? { batchWithNext: true } : undefined,
+    );
     return output;
   }
 
@@ -1849,6 +1927,7 @@ export class HostedHookSession {
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
     reusedInputRef?: ManagedSessionDurableRef,
+    batch?: { readonly holdResult: boolean },
   ): Promise<ManagedHookResult> {
     const id = `hook-${digest([marker.occurrenceId, ordinal])}`;
     const existing = this.session.authority.extensionRecord(
@@ -1882,7 +1961,10 @@ export class HostedHookSession {
             runtime: null,
           },
         };
-    if (!existing) await this.commit('hook_execution', id, record);
+    if (!existing)
+      await this.commit('hook_execution', id, record, {
+        batchWithNext: batch !== undefined,
+      });
     if (record.resultRef) return this.read<ManagedHookResult>(record.resultRef);
     if (record.run.execution === 'not_started_proven') {
       if (record.run.state === 'recovery_blocked')
@@ -1964,7 +2046,10 @@ export class HostedHookSession {
                   },
           },
         };
-        await this.commit('hook_execution', id, record);
+        await this.commit('hook_execution', id, record, {
+          batchWithNext:
+            batch !== undefined && hook.config.type === HookType.Prompt,
+        });
         if (
           executionSignal.aborted ||
           this.cancelRequested(id) ||
@@ -2134,7 +2219,7 @@ export class HostedHookSession {
         });
         throw new HostedHookRecoveryRequiredError();
       }
-      return this.settleExecution(record, response.result);
+      return this.settleExecution(record, response.result, batch?.holdResult);
     };
     const result = perform();
     this.pending.set(id, { result, admitted, abort });
@@ -2165,6 +2250,7 @@ export class HostedHookSession {
         this.key,
         record.runtimeSessionId,
       );
+      broker.beforeRequest = () => this.session.authority.sendHeldCommits();
       this.recoveredBrokers.set(record.runtimeSessionId, broker);
     }
     if (current && !reacquire) {
@@ -2197,6 +2283,7 @@ export class HostedHookSession {
   private async settleExecution(
     record: HookExecution,
     raw: ManagedHookResult,
+    batchWithNext = false,
   ): Promise<ManagedHookResult> {
     const saved = parseHookExecution(
       this.session.authority.extensionRecord(
@@ -2241,19 +2328,29 @@ export class HostedHookSession {
           }
         : raw;
     const resultRef = await this.publish('managed-hook-result', result);
-    await this.commit('hook_execution', record.hookExecutionId, (latest) =>
-      latest.resultRef
-        ? latest
-        : {
-            ...latest,
-            resultRef,
-            run: {
-              ...latest.run,
-              state: result.outcome === 'cancelled' ? 'cancelled' : 'settled',
-              execution: 'settled',
-              reason: null,
+    const holdSettled =
+      batchWithNext &&
+      result.outcome !== 'cancelled' &&
+      result.output?.continue !== false &&
+      result.output?.decision !== 'block' &&
+      result.output?.decision !== 'deny';
+    await this.commit(
+      'hook_execution',
+      record.hookExecutionId,
+      (latest) =>
+        latest.resultRef
+          ? latest
+          : {
+              ...latest,
+              resultRef,
+              run: {
+                ...latest.run,
+                state: result.outcome === 'cancelled' ? 'cancelled' : 'settled',
+                execution: 'settled',
+                reason: null,
+              },
             },
-          },
+      holdSettled ? { batchWithNext: true } : undefined,
     );
     const committed = parseHookExecution(
       this.session.authority.extensionRecord(
@@ -2291,6 +2388,7 @@ export class HostedHookSession {
         this.key,
         record.runtimeSessionId,
       );
+      broker.beforeRequest = () => this.session.authority.sendHeldCommits();
       this.recoveredBrokers.set(record.runtimeSessionId, broker);
     }
     const operation: ManagedHookControl = {
@@ -2312,8 +2410,13 @@ export class HostedHookSession {
         return await broker.hookControl(operation, budgetMs, retrySignal);
       }
     } catch (cause) {
+      const operationId = record.hookExecutionId;
+      if (isRuntimeTerminated(cause))
+        return cancel || this.occurrenceSettled(record)
+          ? { operationId, state: 'settled', result: cancelledResult() }
+          : { operationId, state: 'outcome_unknown' };
       return {
-        operationId: record.hookExecutionId,
+        operationId,
         state: 'outcome_unknown',
         refused: isBrokerContention(cause),
         unanswered: isBrokerOutage(cause),
@@ -2947,6 +3050,7 @@ export class HostedHookSession {
       | HookRegistration
       | HookExecution
       | ((previous: HookExecution) => HookExecution),
+    options?: { readonly batchWithNext?: boolean },
   ): Promise<void> {
     const write = this.writes.then(async () => {
       const previous = this.session.authority.extensionRecord(domain, id);
@@ -2971,6 +3075,7 @@ export class HostedHookSession {
         },
         { domain, record: next },
         { class: 'trusted_entry' },
+        options?.batchWithNext ? { batchWithNext: true } : undefined,
       );
     });
     this.writes = write.catch(() => undefined);

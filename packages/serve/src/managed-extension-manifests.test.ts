@@ -685,3 +685,85 @@ it('assigns sequentialGroup only to sequential: true extension hook groups', () 
     },
   ]);
 });
+
+it('passes extensionId alongside shared assetRoot when looking up hydrated recipes', () => {
+  const workspace = {
+    tenantId: 'tenant-1',
+    workspaceId: 'workspace-1',
+    workspaceGeneration: '1',
+  };
+  const sharedRoot = '/private/cache/materialized/' + 'b'.repeat(64);
+  const makeContributions = (tokenVar: string) => ({
+    skills: [],
+    commands: [],
+    agents: [],
+    context: [],
+    mcpServers: {},
+    hooks: {
+      PostToolUse: [{ hooks: [{ type: 'command', command: 'true' }] }],
+    },
+    settings: [{ name: tokenVar, envVar: tokenVar }],
+  });
+  const staged = stageManagedExtensionManifests({
+    ...workspace,
+    runtimeSessionId: 'root',
+    command: {
+      operationId: randomUUID(),
+      actorKey: 'a'.repeat(64),
+      expectedRevision: 0,
+      extensions: [],
+    },
+    packages: [
+      {
+        pin: {
+          extensionId: 'ext-one',
+          packageRevision: 1,
+          packageDigest: 'b'.repeat(64),
+        },
+        assetRoot: sharedRoot,
+        contributions: makeContributions('TOKEN_ONE'),
+      },
+      {
+        pin: {
+          extensionId: 'ext-two',
+          packageRevision: 1,
+          packageDigest: 'b'.repeat(64),
+        },
+        assetRoot: sharedRoot,
+        contributions: makeContributions('TOKEN_TWO'),
+      },
+    ],
+    baseMcpServers: [],
+    baseHookCatalog: null,
+    mcp: new ManagedMcpRuntime(workspace, async () => undefined, {
+      version: 1,
+      servers: [],
+    }),
+    hooks: new ManagedHookRuntime(workspace, async () => undefined, {
+      version: 1,
+      catalogs: [],
+    }),
+    hydrated: (assetRoot, extensionId) => {
+      expect(assetRoot).toBe(sharedRoot);
+      const env: Record<string, string> =
+        extensionId === 'ext-one'
+          ? { TOKEN_ONE: 'val-1' }
+          : { TOKEN_TWO: 'val-2' };
+      return {
+        contributions: makeContributions(
+          extensionId === 'ext-one' ? 'TOKEN_ONE' : 'TOKEN_TWO',
+        ),
+        environment: env,
+      };
+    },
+  });
+  const hooks = staged.hookManifest.catalogs[0]!.hooks;
+  expect(hooks[0]!.config).toMatchObject({
+    type: 'command',
+    env: { TOKEN_ONE: 'val-1' },
+  });
+  expect(hooks[1]!.config).toMatchObject({
+    type: 'command',
+    env: { TOKEN_TWO: 'val-2' },
+  });
+});

@@ -150,6 +150,7 @@ describe('Mod session display translation', () => {
       promptHooks: ['my-mod-0'],
       submitPrompt: vi.fn().mockResolvedValue({ text: 'Next prompt' }),
       failed: new Map<string, string>(),
+      skipped: new Map<string, string[]>(),
       turnHooks: { start: false, complete: [] as string[] },
       getCommands: () => [],
       render: vi.fn(async () => ({

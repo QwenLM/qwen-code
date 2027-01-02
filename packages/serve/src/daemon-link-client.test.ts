@@ -179,6 +179,23 @@ describe('resolving a workspace on a linked daemon', () => {
     }
   });
 
+  it('preserves lostContact on a settled linked launch', async () => {
+    const link = await serve((_req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.end(
+        sse('accepted', { sessionId: 'child', ...BINDING }) +
+          sse('settled', { status: 'failed', lostContact: true }),
+      );
+    });
+    await expect(launch(link)).resolves.toMatchObject({
+      error: undefined,
+      events: [
+        expect.objectContaining({ type: 'accepted' }),
+        { type: 'settled', status: 'failed', lostContact: true },
+      ],
+    });
+  });
+
   it("passes on the target's refusal with the workspaces it lists", async () => {
     const link = await serve((_req, res) => {
       res.statusCode = 404;

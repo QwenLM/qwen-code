@@ -145,7 +145,9 @@ export function AutofixPrWatchDetails({
       <AutofixPrWatchSummary
         watch={activeWatch}
         expanded
-        onOpenSession={() => act(() => ctx.openWatch(entry))}
+        onOpenSession={() =>
+          act(() => ctx.openWatch(entry).catch(() => undefined))
+        }
         onStop={
           canRun
             ? () =>

@@ -233,6 +233,7 @@ export function buildSanitizedChildEnv({
   env['HOME'] = homeDir;
   env['QWEN_HOME'] = qwenHomeDir;
   env['QWEN_MANAGED_LOCAL_RUNTIME_DIR'] = runtimeDir;
+  env['QWEN_USAGE_STATISTICS_ENABLED'] ??= 'false';
   return env;
 }
 

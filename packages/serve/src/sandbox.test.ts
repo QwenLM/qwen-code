@@ -671,6 +671,7 @@ describe('getSandboxPassthroughEnvArgs', () => {
         QWEN_CODE_MODELS_DEV: 'off',
         QWEN_CODE_MODELS_DEV_REFRESH: 'off',
         QWEN_CODE_MODELS_DEV_URL: 'https://mirror.example/api.json',
+        QWEN_USAGE_STATISTICS_ENABLED: 'false',
         QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true',
         QWEN_CODE_CUSTOM_SANDBOX_IMAGE: 'example.com/qwen:1.0.0',
         QWEN_CODE_HOST_UPDATE_RELAUNCH: 'false',
@@ -709,7 +710,21 @@ describe('getSandboxPassthroughEnvArgs', () => {
       'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=0',
       '--env',
       'QWEN_CODE_MEMORY_LOCAL=1',
+      '--env',
+      'QWEN_USAGE_STATISTICS_ENABLED=false',
     ]);
+  });
+
+  it('only forwards usage-statistics opt-out values into container sandboxes', () => {
+    expect(
+      getSandboxPassthroughEnvArgs({ QWEN_USAGE_STATISTICS_ENABLED: '1' }),
+    ).toEqual([]);
+    expect(
+      getSandboxPassthroughEnvArgs({ QWEN_USAGE_STATISTICS_ENABLED: 'true' }),
+    ).toEqual([]);
+    expect(
+      getSandboxPassthroughEnvArgs({ QWEN_USAGE_STATISTICS_ENABLED: '0' }),
+    ).toEqual(['--env', 'QWEN_USAGE_STATISTICS_ENABLED=0']);
   });
 });
 

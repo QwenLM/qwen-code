@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -37,6 +38,7 @@ final class RuntimeTermination {
     private static final Logger LOG = LoggerFactory.getLogger(RuntimeTermination.class);
     private static final String LOST = "runtime_broker_runtime_lost";
     static final Duration ASK_INTERVAL = Duration.ofSeconds(10);
+    private static final Duration WARM_ASK_TIMEOUT = Duration.ofSeconds(2);
 
     private final Set<String> asked = ConcurrentHashMap.newKeySet();
     private final RuntimeBindingRepository bindingRepository;
@@ -63,8 +65,17 @@ final class RuntimeTermination {
         return unwrap(error) instanceof RuntimeBrokerException failure && LOST.equals(failure.getCode());
     }
 
+    private static boolean isEvidenceRefusal(Throwable error) {
+        return unwrap(error) instanceof RuntimeBrokerException failure
+                && "runtime_deployment_evidence_required".equals(failure.getCode());
+    }
+
     static RuntimeBrokerException lost() {
         return unavailable(LOST, "The Worker of this Runtime generation was terminated");
+    }
+
+    static RuntimeBrokerException terminatedLost() {
+        return new RuntimeBrokerException(503, LOST, lost().getMessage(), true, null, Map.of("terminated", true));
     }
 
     static boolean isTerminated(RuntimeObservation observation) {
@@ -86,8 +97,7 @@ final class RuntimeTermination {
         safeStage(() -> {
             RuntimeBindingRecord binding = asked.contains(bindingId) ? null : bindingRepository.findById(bindingId);
             if (binding == null || !binding.isActive()
-                    || !WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                    || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest()) || !asked.add(bindingId)) {
+                    || !isReplaceable(binding) || !asked.add(bindingId)) {
                 return CompletableFuture.completedFuture(null);
             }
             scheduler.schedule(() -> {
@@ -102,9 +112,34 @@ final class RuntimeTermination {
         });
     }
 
-    /** A terminated generation refuses new work with one retryable code. */
+    /**
+     * Whether a Turn may skip the confirmation of its binding. A container can be deleted right after it was confirmed,
+     * so its provider is still asked for that. As above, an answer other than a termination changes nothing.
+     */
+    boolean isWarm(RuntimeBindingRecord binding) {
+        if (!bindingRegistry.isBindingWarm(binding)) {
+            return false;
+        }
+        boolean terminated = isReplaceable(binding) && safeStage(() -> provisioner.isTerminated(binding))
+                .toCompletableFuture().completeOnTimeout(false, WARM_ASK_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
+                .exceptionally(error -> false).join();
+        if (terminated) {
+            bindingRegistry.forgetConfirmation(binding.getBindingId());
+        }
+        return !terminated;
+    }
+
+    private static boolean isReplaceable(RuntimeBindingRecord binding) {
+        return WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
+                && HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
+    }
+
+    /**
+     * A terminated generation refuses new work with one retryable code. The same code without {@code terminated} is a
+     * loss that nobody confirmed: the old Worker may still run.
+     */
     <T> CompletionStage<T> orLost(CompletionStage<T> request, Supplier<CompletionStage<RuntimeBindingRecord>> original) {
-        return settle(request, original, ignored -> failed(lost()));
+        return settle(request, original, ignored -> failed(terminatedLost()));
     }
 
     /** Nothing is left to stop or hand back on a terminated generation. */
@@ -125,11 +160,7 @@ final class RuntimeTermination {
                 return null;
             }
             RuntimeBindingRecord found = bindingRepository.findById(bindingId);
-            boolean shared = found != null && HarnessOwnership.sharesRuntimeSessions(found.getRequest());
-            if (found == null || generation != null && found.getGeneration() != generation
-                    || !found.getRequest().getScope().equals(scope)
-                    || !shared && (!harnessId.equals(found.getRequest().getIsolationKey())
-                            || !"session".equals(found.getRequest().getScope().getIsolationClass()))) {
+            if (!RuntimeBrokerSupport.ownsExtensionRuntime(found, generation, scope, harnessId)) {
                 return null;
             }
             if (recovery) {
@@ -158,7 +189,9 @@ final class RuntimeTermination {
                         return terminated.apply(binding);
                     }
                     if (!isLost(error)) {
-                        workerFailed(binding.getBindingId());
+                        if (!isEvidenceRefusal(error)) {
+                            workerFailed(binding.getBindingId());
+                        }
                         return failed(unwrap(error));
                     }
                     return record(binding).handle((recorded, failure) -> recorded)

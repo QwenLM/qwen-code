@@ -7,6 +7,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { getHarnessProjectDir } from '@qwen-code/qwen-code-core/services/harness-transcript-io.js';
 import {
   collectArtifactScanBatchCandidates,
   hasArtifactScanHelper,
@@ -96,7 +97,16 @@ export class WorkspaceArtifactCache {
       runtime.sessionRuntimeBaseDir,
     );
     const chats = path.join(this.storage.getProjectDir(), 'chats');
-    this.directories = [chats, path.join(chats, 'archive')];
+    const harness = getHarnessProjectDir(
+      runtime.sessionRuntimeBaseDir,
+      runtime.workspaceCwd,
+    );
+    this.directories = [
+      chats,
+      path.join(chats, 'archive'),
+      harness,
+      path.join(harness, 'archive'),
+    ];
   }
 
   invalidate(sessionId: string): void {

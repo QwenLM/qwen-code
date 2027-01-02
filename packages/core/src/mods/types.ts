@@ -9,6 +9,7 @@ import type {
   ModToolCheckInput,
   ModToolCheckResult,
   ModToolResult,
+  ModToolsHeard,
 } from './tool-events.js';
 import type {
   ModRenderInput,
@@ -17,6 +18,7 @@ import type {
 } from './render-tree.js';
 
 export const MOD_MAX_BYTES = 262_144;
+export const MOD_MAX_SOURCE_BYTES = 1_048_576;
 export const MOD_MAX_DEPTH = 512;
 export const MOD_TIMEOUT_MS = 10_000;
 export const MOD_END_TIMEOUT_MS = 1_500;
@@ -80,6 +82,8 @@ export interface ModPlugin {
 export interface ModLog {
   text: string;
   to: 'debug' | 'transcript';
+  /** Set where the text tells of a hook that failed and was skipped. */
+  hookFailed?: true;
 }
 
 export interface ModSessionUsage {
@@ -89,9 +93,19 @@ export interface ModSessionUsage {
   rateLimits: Array<{ kind: string; percentUsed: number; resetsAt?: string }>;
 }
 
+/** What one Mod registers and calls, as its module says. */
+export interface ModInspection {
+  /** Each hook's event pattern, and the sites a `ui.render` hook may hear. */
+  hooks: Array<{ pattern: string; sites: ModRenderSite[] | null }>;
+  /** The `$.noun.method` calls written in its source. */
+  calls: string[];
+}
+
 /** Read on the main thread when a dispatch starts; `$.session` answers from it. */
 export interface ModSessionFacts {
   id: string;
+  /** Changes on conversation adoption even if no Mod hook runs. */
+  generation?: number;
   cwd: string;
   root: string;
   model: string;
@@ -312,6 +326,8 @@ export type ModRequest =
       /** Whether the host answers `$.env.get` and `$.settings.read`. */
       reads?: boolean;
     }
+  /** Loads one Mod and says what it registers; no hook runs. */
+  | { type: 'inspect'; plugins: [ModPlugin] }
   | {
       type: 'command';
       command: string;
@@ -345,7 +361,12 @@ export type ModRequest =
   | { type: 'read-result'; id: number; value?: unknown; error?: string };
 
 export type ModReply =
-  | { type: 'result'; json: string }
+  | {
+      type: 'result';
+      json: string;
+      /** The load's bounded tool summary uses space outside the JSON result. */
+      toolsHeard?: ModToolsHeard;
+    }
   | { type: 'error'; message: string }
   | { type: 'host-call'; id: number; input: ModToolCallInput }
   | { type: 'host-cancel'; ids: number[] }
@@ -373,6 +394,7 @@ export type ModReply =
     }
   | { type: 'read'; id: number; read: ModHostRead }
   | { type: 'invalidate'; plugin: string; event: string }
+  | { type: 'skipped'; pluginId: string; patterns: string[] }
   | ({ type: 'log'; plugin: string } & ModLog);
 
 export type ModWorkerRequest = ModRequest & {

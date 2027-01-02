@@ -58,15 +58,17 @@ function mediaText(query: RegExp): string {
  * declaration it names is deleted.
  */
 function declsOf(selector: string, css = sidebarCss): Map<string, string> {
-  const decls = new Map<string, string>();
+  const rootDecls = new Map<string, string>();
+  const nestedDecls = new Map<string, string>();
   postcss.parse(css).walkRules((rule) => {
     if (!rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === selector))
       return;
+    const target = rule.parent?.type === 'root' ? rootDecls : nestedDecls;
     rule.walkDecls((decl) => {
-      if (decl.parent === rule) decls.set(decl.prop, decl.value);
+      if (decl.parent === rule) target.set(decl.prop, decl.value);
     });
   });
-  return decls;
+  return rootDecls.size > 0 ? rootDecls : nestedDecls;
 }
 
 // The touch row layout applies to the drawer OR a coarse pointer; one attribute
@@ -357,6 +359,9 @@ describe('WebShellSidebar session row actions stylesheet', () => {
 
   it('covers coarse-pointer touch devices and mobile drawers with enlarged touch targets without tripping on fine-pointer hover:none', () => {
     expect(touchMedia).toMatch(/@media\s+\(pointer:\s*coarse\)/);
+    const more = declsOf('.railMoreButton', touchMedia);
+    expect(more.get('min-width')).toBe('var(--sidebar-touch-target)');
+    expect(more.get('min-height')).toBe('var(--sidebar-touch-target)');
     expect(mediaText(/hover:\s*none\)\s*,/)).toBe('');
     const touchRow = declsOf(`${WIDE} ${ROW}`);
     expect(touchRow.get('min-height')).toBe('40px');
@@ -452,6 +457,37 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('visible');
   });
 
+  it('starts grouped session text under the title of its group', () => {
+    const px = (selector: string, property: string) =>
+      parseInt(declsOf(selector).get(property) ?? '', 10);
+    const headerStart = px('.sessionGroupHeader', 'padding-inline');
+    const gap = px('.sessionGroupHeader', 'gap');
+    const icon = px('.sessionGroupIcon', 'width');
+    const dot =
+      px('.sessionGroupDot', 'width') +
+      2 * px('.sessionGroupDot', 'margin-inline');
+    const rowStart = px('.sessionRow', 'padding-inline');
+    const listIndent = px(
+      '.sessionGroupHeaderRow + .sessionGroupList',
+      'padding-inline-start',
+    );
+
+    // Headers sit on the session axis, and dots take an icon's width.
+    expect(headerStart).toBe(rowStart);
+    expect(dot).toBe(icon);
+    expect(listIndent + rowStart).toBe(headerStart + icon + gap);
+  });
+
+  it('allows the scheduled task hint to wrap within the title column', () => {
+    const summary = declsOf('.sessionGroupSummary');
+    expect(summary.get('min-width')).toBe('0');
+    expect(summary.get('flex-wrap')).toBe('wrap');
+    const hint = declsOf('.sessionGroupWaiting');
+    expect(hint.get('min-width')).toBe('0');
+    expect(hint.get('flex-wrap')).toBe('wrap');
+    expect(hint.get('overflow-wrap')).toBe('anywhere');
+  });
+
   it('aligns compact tree titles at 30px and preserves touch indentation and More buttons', () => {
     // Top-level sessions share the 30px text axis with workspace folder names
     // (8px padding + 16px folder icon + 6px gap), with the status dot centered
@@ -522,6 +558,34 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(touchMedia).toMatch(
       /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\[data-session-tree-depth='1'\]\s*\{[^}]*padding-inline-start:\s*42px;/,
     );
+  });
+
+  it('reserves stronger desktop tree titles for current and waiting sessions', () => {
+    const running = declsOf(
+      '.compactTreeRow.sessionTreeRow.runningSession:not(.currentSession)',
+    );
+    expect(running.get('color')).toBe('var(--sidebar-foreground)');
+    expect(running.has('font-weight')).toBe(false);
+    expect(
+      declsOf('.compactTreeRow.currentSession .sessionText').get('font-weight'),
+    ).toBe('500');
+    expect(
+      declsOf('.compactTreeRow:has(.sessionAttention) .sessionText').get(
+        'font-weight',
+      ),
+    ).toBe('600');
+  });
+
+  it('only adds a directional cue to desktop child previews', () => {
+    const preview =
+      '.sidebar:not([data-action-sheet]) .showAllSessions[data-web-shell-child-preview]';
+    expect(declsOf(preview).get('min-height')).toBe('24px');
+    const chevron = declsOf(`${preview}::after`);
+    expect(chevron.get('direction')).toBe('ltr');
+    expect(chevron.get('transform')).toBe('rotate(45deg)');
+    expect(
+      declsOf(`${preview}[aria-expanded='true']::after`).get('transform'),
+    ).toBe('rotate(225deg)');
   });
 
   it('keeps the busy marker margin compact on both narrow bands, not just ultra-narrow', () => {
@@ -975,6 +1039,67 @@ describe('detailed row branch badge truncation', () => {
   });
 });
 
+describe('compact desktop PR row contract', () => {
+  it('pins the title minimum width and wrapped marker cluster', () => {
+    const row = declsOf('.sessionRow:has(> .compactPrMarkers)');
+    expect(row.get('container')).toBe('compact-pr-row / inline-size');
+    expect(row.get('flex-wrap')).toBe('wrap');
+    expect(row.get('--compact-pr-title-min')).toBe('48px');
+    expect(
+      declsOf('.sessionRow:has(> .compactPrMarkers) > .sessionText').get(
+        'min-width',
+      ),
+    ).toBe('var(--compact-pr-title-min)');
+    const cluster = declsOf('.compactPrMarkers');
+    expect(cluster.get('display')).toBe('flex');
+    expect(cluster.get('flex-wrap')).toBe('wrap');
+    expect(cluster.get('flex')).toBe('1 0 100%');
+    expect(cluster.get('order')).toBe('1');
+    expect(cluster.get('padding-block-end')).toBe('4px');
+    expect(cluster.get('min-width')).toBe('0');
+    expect(
+      declsOf('.sessionRow:not(.compactTreeRow) > .compactPrMarkers').get(
+        'margin-inline-start',
+      ),
+    ).toBe('-20px');
+    expect(
+      declsOf('.sessionRow.compactTreeRow > .compactPrMarkers').get(
+        'margin-inline-start',
+      ),
+    ).toBe('-4px');
+    expect(
+      declsOf(
+        '.sessionRow:not(.sessionRowTwoLine):has(> .compactPrMarkers) .sessionStatusSlot',
+      ).get('top'),
+    ).toBe('17px');
+    const inlineRule = declsOf(
+      ".sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline']) > .compactPrMarkers",
+    );
+    expect(inlineRule.get('flex')).toBe('0 1 auto');
+    expect(inlineRule.get('order')).toBe('0');
+    expect(inlineRule.get('padding-block-end')).toBe('0');
+    expect(inlineRule.get('max-inline-size')).toBe(
+      'var(--compact-pr-marker-limit, none)',
+    );
+    expect(inlineRule.get('margin-inline-start')).toBe(
+      'var(--compact-pr-inline-margin, 0px)',
+    );
+    expect(
+      declsOf(
+        ".sessionRow:not(.sessionRowTwoLine):has(> [data-compact-pr-mode='inline']) .sessionStatusSlot",
+      ).get('top'),
+    ).toBe('50%');
+  });
+
+  it('prefers top-level rules but still resolves at-rule-only selectors', () => {
+    const css =
+      '.probe { flex: 0 1 auto } @media (min-width: 1px) { .probe { order: 1 } .scoped { order: 2 } }';
+    expect(declsOf('.probe', css).get('flex')).toBe('0 1 auto');
+    expect(declsOf('.probe', css).has('order')).toBe(false);
+    expect(declsOf('.scoped', css).get('order')).toBe('2');
+  });
+});
+
 describe('background status tag stylesheet contract', () => {
   it('pins the trailing grid column rules for :has(.sessionBackgroundTag)', () => {
     expect(
@@ -997,14 +1122,30 @@ describe('background status tag stylesheet contract', () => {
     );
   });
 
-  it('derives the warning pill text and tint from one bare token', () => {
-    // Two different fallbacks for the same token let the text and its tint
-    // diverge once a host omits --warning-color. The sibling card pill uses the
-    // bare token, so this rule follows it rather than a second convention.
+  it('mixes background work teal with the sidebar foreground for readable text', () => {
     const tag = declsOf('.sessionBackgroundTag');
-    expect(tag.get('color')).toBe('var(--warning-color)');
-    expect(tag.get('background')).toBe(
-      'color-mix(in srgb, var(--warning-color) 15%, transparent)',
+    expect(tag.get('color')?.replace(/\s+/g, ' ')).toBe(
+      'color-mix( in srgb, var(--session-background-color) 45%, var(--sidebar-foreground) )',
+    );
+    expect(tag.get('background')?.replace(/\s+/g, ' ')).toBe(
+      'color-mix( in srgb, var(--session-background-color) 10%, transparent )',
+    );
+  });
+});
+
+describe('desktop session readings layout contract', () => {
+  it('keeps collapsed home-preview padding while the home column spans rows', () => {
+    let spanning = '';
+    postcss.parse(sidebarCss).walkRules((rule) => {
+      rule.walkDecls('grid-area', (decl) => {
+        if (decl.value === '1 / 2 / -1 / 3') {
+          spanning = rule.selector.replace(/\s+/g, ' ');
+        }
+      });
+    });
+    expect(spanning).toContain('.homePopover');
+    expect(declsOf('.railLayout.homePopover .homeColumn').get('padding')).toBe(
+      '12px',
     );
   });
 });

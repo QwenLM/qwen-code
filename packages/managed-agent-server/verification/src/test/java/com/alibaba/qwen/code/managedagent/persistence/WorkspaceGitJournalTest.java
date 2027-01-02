@@ -325,12 +325,37 @@ class WorkspaceGitJournalTest {
                 error -> assertThat(error.getStatus()).isEqualTo(status));
     }
 
+    @Test
+    void admitsHttpBoundaryFilePathAcrossLayers() {
+        String s = "a".repeat(127);
+        String path = (s + "/").repeat(7) + s + "😀";
+        assertThat(path.codePointCount(0, path.length())).isEqualTo(1024);
+        assertThat(path.length()).isEqualTo(1025);
+        for (String operation : List.of("stage", "unstage")) {
+            var intent = stageIntent(List.of(Map.of("path", path, "version", HASH)));
+            var admitted = journal.admit("tenant", "actor", "emoji-" + operation, operation, HASH, HASH, intent, NONE);
+            assertThat(admitted.state()).isEqualTo("pending");
+            var over = stageIntent(List.of(Map.of("path", path + "x", "version", HASH)));
+            reject(400, () -> journal.admit("tenant", "actor", "over-" + operation, operation, HASH, HASH, over, NONE));
+        }
+    }
+
     private static Map<String, Object> stageIntent(Object files) {
         var intent = new HashMap<String, Object>(INTENT);
         intent.remove("previewId");
         intent.put("previewId", HASH);
         intent.put("files", files);
         return intent;
+    }
+
+    @Test
+    void matchesIndexDrivePrefixesWithoutRejectingOtherUnicodeNames() {
+        for (String path : List.of("K:dir", "\u212A:dir", "\u017F:dir")) {
+            var intent = stageIntent(List.of(Map.of("path", path, "version", HASH)));
+            reject(400, () -> journal.admit("tenant", "actor", "bad", "stage", HASH, HASH, intent, NONE));
+        }
+        var accepted = stageIntent(List.of(Map.of("path", "\u0131:dir", "version", HASH)));
+        assertThat(journal.admit("tenant", "actor", "ok", "stage", HASH, HASH, accepted, NONE).state()).isEqualTo("pending");
     }
 
     @Test
@@ -358,7 +383,7 @@ class WorkspaceGitJournalTest {
 
         var base = stageIntent(List.of(Map.of("path", "ok.txt", "version", HASH)));
         for (String badPath : List.of("../.git/config", ".git/hooks/pre-commit", "/etc/passwd", "C:x", "a\\b",
-                "x".repeat(1025), "", "sub/../ok.txt")) {
+                "a\uFFFD", "a\u202Eb", "x".repeat(1025), "", "sub/../ok.txt")) {
             var intent = new HashMap<>(base);
             intent.put("files", List.of(Map.of("path", badPath, "version", HASH)));
             reject(400, () -> journal.admit("tenant", "actor", "bad", "stage", HASH, HASH, intent, NONE));
@@ -608,6 +633,26 @@ class WorkspaceGitJournalTest {
         proof.put("generation", 1);
         proof.put("kind", "notDispatched");
         return proof;
+    }
+
+    @Test
+    void otherOperationFamiliesCannotConsumeCheckoutEvidenceOrRunEffects() {
+        var effects = new AtomicInteger();
+        var claimed = journal.move(admit(journal, NONE), "running", START, NONE);
+        String id = claimed.operationId();
+        var proof = notDispatchedProof(id);
+        journal.verifyStop(claimed, proof);
+        for (String operation : List.of("fetch", "pull", "switchLocalBranch", "setUpstream", "push", "createPr", "unknown")) {
+            jdbc.update("UPDATE ma_workspace_git_journal SET operation_kind = ? WHERE operation_id = ?", operation, id);
+            var store = replica();
+            var entry = store.get("tenant", "actor", id);
+            assertThat(entry.operation()).isEqualTo(operation);
+            reject(409, () -> store.verifyStop(entry, proof));
+            reject(409, () -> store.move(entry, "failed", Map.of("proof", proof), effects::incrementAndGet));
+            reject(409, () -> store.move(entry, "blocked", Map.of(), effects::incrementAndGet));
+            assertThat(journal.get("tenant", "actor", id)).isEqualTo(entry);
+        }
+        assertThat(effects).hasValue(0);
     }
 
     @Test

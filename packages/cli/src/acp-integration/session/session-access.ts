@@ -12,6 +12,7 @@ import {
   isPathWithinRoot,
   resolveWorkspacePath,
 } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
+import { requestDaemon } from '../child-protocol.js';
 
 export interface AccessScope {
   target: string;
@@ -33,7 +34,8 @@ export async function resolveAccessScope(
     const directory = stats?.isDirectory()
       ? canonical
       : path.dirname(canonical);
-    const { root, generation } = await client.extMethod(
+    const { root, generation } = await requestDaemon(
+      client,
       SERVE_CONTROL_EXT_METHODS.resolveSessionAccess,
       { callerSessionId: sessionId, directory },
     );

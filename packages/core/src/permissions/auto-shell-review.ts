@@ -17,6 +17,7 @@ import {
   Storage,
 } from '../config/storage.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { realpathNearestExisting } from '../utils/paths.js';
 import {
   evaluateStatementSafety,
   getShellTreeMismatch,
@@ -86,6 +87,7 @@ export interface EvaluateShellAutoReviewInput {
   explicitAllow?: boolean;
   classifyAllShell?: boolean;
   isProtectedWritePath: (filePath: string) => boolean;
+  isPathWithinWorkspace?: (filePath: string) => boolean;
 }
 
 const PRESET_COMMANDS: ReadonlySet<string> = new Set([
@@ -475,10 +477,17 @@ export async function evaluateShellAutoReview(
   const isProtectedOrSensitive = (filePath: string) =>
     input.isProtectedWritePath(filePath) ||
     isSensitiveCredentialOrSystemPath(filePath);
+  const isProtectedRead = (filePath: string) =>
+    isSensitiveCredentialPath(filePath, input.isPathWithinWorkspace);
+  const workingDirectories = new Set<string | undefined>();
   const hasProtectedAccess = (script: string) =>
-    extractShellOperationsAcrossCommand(script, input.cwd).some(
+    extractShellOperationsAcrossCommand(
+      script,
+      input.cwd,
+      workingDirectories,
+    ).some(
       (op) =>
-        isSensitiveReadOperation(op) ||
+        isSensitiveReadOperation(op, input.isPathWithinWorkspace) ||
         isProtectedShellWrite(op, isProtectedOrSensitive),
     );
 
@@ -486,11 +495,18 @@ export async function evaluateShellAutoReview(
     hasUnresolvedRead ||
     hasProtectedAccess(command) ||
     nestedScripts.some(hasProtectedAccess) ||
+    [...workingDirectories].some(
+      (dir) =>
+        dir === undefined ||
+        (dir !== input.cwd &&
+          isRestrictedRead(dir) &&
+          !input.isPathWithinWorkspace?.(dir)),
+    ) ||
     fileRedirects.some(({ target, isOutput }) =>
       containsProtectedPathFragment(
         target,
         input.cwd,
-        isOutput ? isProtectedOrSensitive : isSensitiveCredentialPath,
+        isOutput ? isProtectedOrSensitive : isProtectedRead,
       ),
     ) ||
     scriptPayloads.some((payload) =>
@@ -503,7 +519,7 @@ export async function evaluateShellAutoReview(
         isProtectedOrSensitive,
       ),
     ) ||
-    normalized.some((head) => hasSensitiveCredentialAccess(head, input.cwd))
+    normalized.some((head) => hasSensitiveCredentialAccess(head, input))
   ) {
     return { shouldReview: true, reason: 'protected_path' };
   }
@@ -1514,12 +1530,87 @@ const QWEN_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
   'subscription_credentials.json',
 ]);
 
-function isSensitiveCredentialPath(filePath: string): boolean {
+export const CREDENTIAL_DIRS = [
+  '.ssh',
+  '.aws',
+  '.azure',
+  '.gnupg',
+  '.kube',
+] as const;
+
+export function hasCredentialDirectory(filePath: string): boolean {
+  const segments = filePath.toLowerCase().split(/[\\/]/);
+  return CREDENTIAL_DIRS.some((dir) => segments.includes(dir));
+}
+
+function isSensitiveQwenRead(normalized: string): boolean {
+  const roots = new Set([
+    path.join(os.homedir(), QWEN_DIR),
+    Storage.getGlobalQwenDir(),
+    Storage.getRuntimeBaseDir(),
+  ]);
+  for (const dir of roots) {
+    for (const alias of getCanonicalPathAliases(dir)) {
+      const root = alias.toLowerCase();
+      if (normalized === root) return true;
+      if (!normalized.startsWith(root + '/')) continue;
+      const rel = normalized.slice(root.length + 1);
+      if (
+        /^\.env(?:\.[^/]*)?$/.test(rel) ||
+        /^settings(?:\.[^/]*)?\.json$/.test(rel) ||
+        /^(?:projects|hooks)(?:\/|$)/.test(rel)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function isNetworkPath(target: string): boolean {
+  return /^[\\/]{2}/.test(target);
+}
+
+export function isRestrictedRead(
+  target: string,
+  isPathWithinWorkspace?: (filePath: string) => boolean,
+): boolean {
+  const restricted = (filePath: string) =>
+    isNetworkPath(filePath) ||
+    isSensitiveCredentialPath(filePath, isPathWithinWorkspace);
+  if (restricted(target)) return true;
+  const resolved = realpathNearestExisting(target);
+  return resolved !== target && restricted(resolved);
+}
+
+export function isSensitiveCredentialPath(
+  filePath: string,
+  isPathWithinWorkspace?: (filePath: string) => boolean,
+): boolean {
+  return (
+    (hasCredentialDirectory(filePath) && !isPathWithinWorkspace?.(filePath)) ||
+    matchesSensitivePath(filePath, 'read')
+  );
+}
+
+function matchesSensitivePath(
+  filePath: string,
+  operation: 'read' | 'write',
+): boolean {
   const normalized = canonicalPath(
     path.posix.normalize(filePath.replace(/\\/g, '/')),
   ).toLowerCase();
   const filename = path.posix.basename(normalized);
   const isQwenCredential = QWEN_CREDENTIAL_FILES.has(filename);
+  const read = operation === 'read';
+  if (
+    read &&
+    (/^\/proc(?:\/|$)/.test(normalized) ||
+      /^(?:[a-z]:)?\/$/.test(normalized) ||
+      isSensitiveQwenRead(normalized))
+  ) {
+    return true;
+  }
   if (
     isQwenCredential &&
     getCanonicalPathAliases(path.normalize(Storage.getGlobalQwenDir())).some(
@@ -1530,10 +1621,14 @@ function isSensitiveCredentialPath(filePath: string): boolean {
   }
   for (const home of getCanonicalHomes()) {
     const prefix = `${home.toLowerCase()}/`;
+    if (read && normalized === home.toLowerCase()) return true;
     if (!normalized.startsWith(prefix)) continue;
     const rel = normalized.slice(prefix.length);
     if (
-      /^(?:\.ssh|\.aws|\.azure|\.gnupg|\.kube)(?:\/|$)/.test(rel) ||
+      (read &&
+        (/^\.env(?:\.[^/]*)?$/.test(rel) ||
+          /^(?:\.config(?:\/(?:gh|gcloud))?|\.docker)$/.test(rel))) ||
+      CREDENTIAL_DIRS.some((dir) => rel === dir || rel.startsWith(dir + '/')) ||
       rel === '.git-credentials' ||
       rel === '.npmrc' ||
       rel === '.netrc' ||
@@ -1550,8 +1645,8 @@ function isSensitiveCredentialPath(filePath: string): boolean {
   return normalized === '/etc/shadow';
 }
 
-function isSensitiveCredentialOrSystemPath(filePath: string): boolean {
-  if (isSensitiveCredentialPath(filePath)) return true;
+export function isSensitiveCredentialOrSystemPath(filePath: string): boolean {
+  if (matchesSensitivePath(filePath, 'write')) return true;
   const normalized = canonicalPath(
     path.posix.normalize(filePath.replace(/\\/g, '/')),
   ).toLowerCase();
@@ -1611,22 +1706,18 @@ function isReadOperation(op: ShellOperation): boolean {
   );
 }
 
-function isSensitiveReadOperation(op: ShellOperation): boolean {
+function isSensitiveReadOperation(
+  op: ShellOperation,
+  isPathWithinWorkspace?: (filePath: string) => boolean,
+): boolean {
   if (!isReadOperation(op) || !op.filePath) return false;
   if (op.cwdUnknown && op.pathMayDependOnCwd) return true;
-  if (isSensitiveCredentialPath(op.filePath)) return true;
-  if (/^[\\/]{2}/.test(op.filePath)) return true;
-  return (
-    path.isAbsolute(op.filePath) &&
-    getCanonicalPathAliases(op.filePath)
-      .slice(1)
-      .some(isSensitiveCredentialPath)
-  );
+  return isRestrictedRead(op.filePath, isPathWithinWorkspace);
 }
 
 function hasSensitiveCredentialAccess(
   head: ShellCommandHead,
-  cwd: string,
+  { cwd, isPathWithinWorkspace }: EvaluateShellAutoReviewInput,
 ): boolean {
   if (
     head.args.some(
@@ -1638,7 +1729,7 @@ function hasSensitiveCredentialAccess(
         arg.startsWith('$') ? expandHomePrefix(arg) : arg,
       ),
       cwd,
-    ).some(isSensitiveReadOperation)
+    ).some((op) => isSensitiveReadOperation(op, isPathWithinWorkspace))
   ) {
     return true;
   }
@@ -1657,7 +1748,9 @@ function hasSensitiveCredentialAccess(
     return false;
   }
   return head.args.some((arg) =>
-    containsProtectedPathFragment(arg, cwd, isSensitiveCredentialPath),
+    containsProtectedPathFragment(arg, cwd, (filePath) =>
+      isSensitiveCredentialPath(filePath, isPathWithinWorkspace),
+    ),
   );
 }
 

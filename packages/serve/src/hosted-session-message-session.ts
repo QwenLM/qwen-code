@@ -6,7 +6,10 @@
 
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { parseChildRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
+import {
+  isChildSessionRun,
+  parseChildRun,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
 import type { ManagedSessionInputRequest } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import { ManagedSessionConflictError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import {
@@ -395,7 +398,7 @@ export class HostedSessionMessageSession {
           params.childRunId,
         );
         const record = run && parseChildRun(run.record);
-        if (record === undefined || record.kind === 'shell') {
+        if (record === undefined || !isChildSessionRun(record)) {
           throw new ManagedSessionRecordError(
             'Session message must name a child Session run of this Session.',
           );

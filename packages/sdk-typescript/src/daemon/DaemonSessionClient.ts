@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isChannelWorkerClientIdHint } from '@qwen-code/acp-bridge/channelWorkerClientId';
 import type { DaemonClient } from './DaemonClient.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import {
@@ -92,6 +93,14 @@ import type {
   DaemonSessionGoalStagesResponse,
   DaemonSessionTeamQuery,
   DaemonSessionTeamResponse,
+  DaemonSessionSwarmQuery,
+  DaemonSessionSwarmResponse,
+  DaemonSessionSwarmActivateRequest,
+  DaemonSessionSwarmStopResponse,
+  DaemonSessionSwarmPostRequest,
+  DaemonSessionSwarmPostResponse,
+  DaemonSessionSwarmDirectRequest,
+  DaemonSessionSwarmDirectResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -181,6 +190,8 @@ export interface DaemonSessionClientOptions {
    * the local guard. Server-side admission still applies.
    */
   maxPendingPromptsPerSession?: number | null;
+  /** Worker role hint retained so a client-id heal re-arms the same role. */
+  registrationHint?: string;
 }
 
 export type DaemonSessionRestoreStrategy =
@@ -363,6 +374,7 @@ export class DaemonSessionClient {
     number
   >();
   private nextAttachmentCacheSignalId = 0;
+  private readonly registrationHint?: string;
   private readonly _pendingPrompts = new Map<
     string,
     {
@@ -407,6 +419,7 @@ export class DaemonSessionClient {
       opts.maxPendingPromptsPerSession === undefined
         ? opts.client.maxPendingPromptsPerSession
         : normalizePendingPromptLimit(opts.maxPendingPromptsPerSession);
+    this.registrationHint = workerRegistrationHint(opts.registrationHint);
   }
 
   /** Replays the latest confirmed denial so late subscribers cannot miss it. */
@@ -476,6 +489,7 @@ export class DaemonSessionClient {
       // response; older ones don't — the first subscription then learns it
       // from the `X-Qwen-Event-Epoch` response header.
       eventEpoch: session.eventEpoch,
+      registrationHint: workerRegistrationHint(clientId),
     });
   }
 
@@ -491,7 +505,12 @@ export class DaemonSessionClient {
     clientId?: string,
   ): Promise<DaemonSessionClient> {
     const restored = await client.loadSession(sessionId, req, clientId);
-    return this.fromRestoredSession(client, restored, req.signal);
+    return this.fromRestoredSession(
+      client,
+      restored,
+      req.signal,
+      workerRegistrationHint(clientId),
+    );
   }
 
   /**
@@ -522,22 +541,29 @@ export class DaemonSessionClient {
       lastEventId: serverLastEventId ?? 0,
       eventEpoch,
       restoredArtifacts: artifacts,
+      registrationHint: workerRegistrationHint(clientId),
     });
   }
 
   /**
    * Transfer a worktree session's checkout ownership to a fresh replacement
-   * session and return a client bound to the replacement's identity. That
-   * client carries whatever `clientId` the response had: a fresh transfer
-   * mints and registers an owner-style one for the spawn it performs, while
-   * an idempotent resume of a committed transfer returns none. The
+   * session and return a client bound to the replacement's identity. Only a
+   * channel-worker hint is forwarded as `X-Qwen-Client-Id`. A fresh transfer
+   * always mints and registers an owner-style `clientId` for the replacement
+   * and returns that minted id in the body; the hint is not registered itself
+   * (an idempotent resume of a committed transfer returns none). Callers must
+   * also pass `sourceType: 'channel'` in `req` — the route does not inherit
+   * source metadata — for the replacement to be treated as a channel session
+   * and qualify for capacity eviction and idle-TTL reaping.
+   * That client carries whatever minted `clientId` the response had. The
    * registration is not an attachment (the replacement's attach count is
-   * unaffected), but it is a client registration, and a non-empty one is what
-   * holds the daemon's idle cleanup off — so detach a minted id you do not
-   * keep using, or the replacement stays live indefinitely. A registered
-   * attachment still requires the normal restore surface: load or resume the
-   * replacement, passing the minted id to reuse that registration instead of
-   * adding a second one. The replacement is a brand-new conversation; the
+   * unaffected), but a non-empty client registration holds immediate idle
+   * cleanup off, so detach the response's minted id if you do not keep using
+   * it; the idle TTL reaper can still reclaim a channel replacement even with
+   * its pump attached. A registered attachment still requires the normal
+   * restore surface: load or resume the replacement, passing the minted id to
+   * reuse that registration instead of adding a second one. The replacement is
+   * a brand-new conversation; the
    * superseded session keeps its transcript on the daemon and is never
    * restored again (its restore surfaces `worktree_session_superseded`). The
    * existing reattach identity guard applies to the replacement client
@@ -547,8 +573,10 @@ export class DaemonSessionClient {
     client: DaemonClient,
     sessionId: string,
     req: WorktreeResetSessionRequest = {},
+    clientId?: string,
   ): Promise<DaemonSessionClient> {
-    const session = await client.resetWorktreeSession(sessionId, req);
+    const hint = workerRegistrationHint(clientId);
+    const session = await client.resetWorktreeSession(sessionId, req, hint);
     return new DaemonSessionClient({
       client,
       session,
@@ -557,6 +585,7 @@ export class DaemonSessionClient {
       // so events fired during the transfer window are not skipped.
       lastEventId: 0,
       eventEpoch: session.eventEpoch,
+      registrationHint: hint,
     });
   }
 
@@ -576,13 +605,19 @@ export class DaemonSessionClient {
       req,
       clientId,
     );
-    return this.fromRestoredSession(client, restored, req.signal);
+    return this.fromRestoredSession(
+      client,
+      restored,
+      req.signal,
+      workerRegistrationHint(clientId),
+    );
   }
 
   private static async fromRestoredSession(
     client: DaemonClient,
     restored: DaemonRestoredSession,
     signal?: AbortSignal,
+    registrationHint?: string,
   ): Promise<DaemonSessionClient> {
     const replaySnapshotComplete =
       Array.isArray(restored.compactedReplay) &&
@@ -630,6 +665,7 @@ export class DaemonSessionClient {
       historyAnchorRecordId,
       replayProjectionWatermark,
       replayDegraded,
+      ...(registrationHint !== undefined ? { registrationHint } : {}),
     });
     await result.hydrateReplaySnapshot(signal);
     return result;
@@ -794,6 +830,13 @@ export class DaemonSessionClient {
     signal?: AbortSignal,
   ): Promise<PromptResult> {
     signal?.throwIfAborted();
+    // The shared SSE pump cannot replay a settled turn or distinguish two
+    // waiters for the same ID. Reject before reserving a slot or dispatching.
+    if (req.promptId !== undefined) {
+      throw new Error(
+        'Use submitPrompt() for caller-supplied promptId and reconcile by turn ID',
+      );
+    }
     if (!this.subscriptionActive) {
       return await this.withClientIdSelfHeal(() =>
         this.client.prompt(this.sessionId, req, signal, this.clientId),
@@ -1053,16 +1096,21 @@ export class DaemonSessionClient {
   private async reattach(): Promise<void> {
     if (this.reattaching) return this.reattaching;
     const generatedUiGeneration = ++this.generatedUiReadGeneration;
-    // Send no clientId so the bridge issues a fresh registration rather than
-    // validating the stale one. Keep the original context explicit: workspace
-    // restore resolves by cwd, while standalone restore must use its dedicated
-    // route and never fall back to the primary runtime.
+    // Send no stale issued clientId so the bridge issues a fresh registration;
+    // a retained worker role hint keeps the channel-worker role armed. Keep
+    // the original context explicit: workspace restore resolves by cwd, while
+    // standalone restore must use its dedicated route and never fall back to
+    // the primary runtime.
     const resume =
       this.restoreStrategy.kind === 'standalone'
         ? this.client.resumeStandaloneSession(this.sessionId)
-        : this.client.resumeSession(this.sessionId, {
-            workspaceCwd: this.restoreStrategy.workspaceCwd,
-          });
+        : this.client.resumeSession(
+            this.sessionId,
+            {
+              workspaceCwd: this.restoreStrategy.workspaceCwd,
+            },
+            this.registrationHint,
+          );
     this.reattaching = resume.then(async (session) => {
       if (this.session.worktreeState === 'persisted-v1') {
         if (!session.worktree) {
@@ -1636,6 +1684,7 @@ export class DaemonSessionClient {
     opts: {
       includeSubSessions?: boolean;
       includeRemoteSubSessions?: boolean;
+      includeManagedSubSessions?: boolean;
       includeMonitorEvents?: boolean;
     } = {},
   ): Promise<DaemonSessionTasksStatus> {
@@ -1712,6 +1761,7 @@ export class DaemonSessionClient {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'run-saved-with-budget'
       | 'run-script',
     input?: DaemonWorkflowActionInput,
   ): Promise<{
@@ -1750,6 +1800,44 @@ export class DaemonSessionClient {
 
   team(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse> {
     return this.client.sessionTeam(this.sessionId, query, this.clientId);
+  }
+
+  swarm(query?: DaemonSessionSwarmQuery): Promise<DaemonSessionSwarmResponse> {
+    return this.client.sessionSwarm(this.sessionId, query, this.clientId);
+  }
+
+  activateSwarm(
+    request?: DaemonSessionSwarmActivateRequest,
+  ): Promise<DaemonSessionSwarmResponse> {
+    return this.client.activateSessionSwarm(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
+  }
+
+  stopSwarm(swarmId?: string): Promise<DaemonSessionSwarmStopResponse> {
+    return this.client.stopSessionSwarm(this.sessionId, this.clientId, swarmId);
+  }
+
+  postSwarmMessage(
+    request: DaemonSessionSwarmPostRequest,
+  ): Promise<DaemonSessionSwarmPostResponse> {
+    return this.client.postSessionSwarmMessage(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
+  }
+
+  sendSwarmDirectMessage(
+    request: DaemonSessionSwarmDirectRequest,
+  ): Promise<DaemonSessionSwarmDirectResponse> {
+    return this.client.sendSessionSwarmDirectMessage(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
   }
 
   acknowledgeGoalStage(
@@ -2145,6 +2233,12 @@ export class DaemonSessionClient {
     }
     this._pendingPrompts.clear();
   }
+}
+
+function workerRegistrationHint(
+  clientId: string | undefined,
+): string | undefined {
+  return isChannelWorkerClientIdHint(clientId) ? clientId : undefined;
 }
 
 function validateLastEventId(lastEventId: number): number;

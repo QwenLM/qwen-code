@@ -10,7 +10,10 @@ import {
   type ManagedSessionDurableRef,
   type ManagedSessionJsonValue,
 } from './managed-session-records.js';
-import type { ManagedHookCatalogPin } from './managed-hook-protocol.js';
+import type {
+  ManagedHookCatalog,
+  ManagedHookCatalogPin,
+} from './managed-hook-protocol.js';
 import type { ManagedPackageContributions } from '../extension/managed-package.js';
 import type { OperationGrant } from './managed-extension-record.js';
 
@@ -115,6 +118,7 @@ export interface ManagedExtensionPrepareResult {
   readonly packages: readonly ManagedExtensionPreparedPackage[];
   readonly mcpServers: readonly ManagedExtensionMcpPin[];
   readonly hookCatalog: ManagedHookCatalogPin | null;
+  readonly hookCatalogSnapshot?: ManagedHookCatalog;
 }
 
 export type ManagedExtensionRuntimeControl =

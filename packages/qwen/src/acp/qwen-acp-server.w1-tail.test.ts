@@ -12,11 +12,19 @@ import {
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   PROMPT_CANCEL_METHOD,
+  RETRY_STATUS_NOTIFICATION_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
+  SKIP_RETRY_DELAY_EXT_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import { AcpServer } from '@qwen-code/cli/acp';
-import { ConfigSource, HookEventName, HookType } from '@qwen-code/core';
+import {
+  ConfigSource,
+  CoreEvent,
+  coreEvents,
+  HookEventName,
+  HookType,
+} from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HOOK_PUBLIC_PROJECTION } from './ext/workspace-hooks-status.js';
 import {
@@ -32,6 +40,80 @@ afterEach(async () => {
 });
 
 describe('QwenAcpServer W1 tail ext methods', () => {
+  describe('_qwencode/skip_retry_delay', () => {
+    it.each([
+      {},
+      { sessionId: '' },
+      { sessionId: 1 },
+      { sessionId: 'unknown' },
+      { sessionId: 'opening' },
+    ])(
+      'rejects invalid or unavailable sessions before skipping: %j',
+      async (params) => {
+        const { server, manager, live } = setupQwenAcpServer();
+        live.add('opening');
+        manager['get'] = () => undefined;
+        const skip = vi.fn();
+        manager['skipRetryDelay'] = skip;
+        await expect(
+          server.extMethod(SKIP_RETRY_DELAY_EXT_METHOD, params),
+        ).rejects.toMatchObject({ code: -32602 });
+        expect(skip).not.toHaveBeenCalled();
+      },
+    );
+
+    it('delegates to the live session without requiring a daemon notification', async () => {
+      const { server, live, manager } = setupQwenAcpServer();
+      live.add(ID);
+      manager['get'] = (sessionId: string) =>
+        live.has(sessionId) ? { sessionId } : undefined;
+      const skip = vi.fn().mockResolvedValue({ skipped: true });
+      manager['skipRetryDelay'] = skip;
+      await expect(
+        server.extMethod(SKIP_RETRY_DELAY_EXT_METHOD, {
+          sessionId: ID.toUpperCase(),
+        }),
+      ).resolves.toEqual({ skipped: true });
+      expect(skip).toHaveBeenCalledExactlyOnceWith(ID);
+    });
+
+    it('clears only the skipped session and only once', async () => {
+      const { server, live, manager, extNotification } = setupQwenAcpServer({
+        parentCapability: 'secret',
+      });
+      manager['get'] = (sessionId: string) =>
+        live.has(sessionId) ? { sessionId } : undefined;
+      for (const sessionId of [ID, 'other']) {
+        live.add(sessionId);
+        coreEvents.emit(CoreEvent.RetryAttempt, {
+          sessionId,
+          attempt: 1,
+          maxAttempts: 4,
+          delayMs: 60_000,
+          model: 'qwen3',
+        });
+      }
+      expect(extNotification).toHaveBeenCalledTimes(2);
+      extNotification.mockClear();
+      manager['skipRetryDelay'] = vi
+        .fn()
+        .mockResolvedValueOnce({ skipped: false })
+        .mockResolvedValueOnce({ skipped: true })
+        .mockResolvedValue({ skipped: false });
+      const skip = () =>
+        server.extMethod(SKIP_RETRY_DELAY_EXT_METHOD, { sessionId: ID });
+      expect(await skip()).toEqual({ skipped: false });
+      expect(extNotification).not.toHaveBeenCalled();
+      expect(await skip()).toEqual({ skipped: true });
+      expect(extNotification).toHaveBeenCalledExactlyOnceWith(
+        RETRY_STATUS_NOTIFICATION_METHOD,
+        { v: 1, sessionId: ID, active: false },
+      );
+      expect(await skip()).toEqual({ skipped: false });
+      expect(extNotification).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('qwen/status/session/hooks', () => {
     it('projects hooks scoped to the requested live session', async () => {
       const { server, live, manager } = setupQwenAcpServer();

@@ -43,15 +43,30 @@ conventions.
 
 ### Release fence and reconstruction
 
-Release is offered only for `idle` entries. The Serve front door accepts 1 to
-1,024 distinct binding identities, bounds release bodies to 128 KiB, and returns
+Local `idle` entries offer release and may join bulk batches. External-workspace
+(`external: true`) items whose broker binding passes `isIdleBinding` carry
+`state: 'unknown'`, `canReleaseExternal: true` and no `pid`/`rssBytes`; the panel
+labels them with `resources.remoteIdle` (`Idle (remote)` in all six catalogs) so
+they read as idle while remaining visibly distinct from local rows matched by
+`Release all matching idle`. Non-idle external items without `canReleaseExternal`
+render read-only as `Unknown` with no release action and are never added to
+workspace or bulk batches. Releasing an external row opens its own
+`resources.remoteRelease` preview without an RSS estimate. On confirm, the client
+sends a single-element `ids: ["external/<binding>:<generation>"]` request (the
+server rejects any multi-id batch containing an `external/` id with 400), and
+displays outcome lines from the target's own `item.id` without the `external/`
+wire prefix while looking results up by the exact wire id. The Serve front door
+accepts 1 to 1,024 distinct binding identities, bounds release bodies to 128 KiB, and returns
 structured JSON errors for malformed JSON (400) or oversized bodies (413). The
 loopback Java route behind it relies on the authenticated proxy and does not
 impose a separate body-size limit. The UI reports completed results and treats
 missing outcomes as unknown.
 
-On the server, release requires a READY, non-draining Session-isolated
-`local-process` binding with a verified local PID and matching lease. Under the
+For local entries, server release requires a READY, non-draining Session-isolated
+`local-process` binding with a verified local PID and matching lease; external
+idle release goes through `RuntimeHarnessLifecycle.releaseIdleBinding`, which
+strips the `external/` prefix, re-checks `isIdleBinding` for an external-workspace
+binding and rejects non-external targets carrying the prefix. Under the
 Session root and binding locks, the database rechecks that the workspace and
 Session are active, every existing Session head is OPEN with no pending wake,
 and there are no active Turns, unsettled tool executions or terminal holds,
@@ -69,8 +84,10 @@ addresses a PID directly.
 ## Risks and limits
 
 Inventory idleness is advisory; the authoritative recheck happens in the drain
-transaction. Unknown, busy and shared-workspace resources are skipped. The
-memory estimate uses sampled RSS and excludes a process that remains occupied by
+transaction. Unknown, busy and shared-workspace local resources are skipped; for
+external-workspace items inventory `state` stays `unknown` and idleness comes from
+the broker's `isIdleBinding` check (`canReleaseExternal`), while non-idle external
+items remain read-only. The memory estimate uses sampled RSS and excludes a process that remains occupied by
 another binding. The server processes the batch sequentially with a shared
 50-second wait budget so it can return partial results before the front door's
 60-second timeout. When the budget expires, the server stops submitting new

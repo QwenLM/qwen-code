@@ -1732,6 +1732,11 @@ describe('artifact panel fullscreen', () => {
       );
       expect(overloadStatus).not.toBeNull();
       expect(overloadStatus!.closest('[aria-hidden="true"]')).toBeNull();
+      const restoreStatus = portalRoot!.querySelector(
+        '[data-web-shell-retained-worktree-status]',
+      );
+      expect(restoreStatus).not.toBeNull();
+      expect(restoreStatus!.closest('[aria-hidden="true"]')).toBeNull();
       // Control: the sweep still hides the app container.
       expect(container.getAttribute('aria-hidden')).toBe('true');
     } finally {

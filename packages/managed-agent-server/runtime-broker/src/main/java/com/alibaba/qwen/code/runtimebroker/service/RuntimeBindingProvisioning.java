@@ -134,19 +134,20 @@ final class RuntimeBindingProvisioning {
             BindingContext live = bindingRegistry.matchingLiveBinding(record);
             if (live == null) {
                 if (!record.getRequest().requiresDurableIdentity()) {
-                    return failed(unavailable(
-                            "runtime_reconciliation_required",
-                            "persisted Runtime readiness requires adoption "
-                                    + "or reconciliation in this Broker "
-                                    + "process"));
+                    return failed(unavailable("runtime_reconciliation_required",
+                            "persisted Runtime readiness requires adoption or reconciliation in this Broker process"));
                 }
                 return reconcileBinding(record);
             }
             BindingContext context = new BindingContext(record, live.lease());
+            if (bindingRegistry.isConfirmedFresh(record, live.lease())) {
+                return CompletableFuture.completedFuture(context);
+            }
             CompletableFuture<BindingContext> confirmed = new CompletableFuture<>();
             safeStage(() -> provisioner.confirm(request, live.lease()))
                     .whenCompleteAsync((ignored, error) -> {
                         if (error == null) {
+                            bindingRegistry.markConfirmed(context);
                             confirmed.complete(context);
                         } else {
                             Throwable cause = unwrap(error);
@@ -172,18 +173,14 @@ final class RuntimeBindingProvisioning {
         if (record.getState() == RuntimeBindingRecord.State.LOST) {
             return lostRecovery.reclaimLostBinding(record, request);
         }
-        if (record.getState()
-                == RuntimeBindingRecord.State.RECOVERY_BLOCKED) {
+        if (record.getState() == RuntimeBindingRecord.State.RECOVERY_BLOCKED) {
             if (provisioner.supportsStartupRecovery(record.getResourceHandle())) {
                 return reconcileBinding(record);
             }
-            return failed(conflict("runtime_broker_recovery_blocked",
-                    "Managed Runtime recovery is blocked."));
+            return failed(conflict("runtime_broker_recovery_blocked", "Managed Runtime recovery is blocked."));
         }
-        if (record.getState()
-                != RuntimeBindingRecord.State.PROVISIONING) {
-            return failed(unavailable("runtime_binding_unavailable",
-                    "Runtime binding is not available"));
+        if (record.getState() != RuntimeBindingRecord.State.PROVISIONING) {
+            return failed(unavailable("runtime_binding_unavailable", "Runtime binding is not available"));
         }
         if (RuntimeBrokerSupport.shouldReconcileExternalWorkspace(request, record)) {
             return reconcileBinding(record);
@@ -442,7 +439,7 @@ final class RuntimeBindingProvisioning {
                                     "Runtime provisioning claim expired");
                         }
                         if (!forDrain) {
-                            bindingRegistry.registerBinding(saved, saved.getLease());
+                            bindingRegistry.registerConfirmedBinding(saved, saved.getLease());
                         }
                         return new BindingContext(saved, saved.getLease());
                     } finally {
@@ -828,7 +825,7 @@ final class RuntimeBindingProvisioning {
                 return failed(unavailable("runtime_provision_fenced",
                         "Runtime recovery claim expired"));
             }
-            bindingRegistry.registerBinding(ready, lease);
+            bindingRegistry.registerConfirmedBinding(ready, lease);
             return CompletableFuture.completedFuture(
                     new BindingContext(ready, lease));
         });

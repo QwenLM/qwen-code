@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -16,6 +15,10 @@ import {
   type CompiledManagedPackage,
   type ManagedPackageContributions,
 } from '@qwen-code/qwen-code-core/extension/managed-package.js';
+import {
+  MANAGED_SHELL_ENVIRONMENT_FIELD,
+  withManagedShellEnvironment,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import { parseManagedExtensionPin } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
 import type { ManagedExtensionRuntimeConfiguration } from './managed-extension-profile.js';
@@ -25,6 +28,7 @@ import {
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
 } from './managed-runtime-attestation-contract.js';
+import { resolveManagedExtensionConfigurationDirectory } from './managed-extension-cache.js';
 import {
   ManagedExtensionCommandRuntime,
   registerManagedExtensionCommandRoute,
@@ -75,6 +79,9 @@ export interface ManagedExtensionSetupParams {
   readonly mount: {
     resolve(cwdRelative: string): Promise<string | undefined>;
   };
+  readonly ensureDirectory?: (
+    cwdRelative: string,
+  ) => Promise<string | undefined>;
   readonly installations: {
     installed(sessionId: string): ManagedContextBinding | undefined;
   };
@@ -123,6 +130,7 @@ export function setupManagedExtensionContext(
     hooks,
     executor,
     mount,
+    ensureDirectory,
     installations,
     activations,
     requiresActivation,
@@ -135,13 +143,9 @@ export function setupManagedExtensionContext(
     trackExtensionAssetKey,
   } = params;
 
-  const configurationDirectory = path.join(
+  const configurationDirectory = resolveManagedExtensionConfigurationDirectory(
     extensionConfiguration.cacheDirectory,
-    createHash('sha256')
-      .update(
-        `${boot.tenantId}\0${boot.workspaceId}\0${boot.workspaceGeneration}`,
-      )
-      .digest('hex'),
+    boot,
   );
   const relativeCache = path.relative(
     path.resolve(boot.mountRoot),
@@ -157,6 +161,17 @@ export function setupManagedExtensionContext(
       environment: Readonly<Record<string, string>>;
     }
   >();
+  const hydratedKey = (
+    sessionId: string,
+    extensionId: string,
+    assetRoot: string,
+  ) => `${sessionId}\0${extensionId}\0${assetRoot}`;
+  const clearSessionHydrated = (sessionId: string) => {
+    const prefix = `${sessionId}\0`;
+    for (const key of [...hydrated.keys()]) {
+      if (key.startsWith(prefix)) hydrated.delete(key);
+    }
+  };
   const staged = new Map<
     string,
     ReturnType<typeof stageManagedExtensionManifests>
@@ -233,25 +248,48 @@ export function setupManagedExtensionContext(
       directory: configurationDirectory,
       executionMode: extensionConfiguration.mode,
       ownerJournalId: extensionProcesses.journalId,
-      bindContext: async (sessionId, value) => {
+      bindContext: async (sessionId, value, options) => {
         const binding = value as ManagedContextBinding;
         computeManagedContextDigest(binding);
         if (
           binding.tenantId !== boot.tenantId ||
           binding.workspaceId !== boot.workspaceId ||
           binding.workspaceGeneration !== boot.workspaceGeneration ||
-          binding.storageId !== boot.storageId ||
-          !(await mount.resolve(binding.cwdRelative))
+          binding.storageId !== boot.storageId
         )
           throw new Error('Extension context scope conflicts.');
-        const existing = contexts.get(sessionId);
-        if (
-          existing &&
-          computeManagedContextDigest(existing) !==
-            computeManagedContextDigest(binding)
-        )
-          throw new Error('Extension context changed.');
-        contexts.set(sessionId, { ...binding });
+        const bind = async () => {
+          const existing = contexts.get(sessionId);
+          if (
+            existing &&
+            computeManagedContextDigest(existing) !==
+              computeManagedContextDigest(binding)
+          )
+            throw new Error('Extension context changed.');
+          const canCreate = Boolean(
+            !existing && options?.allowCreateDirectory && ensureDirectory,
+          );
+          const resolved =
+            (await mount.resolve(binding.cwdRelative)) ??
+            (canCreate && admissionOpen()
+              ? await ensureDirectory!(binding.cwdRelative)
+              : undefined);
+          if (!resolved || (canCreate && !admissionOpen()))
+            throw new Error('Extension context scope conflicts.');
+          const current = contexts.get(sessionId);
+          if (
+            current &&
+            computeManagedContextDigest(current) !==
+              computeManagedContextDigest(binding)
+          )
+            throw new Error('Extension context changed.');
+          contexts.set(sessionId, { ...binding });
+        };
+        if (options?.allowCreateDirectory && ensureDirectory) {
+          await executor.serializeContextInstall(bind);
+        } else {
+          await bind();
+        }
       },
       admitted: async (sessionId) => {
         const binding = contexts.get(sessionId);
@@ -331,7 +369,7 @@ export function setupManagedExtensionContext(
             }),
           );
           return {
-            skills: [],
+            skills: contributions.skills,
             commands: [],
             agents: [],
             context: [],
@@ -363,34 +401,49 @@ export function setupManagedExtensionContext(
             },
           ),
         );
-        hydrated.set(directory, {
+        hydrated.set(hydratedKey(sessionId, pin.extensionId, directory), {
           contributions: hydratedContributions,
           environment,
         });
         return projectedContributions;
       },
       stage: async (sessionId, command, packages, base) => {
-        await extensionProcesses.coverSession(
-          sessionId,
-          command.expectedRevision + 1,
-        );
-        const manifests = stageManagedExtensionManifests({
-          tenantId: boot.tenantId,
-          workspaceId: boot.workspaceId,
-          runtimeSessionId: sessionId,
-          command,
-          packages,
-          ...base,
-          mcp,
-          hooks,
-          hydrated: (directory) => {
-            const value = hydrated.get(directory);
-            if (!value) throw new Error('Extension recipes are unavailable.');
-            return value;
-          },
-        });
-        staged.set(`${sessionId}\0${command.operationId}`, manifests);
-        return manifests;
+        try {
+          await extensionProcesses.coverSession(
+            sessionId,
+            command.expectedRevision + 1,
+          );
+          const manifests = stageManagedExtensionManifests({
+            tenantId: boot.tenantId,
+            workspaceId: boot.workspaceId,
+            runtimeSessionId: sessionId,
+            command,
+            packages,
+            ...base,
+            mcp,
+            hooks,
+            hydrated: (directory, extensionId) => {
+              const value = hydrated.get(
+                hydratedKey(sessionId, extensionId, directory),
+              );
+              if (!value) throw new Error('Extension recipes are unavailable.');
+              return value;
+            },
+          });
+          staged.set(`${sessionId}\0${command.operationId}`, manifests);
+          const hookCatalogSnapshot = manifests.hookCatalog
+            ? await hooks.describeManifestCatalog(
+                manifests.hookManifest,
+                manifests.hookCatalog,
+              )
+            : undefined;
+          return {
+            ...manifests,
+            ...(hookCatalogSnapshot ? { hookCatalogSnapshot } : {}),
+          };
+        } finally {
+          clearSessionHydrated(sessionId);
+        }
       },
       drain: async (sessionId, command) => {
         const next = staged.get(`${sessionId}\0${command.operationId}`);
@@ -428,13 +481,11 @@ export function setupManagedExtensionContext(
         mcp.installSessionDefinitions(sessionId, manifests.mcpManifest);
         hooks.installSessionManifest(sessionId, manifests.hookManifest);
       },
-      onSuperseded: (sessionId, operationIds, removedAssetRoots) => {
+      onSuperseded: (sessionId, operationIds, _removedAssetRoots) => {
         for (const operationId of operationIds) {
           staged.delete(`${sessionId}\0${operationId}`);
         }
-        for (const assetRoot of removedAssetRoots) {
-          hydrated.delete(assetRoot);
-        }
+        clearSessionHydrated(sessionId);
       },
     },
   );
@@ -586,14 +637,16 @@ export function setupManagedExtensionContext(
           configRevision: Number(context['configRevision']),
           command: String(input['command']),
           cwd: original.directory!,
-          environment: managedExtensionEnvironment(
-            getHostEnv(),
-            original.directory!,
-            selected.environment,
-            {
-              preserveHome: transport === 'external',
-              ...(passthroughEnv ? { passthroughEnv } : {}),
-            },
+          environment: withManagedShellEnvironment(
+            managedExtensionEnvironment(
+              getHostEnv(),
+              original.directory!,
+              selected.environment,
+              {
+                preserveHome: transport === 'external',
+                ...(passthroughEnv ? { passthroughEnv } : {}),
+              },
+            ),
           ),
           signal,
           capture,
@@ -647,7 +700,12 @@ export function setupManagedExtensionContext(
         if (operation.toolName === 'shell') {
           if (
             Object.keys(input).some(
-              (key) => !['command', 'timeout'].includes(key),
+              (key) =>
+                ![
+                  'command',
+                  'timeout',
+                  MANAGED_SHELL_ENVIRONMENT_FIELD,
+                ].includes(key),
             ) ||
             typeof input['command'] !== 'string'
           )

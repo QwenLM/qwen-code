@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PERSONAL_WORKER_PROTOCOL_VERSION } from './personal-worker-agent.js';
 import {
   savePersonalWorkerConfig,
   type PersonalWorkerConfig,
@@ -146,6 +147,38 @@ describe('personal-worker-service templates, escaping, and entry resolution', ()
     expect(unit).toContain('StandardOutput=journal');
   });
 
+  it('persists the engine selection as service environment, not service arguments', () => {
+    const programArguments = [
+      '/opt/node/bin/node',
+      '/opt/qwen/cli-entry.js',
+      'worker',
+      'start',
+    ];
+    const plist = buildLaunchAgentPlist({
+      label: LAUNCHD_LABEL,
+      programArguments,
+      pathEnv: '/usr/bin:/bin',
+      extraEnv: { QWEN_ENGINE: 'legacy' },
+      stdoutLogPath: '/Users/alice/.qwen/logs/personal-worker.out.log',
+      stderrLogPath: '/Users/alice/.qwen/logs/personal-worker.err.log',
+    });
+    expect(plist).toContain(
+      '<key>EnvironmentVariables</key>\n  <dict>\n' +
+        '    <key>PATH</key>\n    <string>/usr/bin:/bin</string>\n' +
+        '    <key>QWEN_ENGINE</key>\n    <string>legacy</string>\n  </dict>',
+    );
+    expect(plist).not.toContain('--engine');
+
+    const unit = buildSystemdUserUnit({
+      programArguments,
+      pathEnv: '/usr/bin:/bin',
+      extraEnv: { QWEN_ENGINE: 'legacy' },
+    });
+    expect(unit).toContain('Environment="PATH=/usr/bin:/bin"');
+    expect(unit).toContain('Environment="QWEN_ENGINE=legacy"');
+    expect(unit).not.toContain('--engine');
+  });
+
   it('resolves program arguments for Node, Bun AOT, stable QWEN_CODE_CLI, and rejects tsx/missing entries', async () => {
     const baseEnv: PersonalWorkerServiceEnv = {
       homedir: '/Users/alice',
@@ -216,6 +249,19 @@ describe('personal-worker-service templates, escaping, and entry resolution', ()
         },
       }),
     ).toEqual([launcher, 'worker', 'start']);
+
+    // The engine selection travels as service environment, never as an argument
+    // that a published 0.x cli-entry.js would reject.
+    const dualLauncher = path.join(binDir, 'cli-entry.js');
+    await fs.copyFile(launcher, dualLauncher);
+    expect(
+      resolveWorkerProgramArguments({
+        env: {
+          ...baseEnv,
+          env: { QWEN_CODE_CLI: dualLauncher, QWEN_ENGINE: 'legacy' },
+        },
+      }),
+    ).toEqual([dualLauncher, 'worker', 'start']);
 
     // Shebang-less .js QWEN_CODE_CLI (e.g. vendored desktop bundle) is skipped
     // instead of generating an ENOEXEC service unit.
@@ -439,6 +485,9 @@ describe.each(['darwin', 'linux'] as const)(
         configPath,
         env,
       });
+      expect(await fs.readFile(servicePath, 'utf8')).not.toContain(
+        'QWEN_ENGINE',
+      );
       env.runCommand = () => ({
         status: 1,
         stdout: '',
@@ -511,7 +560,7 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
       execPath: '/Users/alice/opt/node22/bin/node',
       cliEntry: '/Users/alice/opt/qwen-code/dist/cli.js',
       isCompiledBun: false,
-      env: { PATH: '/opt/homebrew/bin:/usr/bin' },
+      env: { PATH: '/opt/homebrew/bin:/usr/bin', QWEN_ENGINE: 'legacy' },
       runCommand,
       sleep,
     };
@@ -529,6 +578,10 @@ describe('personal-worker-service macOS launchd lifecycle', () => {
     expect(plistContent).toContain('<key>KeepAlive</key>');
     expect(plistContent).not.toContain('qpw_super_secret_token_never_in_unit');
     expect(plistContent).not.toContain('--config');
+    expect(plistContent).toContain(
+      '<key>QWEN_ENGINE</key>\n    <string>legacy</string>',
+    );
+    expect(plistContent).not.toContain('--engine');
     if (process.platform !== 'win32') {
       expect((await fs.stat(result.servicePath)).mode & 0o777).toBe(0o600);
     }
@@ -748,7 +801,11 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
       execPath: '/usr/bin/node',
       cliEntry: '/opt/qwen/dist/cli.js',
       isCompiledBun: false,
-      env: { XDG_CONFIG_HOME: xdg, PATH: '/usr/local/bin:/usr/bin' },
+      env: {
+        XDG_CONFIG_HOME: xdg,
+        PATH: '/usr/local/bin:/usr/bin',
+        QWEN_ENGINE: 'legacy',
+      },
       runCommand,
     };
 
@@ -757,18 +814,30 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
       path.join(xdg, 'systemd', 'user', SYSTEMD_UNIT_NAME),
     );
     const unitContent = await fs.readFile(installed.servicePath, 'utf8');
-    expect(unitContent).toContain(`--config ${configPath}`);
+    expect(unitContent).toContain(`worker start --config ${configPath}`);
+    expect(unitContent).toContain('Environment="QWEN_ENGINE=legacy"');
+    expect(unitContent).not.toContain('--engine');
     expect(unitContent).not.toContain('qpw_super_secret_token_never_in_unit');
 
-    const status = await getPersonalWorkerServiceStatus({ configPath, env });
-    expect(status).toMatchObject({
-      installed: true,
-      loaded: true,
-      running: true,
-      state: 'active (running)',
-      pid: 7777,
-      unitFileState: 'enabled',
-    });
+    for (const clientVersion of ['0.35.0', '0.36.0']) {
+      vi.stubEnv('CLI_VERSION', clientVersion);
+      const status = await getPersonalWorkerServiceStatus({ configPath, env });
+      expect(status).toMatchObject({
+        installed: true,
+        loaded: true,
+        running: true,
+        state: 'active (running)',
+        pid: 7777,
+        unitFileState: 'enabled',
+        queryingCli: {
+          clientVersion,
+          protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
+        },
+        worker: { nodeId: 'pw_node_svc' },
+      });
+      expect(status.worker).not.toHaveProperty('clientVersion');
+      expect(status.worker).not.toHaveProperty('protocolVersion');
+    }
 
     const logs = await readPersonalWorkerServiceLogs({ lines: 15, env });
     expect(logs.output).toBe('Dec 26 worker started\n');

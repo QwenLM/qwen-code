@@ -14,17 +14,26 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.StoreFailureException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -39,9 +48,13 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 final class RuntimeBrokerSupport {
+    private static final Logger LOG = LoggerFactory.getLogger(RuntimeBrokerSupport.class);
+
     private RuntimeBrokerSupport() { }
 
     static final int MAX_CAS_ATTEMPTS = 16;
@@ -221,6 +234,19 @@ final class RuntimeBrokerSupport {
     static RuntimeBrokerException conflict(String code,
             String message, Throwable cause) {
         return new RuntimeBrokerException(409, code, message, false, cause);
+    }
+
+    /** Whether the binding is the Runtime, in the named generation if any, that this Harness Session may use. */
+    static boolean ownsRuntime(RuntimeBindingRecord binding, Long generation, String harnessId) {
+        return binding != null && (generation == null || binding.getGeneration() == generation)
+                && (HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                        || harnessId.equals(binding.getRequest().getIsolationKey())
+                                && "session".equals(binding.getRequest().getScope().getIsolationClass()));
+    }
+
+    /** Whether the binding is the Runtime, in the named generation if any, that holds the extensions of this Harness Session. */
+    static boolean ownsExtensionRuntime(RuntimeBindingRecord binding, Long generation, RuntimeScope scope, String harnessId) {
+        return ownsRuntime(binding, generation, harnessId) && binding.getRequest().getScope().equals(scope);
     }
 
     static RuntimeBrokerException unavailable(String code,
@@ -445,9 +471,169 @@ final class RuntimeBrokerSupport {
         return true;
     }
 
-    static Map<String, Object> sshNoStartReceipt(RuntimeBindingRecord binding, ToolExecutionRecord execution) {
-        if (!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind())
-                || !execution.isSettled() || !"not_started".equals(execution.getExecutionStatus())
+    static CompletionStage<ToolExecutionRecord> discardUnusedChannel(ExternalShellPublication shell,
+            SessionContext context, ToolExecutionRecord record, ToolExecutionRecord current,
+            RuntimePublicationGrant grant, Object channel) {
+        ToolExecutionRecord result = current == null ? record : current;
+        if (RuntimeExecutionExternalShell.unusedChannel(current)
+                && channel instanceof String && shell != null) {
+            return RuntimeExecutionExternalShell.discardRecord(
+                    shell, context, record, result, grant);
+        }
+        return CompletableFuture.completedFuture(result);
+    }
+
+    static ToolExecutionRecord settleClosedPrepared(ToolExecutionRepository executionRepository,
+            Clock clock, RuntimeExecutionState executionState, String executionId) {
+        ToolExecutionRecord latest = executionRepository.findByExecutionCallId(executionId);
+        if (latest != null && latest.getState() == ToolExecutionRecord.State.PREPARED) {
+            ToolExecutionRecord settled = executionRepository.settlePrepared(
+                    latest, skippedDispatch(latest), clock.instant());
+            latest = settled != null ? settled
+                    : executionRepository.findByExecutionCallId(executionId);
+        }
+        if (latest != null) {
+            executionState.settleUnstartedBackgroundSiblings(executionId, latest.getResult());
+        }
+        return latest;
+    }
+
+    static void markUnknown(AtomicBoolean closed, RuntimeExecutionState executionState,
+            SessionContext context, ToolExecutionRecord executing) {
+        if (!closed.get() || !RuntimeExecutionExternalShell.lane(context, executing)) {
+            executionState.markUnknown(executing);
+        }
+    }
+
+    static boolean ownsCurrentDispatch(ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration dispatchLeaseDuration, ToolExecutionRecord executing) {
+        // Only the repository clock can fence a lapsed EXECUTING claim, even without a competing Broker.
+        ToolExecutionRecord current = executionRepository.claimDispatch(
+                executing.getExecutionCallId(), brokerOwnerId, dispatchLeaseDuration);
+        return current != null && current.getState() == ToolExecutionRecord.State.EXECUTING
+                && current.sameIdentity(executing) && current.sameAuthorization(executing)
+                && ownsDispatch(current, executing);
+    }
+
+    static Object dispatchGate(boolean closed, boolean pendingChannel, BooleanSupplier owned) {
+        if (closed) {
+            return Boolean.FALSE;
+        }
+        if (!pendingChannel) {
+            return Boolean.TRUE;
+        }
+        try {
+            return owned.getAsBoolean();
+        } catch (RuntimeBrokerException failure) {
+            if (!failure.isRetryable()) {
+                throw failure;
+            }
+            return failure;
+        } catch (StoreFailureException failure) {
+            return failure;
+        }
+    }
+
+    static CompletionStage<Map<String, Object>> invokeRaw(RuntimeTransport transport,
+            SessionContext context, ToolExecutionRecord executing, Map<String, Object> payload,
+            RuntimePublicationGrant grant, AtomicLong rpcStartNanos) {
+        long rpcStart = System.nanoTime();
+        rpcStartNanos.set(rpcStart);
+        boolean measured = RuntimeToolMeasurements.selected(executing.getReference());
+        var reference = measured || grant == null && payload != null
+                ? dispatchReference(executing) : executing.getReference();
+        var capture = grant == null ? null : capture(grant);
+        Supplier<CompletionStage<Map<String, Object>>> send = measured
+                ? () -> transport.executeV4(context.lease(), context.session(), reference, payload, capture)
+                : grant != null
+                ? () -> transport.executeV3(context.lease(), context.session(), reference, payload, capture)
+                : payload == null
+                ? () -> transport.execute(context.lease(), context.session(), reference)
+                : () -> transport.execute(context.lease(), context.session(), reference, payload);
+        // Keep transport failures inside the stage: only the local check proves no handoff.
+        return safeStage(send);
+    }
+
+    static boolean nonRetryableToolV3(Throwable error) {
+        return error != null && unwrap(error) instanceof RuntimeBrokerException failure
+                && !failure.isRetryable();
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> capture(RuntimePublicationGrant grant) {
+        Map<String, Object> binding = grant.binding();
+        Map<String, Object> key = (Map<String, Object>) binding.get("sessionKey");
+        return Map.of("tenantId", key.get("tenantId"), "sessionId", key.get("sessionId"),
+                "turnId", binding.get("turnId"), "executionCallId", binding.get("executionCallId"),
+                "bindingGeneration", binding.get("bindingGeneration"),
+                "capturePolicy", "complete_required");
+    }
+
+    static ToolExecutionRecord claimDispatchForPayload(ToolExecutionRepository executionRepository,
+            String brokerOwnerId, Duration dispatchLeaseDuration, SessionContext context,
+            ToolExecutionRecord prepared, VerifiedDispatchPayload payload) {
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
+                || !HarnessOwnership.sharesRuntimeSessions(context.binding().getRequest())) {
+            return executionRepository.claimDispatch(
+                    prepared.getExecutionCallId(), brokerOwnerId, dispatchLeaseDuration);
+        }
+        return executionRepository.claimValidatedDispatch(
+                prepared.getExecutionCallId(), brokerOwnerId, dispatchLeaseDuration, payload);
+    }
+
+    static boolean ownsDispatch(ToolExecutionRecord current, ToolExecutionRecord claimed) {
+        return claimed.getDispatchGeneration() == current.getDispatchGeneration()
+                && claimed.getDispatchOwner().equals(current.getDispatchOwner());
+    }
+
+    static Map<String, Object> dispatchReference(ToolExecutionRecord record) {
+        if (!isProtocolV3(record.getReference())) {
+            return record.getReference();
+        }
+        Map<String, Object> reference = new LinkedHashMap<>(record.getReference());
+        reference.put("executionCallId", record.getExecutionCallId());
+        return Map.copyOf(reference);
+    }
+
+    static Map<String, Object> skippedDispatch(ToolExecutionRecord execution) {
+        return notStarted(execution, conflict("runtime_execution_conflict",
+                "Runtime execution changed before dispatch"));
+    }
+
+    static RuntimeException failedToSettle(ToolExecutionRecord execution, RuntimeException failure) {
+        LOG.error("Failed to settle unstarted dispatch {}", execution.getExecutionCallId(), failure);
+        return failure;
+    }
+
+    static boolean settleDispatch(RuntimeExecutionState state, ToolExecutionRecord execution,
+            Map<String, Object> result) {
+        boolean settled = state.settleExecution(execution, result);
+        if (settled) {
+            state.settleUnstartedBackgroundSiblings(execution.getExecutionCallId(), result);
+        }
+        return settled;
+    }
+
+    static Map<String, Object> notStarted(ToolExecutionRecord execution, RuntimeBrokerException denied) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("executionStatus", "not_started");
+        result.put("responseParts", List.of());
+        if (isV3Family(execution.getReference())) {
+            result.put("capture", null);
+        }
+        result.put("error", Map.of("type", denied.getCode(), "message", denied.getMessage()));
+        return result;
+    }
+
+    static boolean shouldDriveDispatch(ToolExecutionRecord record) {
+        // The repository judges the lease: claimDispatch leaves a live claim
+        // alone and fences a lapsed EXECUTING or CANCEL_REQUESTED record.
+        return !record.isTerminal()
+                && record.getState() != ToolExecutionRecord.State.UNKNOWN;
+    }
+
+    static Map<String, Object> noStartReceipt(ToolExecutionRecord execution) {
+        if (!execution.isSettled() || !"not_started".equals(execution.getExecutionStatus())
                 || execution.getResult() == null || !execution.getResult().containsKey("capture")
                 || execution.getResult().get("capture") != null
                 || !isV3Family(execution.getReference())
@@ -460,6 +646,13 @@ final class RuntimeBrokerSupport {
         receipt.put("deliveryStatus", "committed");
         receipt.put("historyRevision", null);
         return BrokerValues.immutableMap(receipt);
+    }
+
+    static Map<String, Object> sshNoStartReceipt(RuntimeBindingRecord binding, ToolExecutionRecord execution) {
+        if (!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind())) {
+            return null;
+        }
+        return noStartReceipt(execution);
     }
 
     /** The detached capture family: success with a manifest-less capture. */

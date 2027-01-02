@@ -6,6 +6,7 @@
 
 import type {
   ACTIVE_WORK_NOTIFICATION_METHOD,
+  PREPARE_SHUTDOWN_EXT_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '../methods.js';
@@ -22,6 +23,15 @@ export interface LifecycleRequests {
     params: { cwd: string };
     result: WorkspaceResourceResult;
   };
+  /**
+   * The daemon ends the child after the answer. The child stops its background
+   * shells and takes no new session. Only sent when the child's answer to the
+   * handshake has a 1 under this name in `_meta`.
+   */
+  [PREPARE_SHUTDOWN_EXT_METHOD]: {
+    params: Record<string, never>;
+    result: Record<string, never>;
+  };
   [SERVE_CONTROL_EXT_METHODS.sessionClose]: {
     params: SessionCloseParams;
     result: SessionCloseResult;
@@ -29,6 +39,20 @@ export interface LifecycleRequests {
   [SERVE_CONTROL_EXT_METHODS.sessionCd]: {
     params: SessionCdParams;
     result: SessionCdResult;
+  };
+  /**
+   * A `standalone` session works in a directory of its own. It takes no prompt
+   * until the daemon has moved it there with `sessionCd`, committed the move
+   * and released the session, each time with the same expectation. Out of
+   * order, or when the directory is another one by now, the answer is `-32004`.
+   */
+  [SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingCommit]: {
+    params: ManagedConversationBindingParams;
+    result: { sessionId: string; committed: true };
+  };
+  [SERVE_CONTROL_EXT_METHODS.sessionManagedConversationBindingRelease]: {
+    params: ManagedConversationBindingParams;
+    result: { sessionId: string; released: true };
   };
   [SERVE_CONTROL_EXT_METHODS.sessionParent]: {
     params: { sessionId: string; parentSessionId: string };
@@ -67,7 +91,16 @@ export type ChannelPing = {
   nonce: number;
 };
 
+export interface ShellRootSample {
+  pid: number;
+  sessionId: string;
+  agentId: string | null;
+  callId?: string;
+  rssBytes?: number;
+}
+
 export interface WorkspaceResourceResult {
+  shellRoots?: ShellRootSample[];
   /** Resident set of the child process; 0 when it cannot be read. */
   rssBytes: number;
   /** CPU use since the previous request, 0–100 over all cores. */
@@ -159,6 +192,7 @@ export interface BridgeConversationDirectoryExpectation {
     inode: number;
   };
   child: {
+    /** `conversation-` and the SHA-256 of the session's id. */
     name: string;
     canonicalPath: string;
     device: number;
@@ -175,6 +209,11 @@ export type SessionCdParams = {
   managedRelocation?: 'live-conversation';
   /** Needs `managedRelocation`. */
   conversationDirectoryExpectation?: BridgeConversationDirectoryExpectation;
+};
+
+export type ManagedConversationBindingParams = {
+  sessionId: string;
+  conversationDirectoryExpectation: BridgeConversationDirectoryExpectation;
 };
 
 export interface SessionCdResult {

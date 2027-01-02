@@ -52,7 +52,10 @@ describe('a faulty Mod beside a healthy one', () => {
     server = scratch = undefined;
   });
 
-  async function setup(mods: Record<string, string>) {
+  async function setup(
+    mods: Record<string, string>,
+    sessionStartMessage = false,
+  ) {
     scratch = mkdtempSync(join(tmpdir(), 'qwen-mods-load-isolation-'));
     const workspace = join(scratch, 'workspace');
     const home = join(scratch, 'home');
@@ -63,10 +66,26 @@ describe('a faulty Mod beside a healthy one', () => {
       experimental: { mods: true },
       general: { enableAutoUpdate: false },
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+      privacy: { usageStatisticsEnabled: false },
       security: {
         folderTrust: { enabled: false },
         auth: { selectedType: 'openai' },
       },
+      ...(sessionStartMessage && {
+        hooks: {
+          SessionStart: [
+            {
+              hooks: [
+                {
+                  type: 'command',
+                  command:
+                    'node -e \'console.log(JSON.stringify({hookSpecificOutput:{hookEventName:"SessionStart",initialUserMessage:"HOOK-MESSAGE"}}))\'',
+                },
+              ],
+            },
+          ],
+        },
+      }),
     });
     const env = {
       PATH: process.env['PATH'],
@@ -79,6 +98,7 @@ describe('a faulty Mod beside a healthy one', () => {
       QWEN_SANDBOX: 'false',
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
     };
     for (const [name, source] of Object.entries(mods)) {
       const plugin = join(scratch, name);
@@ -96,33 +116,35 @@ describe('a faulty Mod beside a healthy one', () => {
         { cwd: workspace, env, timeout: 120_000 },
       );
     }
+    const executeHeadless = (prompt: string, format: string) =>
+      run(
+        process.execPath,
+        [
+          bundle,
+          '-p',
+          prompt,
+          '--auth-type',
+          'openai',
+          '--model',
+          'fixture',
+          '--openai-base-url',
+          server!.baseUrl,
+          '--openai-api-key',
+          'fixture',
+          '--output-format',
+          format,
+        ],
+        {
+          cwd: workspace,
+          env,
+          timeout: 240_000,
+          maxBuffer: 16 * 1024 * 1024,
+        },
+      );
     const headless = async (prompt: string) => {
       let stdout: string;
       try {
-        ({ stdout } = await run(
-          process.execPath,
-          [
-            bundle,
-            '-p',
-            prompt,
-            '--auth-type',
-            'openai',
-            '--model',
-            'fixture',
-            '--openai-base-url',
-            server!.baseUrl,
-            '--openai-api-key',
-            'fixture',
-            '--output-format',
-            'json',
-          ],
-          {
-            cwd: workspace,
-            env,
-            timeout: 240_000,
-            maxBuffer: 16 * 1024 * 1024,
-          },
-        ));
+        ({ stdout } = await executeHeadless(prompt, 'json'));
       } catch (error) {
         // A failed run exits 1 and still prints its result.
         ({ stdout } = error as { stdout: string });
@@ -130,7 +152,7 @@ describe('a faulty Mod beside a healthy one', () => {
       const messages = JSON.parse(stdout) as Message[];
       return { messages, result: messages.at(-1)! };
     };
-    return { workspace, env, headless };
+    return { workspace, env, headless, executeHeadless };
   }
 
   it.each([
@@ -159,6 +181,96 @@ describe('a faulty Mod beside a healthy one', () => {
       is_error: false,
       result: 'Answer',
     });
+  });
+
+  it('tells a headless run of a hook that fails and keeps running', async () => {
+    server = await startFakeOpenAIServer(() => ({ content: 'Answer' }));
+    const { headless } = await setup({
+      'failing-hook': `export function register(on) {
+        on('turn.start', () => { throw new Error('BROKEN-HOOK'); });
+      }`,
+      healthy: HEALTHY,
+    });
+    const { messages, result } = await headless('Say hi');
+    expect(result).toMatchObject({ is_error: false, result: 'Answer' });
+    expect(
+      messages.filter(
+        ({ data }) =>
+          (data as Message | undefined)?.['plugin'] === 'failing-hook',
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        subtype: 'ui_log',
+        data: {
+          plugin: 'failing-hook',
+          text: 'turn.start hook skipped: Error: BROKEN-HOOK',
+        },
+      }),
+    ]);
+  });
+
+  it('reports failures once across the SessionStart message and user turn', async () => {
+    server = await startFakeOpenAIServer(({ body }) => {
+      const messages = body['messages'] as Message[];
+      const prompt = messages.findLast(({ role }) => role === 'user');
+      const startup = JSON.stringify(prompt?.['content'] ?? '').includes(
+        'HOOK-MESSAGE',
+      );
+      return { content: startup ? 'Startup answer' : 'User answer' };
+    });
+    const { executeHeadless } = await setup(
+      {
+        'always-fails': `export function register(on) {
+          on('turn.start', () => { throw new Error('EVERY-TURN'); });
+        }`,
+        'startup-failure': `export function register(on) {
+          on('turn.start', { text: 'HOOK-MESSAGE' }, () => {
+            throw new Error('STARTUP-ONLY');
+          });
+        }`,
+      },
+      true,
+    );
+    const diagnostics = [
+      'turn.start hook skipped: Error: EVERY-TURN',
+      'turn.start hook skipped: Error: STARTUP-ONLY',
+    ];
+    for (const format of ['json', 'stream-json']) {
+      const { stdout } = await executeHeadless('Say hi', format);
+      const messages: Message[] =
+        format === 'json'
+          ? JSON.parse(stdout)
+          : stdout
+              .trim()
+              .split('\n')
+              .map((line) => JSON.parse(line));
+      expect(messages[0]).toMatchObject({ subtype: 'init' });
+      expect(messages.at(-1)).toMatchObject({
+        is_error: false,
+        result: 'User answer',
+      });
+      expect(
+        messages
+          .filter(({ type }) => type === 'result')
+          .map(({ result }) => result),
+      ).toEqual(
+        format === 'json' ? ['User answer'] : ['Startup answer', 'User answer'],
+      );
+      expect(
+        messages
+          .filter(({ subtype }) => subtype === 'ui_log')
+          .map(({ data }) => (data as Message)['text']),
+      ).toEqual(diagnostics);
+    }
+
+    const { stdout, stderr } = await executeHeadless('Say hi', 'text');
+    expect(stdout.trim()).toBe('User answer');
+    expect(
+      stderr.match(/\[Mod [^\]]+\] turn\.start hook skipped: [^\n]+/g),
+    ).toEqual([
+      `[Mod always-fails] ${diagnostics[0]}`,
+      `[Mod startup-failure] ${diagnostics[1]}`,
+    ]);
   });
 
   it('keeps the healthy Mod in an ACP session', async () => {

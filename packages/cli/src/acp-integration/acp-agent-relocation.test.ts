@@ -40,6 +40,21 @@ import {
   WORKTREE_MCP_DEFER_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 
+const materializeLazyWorktreeMock = vi.hoisted(() => vi.fn());
+const hasDeferredLazyPathMock = vi.hoisted(() =>
+  vi.fn().mockResolvedValue(true),
+);
+vi.mock(
+  '@qwen-code/qwen-code-core/services/lazy-worktree.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/lazy-worktree.js')
+    >()),
+    materializeLazyWorktree: materializeLazyWorktreeMock,
+    hasDeferredLazyPath: hasDeferredLazyPathMock,
+  }),
+);
+
 describe('QwenAgent MCP SSE/HTTP support', () => {
   it('publishes a session with Generated UI disabled before pending MCP discovery settles', async () => {
     const { Config } = await vi.importActual<
@@ -743,6 +758,59 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           await agentPromise;
         }
       });
+    },
+  );
+
+  it.each(['lazy-root', 'workspace-root'])(
+    'materializes a deferred worktree directory before the first cd into it from %s',
+    async (currentDirKind) => {
+      const root = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-lazy-cd-')),
+      );
+      const worktree = path.join(root, '.qwen/worktrees/lazy');
+      const target = path.join(worktree, 'src');
+      await fs.mkdir(
+        path.dirname(path.join(root, '.git/worktrees/lazy/qwen-lazy')),
+        {
+          recursive: true,
+        },
+      );
+      await fs.writeFile(
+        path.join(root, '.git/worktrees/lazy/qwen-lazy'),
+        'pending',
+      );
+      await fs.mkdir(worktree, { recursive: true });
+      materializeLazyWorktreeMock.mockReset();
+      hasDeferredLazyPathMock.mockResolvedValue(true);
+      materializeLazyWorktreeMock.mockImplementation(async () => {
+        await fs.mkdir(target, { recursive: true });
+      });
+      const { agent, agentPromise, sessionId, innerConfig } =
+        await bootRelocatableSession(makeSessionSettings({ mcpServers: {} }));
+      innerConfig.getTargetDir.mockReturnValue(
+        currentDirKind === 'lazy-root' ? worktree : root,
+      );
+      try {
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionCd, {
+            sessionId,
+            path: target,
+            allowedRoots: [root],
+          }),
+        ).resolves.toMatchObject({ newCwd: target });
+        expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+        expect(
+          innerConfig.relocateWorkingDirectory,
+        ).toHaveBeenCalledExactlyOnceWith(target, target, {
+          skipProcessChdir: true,
+          skipArtifactMigration: true,
+        });
+      } finally {
+        materializeLazyWorktreeMock.mockReset();
+        mockConnectionState.resolve();
+        await agentPromise;
+        await fs.rm(root, { recursive: true, force: true });
+      }
     },
   );
 

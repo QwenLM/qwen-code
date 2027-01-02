@@ -23,8 +23,7 @@ export const RU_PART6: Record<
   'tasks.kind.mcpEvents': 'События MCP',
   'tasks.kind.workflow': 'Рабочий процесс',
   'workflow.graph.waiting': 'Ожидание первого запуска агента…',
-  'workflow.graph.notRecorded':
-    'Для этого запуска граф выполнения не сохранён.',
+  'workflow.graph.notRecorded': 'Нет подробностей о запуске агентов.',
   'workflow.inline.loading':
     'Загрузка выполнения рабочего процесса в реальном времени…',
   'workflow.inline.unavailable':
@@ -228,6 +227,8 @@ export const RU_PART6: Record<
   'toolGroup.summary.provideInformation': 'Предоставить сведения',
   'toolGroup.summary.askedQuestions': (v) =>
     `Задано ${v?.count ?? 0} ${ruPlural(v?.count, 'вопрос', 'вопроса', 'вопросов')}`,
+  'toolGroup.summary.waited': (v) =>
+    `Ожидание ${v?.count ?? 0} ${ruPlural(v?.count, 'раз', 'раза', 'раз')}`,
   'toolGroup.summary.otherTools': (v) =>
     `Вызвано ${v?.count ?? 0} ${ruPlural(v?.count, 'другой инструмент', 'других инструмента', 'других инструментов')}`,
   'toolGroup.running': (v) =>
@@ -512,6 +513,9 @@ export const RU_PART6: Record<
   'channels.editor.section.access': 'Контроль доступа',
   'channels.editor.section.access.description':
     'Настройте доступ личных сообщений и групп отдельно.',
+  'channels.editor.draftPreview': 'Предпросмотр черновика',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'конфликт с «Именованными задачами»',
   'channels.editor.section.advanced': 'Расширенные настройки',
   'channels.editor.section.advanced.description':
     'Редко меняемые параметры подключения, маршрутизации и поведения сессий.',
@@ -992,6 +996,10 @@ export const RU_PART6: Record<
     `Этот канал хранит запись группы, которая не является объектом: ${v?.repositories ?? ''}. Пока она есть, демон отклоняет любое сохранение, а в форме для неё нет строки. Исправьте или удалите эту запись в settings.json, затем перезагрузите канал.`,
   'channels.editor.validation.invalidOption':
     'Удалите значения, которых нет в списке разрешённых.',
+  'channels.editor.validation.requiresUserScope':
+    'Выберите «По пользователю» для изоляции диалогов или отключите «Именованные задачи».',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Включите «Доставлять в сессии, привязанные к PR» или удалите шаблоны действий.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Включите «Доставлять в сессии, привязанные к PR», чтобы требовать активное наблюдение.',
   'channels.editor.validation.repoFilterRequired':

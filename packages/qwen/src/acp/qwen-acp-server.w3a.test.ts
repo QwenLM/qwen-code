@@ -180,7 +180,6 @@ describe('QwenAcpServer W3-A wiring', () => {
       scope: 'both',
     });
     expect(res).toEqual({
-      success: true,
       targetTurnIndex: 0,
       filesChanged: ['src/auth.ts'],
       filesFailed: [],

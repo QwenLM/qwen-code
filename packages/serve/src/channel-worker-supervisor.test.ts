@@ -216,11 +216,14 @@ describe('createChannelWorkerSupervisor', () => {
       }),
     );
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
-        type: 'channel_loop_mcp_control_result',
-        id: 'register-before-ready',
-        ok: true,
-      }),
+      expect(child.send).toHaveBeenCalledWith(
+        {
+          type: 'channel_loop_mcp_control_result',
+          id: 'register-before-ready',
+          ok: true,
+        },
+        expect.any(Function),
+      ),
     );
 
     child.emit('message', {
@@ -236,11 +239,10 @@ describe('createChannelWorkerSupervisor', () => {
       attendanceKeys: ['a'.repeat(64)],
     });
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
-        type: 'channel_loop_mcp_control_result',
-        id: 'message',
-        ok: true,
-      }),
+      expect(child.send).toHaveBeenCalledWith(
+        { type: 'channel_loop_mcp_control_result', id: 'message', ok: true },
+        expect.any(Function),
+      ),
     );
     expect(reportUserMessageAccepted).toHaveBeenCalledExactlyOnceWith(
       'session-early',
@@ -293,11 +295,10 @@ describe('createChannelWorkerSupervisor', () => {
       sendMessage: expect.any(Function),
     });
     await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith({
-        type: 'channel_loop_mcp_control_result',
-        id: 'register-1',
-        ok: true,
-      }),
+      expect(child.send).toHaveBeenCalledWith(
+        { type: 'channel_loop_mcp_control_result', id: 'register-1', ok: true },
+        expect.any(Function),
+      ),
     );
 
     const response = reverseSender?.({

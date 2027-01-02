@@ -3,8 +3,10 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
+import com.alibaba.qwen.code.managedagent.model.ReasoningDeclaration;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore.CatalogEntry;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.security.ProtectedSecret;
@@ -92,8 +94,8 @@ public class ManagedSessionModelConfigs {
         }).toList();
     }
 
-    static void validateInitialSelection(List<WebShellModelOption> catalog, boolean workspaceFilesEnabled,
-            String agentId, SessionModelConfig modelConfig, String modelId, String reasoningEffort,
+    static void validateInitialSelection(List<CatalogEntry> catalog, boolean workspaceFilesEnabled,
+            SessionModelConfig modelConfig, String modelId, String reasoningEffort,
             boolean reasoningEffortSupported) {
         if (modelConfig != null && (modelId != null || reasoningEffort != null)) {
             throw new ManagedAgentException(400, "invalid_model_config",
@@ -103,49 +105,48 @@ public class ManagedSessionModelConfigs {
             throw new ManagedAgentException(400, "invalid_reasoning_effort",
                     "Reasoning effort requires selecting a catalog model.");
         }
-        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+        if (reasoningEffort != null && !ReasoningDeclaration.isSelectableEffort(reasoningEffort)) {
             throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
         }
         if (modelId == null) {
             return;
         }
-        if (!"qwen-code".equals(agentId) || !workspaceFilesEnabled) {
+        if (!workspaceFilesEnabled) {
             throw new ManagedAgentException(400, "unsupported_model",
-                    "The model is not published for this Agent.");
+                    "Model selection requires Workspace files.");
         }
-        WebShellModelOption option = catalog.stream()
+        CatalogEntry entry = catalog.stream()
                 .filter(candidate -> candidate.modelId().equals(modelId))
                 .findFirst()
                 .orElseThrow(() -> new ManagedAgentException(400, "unsupported_model",
-                        "The model is not published for this Agent."));
+                        "The model is not published for this caller."));
         if (reasoningEffort != null) {
             if (!reasoningEffortSupported) {
                 throw new ManagedAgentException(409, "unsupported_feature",
                         "Reasoning effort selection is unavailable.");
             }
-            if (option.reasoningEfforts() == null || !option.reasoningEfforts().contains(reasoningEffort)) {
+            if (!entry.supports(reasoningEffort)) {
                 throw new ManagedAgentException(400, "unsupported_reasoning_effort",
                         "The selected model does not support the requested reasoning effort.");
             }
         }
     }
 
-    static void validateCatalogChange(List<WebShellModelOption> catalog, String modelId,
+    static void validateCatalogChange(List<CatalogEntry> catalog, String modelId,
             String reasoningEffort, boolean reasoningEffortSupported) {
-        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+        if (reasoningEffort != null && !ReasoningDeclaration.isSelectableEffort(reasoningEffort)) {
             throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
         }
         if (reasoningEffort != null && !reasoningEffortSupported) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "Reasoning effort selection is unavailable");
         }
-        WebShellModelOption option = catalog.stream()
+        CatalogEntry entry = catalog.stream()
                 .filter(candidate -> candidate.modelId().equals(modelId))
                 .findFirst()
                 .orElseThrow(() -> new ManagedAgentException(400, "unsupported_model",
                         "The model is not published by this host"));
-        if (reasoningEffort != null
-                && (option.reasoningEfforts() == null || !option.reasoningEfforts().contains(reasoningEffort))) {
+        if (reasoningEffort != null && !entry.supports(reasoningEffort)) {
             throw new ManagedAgentException(400, "unsupported_reasoning_effort",
                     "The selected model does not support the requested reasoning effort.");
         }
@@ -178,6 +179,9 @@ public class ManagedSessionModelConfigs {
         }
         if (selection.hostCatalog()) {
             payload.put("hostCatalog", true);
+        }
+        if (selection.reasoning() != null) {
+            payload.put("reasoning", selection.reasoning().wireValue());
         }
         return Collections.unmodifiableMap(payload);
     }

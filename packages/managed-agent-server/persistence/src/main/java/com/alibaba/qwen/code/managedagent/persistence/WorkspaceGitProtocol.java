@@ -10,8 +10,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-final class WorkspaceGitProtocol {
+public final class WorkspaceGitProtocol {
     private static final Pattern DRIVE_PREFIX = Pattern.compile("(?s)^[a-zA-Z]:.*");
+    // The index engine's /^[a-z]:/iu also folds long s and the Kelvin sign to ASCII.
+    private static final Pattern INVALID_INDEX_PATH = Pattern.compile(
+            "^[A-Za-z\u017F\u212A]:|[\uFFFD\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]");
     private static final Set<String> EXCLUDED_SEGMENTS = Set.of("", ".", "..", ".git", ".qwen-child-workspaces");
 
     private WorkspaceGitProtocol() {
@@ -47,9 +50,18 @@ final class WorkspaceGitProtocol {
         };
     }
 
+    // The read protocol counts UTF-16 units. Index commands use JSON Schema's code point limit.
     static boolean path(Object value) {
-        if (!(value instanceof String file) || file.length() > 1024 || file.indexOf('\\') >= 0
-                || DRIVE_PREFIX.matcher(file).matches()
+        return value instanceof String file && file.length() <= 1024 && !DRIVE_PREFIX.matcher(file).matches() && validPath(file);
+    }
+
+    public static boolean indexPath(Object value) {
+        return value instanceof String file && file.codePointCount(0, file.length()) <= 1024
+                && !INVALID_INDEX_PATH.matcher(file).find() && validPath(file);
+    }
+
+    private static boolean validPath(String file) {
+        if (file.indexOf('\\') >= 0
                 || file.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE)) {
             return false;
         }

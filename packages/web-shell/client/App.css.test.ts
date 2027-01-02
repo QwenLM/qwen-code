@@ -183,6 +183,27 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     expect(emptyApprovalRules).toHaveLength(1);
     expect(emptyApprovalRules[0]?.get('position')).toBe('relative');
   });
+
+  it('centers the bottom-composer welcome header on the scroll container, not on .content', () => {
+    const layout =
+      ".appChatEmpty[data-web-shell-welcome-layout='bottom-composer']";
+    const contentRules = findRules(appCss, `${layout} .content`);
+    expect(contentRules).toHaveLength(1);
+    expect(contentRules[0]?.get('flex')).toBe('1 1 0%');
+    // `.content`'s only layout child `.listFrame` is `flex: 1`, so it fills
+    // `.content` and any alignment declared here is inert.
+    expect(contentRules[0]?.has('justify-content')).toBe(false);
+    expect(contentRules[0]?.has('overflow-y')).toBe(false);
+
+    const scrollerRules = findRules(
+      appCss,
+      `${layout} .content [data-web-shell-message-list]`,
+    );
+    expect(scrollerRules).toHaveLength(1);
+    expect(scrollerRules[0]?.get('display')).toBe('flex');
+    expect(scrollerRules[0]?.get('flex-direction')).toBe('column');
+    expect(scrollerRules[0]?.get('justify-content')).toBe('safe center');
+  });
 });
 
 describe('touch follow-up chip theme tokens', () => {
@@ -432,5 +453,27 @@ describe('Scoped root font-scale contract', () => {
           decls.get('font-size') === 'var(--web-shell-text-base, 14px)',
       ),
     ).toBe(true);
+  });
+});
+
+describe('Retained worktree retry touch target', () => {
+  it('enforces a coarse-pointer minimum target on composer action tip buttons', () => {
+    const matches: Array<Map<string, string>> = [];
+    appCss.walkAtRules('media', (atRule) => {
+      const params = tidy(atRule.params);
+      if (
+        !params.includes('hover: none') ||
+        !params.includes('pointer: coarse')
+      )
+        return;
+      atRule.walkRules((rule) => {
+        if (rule.selectors.map(tidy).includes('.composerActionTipButton')) {
+          matches.push(declarations(rule));
+        }
+      });
+    });
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.get('min-height')).toBe('44px');
+    expect(matches[0]?.get('min-width')).toBe('44px');
   });
 });

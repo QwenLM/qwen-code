@@ -67,11 +67,38 @@ export function toCodePoints(str: string): string[] {
   return result;
 }
 
+// V8 short-circuits this regex in O(1) on one-byte (Latin-1/ASCII) strings.
+const SURROGATE_RE = /[\uD800-\uDFFF]/;
+
+function hasSurrogate(str: string): boolean {
+  return SURROGATE_RE.test(str);
+}
+
 export function cpLen(str: string): number {
-  return toCodePoints(str).length;
+  if (!hasSurrogate(str)) {
+    return str.length;
+  }
+  let count = 0;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < str.length &&
+      str.charCodeAt(i + 1) >= 0xdc00 &&
+      str.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      i++;
+    }
+    count++;
+  }
+  return count;
 }
 
 export function cpSlice(str: string, start: number, end?: number): string {
+  if (!hasSurrogate(str)) {
+    return str.slice(start, end);
+  }
   // Slice by code‑point indices and re‑join.
   const arr = toCodePoints(str).slice(start, end);
   return arr.join('');

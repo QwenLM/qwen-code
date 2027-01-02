@@ -1,4 +1,7 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { randomUUID } from '../../utils/random-uuid';
+import { useTableTarget } from '../table-selection/TableSelectionAction';
+import { reportLabels, snapshotBlocks } from './session-report';
 import { useI18n } from '../../i18n';
 import type { WebShellLanguage } from '../../i18n-language';
 import { triggerBlobDownload } from '../artifacts/artifact-download-utils';
@@ -97,7 +100,7 @@ export function useAnalysisReport({
   source: TableSelection['source'];
   sample: ChartSample;
   snapshot?: () => string;
-  canReport: () => boolean;
+  canReport: (recheck?: boolean) => boolean;
   onInvalidate: () => void;
 }) {
   const { language } = useI18n();
@@ -109,9 +112,28 @@ export function useAnalysisReport({
   const [note, setNote] = useState('');
   const [html, setHtml] = useState('');
   const [failed, setFailed] = useState(false);
+  const target = useTableTarget();
+  const [capturing, setCapturing] = useState(false);
+  const check = useRef<
+    (table: boolean, chart: string, note: string) => boolean
+  >(() => false);
+  useLayoutEffect(() => {
+    check.current = (selected, svg, value) =>
+      open &&
+      selected === table &&
+      svg === chart &&
+      value === note &&
+      !!target?.openReport &&
+      target.isCurrent() &&
+      canReport(true);
+    return () => {
+      check.current = () => false;
+    };
+  });
   if (!canReport()) return null;
   return (
-    <div
+    <fieldset
+      disabled={capturing}
       data-web-shell-analysis-report=""
       className="mt-3 grid min-w-0 grid-cols-1 gap-2 border-t pt-3"
     >
@@ -194,6 +216,45 @@ export function useAnalysisReport({
           >
             {preview}
           </Button>
+          {target?.openReport && (
+            <Button
+              type="button"
+              variant="outline"
+              className="h-auto min-h-9 whitespace-normal"
+              disabled={capturing || (!table && !chart && !note.trim())}
+              onClick={async () => {
+                if (!check.current(table, chart, note)) return;
+                setCapturing(true);
+                setFailed(false);
+                try {
+                  const blocks = await snapshotBlocks(
+                    sample,
+                    source,
+                    table ? tableLabel : '',
+                    chartLabel,
+                    chart,
+                    exportScope(language, '', sample.scope),
+                  );
+                  if (!check.current(table, chart, note)) return;
+                  if (note.trim())
+                    blocks.push({
+                      id: randomUUID(),
+                      type: 'text',
+                      title: conclusion,
+                      text: note,
+                    });
+                  target.openReport?.(blocks);
+                  onInvalidate();
+                } catch {
+                  setFailed(true);
+                } finally {
+                  setCapturing(false);
+                }
+              }}
+            >
+              {reportLabels[language][1]}
+            </Button>
+          )}
           {html && (
             <>
               <iframe
@@ -219,6 +280,6 @@ export function useAnalysisReport({
           )}
         </>
       )}
-    </div>
+    </fieldset>
   );
 }

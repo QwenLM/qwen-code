@@ -5,9 +5,10 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, onTestFinished, vi } from 'vitest';
+import type { MethodName } from '../../src/child/contract.js';
 import {
   CHILD_NOTIFICATIONS,
   SERVE_CONTROL_EXT_METHODS,
@@ -23,6 +24,7 @@ import {
   type FakeModel,
   type Step,
 } from '../fake-model.js';
+import { sessionFiles } from '../session-files.js';
 
 type Params = Record<string, unknown>;
 interface Context {
@@ -61,21 +63,39 @@ const isAsked = ({ daemon, model }: Context, marker: string) =>
 const titled = ({ toolCalls }: ChildUnderTest, title: string): Step =>
   toolCalls.giveTitle ? callTool(toolCalls.giveTitle({ title })) : reply(title);
 
-/** What the child has saved of the session, wherever it keeps sessions. */
-async function saved(
-  { home, runtimeDir }: Context,
-  sessionId: string,
-): Promise<string> {
-  let text = '';
-  for (const dir of [home, runtimeDir]) {
-    // This fails when the child removes a directory meanwhile.
-    const files = await vi.waitFor(() => readdir(dir, { recursive: true }));
-    for (const file of files) {
-      if (path.basename(file) !== `${sessionId}.jsonl`) continue;
-      text += await readFile(path.join(dir, file), 'utf8');
-    }
+/** What the child has saved of the session. */
+const saved = (context: Context, sessionId: string): Promise<string> =>
+  vi.waitFor(async () => {
+    const files = await sessionFiles(context, sessionId);
+    expect(files, 'the files of the session').not.toEqual([]);
+    const texts = files.map((file) => readFile(file, 'utf8'));
+    return (await Promise.all(texts)).join('');
+  });
+
+/** The events of a generation, all of which the daemon wants before the result. */
+async function expectEvents(
+  daemon: Daemon,
+  method: MethodName,
+  ids: { requestId: string; sessionId?: string },
+  text: string,
+  result: Params | undefined,
+): Promise<void> {
+  for (const event of [
+    { type: 'started', model: TEXT, modelSource: 'main' },
+    { type: 'delta', seq: 0, text },
+  ]) {
+    const { params, sequence } = await daemon.nextMessage(
+      'notification',
+      method,
+      ({ requestId }) => requestId === ids.requestId,
+      0,
+    );
+    expect(params).toEqual({ v: 1, ...ids, event });
+    expect(
+      sequence,
+      `${event.type} must arrive before the result`,
+    ).toBeLessThan(daemon.sequenceOf(result!));
   }
-  return text;
 }
 
 /** Changes the user's settings for the rest of the case. */
@@ -409,10 +429,16 @@ conformance.daemonToChildRequest(
 
     const plain = model.scriptPlain(() => reply('TEXT'));
     requestId = randomUUID();
-    expect(
-      await generate({ requestId, prompt: `PING ${plain}` }),
-    ).toMatchObject(generated(requestId));
+    const result = await generate({ requestId, prompt: `PING ${plain}` });
+    expect(result).toMatchObject(generated(requestId));
     expect(sent(model, plain)).not.toContain(prompt);
+    await expectEvents(
+      daemon,
+      CHILD_NOTIFICATIONS.sessionGenerationEvent,
+      { sessionId, requestId },
+      'TEXT',
+      result,
+    );
 
     requestId = randomUUID();
     await expect(generate({ prompt: 'PING' })).rejects.toMatchObject(
@@ -476,7 +502,7 @@ conformance.childToDaemonNotification(
     const sessionId = await daemon.newSession();
     const requestId = randomUUID();
     await talk(context, sessionId);
-    await daemon
+    const result = await daemon
       .request(SERVE_CONTROL_EXT_METHODS.sessionGenerationStart, {
         sessionId,
         requestId,
@@ -484,21 +510,14 @@ conformance.childToDaemonNotification(
         purpose: 'btw',
       })
       // A child without the request is not what this case is about.
-      .catch(() => {});
-
-    for (const event of [
-      { type: 'started', model: TEXT, modelSource: 'main' },
-      { type: 'delta', seq: 0, text: 'ASIDE' },
-    ]) {
-      // The daemon wants all of them before the result.
-      expect(
-        await daemon.nextNotification(
-          CHILD_NOTIFICATIONS.sessionGenerationEvent,
-          (params) => params['requestId'] === requestId,
-          0,
-        ),
-      ).toEqual({ v: 1, sessionId, requestId, event });
-    }
+      .catch(() => undefined);
+    await expectEvents(
+      daemon,
+      CHILD_NOTIFICATIONS.sessionGenerationEvent,
+      { sessionId, requestId },
+      'ASIDE',
+      result,
+    );
   },
 );
 
@@ -583,28 +602,21 @@ conformance.childToDaemonNotification(
   async ({ daemon, model }) => {
     const requestId = randomUUID();
     const marker = model.scriptPlain(() => reply('TEXT'));
-    await daemon
+    const result = await daemon
       .request(SERVE_CONTROL_EXT_METHODS.workspaceGenerationStart, {
         requestId,
         prompt: `PING ${marker}`,
         purpose: 'text',
       })
       // A child without the request is not what this case is about.
-      .catch(() => {});
-
-    for (const event of [
-      { type: 'started', model: TEXT, modelSource: 'main' },
-      { type: 'delta', seq: 0, text: 'TEXT' },
-    ]) {
-      // The daemon wants all of them before the result.
-      expect(
-        await daemon.nextNotification(
-          CHILD_NOTIFICATIONS.workspaceGenerationEvent,
-          (params) => params['requestId'] === requestId,
-          0,
-        ),
-      ).toEqual({ v: 1, requestId, event });
-    }
+      .catch(() => undefined);
+    await expectEvents(
+      daemon,
+      CHILD_NOTIFICATIONS.workspaceGenerationEvent,
+      { requestId },
+      'TEXT',
+      result,
+    );
   },
 );
 

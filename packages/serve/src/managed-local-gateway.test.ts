@@ -361,6 +361,7 @@ describe('managed-local pure gateway', () => {
       productScope: 'local:test-install',
       enableWorkspaceBinding: true,
     });
+    expect(boot).not.toHaveProperty('managedSubSessionBinding');
     expect(JSON.stringify(boot)).not.toContain(SIGNING_KEY);
 
     // Local diagnostics endpoints work with redacted logs.
@@ -452,6 +453,13 @@ describe('managed-local pure gateway', () => {
     await gateway.close();
     gateway = undefined;
     expect(readDaemonDiscoveries(discoveryDir).entries).toEqual([]);
+  });
+
+  it('persists the team restart marker in discovery', async () => {
+    gateway = await startGateway({ team: true });
+    expect(
+      readDaemonDiscoveries(discoveryDir).entries[0]?.record.managedLocal,
+    ).toMatchObject({ team: true, managedOnly: true, dataDirectory: dataDir });
   });
 
   it('honors QWEN_DAEMON_LOG_FILE=off in managed-only mode', async () => {

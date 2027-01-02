@@ -149,7 +149,6 @@ function recordingHooks(log: string[]): HostedHookSession {
     acquire: () => broker.acquire(),
     mountHeld: false,
     hasMountableToolResultHooks: false,
-    hasOnlyPromptHooks: false,
     hasPendingOperations: false,
     mountWorkUnproven: () => false,
     mountHandback: () => undefined,

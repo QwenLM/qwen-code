@@ -1006,7 +1006,52 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // with component CSS at 2,073,163, the third-party input mix unchanged from
 // merged main, and the forbidden-input guard passing. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_188_628;
+// Merging main 814e08adfc5 (with the daemon log viewer baseline above; main
+// alone measures 2,188,628 JS bytes / 2,074,127 CSS bytes on this host's macOS
+// arm64 Node 24.18.1) with D25's 49 managed.git* keys measures 2,194,330 JS
+// bytes (+5,702) and 2,074,127 component CSS bytes (+0), third-party top
+// inputs unchanged and the forbidden-input guard passing. Re-track with the
+// same 713 / 1,713 margins.
+// Keeping the main prompt answer visible when later background updates land
+// (#23155) adds transcript-reachable background-marker ownership helpers in
+// background-turn.ts wired into MessageList.tsx's applyTurnCollapse. CI's
+// Build lane (Linux, Node 22.23.4) measures 2,196,334 injected JS bytes on
+// head 884870e69a5 against 2,195,535 on merged main 089d431c11e (+799),
+// component CSS unchanged at 2,075,631, forbidden-input guard passing, and
+// third-party top inputs unchanged. Re-track with the same 713 / 1,713
+// margins.
+// PR #23156/#23157 (session artifact list plus workspace artifact library
+// filters) adds transcript-reachable file-type extension lists in
+// FileTypeIcon, empty artifact-list message stubs spread into the eager
+// EN/ZH-CN/AR catalogs, and the shared local-command classifier. On this
+// workspace (Linux, Node 22.23.4) the merged tree with main 28f7ef82d0af
+// measures 2,198,190 injected JS bytes against 2,198,020 on that main alone
+// (+170), component CSS at 2,076,447 bytes, forbidden-input guard passing,
+// and third-party top inputs unchanged. Re-track with the same 713 / 1,713
+// margins.
+// Personal Worker workspace menu `sidebar.workspaceDiff` catalog entry lands
+// in the eager EN/ZH-CN catalogs inlined wholesale into the transcript bundle;
+// no transcript component code or third-party input is added and the
+// forbidden-input guard passes. CI's Build unit-test tree lane (Linux, Node
+// 22.23.4, job 163834054897 on run 52918790578) measures 2,198,084 injected JS
+// bytes on the merged tree (component CSS 2,079,859, local Node 26 build
+// 2,198,020), crossing the previous 2,198,047 ceiling by 37 bytes. Re-track
+// with the same 713 / 1,713 margins.
+// Unifying timed-wait presentation across completed summaries, TurnExecution,
+// ShellHistory and expanded ShellToolOutput cards brings `getWaitReason`,
+// shared sleep parsing/duration helpers, the `waited` summary stat, and four
+// localized i18n keys across the transcript-inlined EN/ZH-CN/AR catalogs so
+// exported documents render completed timed waits consistently without empty
+// shell output chrome. On Linux (Node 26.12.1) against origin/main
+// 753aac7146079 (2,197,887 JS / 2,080,993 CSS), this merged tree measures
+// 2,202,989 injected JS bytes (+5,102) and 2,082,746 component CSS bytes
+// (+1,753), with third-party top inputs unchanged and the forbidden-input
+// guard passing. Re-track with the same 713 / 1,713 margins.
+// Merging #23156 with main 4945a222710 on macOS (Node 22.22.2) measures
+// 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
+// 2,082,381 component CSS bytes. The forbidden-input guard passes and the
+// top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_617;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

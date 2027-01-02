@@ -6,8 +6,9 @@
 
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import type { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
+import type { ChildRunStarter } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
+import { withManagedShellEnvironment } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
 import { getShellContextEnvVars } from '@qwen-code/qwen-code-core/services/shellContextEnv.js';
 import { sanitizeChildEnv } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
 import type {
@@ -15,7 +16,7 @@ import type {
   MonitorWatchHandle,
 } from './hosted-monitor-loop.js';
 
-// H3 of #12827: the managed-runtime worker's cgroup watch for one Monitor.
+// H3 of #12827: the managed-runtime worker's supervised watch for one Monitor.
 // It owns nothing the record owns: it spawns the watch command under a unit
 // derived from the execution identity, splits stdout into the lines the
 // observation loop buffers (with the Legacy partial-line cap), and reports
@@ -28,7 +29,7 @@ import type {
 const MONITOR_PARTIAL_LINE_CAP_BYTES = 4096;
 
 export class ManagedMonitorWatcher implements MonitorWatchExecutor {
-  constructor(private readonly supervisor: ManagedChildRunSupervisor) {}
+  constructor(private readonly supervisor: ChildRunStarter) {}
 
   async start(
     command: Readonly<Record<string, unknown>>,
@@ -52,7 +53,7 @@ export class ManagedMonitorWatcher implements MonitorWatchExecutor {
       executable: shell.executable,
       args: [...shell.argsPrefix, text],
       env: {
-        ...sanitizeChildEnv(),
+        ...withManagedShellEnvironment(sanitizeChildEnv()),
         ...getShellContextEnvVars(),
       },
       cwd,

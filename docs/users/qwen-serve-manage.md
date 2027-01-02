@@ -4,7 +4,7 @@
 
 These commands find, inspect, and control the [daemon](./qwen-serve.md) processes running on this machine. For service-manager supervision and startup after reboot, use the [local launch templates](./qwen-serve-deploy-local.md) instead.
 
-For encrypted snapshots, directory schedules and restore drills, see [Backup and disaster recovery](./backup-recovery.md).
+For encrypted snapshots, read-only snapshot verification, directory schedules and restore drills, see [Backup and disaster recovery](./backup-recovery.md).
 
 ## Inspect and control a local daemon
 

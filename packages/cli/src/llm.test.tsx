@@ -23,6 +23,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import {
   createNonInteractivePromptId,
   main,
@@ -146,11 +147,9 @@ describe('gemini import boundary', () => {
       /await import\(\s*['"]\.\/acp-integration\/acpAgent\.js['"]\s*\)/,
     );
     expect(source).toMatch(
-      /await import\(\s*['"]\.\/validateNonInterActiveAuth\.js['"]\s*\)/,
+      /import\(\s*['"]\.\/validateNonInterActiveAuth\.js['"]\s*\)/,
     );
-    expect(source).toMatch(
-      /await import\(\s*['"]\.\/core\/initializer\.js['"]\s*\)/,
-    );
+    expect(source).toMatch(/import\(\s*['"]\.\/core\/initializer\.js['"]\s*\)/);
   });
 });
 
@@ -2419,25 +2418,56 @@ describe('llm.tsx main function', () => {
   });
 
   it.each([
-    ['pending', true, 'Run qwen interactively'],
-    ['rejected', true, 'not asked about again'],
-    ['approved', false, undefined],
-  ] as const)(
-    'warns on stderr only when project hooks were withheld (%s)',
-    async (state, pending, expected) => {
-      const dir = mkdtempSync(join(tmpdir(), 'llm-hooks-gate-'));
-      const root = join(dir, 'repo');
+    [
+      'rejected',
+      true,
+      true,
+      '',
+      [
+        'Project hooks in .qwen/settings.json were not loaded: they, or an',
+        'Project MCP servers were not started: db, web. They, or earlier versions of them, were rejected',
+      ],
+    ],
+    [
+      'not approved in a container sandbox',
+      true,
+      true,
+      'qwen-sandbox',
+      [
+        'Project hooks in .qwen/settings.json need approval',
+        'Project MCP servers were not started: db, web. They are not approved',
+      ],
+    ],
+    [
+      'container stderr attached to a TTY',
+      true,
+      true,
+      'qwen-sandbox-tty',
+      ['Project hooks in .qwen/settings.json need approval'],
+    ],
+    [
+      'in an untrusted folder',
+      false,
+      false,
+      '',
+      [
+        'Project hooks in .qwen/settings.json were not loaded: the folder is not trusted.',
+      ],
+    ],
+    ['allowed', false, true, '', []],
+  ])(
+    'names on stderr the project hooks and MCP servers that were withheld (%s)',
+    async (_label, withheld, trusted, sandbox, expected) => {
+      vi.stubEnv('SANDBOX', sandbox);
+      vi.spyOn(process, 'stderr', 'get').mockReturnValue(
+        Object.assign(new PassThrough(), {
+          isTTY: !sandbox || sandbox === 'qwen-sandbox-tty',
+        }) as unknown as typeof process.stderr,
+      );
       const hooks = {
         SessionStart: [{ hooks: [{ type: 'command', command: './x.sh' }] }],
       };
       vi.stubEnv('QWEN_CODE_NO_RELAUNCH', 'true');
-      vi.stubEnv('QWEN_CODE_HOOK_APPROVALS_PATH', join(dir, 'approvals.json'));
-      const {
-        getProjectHooksForApproval,
-        loadHookApprovals,
-        resetHookApprovalsForTesting,
-      } = await import('./config/hook-approvals.js');
-      resetHookApprovalsForTesting();
       const settings = {
         errors: [],
         merged: { advanced: {}, security: { auth: {} }, ui: {} },
@@ -2449,17 +2479,11 @@ describe('llm.tsx main function', () => {
         getProjectHooks: () => hooks,
         user: userSettings,
         workspace: {
-          path: join(root, '.qwen', 'settings.json'),
+          path: join('/repo', '.qwen', 'settings.json'),
           originalSettings: { hooks },
           settings: { hooks },
         },
       };
-      if (state !== 'pending') {
-        await loadHookApprovals().setState(
-          getProjectHooksForApproval(settings as never)!,
-          state,
-        );
-      }
       const originalIsTTY = Object.getOwnPropertyDescriptor(
         process.stdin,
         'isTTY',
@@ -2491,10 +2515,10 @@ describe('llm.tsx main function', () => {
         .mockResolvedValue(0);
       const configStub = {
         isInteractive: () => false,
-        isProjectHooksPendingApproval: () => pending,
-        // The execution accessor serves the block exactly when the gate
-        // is not pending; the trust warning must stay quiet for it.
-        getProjectHooks: () => (pending ? undefined : hooks),
+        isProjectHooksPendingApproval: () => withheld,
+        isProjectHooksRejected: () => withheld && !sandbox,
+        isTrustedFolder: () => trusted,
+        getMcpGating: () => ({ pending: withheld ? ['db', 'web'] : [] }),
         getQuestion: () => 'hello',
         getSandbox: () => false,
         getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -2541,20 +2565,14 @@ describe('llm.tsx main function', () => {
           delete (process.stdin as { isTTY?: unknown }).isTTY;
         }
         vi.unstubAllEnvs();
-        resetHookApprovalsForTesting();
-        rmSync(dir, { recursive: true, force: true });
       }
 
-      if (expected) {
-        expect(mockWriteStderrLine).toHaveBeenCalledWith(
-          expect.stringContaining(expected),
-        );
-      } else {
-        expect(mockWriteStderrLine).not.toHaveBeenCalledWith(
-          expect.stringContaining('.qwen/settings.json were not loaded'),
-        );
-      }
-      // Warn and continue: the prompt still runs, only the hooks are withheld.
+      expect(
+        mockWriteStderrLine.mock.calls
+          .map(([line]) => String(line))
+          .filter((line) => line.startsWith('Project ')),
+      ).toEqual(expected.map((text) => expect.stringContaining(text)));
+      // Warn and continue: the prompt still runs, only these are withheld.
       expect(runNonInteractiveSpy).toHaveBeenCalledTimes(1);
     },
   );
@@ -4970,6 +4988,7 @@ describe('startInteractiveUI', () => {
       exitOnCtrlC: false,
       isScreenReaderEnabled: false,
       alternateScreen: true,
+      incrementalRendering: true,
       maxFps: 60,
     });
 

@@ -10,6 +10,7 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
+import { completeReplay } from './visuals/harness';
 
 const longOutcome =
   'future_outcome_with_a_very_long_unrecognized_token_0123456789';
@@ -17,6 +18,7 @@ const longActor = `guest_${'0123456789'.repeat(8)}`;
 const longMarker =
   'bound_session_action_template_missing_with_extra_diagnostic_context_0123456789';
 const channelName = 'github-monitor-production';
+const workspaceCwd = '/tmp/qwen-web-shell-e2e';
 const githubConfig = { type: 'github', baseUrl: 'https://github.com' };
 
 interface ResultEventFixture {
@@ -29,6 +31,7 @@ interface ResultEventFixture {
   number?: number;
   thread?: string;
   sessionId?: string;
+  sessionWorkspaceCwd?: string;
   detail?: { body?: string };
   channel: string;
   at: string;
@@ -81,6 +84,7 @@ const events: ResultEventFixture[] = [
     type: 'task',
     outcome: 'reply_pending',
     sessionId: 'web-shell-e2e-session',
+    sessionWorkspaceCwd: workspaceCwd,
   },
 ].map((event, i) => ({
   ...event,
@@ -141,10 +145,14 @@ async function installResultEventsPage(
   empty: EmptyWindow = false,
   fixtureEvents: ResultEventFixture[] = events,
 ) {
-  await installMockDaemon(
+  const daemon = await installMockDaemon(
     page,
     createWebShellDaemonScenario({
+      workspaceCwd,
       capabilities: {
+        workspaces: [
+          { id: 'primary', cwd: workspaceCwd, trusted: true, primary: true },
+        ],
         features: [
           'channel_management',
           'session_events',
@@ -174,6 +182,7 @@ async function installResultEventsPage(
       },
     });
   });
+  return daemon;
 }
 
 for (const width of [1440, 390, 320]) {
@@ -187,14 +196,7 @@ for (const width of [1440, 390, 320]) {
       context,
     }) => {
       await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-      await installResultEventsPage(page, baseURL!);
-      await page.addInitScript(() => {
-        window.addEventListener('qwen:open-session', (event) => {
-          const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
-          document.documentElement.dataset.openedSession =
-            detail?.sessionId ?? '';
-        });
-      });
+      const daemon = await installResultEventsPage(page, baseURL!);
       await page.goto('/channel-events?language=en-US');
       const rows = page
         .getByTestId('channel-events-list')
@@ -294,11 +296,21 @@ for (const width of [1440, 390, 320]) {
       await expect(rows).toHaveCount(1);
       await rows.getByRole('button', { name: /open session/i }).click();
       await expect(page).toHaveURL(/\/session\/web-shell-e2e-session/);
-      await expect(page.locator('html')).toHaveAttribute(
-        'data-opened-session',
-        'web-shell-e2e-session',
-      );
+      await completeReplay(page, daemon, 'web-shell-e2e-session');
       await expect(page.getByTestId('channel-events-list')).toHaveCount(0);
+      await page
+        .getByRole('button', {
+          name: `Channel logs: ${channelName} · ${workspaceCwd}`,
+        })
+        .click();
+      await expect(page).toHaveURL(/\/channel-events/);
+      await expect(
+        page.getByRole('combobox', { name: 'Channel', exact: true }),
+      ).toHaveText(channelName);
+      await expect(rows).toHaveCount(events.length);
+      await expect(
+        rows.getByRole('button', { name: /open session/i }),
+      ).toHaveCount(1);
     });
 
     test('shows a truncated empty window instead of an empty journal', async ({

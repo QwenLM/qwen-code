@@ -27,5 +27,8 @@ it('runs matching scripts/tests in lint_and_static for a ci_meta_only change', (
   expect(step.run).toContain(
     'node .github/scripts/ci/select-scripts-tests.mjs --ci-meta-for-files',
   );
+  expect(step.run).toContain(
+    'npm run build --workspace=@qwen-code/acp-protocol',
+  );
   expect(step.run).toContain('npm run test:scripts:unit -- "${suites[@]}"');
 });

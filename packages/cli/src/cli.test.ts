@@ -1461,8 +1461,22 @@ describe('runCliEntry', () => {
     },
   );
 
-  it.each([[], ['--help'], ['--version'], ['--acp=false']])(
-    'does not install the chunk resolver for %j',
+  it.each([[], ['--acp=false']])(
+    'installs the chunk resolver once before default full CLI startup for %j',
+    async (...argv) => {
+      mocks.main.mockImplementationOnce(async () => {
+        expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      });
+
+      await runCliEntry(argv);
+
+      expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      expect(mocks.main).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([['--help'], ['--version']])(
+    'does not install the chunk resolver for lightweight fast path %j',
     async (...argv) => {
       await runCliEntry(argv);
 

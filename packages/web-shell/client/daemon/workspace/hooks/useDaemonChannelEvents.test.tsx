@@ -80,6 +80,211 @@ describe('useDaemonChannelEvents', () => {
     container.remove();
   });
 
+  it('restores displaced activity once per workspace without reviving stale session links', async () => {
+    const read = qualifiedWorkspace.workspaceChannelEvents;
+    const quiet = journal('quiet').events[0]!;
+    const task = {
+      ...quiet,
+      channel: 'busy',
+      type: 'task',
+      outcome: 'delivered',
+    };
+    read
+      .mockResolvedValueOnce({ events: Array(500).fill(task), truncated: true })
+      .mockResolvedValueOnce({
+        events: [
+          {
+            ...quiet,
+            type: 'outbound',
+            outcome: 'posted',
+            sessionId: 'old',
+            sessionWorkspaceCwd: '/workspace-b',
+          },
+        ],
+        truncated: false,
+      });
+    let result: ReturnType<typeof useDaemonChannelEvents> | undefined;
+    function Probe() {
+      result = useDaemonChannelEvents({
+        workspaceCwd: '/workspace-b',
+        types: ['inbound', 'outbound', 'poll', 'task'],
+        limit: 500,
+        activityLimit: 200,
+      });
+      return null;
+    }
+    await act(async () => root.render(<Probe />));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith({
+      types: ['inbound', 'outbound', 'poll'],
+      limit: 200,
+    });
+    expect(actions.listChannelEvents).not.toHaveBeenCalled();
+    expect(result?.data?.events).toHaveLength(500);
+    expect(result?.activity?.[0]?.channel).toBe('quiet');
+
+    const fresh = {
+      events: [
+        {
+          ...quiet,
+          at: '2026-11-03T00:00:00.000Z',
+          type: 'inbound' as const,
+          outcome: 'accepted',
+          sessionId: 'new',
+        },
+        { ...task, at: '2026-11-03T00:00:01.000Z' },
+      ],
+      truncated: true,
+    };
+    read
+      .mockResolvedValueOnce(fresh)
+      .mockRejectedValueOnce(new Error('activity unavailable'));
+    await act(async () => {
+      await result!.reload();
+    });
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(result?.data).toEqual(fresh);
+    expect(result?.activity).toBeNull();
+    expect(result?.error).toBeFalsy();
+  });
+
+  it('reuses restored activity across unchanged crowded polls', async () => {
+    const read = qualifiedWorkspace.workspaceChannelEvents;
+    const quiet = {
+      ...journal('quiet').events[0]!,
+      type: 'inbound' as const,
+      outcome: 'accepted',
+    };
+    const task = {
+      ...journal('busy').events[0]!,
+      type: 'task' as const,
+      outcome: 'delivered',
+    };
+    const shared = { events: Array(500).fill(task), truncated: true };
+    const activity = { events: [quiet], truncated: false };
+    read
+      .mockResolvedValueOnce(shared)
+      .mockResolvedValueOnce(activity)
+      .mockResolvedValueOnce(shared)
+      .mockResolvedValueOnce({
+        events: [quiet, ...Array(499).fill(task)],
+        truncated: true,
+      })
+      .mockResolvedValueOnce(activity);
+    let result: ReturnType<typeof useDaemonChannelEvents> | undefined;
+    function Probe() {
+      result = useDaemonChannelEvents({
+        workspaceCwd: '/workspace-b',
+        types: ['inbound', 'outbound', 'poll', 'task'],
+        limit: 500,
+        activityLimit: 200,
+      });
+      return null;
+    }
+    await act(async () => root.render(<Probe />));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await result!.reload();
+    });
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(result?.activity?.[0]?.channel).toBe('quiet');
+    await act(async () => {
+      await result!.reload();
+    });
+    expect(read).toHaveBeenCalledTimes(5);
+    expect(result?.activity?.[0]?.channel).toBe('quiet');
+  });
+
+  it('does not backfill complete, taskless or full non-task windows', async () => {
+    const read = qualifiedWorkspace.workspaceChannelEvents;
+    const task = {
+      ...journal('busy').events[0]!,
+      type: 'task' as const,
+      outcome: 'delivered',
+    };
+    const activity = {
+      ...journal('quiet').events[0]!,
+      type: 'inbound' as const,
+      outcome: 'accepted',
+    };
+    const cases = [
+      {
+        events: [task],
+        truncated: false,
+        types: ['inbound', 'outbound', 'poll', 'task'] as const,
+      },
+      {
+        events: [...Array(200).fill(activity), ...Array(300).fill(task)],
+        truncated: true,
+        types: ['inbound', 'outbound', 'poll', 'task'] as const,
+      },
+      {
+        events: [task],
+        truncated: true,
+        types: ['inbound', 'outbound', 'poll'] as const,
+      },
+    ];
+    let probe = 0;
+    function Probe({ id }: { id: number }) {
+      useDaemonChannelEvents({
+        workspaceCwd: '/workspace-b',
+        types: cases[id]!.types,
+        limit: 500,
+        activityLimit: 200,
+      });
+      return null;
+    }
+    for (const [index, item] of cases.entries()) {
+      read.mockReset();
+      read.mockResolvedValueOnce({
+        events: item.events,
+        truncated: item.truncated,
+      });
+      probe += 1;
+      await act(async () => root.render(<Probe key={probe} id={index} />));
+      expect(read).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('hides restored activity while the next query is pending', async () => {
+    const read = qualifiedWorkspace.workspaceChannelEvents;
+    const task = {
+      ...journal('busy').events[0]!,
+      type: 'task' as const,
+      outcome: 'delivered',
+    };
+    const activity = {
+      ...journal('quiet').events[0]!,
+      type: 'inbound' as const,
+      outcome: 'accepted',
+    };
+    const pending = deferred<DaemonChannelEventList>();
+    read
+      .mockResolvedValueOnce({ events: Array(500).fill(task), truncated: true })
+      .mockResolvedValueOnce({ events: [activity], truncated: false })
+      .mockReturnValueOnce(pending.promise);
+    let result: ReturnType<typeof useDaemonChannelEvents> | undefined;
+    function Probe({ cwd }: { cwd: string }) {
+      result = useDaemonChannelEvents({
+        workspaceCwd: cwd,
+        types: ['inbound', 'outbound', 'poll', 'task'],
+        limit: 500,
+        activityLimit: 200,
+      });
+      return null;
+    }
+    await act(async () => root.render(<Probe cwd="/a" />));
+    expect(result?.activity?.[0]?.channel).toBe('quiet');
+    await act(async () => root.render(<Probe cwd="/b" />));
+    expect(result?.data).toBeUndefined();
+    expect(result?.activity).toBeUndefined();
+    await act(async () => {
+      pending.resolve(journal('beta'));
+    });
+    expect(result?.data?.events[0]?.channel).toBe('beta');
+    expect(result?.activity).toBeUndefined();
+  });
+
   it('forwards bounded activity filters and does not refetch equal query values', async () => {
     actions.listChannelEvents.mockResolvedValue(journal('alpha-bot'));
     let result: ReturnType<typeof useDaemonChannelEvents> | undefined;

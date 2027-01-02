@@ -38,6 +38,7 @@ const sharedFixtures = JSON.parse(
   successors: Array<{
     name: string;
     previous: string | null;
+    active?: string | null;
     next: string;
     valid: boolean;
   }>;
@@ -56,6 +57,7 @@ describe('shared Managed configuration fixtures', () => {
             ? undefined
             : record(find(fixture.previous)),
           find(fixture.next),
+          fixture.active ? record(find(fixture.active)) : undefined,
         );
       if (fixture.valid) expect(check).not.toThrow();
       else expect(check).toThrow();

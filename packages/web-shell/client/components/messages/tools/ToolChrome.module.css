@@ -386,7 +386,8 @@
   flex: 1;
 }
 
-.chatSummaryIcon:has([data-slot='spinner']) {
+.chatSummaryIcon:has([data-slot='spinner']),
+.chatSummaryIcon:has(+ .liveCommands) {
   align-self: flex-start;
   margin-top: calc(
     var(--web-shell-text-sm, calc(13px * var(--web-shell-font-scale, 1))) *
@@ -1035,6 +1036,89 @@
   margin: 0;
   color: var(--foreground);
   overflow-wrap: anywhere;
+}
+
+.shellWaitTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shellWaitBody {
+  gap: 10px;
+}
+
+.shellWaitReason {
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.shellWaitProgress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.shellWaitTrack {
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  overflow: hidden;
+}
+
+.shellWaitFill {
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
+}
+
+.shellWaitProgressMeta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+}
+
+.shellWaitFacts {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.shellWaitFact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.shellWaitFact dt {
+  margin: 0;
+  color: var(--muted-foreground);
+}
+
+.shellWaitFact dd {
+  margin: 0;
+  color: var(--foreground);
 }
 
 :global([data-transcript-render-mode='document']) .shellDetails dl {

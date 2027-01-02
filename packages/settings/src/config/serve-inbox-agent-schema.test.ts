@@ -111,6 +111,14 @@ it('accepts an optional model pool with canonical reasoning effort', () => {
   });
   const pool = modelPools[0];
   expect(
+    inboxAgentModelPoolSchema.parse({ ...pool, allowFallback: false })
+      .allowFallback,
+  ).toBe(false);
+  expect(
+    inboxAgentModelPoolSchema.safeParse({ ...pool, allowFallback: 'false' })
+      .success,
+  ).toBe(false);
+  expect(
     inboxAgentSettingsSchema.safeParse({ ...valid, modelPools: [pool, pool] })
       .success,
   ).toBe(false);

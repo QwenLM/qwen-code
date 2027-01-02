@@ -90,7 +90,7 @@ The external Worker design records a successful run for a Skill script, an MCP t
 | Worker restarts while idle, then the next Turn | required       | required    | required  | required |
 | Worker is killed while it runs                 | required       | required    | required  | required |
 
-The last two rows mean that the Worker process restarts in place: in the same container, on its original boot document and endpoint, with the package cache kept. In the last row the outcome may stay unknown by design. The run must show that the Turn can be cancelled and the Session used again. That Session cannot be closed afterwards, which is a [known limit](managed-external-reattach.md).
+The last two rows mean that the Worker process restarts in place: in the same container, on its original boot document and endpoint, with the package cache kept. In the last row the outcome may stay unknown by design. The run must show that the Turn can be cancelled, and that the Session can be used again and then closed. The remaining limits are listed in [the reattach design](managed-external-reattach.md).
 
 A platform may also pause or delete an idle container to save resources. It has to treat a Turn that is not finished as use. The two cases differ:
 

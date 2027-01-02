@@ -66,6 +66,7 @@ describe('globalSetup isolation', () => {
     vi.stubEnv('TEMP', root);
     vi.stubEnv('KEEP_OUTPUT', 'false');
     vi.stubEnv('QWEN_CODE_MODELS_DEV_REFRESH', 'on');
+    vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', 'true');
   });
 
   afterEach(async () => {
@@ -158,6 +159,7 @@ describe('globalSetup isolation', () => {
     expect(homedir()).toBe(home);
     expect(qwenHome).toBe(join(home, '.qwen'));
     expect(process.env['QWEN_CODE_MODELS_DEV_REFRESH']).toBe('off');
+    expect(process.env['QWEN_USAGE_STATISTICS_ENABLED']).toBe('false');
     for (const dir of [home, qwenHome, runRuntime, temp]) {
       expect(dir.startsWith(join(root, 'qwen-e2e-home-'))).toBe(true);
       await writeFile(join(dir, 'sentinel'), 'test');
@@ -171,6 +173,7 @@ describe('globalSetup isolation', () => {
     expect(process.env['QWEN_RUNTIME_DIR']).toBe(runtime);
     expect(process.env['QWEN_CODE_MEMORY_BASE_DIR']).toBeUndefined();
     expect(process.env['QWEN_CODE_MODELS_DEV_REFRESH']).toBe('on');
+    expect(process.env['QWEN_USAGE_STATISTICS_ENABLED']).toBe('true');
     expect(tmpdir()).toBe(root);
     expect((await readdir(root)).sort()).toEqual(['host', 'pinned', 'runtime']);
     expect(await readFile(memory, 'utf8')).toBe('concurrent');

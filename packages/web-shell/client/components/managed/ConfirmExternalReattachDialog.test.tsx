@@ -163,6 +163,10 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
     expect(dialog?.getAttribute('role')).toBe('dialog');
     expect(dialog?.getAttribute('aria-labelledby')).toBeTruthy();
     expect(dialog?.getAttribute('aria-describedby')).toBeTruthy();
+    expect(dialog?.textContent).toContain(
+      'other sessions on this private storage',
+    );
+    expect(dialog?.textContent).toContain('idle bindings');
     expect(dialog?.textContent).toContain('never silently replayed');
 
     await act(async () => {
@@ -342,7 +346,7 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
     expect(
       portalContainer.querySelector('[data-web-shell-external-reattach-error]')
         ?.textContent,
-    ).toContain('runtime_broker_busy');
+    ).toContain('retry this confirmation');
 
     // Editing away and back to the submitted reason keeps the same idempotencyKey.
     await act(async () => {
@@ -413,6 +417,188 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
       success!.querySelector<HTMLButtonElement>('button')!.click();
     });
     expect(host.innerHTML).toBe('');
+  });
+
+  it('reuses the idempotency key after closing and reopening an unconfirmed confirmation', async () => {
+    const onConfirmReattach = vi
+      .fn<
+        (
+          req: ConfirmExternalReattachRequest,
+        ) => Promise<ManagedExternalReattachResult>
+      >()
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(
+          503,
+          'runtime_broker_busy',
+          'Scan still running',
+          'req-busy-1',
+        ),
+      )
+      .mockResolvedValueOnce({
+        operationId: 'op-final',
+        sessionId: 'sess-1',
+        workspaceId: 'ws-1',
+        clearedBindingIds: ['b-1'],
+        state: 'reattached',
+        replayed: false,
+      });
+    await renderBanner({ recovery: makeRecovery(), onConfirmReattach });
+
+    const openAndConfirm = async (fillReason = true) => {
+      await act(async () => {
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-external-reattach-trigger]',
+          )!
+          .click();
+      });
+      if (fillReason) {
+        const input = portalContainer.querySelector<HTMLInputElement>(
+          '[data-web-shell-external-reattach-reason]',
+        )!;
+        await act(async () => {
+          setInputValue(input, 'laptop rebooted');
+        });
+      } else {
+        expect(
+          portalContainer.querySelector(
+            '[data-web-shell-external-reattach-error]',
+          )?.textContent,
+        ).toContain('retry this confirmation');
+        expect(
+          portalContainer.querySelector<HTMLButtonElement>(
+            '[data-web-shell-external-reattach-confirm]',
+          )?.textContent,
+        ).toContain('Retry confirmation');
+      }
+      await act(async () => {
+        portalContainer
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-external-reattach-confirm]',
+          )!
+          .click();
+      });
+    };
+
+    await openAndConfirm();
+    expect(onConfirmReattach).toHaveBeenCalledTimes(1);
+    const first = onConfirmReattach.mock.calls[0]![0];
+
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(
+      portalContainer.querySelector(
+        '[data-web-shell-external-reattach-dialog]',
+      ),
+    ).toBeNull();
+
+    await openAndConfirm(false);
+    expect(onConfirmReattach).toHaveBeenCalledTimes(2);
+    const second = onConfirmReattach.mock.calls[1]![0];
+    expect(second.idempotencyKey).toBe(first.idempotencyKey);
+    expect(second.requestId).not.toBe(first.requestId);
+  });
+
+  it('clears an invalid request warning after the reason changes', async () => {
+    const onConfirmReattach = vi
+      .fn<
+        (
+          req: ConfirmExternalReattachRequest,
+        ) => Promise<ManagedExternalReattachResult>
+      >()
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(400, 'invalid_request', 'Bad reason'),
+      );
+    await renderBanner({ recovery: makeRecovery(), onConfirmReattach });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    const input = portalContainer.querySelector<HTMLInputElement>(
+      '[data-web-shell-external-reattach-reason]',
+    )!;
+    const confirmBtn = () =>
+      portalContainer.querySelector<HTMLButtonElement>(
+        '[data-web-shell-external-reattach-confirm]',
+      )!;
+    const error = () =>
+      portalContainer.querySelector('[data-web-shell-external-reattach-error]');
+    await act(async () => {
+      setInputValue(input, 'initial reason');
+    });
+    await act(async () => {
+      confirmBtn().click();
+    });
+    expect(error()?.textContent).toContain('input is invalid');
+    expect(confirmBtn().disabled).toBe(true);
+
+    await act(async () => {
+      setInputValue(input, 'fixed reason');
+    });
+    expect(error()).toBeNull();
+    expect(confirmBtn().disabled).toBe(false);
+  });
+
+  it('clears a temporary non-retryable stop when the dialog is reopened', async () => {
+    const onConfirmReattach = vi
+      .fn<
+        (
+          req: ConfirmExternalReattachRequest,
+        ) => Promise<ManagedExternalReattachResult>
+      >()
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(
+          409,
+          'external_owner_recovery_in_progress',
+          'Scan still running',
+          'req-1',
+        ),
+      );
+    await renderBanner({ recovery: makeRecovery(), onConfirmReattach });
+
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      portalContainer
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-confirm]',
+        )!
+        .click();
+    });
+    const error = () =>
+      portalContainer.querySelector('[data-web-shell-external-reattach-error]');
+    expect(error()).not.toBeNull();
+
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+
+    expect(error()).toBeNull();
+    expect(
+      portalContainer.querySelector<HTMLButtonElement>(
+        '[data-web-shell-external-reattach-confirm]',
+      )?.disabled,
+    ).toBe(false);
   });
 
   it('guards against double-click and blocks Escape while a submission is in flight', async () => {
@@ -582,10 +768,9 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
     );
     expect(alert?.getAttribute('role')).toBe('alert');
     expect(alert?.textContent).toContain('不要盲目重试');
-    expect(alert?.textContent).toContain(
-      'external_owner_recovery_active_execution',
+    expect(alert?.outerHTML).not.toMatch(
+      /external_owner_recovery_active_execution|req-active-1|Active execution exists/,
     );
-    expect(alert?.textContent).toContain('req-active-1');
     expect(
       portalContainer.querySelector<HTMLButtonElement>(
         '[data-web-shell-external-reattach-confirm]',

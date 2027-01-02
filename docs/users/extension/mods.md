@@ -118,8 +118,9 @@ PostToolBatch hooks run for each real attempt, never for synthetic results or
 logical aggregation. Each attempt validates independently; the native scheduler's
 three-identical-validation-failures diagnostic does not accumulate across Mod
 attempts. Invalid inputs remain rejected and the 64-attempt limit remains.
-Sessions without tool middleware retain their existing scheduler, parallelism
-and validation diagnostic behavior.
+Tool calls [no hook can hear](#which-calls-pass-through-mods) retain the existing
+scheduler, parallelism and validation diagnostic behavior, unless they share a
+batch with a call that a hook may hear.
 
 A Mod that [does not load](#mods-that-do-not-load) leaves the others running. If
 Mod initialization fails as a whole in an interactive terminal, the error remains
@@ -234,10 +235,12 @@ or for a prefix such as `classic.*` that matches none of the events above, loads
 but never runs, so the rest of the Mod keeps working. At startup each plugin
 reports its skipped patterns once, where transcript logs appear:
 `Hooks for unsupported events will not run: prompt.fill, ui.render`. A skipped
-hook never runs, including a guard and its `.catch`. Names that Claude Code does
-not define, such as `tool.calls`, still keep the Mod from loading. A prefix that
-covers a supported event, such as `prompt.*` or `*`, is not skipped: it hears
-that event.
+hook never runs, including a guard and its `.catch`. A name that Qwen Code does not
+know in a namespace it knows is skipped too and marked in that line, for example
+`tool.calls (unknown name)`: it is misspelled or newer than this version. A name
+in an unknown namespace, such as `tools.call`, and a negated unknown name, such as
+`!tool.calls`, keep the Mod from loading. A prefix that covers a supported event,
+such as `prompt.*` or `*`, is not skipped: it hears that event.
 
 To refuse such a plugin instead, set its `unsupportedEvents` to `"reject"` in user
 or system settings. The plugin then [does not load](#mods-that-do-not-load) if it
@@ -300,7 +303,7 @@ export function register(on) {
 Every ordinary `tool.call` next starts a fresh native tool attempt: validation,
 classic hooks, permissions, approvals and invocation guards all still apply.
 In headless runs, additional attempts count against `--max-tool-calls`; catch replay adds no
-attempt. Interactive terminals retain their existing usage counters and do not add a run-budget setting. Sessions with tool middleware serialize tool calls, including parallel
+attempt. Interactive terminals retain their existing usage counters and do not add a run-budget setting. Calls that pass through Mods run one at a time, including parallel
 next calls, because rewritten arguments may introduce side effects. One root
 call permits at most 64 native attempts and 32 outstanding host operations.
 The tool root has a cumulative 60-second Mod budget. Native execution and
@@ -374,6 +377,30 @@ inherit their native output-budget exemptions.
 Goal tool calls also keep the native path: this stage does not allow Mod-authored
 results to enter a Goal's catalog as external evidence.
 Child agents and nested code-mode schedulers do not inherit this middleware.
+
+### Which calls pass through Mods
+
+Qwen reads the `tool` key of each `tool.call` and `tool.check` matcher once, when
+the Mod loads, and sends the Mods only the calls that a hook may hear. A call that
+no hook can hear skips the Mods, and a batch of such calls runs as it does without
+Mods, side by side where the tools allow it.
+
+| The matcher's `tool`                       | Calls that pass through Mods                                       |
+| ------------------------------------------ | ------------------------------------------------------------------ |
+| Built-in tools, such as `['edit', 'glob']` | Calls to those tools                                               |
+| Another tool, such as an MCP tool          | Calls to every tool that is not built in                           |
+| A pattern, such as `/^read/`               | The built-in tools it matches, and every tool that is not built in |
+| None                                       | Every call                                                         |
+
+A call that passes through Mods still runs only the hooks whose matcher fits it.
+With several hooks, a call passes through Mods if any of them may hear it. When a
+batch holds such a call, the whole batch runs one call at a time, in order. To
+leave the other tools at full speed, name the tools in the matcher instead of
+checking `e.tool` inside the hook.
+
+For batch scheduling, `tool_search` and `search_memory` count as unheard. A
+Goal, fixed-policy, or structured-output request can keep a batch serial if its
+tool name matches a hook. The request itself runs natively.
 
 ### Opt into Claude tool inputs
 
@@ -595,6 +622,33 @@ to use only the classic hook loader. Claude hooks paths that conversion already
 ignores because they are absolute or outside the extension are also skipped by
 Mod discovery. Mod manifests must be relative paths inside the extension.
 
+### Check a Mod before using it
+
+`qwen extensions validate <path>` loads the Mod in a local extension directory
+and lists what it registers and which `$` methods it calls, with a column for the
+terminal, for headless runs and for the Web Shell. It does not install the
+extension, and no hook runs. It ends with exit code 1 when the extension has no
+Mod, its Mod fails to load, or the report cannot be produced.
+
+- `yes`: Qwen Code supports that part there. A matcher can still keep a hook from
+  running. The report takes the `component` matcher into account.
+- `no`: the hook is skipped, or the call fails or does nothing. A skipped hook can
+  also keep the whole Mod from loading there, if you set its
+  [`unsupportedEvents`](#middleware-and-recovery) to `"reject"`.
+- `unknown name`: the event is not one of Claude Code's, which is often a typo.
+
+In Ink, the reply and thinking row hooks require the virtual history viewport.
+Other ACP clients are like the Web Shell without the reply and thinking rows.
+
+The command checks the Mod alone. It does not read your settings, so the Mod gets
+its default options, and the report names the required ones that have no default.
+It does not check the plugins the Mod depends on or whether the rest of the
+extension installs. It reads `qwen-extension.json` and
+`.claude-plugin/plugin.json`; for an extension in another format, install it and
+check the path that `qwen extensions list` shows. Calls are read from the source, so
+it misses those in minified code or through another name than `$`. The report says
+nothing about whether a Mod is safe to install.
+
 ### Mods that do not load
 
 A Mod does not load when its source cannot be read or compiled, its module or
@@ -604,6 +658,25 @@ incompatible, cyclic or did not load itself. Qwen Code then treats that Mod as n
 installed: none of its hooks run, **including guards**, and the other Mods and the
 session continue. At startup it reports each one where transcript logs appear:
 `This Mod did not load: <reason>`. Fix the cause and restart to load it.
+
+### Hooks that fail
+
+A hook that throws, runs out of time or answers in the wrong shape is skipped, and
+the rest of the chain continues, as described in
+[Middleware and recovery](#middleware-and-recovery). The terminal does not
+interrupt the conversation for it. Open `/extensions` and select the extension
+to see its Mod:
+
+- `Mod:` says whether it runs, or why it does not, including when all hooks are disabled.
+- `Skipped:` names the events its hooks ask for that never run in this session, including render hooks that match none of the sites the terminal draws.
+- `Failures:` counts the hooks that failed since the session began and shows the
+  last one. A `ui.render` hook that keeps failing for the same reason counts once
+  in each session.
+
+Two readers are told directly, once for each different failure and up to ten for one
+Mod in a session, as `tool.call hook skipped: <reason>` where transcript logs
+appear: the author of a Mod installed with `qwen extensions link`, and whoever
+reads the output of a headless run. Failures are also recorded in the debug log.
 
 ## Session facts and clock
 
@@ -1340,7 +1413,9 @@ These differ from Claude Code:
   last tree meanwhile. A tool call, command or turn event queued behind a
   running render waits for it, up to 10 seconds for each `ui.render` hook in
   the chain.
-- Refusal lines go only to the debug log, since Qwen Code has no hot reload.
+- The `refused` and adjustment lines go only to the debug log, since Qwen Code has
+  no hot reload. A hook skipped for its tree is reported as in
+  [Hooks that fail](#hooks-that-fail).
 - OpenTUI has no session survey, so `hasSurvey` is always `false` there, and
   `isWorking` stays `false` while a `!` shell command runs. OpenTUI takes
   colors as hex values, so ANSI color names and `ansi256()` colors draw as
@@ -1740,16 +1815,16 @@ between Mods; ordinary providers are not registration nodes. Each Mod has a
 separate realm; events pass through their handlers in this order, allowing
 cross-plugin interception without sharing module variables.
 
-Missing, ambiguous, incompatible or cyclic dependencies reject startup before
-any Mod worker starts. Invalid Mod options also reject startup. This differs
-from Claude's selective dependency demotion and cycle-order fallback; Qwen
-retains the experimental subset's whole-session startup failure policy.
+A Mod with a missing, ambiguous, incompatible or cyclic dependency, or with
+invalid options, [does not load](#mods-that-do-not-load), and neither does a Mod
+that depends on it. The other Mods and the session continue. Claude Code instead
+loads the Mods of a dependency cycle in a fallback order.
 
 ## Resource limits
 
-The reader accepts regular files up to 256 KiB inside the installed extension and
-rejects symbolic links within that root. Graphs are limited to 64 files, 1 MiB
-of input and 1 MiB of compiled code. These bounds and symlink rejection are
+The reader accepts regular files up to 1 MiB inside the installed extension and
+rejects symbolic links within that root. A Mod can have up to 256 source files,
+2 MiB of input and 2 MiB of compiled code. These bounds and symlink rejection are
 stricter than Claude's. Each guest has a 64 MiB memory limit and 1 MiB stack limit.
 The execution budgets described above include a 60-second startup limit for all
 worker initialization, compilation and startup hooks together. The guest memory

@@ -296,6 +296,7 @@ export interface DaemonSessionGoalStagesResponse {
 }
 
 export type * from './session-team-types.js';
+export type * from './session-swarm-types.js';
 
 export interface DaemonWorkspaceSessionGoal extends GoalStateResponse {
   source: 'live' | 'persisted';
@@ -654,6 +655,14 @@ export interface DaemonGitBranchesResult {
 export type {
   DaemonGitWorktree,
   DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeArtifactReleasePreviewResult,
+  DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernateBuildOutputs,
+  DaemonGitWorktreeHibernateDependencies,
+  DaemonGitWorktreeHibernateDependencyRootKind,
+  DaemonGitWorktreeHibernatePreviewResult,
+  DaemonGitWorktreeHibernateRestoreRequirements,
+  DaemonGitWorktreeHibernateSnapshot,
   DaemonGitWorktreeRemoveResult,
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
@@ -874,6 +883,8 @@ export interface DaemonBrand {
 /** Capabilities envelope returned from `GET /capabilities`. */
 export interface DaemonCapabilities {
   v: 1;
+  /** Public generation shared with this daemon's Managed boot response. */
+  managedSubSessionBinding?: string;
   /** The default local home has no project store yet. */
   firstTaskAvailable?: true;
   /**
@@ -1012,6 +1023,7 @@ export interface DaemonUpdateStatus {
   currentVersion?: string;
   latestVersion?: string;
   canInstall: boolean;
+  canAdoptRuntime?: boolean;
   instructions?: string[];
   message?: string;
 }
@@ -1601,6 +1613,20 @@ export interface DaemonStatusReport {
   /** Present only when requested with `detail=full`. */
   full?: {
     sessions: DaemonStatusReportSession[];
+    processOwnership?: Array<{
+      workspaceCwd: string;
+      pid: number;
+      sampledAt: number;
+      rssBytes?: number;
+      sessionIds: string[];
+      shellRoots?: Array<{
+        sessionId: string;
+        agentId: string | null;
+        callId?: string;
+        pid: number;
+        rssBytes?: number;
+      }>;
+    }>;
     /**
      * Which workspace `full.workspace` diagnostics describe. Present only when
      * requested with `?workspace=`; absent for the default primary read.
@@ -1942,6 +1968,10 @@ export interface DaemonForkSessionResult {
  * (`POST /session/:id/sub-sessions`, capability `session_sub_session_send`).
  */
 export interface SendToSubSessionRequest {
+  /** Expected instance for a managed:<workspaceId> selected via a provider. */
+  managedSubSessionBinding?: string;
+  /** Reuse on retries of one Managed send. 1–256 visible ASCII characters. */
+  idempotencyKey?: string;
   prompt: string;
   /** Configured link name on the caller's daemon. Requires `workspace`. */
   daemon?: string;
@@ -1961,6 +1991,9 @@ export interface DaemonSubSessionSendResult {
   daemonLink?: string;
   workspaceId?: string;
   workspaceGeneration?: string;
+  managedWorkspaceId?: string;
+  managedWorkspaceDisplayName?: string;
+  managedTurnId?: string;
 }
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */
@@ -1990,6 +2023,9 @@ export interface DaemonSessionSummary {
   scheduledTaskPending?: boolean;
   clientCount?: number;
   hasActivePrompt?: boolean;
+  /** A shell or other side request is currently running in the session.
+   * Absent when none is active; never false. Absent on older daemons. */
+  hasActiveSideRequest?: boolean;
   /** Prompts admitted but not yet finished (running + queued); flips at
    * admission, before the active flag. Absent on older daemons. */
   pendingPromptCount?: number;
@@ -2713,6 +2749,8 @@ export interface DaemonWorkspaceMcpServerStatus extends DaemonStatusCell {
   transport: DaemonMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
+  /** Whether a saved OAuth login belongs to this server's endpoint. */
+  hasOAuthTokensForEndpoint?: boolean;
   requiresAuth?: boolean;
   approvalState?: 'pending' | 'rejected';
   authenticationState?: 'pending' | 'succeeded' | 'failed';
@@ -3824,6 +3862,7 @@ export interface DaemonSessionSupportedCommandsStatus {
     workflowStepId: boolean;
     /** Whether `run-saved` reads `args` and `sourceRef` from the request. */
     runSavedArgs?: boolean;
+    runSavedBudget?: boolean;
     /** Whether the `run-script` action exists. */
     runScript?: boolean;
     /**
@@ -3865,6 +3904,17 @@ export interface DaemonSessionSavedWorkflowDetail {
   script: string;
   /** Parsed meta block, or null when the script declares none or it is malformed. */
   meta: DaemonSavedWorkflowMeta | null;
+  /** Unvalidated literal meta.inputs for the launch form, never executed. */
+  inputs?: unknown;
+  preview?: {
+    error?: 'syntax' | 'determinism' | 'agent' | 'parallel' | 'pipeline';
+    fanOut?: boolean;
+    agentCallSites: number;
+    argsMaxDepth: number;
+    warningAgents: number;
+    warningTokens: number;
+    defaultModels?: string[];
+  };
   /** Why `meta` is null although a meta block is present. */
   metaError?: string;
 }
@@ -3900,6 +3950,8 @@ export interface DaemonSessionAgentTaskStatus {
   outputFile?: string;
   subagentType?: string;
   isBackgrounded: boolean;
+  /** A teammate can be waiting for input while its lifecycle is still running. */
+  isIdle?: boolean;
   error?: string;
   resumeBlockedReason?: string;
   stats?: { totalTokens: number; toolUses: number; durationMs: number };
@@ -4046,6 +4098,13 @@ export interface DaemonWorkflowCallTrace {
  * `args` and `sourceRef`. Mirrors the daemon's `ServeWorkflowActionInput`.
  */
 export interface DaemonWorkflowActionInput {
+  /** Only for run-saved with runSavedBudget. In-flight agents can overshoot output limits. */
+  budget?: {
+    maxAgents?: number;
+    concurrency?: number;
+    maxOutputTokens?: number;
+    defaultModel?: string;
+  };
   /** Bound to the script's `args` global; any JSON value. */
   args?: unknown;
   /** The caller's own definition id and revision, recorded on the run. */
@@ -4817,6 +4876,19 @@ export interface DaemonSkillMutationResult {
   archiveSha256?: string;
   activationWarning?: string;
 }
+
+export type {
+  DaemonSkillSourceMetadata,
+  DaemonSkillFileEntry,
+  DaemonSkillFilesResult,
+  DaemonSkillFileContent,
+  DaemonSkillCreateRequest,
+  DaemonSkillFileWriteRequest,
+  DaemonSkillFileWriteResult,
+  DaemonSkillFileDeleteResult,
+  DaemonSkillRefreshSummary,
+  DaemonSkillSourceRefreshResult,
+} from './skill-files-types.js';
 
 export type {
   DaemonSettingDescriptor,

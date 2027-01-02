@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { VideoTaskSnapshot } from '@qwen-code/qwen-code-core/services/video-task-manager.js';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
 import { SkillError } from '@qwen-code/qwen-code-core/skills/types.js';
 import {
@@ -18,12 +17,39 @@ import {
   type SessionSupportedCommandsResult,
 } from '@qwen-code/acp-protocol/child/families/context-status.js';
 import type {
+  ExtensionStatusEntry,
+  WorkspaceExtensionsResult,
+} from '@qwen-code/acp-protocol/child/families/extensions.js';
+import type {
+  HookStatusEntry,
+  ServeHookEventMeta,
+  SessionHooksResult,
+  WorkspaceHooksResult,
+} from '@qwen-code/acp-protocol/child/families/hooks.js';
+import type {
   WorkspaceMcpResourcesResult,
   WorkspaceMcpResult,
   WorkspaceMcpToolsResult,
 } from '@qwen-code/acp-protocol/child/families/mcp.js';
+import type { ScheduledDeliveryStage } from '@qwen-code/acp-protocol/child/families/channel.js';
 import type { WorkspaceProvidersResult } from '@qwen-code/acp-protocol/child/families/mode-model.js';
+import type { WorkspaceSkillsResult } from '@qwen-code/acp-protocol/child/families/skills.js';
+import type { ServeWorkflowActionInput } from '@qwen-code/acp-protocol/child/families/tasks.js';
 
+export type {
+  ServeAgentTraceNode,
+  ServeSessionAgentsStatus,
+  ServeSessionAgentTrace,
+  ServeSessionTeamLifecycleState,
+  ServeSessionTeamMember,
+  ServeSessionTeamMemberStatus,
+  ServeSessionTeamSnapshot,
+  ServeSessionTeamStatus,
+  ServeSessionTeamTask,
+  ServeSessionTeamTaskStatus,
+  ServeSessionTeamTaskSubmissionState,
+  ServeSessionTeamTaskVerificationState,
+} from '@qwen-code/acp-protocol/child/families/agents.js';
 export {
   ACP_PREFLIGHT_KINDS,
   SERVE_ERROR_KINDS,
@@ -51,6 +77,26 @@ export {
   type ServeWorkspaceToolsStatus,
 } from '@qwen-code/acp-protocol/child/families/context-status.js';
 export type {
+  ServeExtensionCapabilities,
+  ServeExtensionDetails,
+  ServeExtensionInstallType,
+  ServeExtensionOriginSource,
+  ServeExtensionUpdateState,
+} from '@qwen-code/acp-protocol/child/families/extensions.js';
+export {
+  HOOK_PUBLIC_PROJECTION,
+  type ServeCommandHookConfig,
+  type ServeFunctionHookConfig,
+  type ServeHookConfig,
+  type ServeHookEventMeta,
+  type ServeHookHealthStatus,
+  type ServeHookMatcherKind,
+  type ServeHookSource,
+  type ServeHttpHookConfig,
+  type ServePromptHookConfig,
+  type ServeUnknownHookConfig,
+} from '@qwen-code/acp-protocol/child/families/hooks.js';
+export type {
   ServeMcpBudgetMode,
   ServeMcpBudgetStatusCell,
   ServeMcpDiscoveryState,
@@ -67,6 +113,40 @@ export type {
   ServeWorkspaceProviderStatus,
   SessionModelUsage,
 } from '@qwen-code/acp-protocol/child/families/mode-model.js';
+export type {
+  ServeSessionResourcesStatus,
+  ServeSkillLevel,
+  ServeWorkspaceSkillsRefreshReason,
+  ServeWorkspaceSkillsRefreshResult,
+  ServeWorkspaceSkillStatus,
+} from '@qwen-code/acp-protocol/child/families/skills.js';
+export type {
+  ServeSavedWorkflowMeta,
+  ServeSessionAgentTaskStatus,
+  ServeSessionMonitorRecentEvent,
+  ServeSessionMonitorTaskStatus,
+  ServeSessionProcessTaskLifecycleStatus,
+  ServeSessionSavedWorkflowDetail,
+  ServeSessionSavedWorkflowStatus,
+  ServeSessionScheduledTaskStatus,
+  ServeSessionShellChildProcess,
+  ServeSessionShellTaskRuntime,
+  ServeSessionShellTaskStatus,
+  ServeSessionTaskLifecycleStatus,
+  ServeSessionTaskRuntimeStatus,
+  ServeSessionTaskStatus,
+  ServeSessionTasksStatus,
+  ServeSessionWorkflowTaskStatus,
+  ServeWorkflowActionInput,
+  ServeWorkflowApprovalStatusEntry,
+  ServeWorkflowCallTrace,
+  ServeWorkflowDispatchStatus,
+  ServeWorkflowDispatchStatusEntry,
+  ServeWorkflowEvent,
+  ServeWorkflowPhaseVisit,
+  ServeWorkflowPlannedPhase,
+  ServeWorkflowSizeWarning,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
 
 export interface ServeWorkspaceRuntimeCapabilityStatus {
   state: 'not_started' | 'starting' | 'ready' | 'stale' | 'error';
@@ -172,22 +252,9 @@ export const WEB_SHELL_MOD_ROW_SITES: readonly string[] = [
   'Thinking',
 ];
 
-/**
- * A session's answer for one row: no hook hears its site, so the client asks
- * no more of the session; its hooks did not answer in time or the session
- * moved on, so it may ask again; or their answer, with `props` to draw only
- * where they rewrote the row.
- */
-export type BridgeModRowAnswer =
-  | { status: 'unhooked' }
-  | { status: 'unanswered' }
-  | { status: 'answered'; props?: Record<string, unknown> };
+export type { BridgeModRowAnswer } from '@qwen-code/acp-protocol/child/families/ui.js';
 
-/**
- * Which of a scheduled run's two messages a delivery is. A run whose work
- * settles within its first turn sends one message and names no stage.
- */
-export type ScheduledDeliveryStage = 'interim' | 'final';
+export type { ScheduledDeliveryStage };
 
 export function scheduledDeliveryId(
   taskId: string,
@@ -212,43 +279,8 @@ export interface ServeWorkspaceMcpResourcesStatus
   runtimeEpoch?: number;
 }
 
-export type ServeSkillLevel = 'project' | 'user' | 'extension' | 'bundled';
-
-export interface ServeWorkspaceSkillStatus extends ServeStatusCell {
-  kind: 'skill';
-  name: string;
-  description: string;
-  level: ServeSkillLevel;
-  modelInvocable: boolean;
-  disabledReason?: 'hard' | 'default' | 'inactive_extension';
-  lockedScope?: 'system' | 'user' | 'systemDefaults';
-  userInvocable?: false;
-  installedPath?: string;
-  argumentHint?: string;
-  model?: string;
-  /** Canonical name of the extension that provides this skill. */
-  extensionName?: string;
-  /** Localized presentation name; never use as an extension identity. */
-  extensionDisplayName?: string;
-}
-
-export interface ServeWorkspaceSkillsRefreshResult {
-  sessionsRefreshed: number;
-  sessionsFailed: number;
-  configsRefreshed?: number;
-  configsFailed?: number;
-  reason?: ServeWorkspaceSkillsRefreshReason;
-}
-
-export type ServeWorkspaceSkillsRefreshReason = 'settings' | 'content' | 'all';
-
-export interface ServeWorkspaceSkillsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
+export interface ServeWorkspaceSkillsStatus extends WorkspaceSkillsResult {
   runtimeEpoch?: number;
-  skills: ServeWorkspaceSkillStatus[];
-  errors?: ServeStatusCell[];
   /** Daemon observation metadata; omitted by direct runtime/config reads. */
   snapshot?: {
     observedAt: number;
@@ -256,27 +288,6 @@ export interface ServeWorkspaceSkillsStatus {
     stale: boolean;
     refreshing: boolean;
   };
-}
-
-/**
- * Sanitized Skill and MCP snapshots built from one live session's Config.
- * The nested workspace status envelopes are reused intentionally so their
- * loading, error, discovery, and compatibility fields remain identical.
- */
-export interface ServeSessionResourcesStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  workspaceCwd: string;
-  skills: ServeWorkspaceSkillsStatus;
-  /**
-   * Session-scoped MCP snapshot. Status, discovery, and accounting come from
-   * the selected session's manager; workspace-owned pool, budget, and
-   * discovery-error enrichments are absent. The name-keyed `hasOAuthTokens`,
-   * `requiresAuth`, `authenticationState`, and `authenticationError` fields
-   * are always absent; consumers must not treat their absence as a negative
-   * authentication state.
-   */
-  mcp: ServeWorkspaceMcpStatus;
 }
 
 export type ServeWorkspaceNewSessionModelMode =
@@ -342,273 +353,25 @@ export interface ServeSessionSupportedCommandsStatus
   unavailable?: true;
 }
 
-/** Parsed `export const meta` contract of a saved workflow script. */
-export interface ServeSavedWorkflowMeta {
-  name: string;
-  description: string;
-  whenToUse?: string;
-  phases?: Array<{ title: string; detail?: string; model?: string }>;
-}
-
-/** One saved workflow definition, resolved and read for display. */
-export interface ServeSessionSavedWorkflowDetail {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  name: string;
-  source: 'project' | 'user' | 'extension';
-  /** Absolute path of the `.js` file the definition was read from. */
-  scriptPath: string;
-  /** Full script source, `export const meta` included. */
-  script: string;
-  /** Parsed meta block, or null when the script declares none or it is malformed. */
-  meta: ServeSavedWorkflowMeta | null;
-  /** Why `meta` is null although a meta block is present. */
-  metaError?: string;
-}
-
-/**
- * Envelope for one saved-workflow read. `workflow` is null when the name is
- * unknown, the file cannot be read, or Workflow controls are unavailable for
- * the session (untrusted workspace) — the same fail-closed shape on every
- * transport, so clients never need a 404 branch.
- */
-export interface ServeSessionSavedWorkflowStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  name: string;
-  workflow: ServeSessionSavedWorkflowDetail | null;
-}
-
-export type ServeSessionTaskLifecycleStatus =
-  | 'running'
-  | 'paused'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
-
-export type ServeSessionProcessTaskLifecycleStatus =
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
-
-export interface ServeSessionAgentTaskStatus {
-  kind: 'agent';
-  id: string;
-  label: string;
-  description: string;
-  status: ServeSessionTaskLifecycleStatus;
-  startTime: number;
-  endTime?: number;
-  runtimeMs: number;
-  outputFile?: string;
-  subagentType?: string;
-  isBackgrounded: boolean;
-  error?: string;
-  resumeBlockedReason?: string;
-  stats?: { totalTokens: number; toolUses: number; durationMs: number };
-  recentActivities?: Array<{ name: string; description: string; at: number }>;
-  prompt?: string;
-  /** Tool call in the parent session that launched this agent. */
-  toolUseId?: string;
-  /**
-   * `id` of the agent task that spawned this one; absent for agents
-   * launched by the top-level session. Mirrors `AgentTask.parentAgentId`
-   * (a `null` there serializes as absent here). Lets clients render the
-   * roster as a tree.
-   */
-  parentAgentId?: string;
-  /**
-   * Display name (`subagentType`) of the spawning agent, captured at
-   * registration time so it survives the parent's eviction. Display-only.
-   */
-  parentName?: string;
-  /** Launch depth (0-based; 0 = spawned by the top-level session). */
-  depth?: number;
-}
-
-export interface ServeSessionShellTaskStatus {
-  kind: 'shell';
-  id: string;
-  label: string;
-  description: string;
-  status: ServeSessionProcessTaskLifecycleStatus;
-  startTime: number;
-  endTime?: number;
-  runtimeMs: number;
-  outputFile?: string;
-  command: string;
-  cwd: string;
-  pid?: number;
-  exitCode?: number;
-  signal?: string | number;
-  error?: string;
-  toolUseId?: string;
-}
-
-export interface ServeSessionMonitorRecentEvent {
-  at: number;
-  line: string;
-}
-
-export interface ServeSessionMonitorTaskStatus {
-  kind: 'monitor';
-  id: string;
-  label: string;
-  description: string;
-  status: ServeSessionProcessTaskLifecycleStatus;
-  startTime: number;
-  endTime?: number;
-  runtimeMs: number;
-  command: string;
-  cwd?: string;
-  pid?: number;
-  eventCount: number;
-  lastEventTime: number;
-  maxEvents?: number;
-  idleTimeoutMs?: number;
-  droppedLines: number;
-  recentEvents?: ServeSessionMonitorRecentEvent[];
-  exitCode?: number;
-  error?: string;
-  ownerAgentId?: string;
-  toolUseId?: string /** Set when the task is an MCP event subscription, not a shell command. */;
-  source?: { type: 'mcp_events'; server: string; event: string };
-}
-
-export interface ServeWorkflowPhaseVisit {
-  id: string;
-  index: number;
-  title: string;
-  startedAt: number;
-  endedAt?: number;
-}
-
-/** A phase the script declares in `meta.phases`, reached or not. */
-export interface ServeWorkflowPlannedPhase {
-  title: string;
-  detail?: string;
-}
-
-export type ServeWorkflowDispatchStatus =
-  | 'queued'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
-  | 'cached';
-
-export interface ServeWorkflowDispatchStatusEntry {
-  stepId?: string;
-  workflowCallId?: string;
-  id: string;
-  phaseVisitId: string | null;
-  label: string;
-  prompt: string;
-  subagentId?: string;
-  status: ServeWorkflowDispatchStatus;
-  dependsOn: string[];
-  queuedAt: number;
-  startedAt?: number;
-  endedAt?: number;
-  error?: string;
-}
-
-export interface ServeWorkflowApprovalStatusEntry {
-  approvalId: string;
-  subagentId: string;
-  name: string;
-  description: string;
-  at: number;
-}
-
-interface ServeWorkflowEventBase {
-  id: string;
-  at: number;
-}
-
-export type ServeWorkflowEvent =
-  | (ServeWorkflowEventBase & {
-      type: 'phase-started';
-      phaseVisitId: string;
-      title: string;
-    })
-  | (ServeWorkflowEventBase & {
-      type: 'phase-completed';
-      phaseVisitId: string;
-    })
-  | (ServeWorkflowEventBase & {
-      type:
-        | 'dispatch-queued'
-        | 'dispatch-started'
-        | 'dispatch-completed'
-        | 'dispatch-cancelled'
-        | 'dispatch-cached';
-      dispatchId: string;
-    })
-  | (ServeWorkflowEventBase & {
-      type: 'dispatch-failed';
-      dispatchId: string;
-      error: string;
-    })
-  | (ServeWorkflowEventBase & { type: 'log'; message: string })
-  | (ServeWorkflowEventBase & {
-      type: 'approval-requested' | 'approval-settled';
-      name: string;
-      dispatchId?: string;
-    })
-  | (ServeWorkflowEventBase & {
-      type: 'workflow-completed' | 'workflow-cancelled';
-    })
-  | (ServeWorkflowEventBase & {
-      type: 'workflow-failed';
-      error: string;
-    });
-
-/**
- * A workflow run's large-run flag: the first threshold it crossed. Mirrors
- * core's `WorkflowSizeWarning`.
- */
-export interface ServeWorkflowSizeWarning {
-  axis: 'agents' | 'tokens';
-  /** Dispatches issued by the run, excluding journal replays. */
-  scheduledAgents: number;
-  totalTokens: number;
-  projectedTokens: number;
-  agentCap: number;
-  tokenCap: number;
-  /** Whether the agent threshold came from the size guideline setting. */
-  capFromGuideline: boolean;
-  at: number;
-}
-
-export interface ServeWorkflowCallTrace {
-  id: string;
-  stepId?: string;
-  workflowName?: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
-  startedAt: number;
-  endedAt?: number;
-  error?: string;
-}
-
-/**
- * Start input for the `run-saved` and `run-script` workflow actions: what to
- * run beyond the definition itself. The control actions (`pause`, `resume`,
- * `retry`, `rerun`, `delete-history`) ignore it — a retry or rerun replays the
- * original run's own `args` and `sourceRef`, which is what makes it the same
- * run rather than a new one.
- */
-export interface ServeWorkflowActionInput {
-  /** Bound to the script's `args` global; any JSON value. */
-  args?: unknown;
-  /**
-   * The caller's own definition id and revision, recorded on the run, its
-   * journal and its snapshot so a host can tie a run back to what it built.
-   */
-  sourceRef?: { id: string; revision: string };
-  /** `run-script` only: the script source to run. */
-  script?: string;
+// Older children accept run-saved but silently ignore an attached budget.
+export function workflowBudgetError(
+  action: string,
+  budget: unknown,
+): string | undefined {
+  if (action !== 'run-saved-with-budget') {
+    return budget === undefined
+      ? undefined
+      : 'A budget requires run-saved-with-budget';
+  }
+  if (
+    !budget ||
+    typeof budget !== 'object' ||
+    Array.isArray(budget) ||
+    !Object.keys(budget).length
+  ) {
+    return 'Expected a non-empty workflow budget';
+  }
+  return undefined;
 }
 
 /**
@@ -624,6 +387,9 @@ export function readServeWorkflowActionInput(
   body: Record<string, unknown>,
 ): ServeWorkflowActionInput | undefined {
   const input: ServeWorkflowActionInput = {};
+  if (Object.hasOwn(body, 'budget')) {
+    input.budget = body['budget'] as ServeWorkflowActionInput['budget'];
+  }
   // `args` is any JSON value, `null` included, so presence decides.
   if (Object.hasOwn(body, 'args')) input.args = body['args'];
   if (Object.hasOwn(body, 'sourceRef')) {
@@ -635,217 +401,6 @@ export function readServeWorkflowActionInput(
     input.script = body['script'] as ServeWorkflowActionInput['script'];
   }
   return Object.keys(input).length > 0 ? input : undefined;
-}
-
-export interface ServeSessionWorkflowTaskStatus {
-  sourceRef?: { id: string; revision: string };
-  workflowCalls?: ServeWorkflowCallTrace[];
-  workflowCallsTruncated?: boolean;
-  kind: 'workflow';
-  id: string;
-  /** Tool call in the parent session that launched this workflow. */
-  toolUseId?: string;
-  /** Chat that owns the workflow dispatch transcripts. */
-  parentSessionId?: string;
-  /** Saved workflow definition name, when this run came from one. */
-  workflowName?: string;
-  /**
-   * Restored from the project snapshot store. `pause` and `resume` do not
-   * apply; `delete-history` does, and so do `retry` and `rerun` when
-   * `workflowToolFeatures.retryHistorical` is reported.
-   */
-  isHistorical?: boolean;
-  /**
-   * The run was launched with `args` too large for its snapshot to keep. It
-   * is one reason for {@link argsUnavailable}, reported separately so a
-   * client can say which.
-   */
-  argsOmitted?: true;
-  /**
-   * The run cannot be retried or rerun from history because its history does
-   * not have the `args` to start it with: they were too large to keep
-   * (`argsOmitted`), or the snapshot predates keeping them at all and so
-   * cannot say whether the run had any. Offer neither action when this is
-   * set -- the daemon answers both with `workflow_args_unavailable`.
-   */
-  argsUnavailable?: true;
-  sourceRunId?: string;
-  startMode?: 'retry' | 'rerun';
-  label: string;
-  description: string;
-  status: ServeSessionTaskLifecycleStatus | 'pausing';
-  startTime: number;
-  endTime?: number;
-  runtimeMs: number;
-  outputFile?: string;
-  isBackgrounded: boolean;
-  currentPhase: string | null;
-  phaseVisits: ServeWorkflowPhaseVisit[];
-  /**
-   * The phases the script declares in `meta.phases`, in order. Present from
-   * the start of the run, so a client can show phases the script has not
-   * reached yet; absent when the script declares none, and on daemons that
-   * predate the field.
-   */
-  plannedPhases?: ServeWorkflowPlannedPhase[];
-  dispatches: ServeWorkflowDispatchStatusEntry[];
-  agentsDispatched: number;
-  agentsCompleted: number;
-  /**
-   * Journaled agent() calls a resume ran live again, because the previous run
-   * failed them or was interrupted with them in flight. Absent on snapshots
-   * created before respawns were counted; treat as 0.
-   */
-  agentsRespawned?: number;
-  /**
-   * Present once the run crossed a large-run threshold; absent while it stays
-   * within bounds and on snapshots created before the flag existed.
-   */
-  sizeWarning?: ServeWorkflowSizeWarning;
-  tokensSpent: number;
-  tokenBudgetTotal: number | null;
-  recentLogs: string[];
-  /** Ordered runtime facts; absent for snapshots created before event tracing. */
-  events?: ServeWorkflowEvent[];
-  pendingApprovalCount: number;
-  pendingApprovals?: ServeWorkflowApprovalStatusEntry[];
-  error?: string;
-}
-
-export interface ServeSessionScheduledTaskStatus {
-  id: string;
-  /** 'cron' for session-scoped cron_create jobs, 'wakeup' for self-paced loop_wakeup. */
-  source: 'cron' | 'wakeup';
-  cronExpr: string;
-  prompt: string;
-  recurring: boolean;
-  createdAt: number;
-  expiresAt: number | null;
-  lastFiredAt: number | null;
-  nextRunAt: number | null;
-  gate?: string;
-  /** False when the owning session's scheduler has been disabled. */
-  enabled?: boolean;
-}
-
-export type ServeSessionTaskStatus =
-  | ServeSessionAgentTaskStatus
-  | ServeSessionShellTaskStatus
-  | ServeSessionMonitorTaskStatus
-  | ServeSessionWorkflowTaskStatus;
-
-export interface ServeSessionTasksStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  now: number;
-  videoTasks?: VideoTaskSnapshot[];
-  /** Background workflow run ids still reserving before registration. */
-  startingWorkflowRunIds?: string[];
-  tasks: ServeSessionTaskStatus[];
-  /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
-  scheduledTasks?: ServeSessionScheduledTaskStatus[];
-}
-
-export interface ServeSessionShellChildProcess {
-  pid: number;
-  command: string;
-  state?: string;
-}
-
-/**
- * Point-in-time detail for one running or retained shell task.
- *
- * The tasks list carries lifecycle facts only; this surface carries the
- * things that need a filesystem read or an OS probe and are therefore fetched
- * on demand by an open detail panel.
- */
-export interface ServeSessionShellTaskRuntime {
-  /**
-   * Resident set size of the shell's process tree, in bytes. Absent when the
-   * pid is unknown, the process already exited, or the platform probe failed.
-   * Shared pages are counted once per process, so this is an upper bound for
-   * "how much this task holds".
-   */
-  memoryBytes?: number;
-  /** Normalized active state code (`R`, `S`, `D`, `T`, `Z`) for the process tree. */
-  processState?: string;
-  /** Cumulative process-tree CPU time in milliseconds. */
-  cpuTimeMs?: number;
-  /** Bounded summary of descendant processes under the shell pid. */
-  childProcesses?: ServeSessionShellChildProcess[];
-  /** Total descendant process count (may exceed `childProcesses.length`). */
-  childProcessCount?: number;
-  /**
-   * Epoch ms when the process health sample was collected; reused on 2s cache
-   * hits so clients can distinguish fresh CPU readings from cached ones.
-   */
-  processSampledAt?: number;
-  /** Statically detected stdout redirection target hint from the command string. */
-  outputRedirectedTarget?: string;
-  /** Size of the captured stdout/stderr file, in bytes. */
-  outputBytes?: number;
-  /** Epoch ms of the output file's last write. */
-  outputModifiedAt?: number;
-  /** Age of the captured output at sample time, in milliseconds. */
-  outputAgeMs?: number;
-  /**
-   * Tail of the captured stdout/stderr, sanitized for display. Absent when
-   * the file is missing or empty.
-   */
-  outputTail?: string;
-  /** True when `outputTail` starts mid-file (the head was dropped). */
-  outputTailTruncated?: boolean;
-  /**
-   * Read failure message. Fields from a part that did succeed may still be
-   * present (the stat and the tail read fail independently).
-   */
-  outputError?: string;
-}
-
-export interface ServeSessionTaskRuntimeStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  taskId: string;
-  /** Null when the task is unknown/evicted or is not a shell task. */
-  runtime: ServeSessionShellTaskRuntime | null;
-  /**
-   * Reconstructed shell task metadata when the task was evicted from the
-   * in-memory registry but its terminal sidecar remains on disk.
-   */
-  task?: ServeSessionShellTaskStatus;
-}
-
-export interface ServeSessionAgentsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  now: number;
-  tasks: ServeSessionAgentTaskStatus[];
-}
-
-export type * from './session-team-status.js';
-
-export interface ServeAgentTraceNode {
-  agentId: string;
-  agentType: string;
-  description: string;
-  parentSessionId: string;
-  parentAgentId: string | null;
-  rootAgentId: string;
-  toolUseId?: string;
-  depth?: number;
-  status?: 'running' | 'completed' | 'failed' | 'cancelled' | 'paused';
-  createdAt: string;
-  lastUpdatedAt?: string;
-  lastError?: string;
-  lineageState: 'complete' | 'orphaned' | 'cycle';
-}
-
-export interface ServeSessionAgentTrace {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  nodes: ServeAgentTraceNode[];
-  rootAgentIds: string[];
-  warnings: string[];
 }
 
 /**
@@ -964,152 +519,14 @@ export interface ServeWorkspaceAgentsStatus {
 // Issue #4514 T3.9: workspace + session hooks diagnostic surfaces.
 // ---------------------------------------------------------------------------
 
-export type ServeHookMatcherKind =
-  | 'toolName'
-  | 'agentType'
-  | 'trigger'
-  | 'sessionTrigger'
-  | 'error'
-  | 'notificationType'
-  | 'commandName'
-  | 'filePath';
-
-export interface ServeHookEventMeta {
-  description: string;
-  matcherKind?: ServeHookMatcherKind;
-}
-
-export interface ServeCommandHookConfig {
-  type: 'command';
-  command: string;
-  /** Display text for an exec-form hook, with settings placeholders intact. */
-  commandText?: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  hasCustomPath?: boolean;
-  async?: boolean;
-  shell?: 'bash' | 'powershell';
-  statusMessage?: string;
-}
-
-export interface ServeHttpHookConfig {
-  type: 'http';
-  url: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  allowedEnvVars?: string[];
-  if?: string;
-  statusMessage?: string;
-  once?: boolean;
-}
-
-export interface ServeFunctionHookConfig {
-  type: 'function';
-  id?: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  errorMessage?: string;
-  statusMessage?: string;
-}
-
-export interface ServePromptHookConfig {
-  type: 'prompt';
-  prompt: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  model?: string;
-  statusMessage?: string;
-}
-
-export interface ServeUnknownHookConfig {
-  type: string;
-  name?: string;
-  description?: string;
-  timeout?: number;
-  statusMessage?: string;
-}
-
-export type ServeHookConfig =
-  | ServeCommandHookConfig
-  | ServeHttpHookConfig
-  | ServeFunctionHookConfig
-  | ServePromptHookConfig
-  | ServeUnknownHookConfig;
-
-export type ServeHookSource =
-  | 'project'
-  | 'user'
-  | 'system'
-  | 'extensions'
-  | 'session';
-
-/**
- * Read-only static health of a hook config, computed by the serve layer
- * under the contract shared with the hooks-core PR (PR 1). Never executes
- * the hook.
- */
-export interface ServeHookHealthStatus {
-  status: 'ok' | 'warning' | 'broken';
-  code?:
-    | 'missing_executable'
-    | 'missing_script'
-    | 'platform_path_mismatch'
-    | 'legacy_ms_timeout';
-  message?: string;
-}
-
-export const HOOK_PUBLIC_PROJECTION = 'redacted-v1' as const;
-
-export interface ServeHookEntry {
-  kind: 'hook';
-  eventName: string;
-  config: ServeHookConfig;
-  source: ServeHookSource;
-  matcher?: string;
-  sequential?: boolean;
-  enabled: boolean;
-  /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
-  disabledReason?: string;
-  /** Child-to-daemon marker for already-redacted data; not a management field. */
-  publicProjection?: typeof HOOK_PUBLIC_PROJECTION;
-  /** Stable management key (v1 contract shared with hooks-core). */
-  hookKey?: string;
+export interface ServeHookEntry extends HookStatusEntry {
   disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;
   ambiguous?: boolean;
-  /** Static health; absent when not requested or unavailable. */
-  health?: ServeHookHealthStatus;
-  muteMessage?: string;
-  hookId?: string;
-  skillRoot?: string;
 }
 
-export interface ServeWorkspaceHooksStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
-  disabled: boolean;
+/** What the daemon adds to the child's answer. */
+export interface ServeWorkspaceHooksStatus extends WorkspaceHooksResult {
   hooks: ServeHookEntry[];
-  events: Record<string, ServeHookEventMeta>;
-  /**
-   * The workspace's project hooks await the user's approval decision. A
-   * client renders its approval affordance from this flag and records the
-   * decision via SERVE_CONTROL_EXT_METHODS.projectHooksApprove.
-   */
-  pendingApproval?: boolean;
-  /** Sanitized display lines of the withheld hooks, for the approval prompt. */
-  pendingApprovalHooks?: string[];
-  /**
-   * The canonical hash of the block this prompt renders. The client echoes
-   * it back with the decision so the daemon binds that decision to the
-   * exact block the user reviewed; a block that changed since the render
-   * stays pending instead of being approved unseen.
-   */
-  pendingApprovalHash?: string;
-  errors?: ServeStatusCell[];
   /** Effective top-level `disableAllHooks` across settings scopes. */
   allHooksDisabled?: boolean;
   /** Scope supplying the effective boolean, including an explicit false. */
@@ -1126,13 +543,8 @@ export interface ServeWorkspaceHooksStatus {
   writable?: boolean;
 }
 
-export interface ServeSessionHooksStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  sessionId: string;
-  workspaceCwd: string;
-  disabled: boolean;
+export interface ServeSessionHooksStatus extends SessionHooksResult {
   hooks: ServeHookEntry[];
-  errors?: ServeStatusCell[];
 }
 
 export const IDLE_HOOK_EVENTS: Record<HookEventName, ServeHookEventMeta> = {
@@ -1211,82 +623,15 @@ export const IDLE_HOOK_EVENTS: Record<HookEventName, ServeHookEventMeta> = {
 // Workspace extensions diagnostic surface.
 // ---------------------------------------------------------------------------
 
-export type ServeExtensionInstallType =
-  | 'git'
-  | 'local'
-  | 'link'
-  | 'github-release'
-  | 'npm'
-  | 'archive-url'
-  | 'snapshot';
-
-export type ServeExtensionOriginSource =
-  | 'QwenCode'
-  | 'Claude'
-  | 'Gemini'
-  | 'Qoder'
-  | 'AgentPlugins';
-
-export interface ServeExtensionCapabilities {
-  mcpServerCount: number;
-  skillCount: number;
-  agentCount: number;
-  hookCount: number;
-  commandCount: number;
-  contextFileCount: number;
-  channelCount: number;
-  hasSettings: boolean;
-}
-
-export type ServeExtensionUpdateState =
-  | 'checking for updates'
-  | 'updated, needs restart'
-  | 'updated with warnings'
-  | 'updating'
-  | 'updated'
-  | 'update available'
-  | 'up to date'
-  | 'error'
-  | 'not updatable'
-  | 'unknown';
-
-export interface ServeExtensionDetails {
-  mcpServers: string[];
-  commands: string[];
-  skills: string[];
-  agents: string[];
-  contextFiles: string[];
-  settings: string[];
-}
-
-export interface ServeExtensionEntry {
+export interface ServeExtensionEntry extends ExtensionStatusEntry {
   /** SHA-256 of the verified replacement ZIP. The original source identifies the installation. */
   archiveSha256?: string;
-  kind: 'extension';
-  id: string;
-  name: string;
-  displayName?: string;
-  description?: string;
-  version: string;
-  isActive: boolean;
-  path: string;
-  source?: string;
-  installType?: ServeExtensionInstallType;
-  originSource?: ServeExtensionOriginSource;
-  ref?: string;
-  autoUpdate?: boolean;
   credentialPersistence?: 'stored' | 'one_time';
-  updateState?: ServeExtensionUpdateState;
-  capabilities: ServeExtensionCapabilities;
-  details?: ServeExtensionDetails;
 }
 
-export interface ServeWorkspaceExtensionsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: boolean;
+export interface ServeWorkspaceExtensionsStatus
+  extends WorkspaceExtensionsResult {
   extensions: ServeExtensionEntry[];
-  errors?: ServeStatusCell[];
 }
 
 export type ServeExtensionSummary = Omit<

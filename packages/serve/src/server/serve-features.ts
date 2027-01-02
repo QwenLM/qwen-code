@@ -15,6 +15,7 @@ import {
 } from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
 import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
+import { isWorktreeArtifactReleaseSupported } from '../worktree-artifact-release-platform.js';
 import type { ServeOptions } from '../types.js';
 
 // Keep in sync with acp-bridge bridge.ts and SDK DaemonClient.ts.
@@ -75,6 +76,7 @@ interface CreateServeFeaturesDeps {
   workspaceRuntimeRemovalAvailable?: boolean;
   workspaceDirectoriesAvailable?: boolean;
   nativeDirectoryPickerAvailable?: boolean;
+  worktreeArtifactReleaseAvailable?: boolean;
   workspaceRuntimeAvailable: () => boolean;
   workspaceRuntimeStopAvailable?: () => boolean;
   localPathOpenAvailable?: boolean;
@@ -84,6 +86,7 @@ interface CreateServeFeaturesDeps {
   isPrimaryWorkspaceTrusted?: () => boolean;
   turnExtensionStoreLeaseAvailable?: () => boolean;
   sessionRetireIfIdleAvailable?: () => boolean;
+  managedSubSessionBinding?: string;
   executionSandboxEnabled?: boolean;
   sessionTransferDisabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
@@ -130,6 +133,7 @@ export function createServeFeatures(
     workspaceRuntimeRemovalAvailable,
     workspaceDirectoriesAvailable,
     nativeDirectoryPickerAvailable,
+    worktreeArtifactReleaseAvailable,
     workspaceRuntimeAvailable,
     workspaceRuntimeStopAvailable,
     localPathOpenAvailable,
@@ -166,6 +170,7 @@ export function createServeFeatures(
         executionSandboxEnabled: sandboxed,
         sessionTransferDisabled: deps.sessionTransferDisabled,
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
+        managedSubSessionBinding: deps.managedSubSessionBinding,
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,
         turnExtensionStoreLeaseAvailable:
@@ -205,6 +210,9 @@ export function createServeFeatures(
         workspaceRuntimeRemovalAvailable,
         workspaceDirectoriesAvailable,
         nativeDirectoryPickerAvailable,
+        worktreeArtifactReleaseAvailable:
+          worktreeArtifactReleaseAvailable ??
+          isWorktreeArtifactReleaseSupported(),
         workspaceRuntimeAvailable: workspaceRuntimeAvailable(),
         workspaceRuntimeStopAvailable:
           workspaceRuntimeStopAvailable?.() === true,

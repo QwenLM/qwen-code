@@ -126,6 +126,8 @@ export const INVOCATION_CONTEXT_META_KEY = 'qwen-code/invocation';
 export const TURN_SKILL_LEASE_META_KEY = 'qwen.daemon.turnSkillLease';
 export const TURN_TIMING_REQUEST_META_KEY = 'qwen.includeTurnTiming';
 export const DAEMON_MODEL_PROMPT_META_KEY = 'qwen.daemon.modelPrompt';
+export const DAEMON_TURN_MODEL_OVERRIDE_META_KEY =
+  'qwen.daemon.turnModelOverride';
 export const DAEMON_EXPECTED_APPROVAL_MODE_META_KEY =
   'qwen.daemon.expectedApprovalMode';
 export const DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY =

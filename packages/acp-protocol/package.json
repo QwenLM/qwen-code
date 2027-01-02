@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/acp-protocol",
   "private": true,
-  "version": "0.34.0",
+  "version": "0.36.1",
   "description": "The private contract between the qwen serve daemon and its ACP child",
   "repository": {
     "type": "git",

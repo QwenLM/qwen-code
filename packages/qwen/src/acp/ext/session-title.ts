@@ -5,11 +5,17 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import type {
+  SessionTitleParams,
+  SessionTitleResult,
+  SessionTitleSource,
+} from '@qwen-code/acp-protocol/child/families/generation.js';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
 export const SESSION_TITLE_MAX_LENGTH = 200;
 
-export type SessionTitleSource = 'manual' | 'auto';
+export type { SessionTitleSource };
 
 export interface SessionTitleHost {
   isLive(sessionId: string): boolean;
@@ -20,18 +26,18 @@ export interface SessionTitleHost {
 }
 
 export async function handleSessionTitle(
-  params: Record<string, unknown>,
+  params: SessionTitleParams,
   host: SessionTitleHost,
-): Promise<Record<string, unknown>> {
-  const rawSessionId = params['sessionId'];
+): Promise<SessionTitleResult> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
 
   const initial =
-    params['displayName'] === undefined &&
-    params['initialDisplayName'] !== undefined;
-  const displayName = params[initial ? 'initialDisplayName' : 'displayName'];
+    raw['displayName'] === undefined && raw['initialDisplayName'] !== undefined;
+  const displayName = raw[initial ? 'initialDisplayName' : 'displayName'];
   if (typeof displayName !== 'string') {
     throw RequestError.invalidParams(
       undefined,
@@ -51,7 +57,7 @@ export async function handleSessionTitle(
     );
   }
 
-  const rawTitleSource = params['titleSource'];
+  const rawTitleSource = raw['titleSource'];
   if (
     rawTitleSource !== undefined &&
     rawTitleSource !== 'manual' &&

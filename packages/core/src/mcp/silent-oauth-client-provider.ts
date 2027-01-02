@@ -125,8 +125,7 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
   private lastRefreshedTo?: string;
   /** Whether a 401 arrived after that refreshed token became current. */
   private sawUnauthorizedSinceRefresh = false;
-  /** Stored access token when a refresh last failed transiently. */
-  private transientFailureForToken?: string;
+  private refreshUnavailableWithConfiguredHeaders = false;
   /**
    * Last resolved generation, so a steady-state request does not re-read (and
    * on encrypted storage re-decrypt) the whole token file. Only cached when no
@@ -145,6 +144,10 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
       options.oauthProvider ?? new MCPOAuthProvider(this.tokenStorage);
     this.onAuthRequired = options.onAuthRequired;
     this.onAuthRecovered = options.onAuthRecovered;
+  }
+
+  get tryingConfiguredHeaders(): boolean {
+    return this.refreshUnavailableWithConfiguredHeaders;
   }
 
   private resolveOAuthConfig(
@@ -185,6 +188,7 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
       credentials &&
       !credentialsBindToConfiguredUrl(credentials, this.mcpServerConfig)
     ) {
+      this.refreshUnavailableWithConfiguredHeaders = false;
       debugLogger.warn(
         `Stored OAuth credentials for MCP server '${this.serverName}' were issued for ${
           credentials.mcpServerUrl ?? 'an unknown URL'
@@ -195,6 +199,7 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
 
     const effectiveOAuthConfig = this.resolveOAuthConfig(credentials);
     if (!effectiveOAuthConfig) {
+      this.refreshUnavailableWithConfiguredHeaders = false;
       return undefined;
     }
 
@@ -211,16 +216,21 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
         },
       },
     );
+    this.refreshUnavailableWithConfiguredHeaders = false;
     if (!accessToken) {
       this.cachedCredentials = undefined;
-      this.transientFailureForToken =
-        failureKind === 'transient'
-          ? credentials?.token?.accessToken
-          : undefined;
+      if (failureKind === 'transient') {
+        const hasCustomHeaders = Object.keys(
+          this.mcpServerConfig.headers ?? {},
+        ).some((header) => header.toLowerCase() !== 'authorization');
+        if (!hasCustomHeaders) {
+          throw new McpOAuthRefreshUnavailableError(this.serverName);
+        }
+        this.refreshUnavailableWithConfiguredHeaders = true;
+      }
       return undefined;
     }
 
-    this.transientFailureForToken = undefined;
     // Only when nothing rotated: then the snapshot's expiry is authoritative.
     this.cachedCredentials =
       credentials && credentials.token.accessToken === accessToken
@@ -278,18 +288,6 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
 
     const storedAccessToken = credentials?.token?.accessToken;
 
-    // `tokens()` already tried and failed transiently for this exact stored
-    // token; do not spend a second token-endpoint POST on the same outage.
-    if (
-      this.transientFailureForToken !== undefined &&
-      this.transientFailureForToken === storedAccessToken
-    ) {
-      // The compatibility fetch already flagged this 401; an outage is not a
-      // re-authentication requirement, so drop that transient flag.
-      this.onAuthRecovered?.();
-      throw new McpOAuthRefreshUnavailableError(this.serverName);
-    }
-
     // A refresh already produced the token that is current now. The SDK retries
     // once per request, so a sibling request that was still in flight with the
     // old token reports its 401 after that retry; forcing another refresh here
@@ -318,8 +316,6 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
 
     if (!refreshedToken) {
       if (failureKind === 'transient') {
-        this.transientFailureForToken = storedAccessToken;
-        this.onAuthRecovered?.();
         throw new McpOAuthRefreshUnavailableError(this.serverName);
       }
       this.redirectToAuthorization(ctx.serverUrl, wwwAuthenticate);

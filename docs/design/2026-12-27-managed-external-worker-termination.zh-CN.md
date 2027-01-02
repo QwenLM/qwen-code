@@ -2,7 +2,7 @@
 
 [English](2026-12-27-managed-external-worker-termination.md) | [简体中文](2026-12-27-managed-external-worker-termination.zh-CN.md)
 
-状态：已接受。Broker 部分（第 1 到第 3 节和第 5 节）已实现。Harness 部分（第 4 节）目前只有原型。见[结果](#结果)。
+状态：已接受并已实现。见[结果](#结果)。
 
 ## 问题
 
@@ -27,13 +27,14 @@
 
 ## 目标与非目标
 
-- 提供方确认容器已终止后，该 Workspace 的每个 Session（绑定到某一个确切代次的子 Session 除外）都能从下一条消息起恢复工作：容器是新的，文件还是原来的。
+- 提供方确认容器已终止后，该 Workspace 的每个 Session（绑定到某一个确切代次的子 Session，以及不带 `config_install` 记录的 legacy MCP/Hook Session 除外，见下）都能从下一条消息起恢复工作：容器是新的，文件还是原来的。
 - 被中断的命令不会再次启动，它的结果报告为未知。
 - 当时正在运行的 Turn 可以取消，之后 Session 可以继续使用。
 - 没有这个确认时，一切保持不变。
 - 非目标：被暂停或暂时连不上的容器。它可能恢复并继续写文件。
 - 非目标：临时存储。它的文件随容器一起丢失，悄悄换成空的 Workspace 是错误的。
 - 非目标：session 隔离的外部 Workspace 以及外部前台 Shell 部署。它们绑定到单个 Session 而非跨 Session 共享的持久存储，因此终止记录会被拒绝，且不会对其触发带外询问。
+- 非目标：没有 hosted-extension 配置记录（`config_install`）但带有 legacy MCP 设置或 Agent 定义级 MCP 服务器 / Hook 的 Session，在容器终止后将其旧 owner 迁移到新容器以继续调用 MCP/Hook 工具。这类 Session 的关闭、挂起、Harness 停止和取消中断调用均可正常完成，但跨 Harness 迁移旧 owner 需要独立的持久化迁移记录，不在本次范围内。
 - 非目标：以同一身份重启的容器。这由[重启设计](2026-12-23-managed-external-worker-restart-active-turns.zh-CN.md)处理。
 
 ## 设计
@@ -84,36 +85,47 @@ Broker 信任这条记录，是因为它本来就信任同一个经过认证的�
 
 | 对已终止代次的请求            | 现在                    | 以后                                      |
 | ----------------------------- | ----------------------- | ----------------------------------------- |
-| 获取、扩展控制                | 多种不同的冲突（`409`） | `503 runtime_broker_runtime_lost`，可重试 |
+| 获取、Hook、MCP、扩展控制     | 多种不同的冲突（`409`） | `503 runtime_broker_runtime_lost`，可重试 |
 | 释放、排空、交还挂载          | 冲突（`409`）           | 成功：已经没有什么需要停止                |
 | 读取或取消 `ABANDONED` 的调用 | 正常                    | 不变                                      |
 
-`runtime_broker_runtime_lost` 已经存在，Harness 接管 Turn 时也已经接受它。
+`runtime_broker_runtime_lost` 已经存在，Harness 接管 Turn 时也已经接受它。对没有人确认过的丢失，Broker 也会这样回答。因此，针对已终止代次的回答会带上 `details.terminated: true`，Harness 只有看到这个标记，才会结束或放弃某样东西。对 Hook 或 MCP 服务器的请求也得到同样的回答。
 
 有一个回答仍然是永久性的：绑定到某一个确切代次的子 Session，仍以 `409 runtime_binding_changed` 拒绝。
 
 ### 4. Harness 迁移 Session
 
-因为 Worker 可能原地重启，Harness 在每个 Turn 之前本来就会向 Worker 询问该 Session 扩展包的状态。如果得到的回答是 `runtime_broker_runtime_lost`，Harness 会：
+因为 Worker 可能原地重启，Harness 在每个 Turn 之前本来就会向 Worker 询问该 Session 扩展包的状态。如果得到的回答是该代次已终止，Harness 会：
 
 1. 获取当前代次，不再指定旧代次；
 2. 在新代次上安装相同版本的相同扩展包，与原地重启后的做法一样；
 3. 把旧代次的 MCP 连接标记为已释放；
-4. 用新的所有者 ID 打开 MCP 连接和 Hook，这个 ID 由新的 binding 推导得出。
+4. 把新代次写进 Session 的配置记录；
+5. 用新的所有者 ID 打开 MCP 连接和 Hook，这个 ID 由该记录推导得出。
 
-Session 的配置版本保持不变。最初的想法是提交一个新版本，但行不通：Turn 进行中时，服务器拒绝修改配置。
+更换扩展包仍先在新代次上走正常的空闲门禁 `preparing` 提交，只在准入通过后的 drain 阶段遗忘已确认终止的旧代次，因此与运行中 Turn 并发的扩展包变更不会在空闲门禁拒绝前提前写入迁移或替换组件。
 
-另外三处也需要同样的规则：
+这条记录保持配置版本不变，只更换 Runtime。服务器在 Turn 进行中也接受这样的记录，同时仍然保留 Session 行锁、Workspace 匹配、`ACTIVE` 状态和子 Session 不可迁移校验，并要求除 `rootSnapshotRef` 必须变化外，其余所有内容字段与当前仍生效的 `active` 记录（包括变更失败之后）逐字段一致。最初的想法是提交一个新版本，但行不通：Turn 进行中时，服务器拒绝修改配置。
 
-- **关闭。** 尚未迁移的 Session 不需要迁移就能关闭。它在旧代次上持有的一切都视为已释放，不启动容器。关闭过程中没有任何步骤需要容器：在外部 Worker 上，即使容器没有丢失，现在关闭时也不会执行 `SessionEnd` Hook。
-- **正在停止的 Harness。** 它要交出自己的 Session。Session 在已终止代次上持有的一切，在这里同样视为已释放。在原型中，Harness 反而重试了整整 45 秒。
-- **当时正在运行的 Hook。** Harness 在等这个 Hook 的结果，但已经没有人能报告它，于是 Harness 拒绝取消。它需要把结果记录为未知，这样 Turn 才能取消。
+迁移必须写成记录，因为其他组件需要它。Session 的下一个 Harness 必须找到相同的所有者 ID，才能使用或释放它们。服务器在启动扩展包的 Agent 时，也从这条记录得知扩展包所在的 Runtime。在第 4 步之前崩溃，会重新迁移一次；在它之后崩溃，不需要再做什么。
+
+如果一次更换扩展包失败了，原来的扩展包仍在使用。Session 仍然可以带着它们迁移。
+
+`write_file` 和 `edit` 在修改文件之前会备份旧内容，这些备份也随容器一起消失，而 Session 缺少备份时不会开始 Turn。因此 Harness 会记录备份是在哪个 Runtime 上生成的。如果换了容器后找不到备份，Session 就从一份新的文件历史开始，之前各个 Turn 的修改也就不能再撤销。在同一个容器里缺少备份，仍然会被拒绝。这适用于每个 Session，不论是否带扩展包。
+
+另外三处遵循同样的规则：
+
+- **关闭。** 尚未迁移的 Session 不需要迁移就能关闭。它在旧代次上持有的一切都视为已释放，不启动容器。关闭过程中没有任何步骤需要容器：在外部 Worker 上，即使容器没有丢失，现在关闭时也不会执行 `SessionEnd` Hook。被容器丢失打断的调用不会阻塞关闭，因为终止记录证明了它的写入方已停止，见[已放弃的调用](workspace-profile-lifecycle.zh-CN.md#已放弃的调用)。
+- **正在停止的 Harness。** 它要交出自己的 Session。Session 在已终止代次上持有的一切，在这里同样视为已释放。
+- **当时正在运行的 Hook。** 已经没有人能报告它的结果。Harness 不再等待，并把结果记录为未知；之后的取消会结束这个 Hook 和 Turn。异步 Hook 会立即结束，因为没有 Turn 在等它。当时正在执行的 MCP 服务器请求会失败。
 
 ### 5. Worker 没有回应时，Broker 主动询问
 
-如果一个需要共享（workspace 隔离）外部 binding 的 Worker 的请求失败，Broker 就向提供方询问这个 binding，最多每 10 秒一次。调用方不会等待这次询问。这覆盖了等待运行中的命令、读取命令状态和取消三种情况。只要回答不是终止，一切不变。
+如果一个需要共享（workspace 隔离）外部 binding 的 Worker 的请求失败，Broker 就向提供方询问这个 binding，最多每 10 秒一次。调用方不会等待这次询问。这覆盖了启动命令、等待运行中的命令、读取命令状态和取消四种情况。只要回答不是终止，一切不变。
 
 没有这一步，运行中的 Turn 只有等到别的 Session 使用这个 Workspace 时，才会知道容器已经丢失。
+
+Turn 开始时，Broker 也会询问。后续 Turn 会直接接受最近 30 秒内的确认，不再检查 Worker（[#23371](2026-11-16-managed-workspace-provisioning-retry.zh-CN.md#热态-turn-补充23371)），但容器可能正好在这段时间里被删除。因此仍然向提供方问这一个问题，Turn 最多等 2 秒。如果回答是终止，这个 Turn 就在新容器上开始。没有回答或其他回答，一切不变。
 
 ### 用户看到什么
 
@@ -129,26 +141,31 @@ Session 的配置版本保持不变。最初的想法是提交一个新版本，
 
 ## 限制
 
-- 有 `ABANDONED` 调用的 Session 不能关闭。这个限制现在就存在，见[重启设计](2026-12-23-managed-external-worker-restart-active-turns.zh-CN.md)，这里也得到了确认。既然能证明写入方已停止，以后可以另做改动来取消这个限制。
 - 绑定到某一个确切代次的子 Session 仍以 `409 runtime_binding_changed` 拒绝，不会重新绑定到替代代次。
-- 容器内的状态会丢失：后台进程，以及 Workspace 之外的文件。
+- 没有 hosted-extension 配置记录（`config_install`）但使用 legacy MCP 设置或 Agent 定义级 MCP 服务器 / Hook 的 Session，在确认终止后仍可正常关闭、挂起和取消被中断的调用，但不能把旧 MCP/Hook owner 迁移到新容器继续使用 MCP/Hook 工具。
+- 容器内的状态会丢失：后台进程、Workspace 之外的文件，以及对之前文件修改的撤销能力。在本次改动之前写入的文件历史记录不包含 `runtimeBindingId`，在后续 Turn 写入绑定标记之前按同容器（拒绝）做 fail-closed 处理。
+- 如果更换扩展包时在提交之后被容器丢失打断，这次更换会停在恢复状态，Session 也随之停住。出现这种情况的时间窗口很短。
 - 如果提供方无法确认终止，Workspace 和现在一样保持阻塞。
+- 如果容器在 Turn 开始之后才被删除，要等这个 Turn 用到它时才会发现。这个 Turn 可能因此失败。
 
 ## 结果
 
-以下用例使用真实的 server、Harness、Worker 和 MySQL，Broker 部分是已实现的代码。提供方是模拟的，“容器”是同一台机器上的一个进程命名空间，所以时间不包含真实容器的启动时间。每个用例运行了一到两次。
+以下用例使用真实的 server、Harness、Worker 和 MySQL。提供方是模拟的，“容器”是同一台机器上的一组进程，所以时间不包含真实容器的启动时间。每个用例运行一到两次。Session 带有一个扩展包，其中有一个 MCP 服务器和一个 Hook。
 
-“现在的 Harness”是 main（`eeb5c77bfb`）。“Harness 原型”增加了第 4 节中 Turn 之前的迁移，但没有另外三处。
+“之前”是 main（`c4afb3234a`）的 Harness，此时 server 已经有 Broker 部分。
 
-| 用例                                            | 现在的 Harness                                                                                                          | Harness 原型                                                      |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| 丢失之后的新 Session                            | 它的 Turn 在 1 到 3 秒后完成                                                                                            | 4 秒                                                              |
-| 无运行，不带扩展包的已有 Session                | 下一条消息 1.3 秒完成。第二条消息、另一个 Session 和关闭也都正常                                                        | 代码与现在相同                                                    |
-| 无运行，带 MCP 服务器和两个 Hook 的已有 Session | 下一条消息失败                                                                                                          | 3.4 秒完成。第二条消息、另一个 Session 和关闭都正常               |
-| 有命令在运行                                    | 没有其他 Session 时，3 秒内就能发现。取消后 3 秒内 Turn 结束。命令没有再次执行。只有不带扩展包的 Session 下一条消息正常 | 相同，并且每个 Session 的下一条消息都正常。关闭被拒绝（已知限制） |
-| 有 Hook 在运行                                  | 新 Session 正常。Turn 无法取消：观察了 90 秒                                                                            | 未测                                                              |
-| 丢失后第一个操作就是关闭                        | 不带扩展包的 Session 正常，带扩展包的 Session 被拒绝                                                                    | 带扩展包的 Session 被拒绝：缺少第 4 节的这部分。其他 Session 正常 |
-| `GONE` 不带记录                                 | Workspace 保持阻塞，与之前相同                                                                                          | 未测                                                              |
+| 用例                                           | 之前                                              | 现在                                     |
+| ---------------------------------------------- | ------------------------------------------------- | ---------------------------------------- |
+| 无运行，下一条消息                             | 失败                                              | 1.6 秒完成，第二条消息 0.9 秒            |
+| 另一个 Session 的下一条消息，以及新 Session    | 另一个失败，新的正常                              | 都正常，分别为 1.7 秒和 1.5 秒           |
+| 丢失之前改写过文件的 Session                   | 失败，不带扩展包时也一样                          | 正常，但之前的修改不能再撤销             |
+| 错过了一个容器、直接用到再下一个容器的 Session | 未测                                              | 下一条消息 1.1 秒完成                    |
+| 迁移之后由另一个 Harness 接管 Session          | 未测                                              | 下一条消息在同一个容器里正常执行         |
+| 有 Hook 在运行                                 | Turn 无法取消：观察了 90 秒                       | 取消后 0.2 秒结束，下一条消息 2.6 秒完成 |
+| 有 MCP 工具或命令在运行                        | 取消后 3 秒内结束。不会再次执行，但下一条消息失败 | 取消后 2 秒内结束，下一条消息 2 秒完成   |
+| 丢失后第一个操作就是关闭                       | 被拒绝                                            | 0.3 秒完成，不启动新容器                 |
+| 停止持有这类 Session 的 Harness                | 未在最终环境中测量。原型会一直重试到 45 秒的上限  | 用时 2.5 秒                              |
+| `GONE` 不带记录                                | Workspace 保持阻塞                                | 相同                                     |
 
 用 H2 和 MySQL 8.4 的测试覆盖了两个 Broker 同时得知终止的情况：只启动一个新容器。
 
@@ -158,12 +175,14 @@ Session 的配置版本保持不变。最初的想法是提交一个新版本，
 
 - 没有数据库结构变更，也没有新的配置项。
 - 旧的 server 会忽略这条记录，和现在一样阻塞 Workspace。旧的提供方不会发送它。
-- 旧的 Harness 搭配新的 server 时，新 Session 正常，不带扩展包的已有 Session 也正常。带扩展包（MCP 服务器或 Hook）的已有 Session 会一直失败，直到它的 Harness 更新。
+- 旧的 Harness 搭配新的 server 时，新 Session 正常，不带扩展包、MCP 服务器或 Hook 的已有 Session 也正常。带扩展包（MCP 服务器或 Hook）的已有 Session 会一直失败，直到它的 Harness 更新。
+- 新的 Harness 搭配只有 Broker 部分的 server 时，回答里没有 `details.terminated` 标记。Harness 的行为与旧版相同。
+- 旧的 Harness 接到已经迁移过的 Session 时，不认识新的所有者 ID。该 Session 的 MCP 服务器和 Hook 在那里会失败，直到由新的 Harness 接管。
 
 ## 交付
 
 1. **Broker：** 第 1 到第 3 节和第 5 节。新 Session 和不带扩展包的已有 Session 可用，命令被中断的 Turn 可以取消。
-2. **Harness：** 第 4 节。带扩展包的已有 Session 恢复可用，停在 Hook 里的 Turn 可以取消。
+2. **Harness：** 第 4 节。带扩展包的已有 Session 恢复可用，改写过文件的 Session 也恢复可用，停在 Hook 里的 Turn 可以取消。这部分在 server 上也有小改动：标记已确认的回答，并接受迁移记录。
 
 第一个 PR 还要更新写明“`GONE` 从不触发更换”的文档：[外部 Workspace 设计](2026-10-25-external-hosted-workspace.zh-CN.md)、[外部提供方设计](2026-10-23-external-runtime-provider.zh-CN.md)和 [Runtime Broker 指南](../../packages/managed-agent-server/docs/runtime-broker.md)。
 
@@ -174,6 +193,7 @@ Session 的配置版本保持不变。最初的想法是提交一个新版本，
 - 结果表中的所有用例都正常。正在停止的 Harness 不会为已终止的代次等待。
 - Hook 运行期间丢失容器，不会阻塞 Workspace，并且 Turn 可以取消。
 - 被中断的命令只执行一次。
+- 有 Hook、MCP 调用和命令被中断的 Session，在取消对应的 Turn 之后可以关闭。
 - 以下情况 Workspace 保持阻塞：`GONE` 不带记录、记录中的 ID 不对、记录多出或缺少字段，以及容器被暂停（`UNKNOWN`）。
 - 两个 server 副本同时得知终止时，只创建一个新代次。
 - 临时存储和其他 Runtime 提供方的行为与之前相同。

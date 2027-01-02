@@ -239,7 +239,7 @@ export const ModelTriggerButton = forwardRef<
   Omit<ComponentPropsWithoutRef<'button'>, 'children' | 'title'> & {
     ariaLabel: string;
     chipLabel: string;
-    displayText: string;
+    displayText: ReactNode;
     showModelLabel: boolean;
     icon: ReactNode;
     health: WebShellModelRouteHealth | undefined;

@@ -96,11 +96,35 @@ function cloneSourceCopyOffsets(
   };
 }
 
+const MAX_SOURCE_BLOCK_COUNT_CACHE_ENTRIES = 1000;
+const sourceBlockCountCache = new Map<
+  string,
+  ReturnType<typeof countMarkdownSourceBlocks>
+>();
+
+function getCachedMarkdownSourceBlockCounts(
+  text: string,
+): ReturnType<typeof countMarkdownSourceBlocks> {
+  const cached = sourceBlockCountCache.get(text);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const counts = countMarkdownSourceBlocks(text);
+  if (sourceBlockCountCache.size >= MAX_SOURCE_BLOCK_COUNT_CACHE_ENTRIES) {
+    const oldestKey = sourceBlockCountCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      sourceBlockCountCache.delete(oldestKey);
+    }
+  }
+  sourceBlockCountCache.set(text, counts);
+  return counts;
+}
+
 function addSourceBlockCounts(
   offsets: MarkdownSourceCopyIndexOffsets,
   text: string,
 ) {
-  const counts = countMarkdownSourceBlocks(text);
+  const counts = getCachedMarkdownSourceBlockCounts(text);
   for (const [lang, count] of counts.codeBlockLanguageCounts) {
     const current = offsets.codeBlockLanguageCounts.get(lang) ?? 0;
     offsets.codeBlockLanguageCounts.set(lang, current + count);
@@ -144,27 +168,72 @@ const VP_BANNER_ITEM: VpBannerItem = { type: 'vp-banner', id: VP_BANNER_ID };
 
 // Pure functions with no closure deps — defined outside the component so they
 // are stable references and never trigger useMemo/useCallback invalidation.
-// index 0 is always the banner sentinel (VP_BANNER_ITEM is prepended first).
-const virtualEstimatedItemHeight = (index: number) => (index === 0 ? 10 : 3);
 const virtualKeyExtractor = (item: VpItem) =>
   item.type === 'vp-banner'
     ? 'vp-banner'
     : item.type === 'process'
-      ? `process-${item.id}-${item.members.length}`
+      ? `process-${item.id}`
       : item.id >= 0
         ? `h-${item.id}`
         : `p-${-item.id - 1}`;
+const virtualHeightCacheKey = (item: VpItem): string | undefined => {
+  if (item.type === 'vp-banner' || item.type === 'process') return undefined;
+  if (item.type === 'tool_group') {
+    return item.batchId ? `tool_group:${item.batchId}` : undefined;
+  }
+  if (
+    item.type === 'gemini' ||
+    item.type === 'gemini_content' ||
+    item.type === 'gemini_thought' ||
+    item.type === 'gemini_thought_content' ||
+    item.type === 'user'
+  ) {
+    const text = item.text;
+    return `${item.type}:${text.length}:${text.slice(0, 48)}:${text.slice(-48)}`;
+  }
+  return undefined;
+};
 const virtualIsStaticItem = (item: VpItem) =>
   item.type === 'vp-banner' || item.id > 0;
+
+function estimateVpItemHeight(item: VpItem | undefined, width: number): number {
+  if (!item) return 3;
+  if (item.type === 'vp-banner') return 10;
+  if (item.type === 'process') return 2;
+  if (
+    item.type === 'gemini' ||
+    item.type === 'gemini_content' ||
+    item.type === 'user'
+  ) {
+    const wrapCols = Math.max(20, width - 6);
+    const lines = item.text.split('\n');
+    let rows = item.type === 'gemini' ? 1 : 0;
+    for (const line of lines) {
+      rows += Math.max(1, Math.ceil(Math.max(1, line.length) / wrapCols));
+    }
+    return rows;
+  }
+  if (
+    item.type === 'gemini_thought' ||
+    item.type === 'gemini_thought_content'
+  ) {
+    return item.type === 'gemini_thought' ? 2 : 0;
+  }
+  return 3;
+}
 
 interface MainContentProps {
   footerRef?: RefObject<DOMElement | null>;
   scrollActionsRef?: React.MutableRefObject<ScrollActions | null>;
+  freezeViewport?: boolean;
+  suggestionsOverlayOpen?: boolean;
 }
 
 export const MainContent = ({
   footerRef,
   scrollActionsRef,
+  freezeViewport = false,
+  suggestionsOverlayOpen = false,
 }: MainContentProps) => {
   const { version } = useAppContext();
   const uiState = useUIState();
@@ -176,6 +245,8 @@ export const MainContent = ({
   } = useThoughtExpanded();
   const { expandedBatchIds, toggleBatch } = useToolDetailsExpanded();
   const streamingState = uiState.streamingState;
+  const streamingActiveRef = useRef(streamingState !== StreamingState.Idle);
+  streamingActiveRef.current = streamingState !== StreamingState.Idle;
   const showScrollbar = uiState.showScrollbar ?? true;
   const {
     pendingHistoryItems,
@@ -262,17 +333,21 @@ export const MainContent = ({
     let runningOffsets = cloneSourceCopyOffsets(pendingStartSourceCopyOffsets);
 
     return pendingHistoryItems.map((item) => {
+      // Stabilize the `id: 0` wrapper per pendingHistoryItems entry so memoized
+      // HistoryItemDisplay and escapeAnsiCtrlCodes don't invalidate on unrelated
+      // parent re-renders (e.g. typing or timer ticks).
+      const displayItem: HistoryItem = { ...item, id: 0 };
       if (item.type === 'gemini') {
         runningOffsets = createEmptySourceCopyOffsets();
         const offsets = cloneSourceCopyOffsets(runningOffsets);
         addSourceBlockCounts(runningOffsets, item.text);
-        return { item, sourceCopyIndexOffsets: offsets };
+        return { item: displayItem, sourceCopyIndexOffsets: offsets };
       }
 
       if (item.type === 'gemini_content') {
         const offsets = cloneSourceCopyOffsets(runningOffsets);
         addSourceBlockCounts(runningOffsets, item.text);
-        return { item, sourceCopyIndexOffsets: offsets };
+        return { item: displayItem, sourceCopyIndexOffsets: offsets };
       }
 
       // Steer items (sentToModel === false) are mid-turn injections, not turn
@@ -281,7 +356,7 @@ export const MainContent = ({
         runningOffsets = createEmptySourceCopyOffsets();
       }
 
-      return { item, sourceCopyIndexOffsets: undefined };
+      return { item: displayItem, sourceCopyIndexOffsets: undefined };
     });
   }, [pendingHistoryItems, pendingStartSourceCopyOffsets]);
 
@@ -519,15 +594,16 @@ export const MainContent = ({
       ),
     [allVirtualItems, expandedBatchIds, expandedHeadIds],
   );
-  const getVirtualKey = useCallback(
-    (item: VpItem) =>
-      `${virtualKeyExtractor(item)}${
-        item.type === 'process' &&
-        isProcessExpanded(item, expandedBatchIds, expandedHeadIds)
-          ? '-expanded'
-          : ''
-      }`,
-    [expandedBatchIds, expandedHeadIds],
+  const allVirtualItemsRef = useRef(allVirtualItems);
+  const terminalWidthRef = useRef(terminalWidth);
+  terminalWidthRef.current = terminalWidth;
+  const virtualEstimatedItemHeight = useCallback(
+    (index: number) =>
+      estimateVpItemHeight(
+        allVirtualItemsRef.current[index],
+        terminalWidthRef.current,
+      ),
+    [],
   );
 
   // Source-copy index offsets propagation. The legacy <Static> path threads
@@ -592,9 +668,47 @@ export const MainContent = ({
     embeddedShellFocused: uiState.embeddedShellFocused,
     isEditorDialogOpen: uiState.isEditorDialogOpen,
   };
+  const liveScrollContainerHeight = Math.max(0, availableTerminalHeight ?? 0);
+  const frozenViewportRef = useRef<{
+    items: VpItem[];
+    scrollContainerHeight: number;
+    hasPending: boolean;
+    sourceCopyOffsetsByHistoryItem: typeof sourceCopyOffsetsByHistoryItem;
+    terminalWidth: number;
+    terminalHeight: number;
+  } | null>(null);
+  if (
+    !freezeViewport ||
+    !frozenViewportRef.current ||
+    frozenViewportRef.current.terminalWidth !== terminalWidth ||
+    frozenViewportRef.current.terminalHeight !== uiState.terminalHeight
+  ) {
+    frozenViewportRef.current = {
+      items: allVirtualItems,
+      scrollContainerHeight: liveScrollContainerHeight,
+      hasPending: pendingHistoryItems.length > 0,
+      sourceCopyOffsetsByHistoryItem,
+      terminalWidth,
+      terminalHeight: uiState.terminalHeight,
+    };
+  }
+  const displayVirtualItems = freezeViewport
+    ? frozenViewportRef.current.items
+    : allVirtualItems;
+  const displayScrollContainerHeight = freezeViewport
+    ? frozenViewportRef.current.scrollContainerHeight
+    : liveScrollContainerHeight;
+  const displayHasPending = freezeViewport
+    ? frozenViewportRef.current.hasPending
+    : pendingHistoryItems.length > 0;
+  const displaySourceCopyOffsets = freezeViewport
+    ? frozenViewportRef.current.sourceCopyOffsetsByHistoryItem
+    : sourceCopyOffsetsByHistoryItem;
+  allVirtualItemsRef.current = displayVirtualItems;
+
   const pendingAvailableTerminalHeight =
-    pendingHistoryItems.length > 0 && uiState.constrainHeight
-      ? availableTerminalHeight
+    displayHasPending && uiState.constrainHeight
+      ? displayScrollContainerHeight
       : undefined;
   const hasPendingPlainTextConfirmation = pendingHistoryItems.some(
     (item) =>
@@ -615,7 +729,24 @@ export const MainContent = ({
   // Streaming-only state — including pending source-copy offsets — is read
   // from refs so callback identity is stable.
   const renderVirtualItem = useCallback(
-    ({ item, isInViewport }: { item: VpItem; isInViewport: boolean }) => {
+    ({
+      item,
+      index,
+      isInViewport,
+    }: {
+      item: VpItem;
+      index: number;
+      isInViewport: boolean;
+    }) => {
+      const prevVpItem =
+        index > 0 ? allVirtualItemsRef.current[index - 1] : undefined;
+      const followsBanner = prevVpItem?.type === 'vp-banner';
+      const previousHistoryItem =
+        prevVpItem &&
+        prevVpItem.type !== 'vp-banner' &&
+        prevVpItem.type !== 'process'
+          ? prevVpItem
+          : undefined;
       if (item.type === 'vp-banner') {
         return (
           <Box flexDirection="column">
@@ -638,6 +769,7 @@ export const MainContent = ({
             width={Math.max(1, terminalWidth - 4)}
             expanded={expanded}
             interactive={!uiState.dialogsVisible}
+            justAbsorbed={streamingActiveRef.current}
             onToggle={() => {
               if (!expanded) {
                 toggleBatch(expansionKey);
@@ -671,7 +803,7 @@ export const MainContent = ({
       const isPending = item.id < 0;
       const sourceCopyIndexOffsets = isPending
         ? pendingSourceCopyOffsetsRef.current[-item.id - 1]
-        : sourceCopyOffsetsByHistoryItem.get(item);
+        : displaySourceCopyOffsets.get(item);
       if (isPending) {
         const ps = pendingStateRef.current;
         return (
@@ -683,6 +815,8 @@ export const MainContent = ({
               uiState.constrainHeight ? MAX_GEMINI_MESSAGE_LINES : undefined
             }
             item={{ ...item, id: 0 }}
+            previousItem={previousHistoryItem}
+            followsBanner={followsBanner}
             isPending={true}
             isFocused={!ps.isEditorDialogOpen && !uiState.dialogsVisible}
             activeShellPtyId={ps.activePtyId}
@@ -704,6 +838,8 @@ export const MainContent = ({
             uiState.constrainHeight ? MAX_GEMINI_MESSAGE_LINES : undefined
           }
           item={item}
+          previousItem={previousHistoryItem}
+          followsBanner={followsBanner}
           isPending={false}
           isFocused={!uiState.dialogsVisible}
           commands={uiState.slashCommands}
@@ -722,7 +858,7 @@ export const MainContent = ({
       mainAreaWidth,
       staticAreaMaxItemHeight,
       uiState.slashCommands,
-      sourceCopyOffsetsByHistoryItem,
+      displaySourceCopyOffsets,
       fullDetail,
       expandedMembers,
       expandedBatchIds,
@@ -737,10 +873,7 @@ export const MainContent = ({
   );
 
   if (useVirtualScroll) {
-    const scrollContainerHeight = Math.max(
-      0,
-      uiState.availableTerminalHeight ?? 0,
-    );
+    const scrollContainerHeight = displayScrollContainerHeight;
     // While the context menu is open it owns the pointer and keyboard: the
     // scroll list goes quiet so clicks/keys don't leak into the content under
     // the menu. The selection controller only PAUSES (it must keep the current
@@ -758,19 +891,21 @@ export const MainContent = ({
       (!uiState.dialogsVisible ||
         uiState.confirmationRequest?.allowHistoryScroll === true) &&
       contextMenuOpen === null &&
-      !btwPanelOwnsViewport;
+      !btwPanelOwnsViewport &&
+      !suggestionsOverlayOpen;
 
     return (
       <OverflowProvider>
         <ScrollableList
           ref={scrollRef}
           hasFocus={viewportInteractive}
-          data={allVirtualItems}
+          data={displayVirtualItems}
           renderItem={renderVirtualItem}
           estimatedItemHeight={virtualEstimatedItemHeight}
-          keyExtractor={getVirtualKey}
+          keyExtractor={virtualKeyExtractor}
+          heightCacheKey={virtualHeightCacheKey}
           initialScrollIndex={
-            allVirtualItems.length <= 1 ? 0 : SCROLL_TO_ITEM_END
+            displayVirtualItems.length <= 1 ? 0 : SCROLL_TO_ITEM_END
           }
           isStaticItem={virtualIsStaticItem}
           containerHeight={scrollContainerHeight}
@@ -778,7 +913,7 @@ export const MainContent = ({
           showScrollbar={showScrollbar}
         />
         <TextSelectionController
-          isActive={!uiState.dialogsVisible}
+          isActive={!uiState.dialogsVisible && !suggestionsOverlayOpen}
           eventsPaused={contextMenuOpen !== null}
           getViewportRect={() => scrollRef.current?.getViewportRect() ?? null}
           getAdditionalSelectableRects={() =>
@@ -799,7 +934,7 @@ export const MainContent = ({
           selectionQueryRef={selectionQueryRef}
         />
         <ContentMouseController
-          isActive={!uiState.dialogsVisible}
+          isActive={!uiState.dialogsVisible && !suggestionsOverlayOpen}
           getViewportRect={() => scrollRef.current?.getViewportRect() ?? null}
           hitTestScrollbar={(location) =>
             scrollRef.current?.hitTestScrollbar(location) ?? false
@@ -832,21 +967,27 @@ export const MainContent = ({
                 <Notifications key="notifications" />,
               ]
             : []),
-          ...staticHistoryItems.map(({ item: h, sourceCopyIndexOffsets }) => (
-            <HistoryItemDisplay
-              terminalWidth={terminalWidth}
-              mainAreaWidth={mainAreaWidth}
-              availableTerminalHeight={staticAreaMaxItemHeight}
-              availableTerminalHeightLlm={MAX_GEMINI_MESSAGE_LINES}
-              key={h.id}
-              item={h}
-              isPending={false}
-              commands={uiState.slashCommands}
-              sourceCopyIndexOffsets={sourceCopyIndexOffsets}
-              thoughtHeadId={thoughtHeadIdByItem.get(h)}
-              fullDetail={fullDetail}
-            />
-          )),
+          ...staticHistoryItems.map(
+            ({ item: h, sourceCopyIndexOffsets }, idx) => (
+              <HistoryItemDisplay
+                terminalWidth={terminalWidth}
+                mainAreaWidth={mainAreaWidth}
+                availableTerminalHeight={staticAreaMaxItemHeight}
+                availableTerminalHeightLlm={MAX_GEMINI_MESSAGE_LINES}
+                key={h.id}
+                item={h}
+                previousItem={
+                  idx > 0 ? staticHistoryItems[idx - 1]?.item : undefined
+                }
+                followsBanner={idx === 0 && effectiveStaticEviction.epoch === 0}
+                isPending={false}
+                commands={uiState.slashCommands}
+                sourceCopyIndexOffsets={sourceCopyIndexOffsets}
+                thoughtHeadId={thoughtHeadIdByItem.get(h)}
+                fullDetail={fullDetail}
+              />
+            ),
+          ),
         ]}
       >
         {(item) => item}
@@ -901,7 +1042,7 @@ export const MainContent = ({
                   }
                   terminalWidth={terminalWidth}
                   mainAreaWidth={mainAreaWidth}
-                  item={{ ...item, id: 0 }}
+                  item={item}
                   isPending={true}
                   isFocused={!uiState.isEditorDialogOpen}
                   activeShellPtyId={uiState.activePtyId}

@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ModToolRunner } from '@qwen-code/qwen-code-core/mods/tool-events.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type {
   ModRenderHost,
@@ -17,7 +18,6 @@ import {
   type ModRenderElement,
   type ModRenderSite,
 } from '@qwen-code/qwen-code-core/mods/render-tree.js';
-import type { ModToolCall } from '@qwen-code/qwen-code-core/mods/tool-events.js';
 import { MOD_MAX_BYTES } from '@qwen-code/qwen-code-core/mods/types.js';
 import { ModSession, type ModTerminalHost } from './mod-session.js';
 
@@ -129,14 +129,16 @@ describe('Mod session renders', () => {
     const order: string[] = [];
     const runtime = {
       hasToolHooks: false,
+      hearsTool: () => true,
       renderHooks: ['token-weather'],
       renderHooksFor(site: ModRenderSite): readonly string[] {
         return sites.includes(site) ? this.renderHooks : [];
       },
       failed: new Map<string, string>(),
+      skipped: new Map<string, string[]>(),
       turnHooks: { start: false, complete: [] as string[] },
       getCommands: () => [],
-      runTool: vi.fn<ModToolCall>(async (call, next, signal) =>
+      runTool: vi.fn<ModToolRunner>(async (call, next, signal) =>
         next(call, signal, async (_input, verdict) => verdict),
       ),
       render: vi.fn<ModRuntime['render']>(async (request) => {

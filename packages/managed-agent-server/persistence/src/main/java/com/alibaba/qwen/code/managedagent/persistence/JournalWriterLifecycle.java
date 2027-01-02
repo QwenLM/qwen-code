@@ -213,8 +213,7 @@ final class JournalWriterLifecycle {
                     tenantId, sessionId, sessionId);
         }
         if (authority != null) {
-            JdbcWorkspaceLifecycleStore.requireClaim(jdbc, tenantId, sessionId, authority,
-                    JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority));
+            fencing.requireAcquireAuthority(tenantId, sessionId, authority);
         } else {
             fencing.requireOrdinaryAdmission(tenantId, sessionId);
         }
@@ -328,7 +327,7 @@ final class JournalWriterLifecycle {
         Timestamp now = authority == null
                 ? fencing.requireNoLifecycleClaimAndNow(tenantId, sessionId)
                 : storeRows.databaseNow();
-        boolean cleanup = authority != null && JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority);
+        boolean cleanup = fencing.isResourceCleanupClaim(tenantId, sessionId, authority);
         // A resident cleanup writer may outlive its lease while the coordinator
         // is down; its token and generation must still own the locked head.
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(),

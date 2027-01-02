@@ -210,6 +210,9 @@ function createMockClient(
       .mockResolvedValue({ items: [sampleExperience] }),
     upsertInboxExperience: vi.fn().mockResolvedValue(sampleExperience),
     deleteInboxExperience: vi.fn().mockResolvedValue({ deleted: true }),
+    listInboxSkills: vi.fn().mockRejectedValue({ status: 404 }),
+    installInboxSkill: vi.fn(),
+    uninstallInboxSkill: vi.fn(),
     listInboxProposals: vi
       .fn()
       .mockImplementation(async (query?: { status?: string }) => ({

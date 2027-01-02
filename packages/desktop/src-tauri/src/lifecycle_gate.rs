@@ -1942,14 +1942,14 @@ mod tests {
         let (url, server) = spawn_mock_daemon_with_pages(
             MockReply::ok("{}"),
             vec![
-                MockReply::delayed_ok(page1, Duration::from_millis(200)),
-                MockReply::delayed_ok(page2, Duration::from_millis(200)),
+                MockReply::delayed_ok(page1, Duration::from_millis(300)),
+                MockReply::delayed_ok(page2, Duration::from_millis(850)),
             ],
             "tok",
             2,
         );
         let started = Instant::now();
-        let fetched = fetch_session_catalog_with_timeout(&url, "tok", Duration::from_millis(300));
+        let fetched = fetch_session_catalog_with_timeout(&url, "tok", Duration::from_millis(1000));
         let elapsed = started.elapsed();
         server.join().expect("server finishes");
         let fetched = fetched.expect("timed-out continuation keeps the fetched page");

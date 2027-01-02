@@ -59,15 +59,14 @@
    - 将 `workspaceCwd` 动态注册进 `workspaceRegistry` 为 `active`、`trusted`、不可移除（`removable: false`）的非主工作区运行时（递增 `workspaceRegistry.revision`，使后续 `POST /workspaces { cwd, persist: true }` 调用幂等返回 HTTP `200`，而未携带 `persist: true` 的重复注册返回 `409 workspace_exists`）；无论是新创建的 `standby-bound` 运行时还是被采纳的既有受信任工作区，均在绑定后锁定不可移除（`DELETE /workspaces/:workspace` 返回 `409`）且不可变更信任状态——在 REST（`/workspace(s)/.../trust/{request,grant}` 返回 `409 standby_bound_trust_fixed`）与 ACP JSON-RPC（`_qwen/workspace/trust/{request,grant}` 返回 `INVALID_REQUEST` `standby_bound_trust_fixed`）双通道统一强制执行；通过直绑认领已停泊的 Standby ACP（透传环境增量与轻量 bootstrap 标记避免 fingerprint 失配，同时在 HTTP 入口校验 PR-2/PR-5 可选元数据字段），挂载至该工作区 `AcpSessionBridge`（带 `keepAliveMs` 保活），并等待完整 ACP `initialize` 完成后返回 `200`。
 
 4. **`GET /capabilities` 能力协商**：
-   - 标准 `qwen serve` 模式下 `features` 保持 `ServeFeature[]` 数组（100% 向后兼容）。
-   - `--standby-only` 模式下（同时覆盖启动期 bootstrap 与运行期 `/capabilities` 路由，并计入 ETag `cacheKey`），`features` 输出为 JSON Object，将全部已启用的 serve 特性置为 `true`，并附带布尔键 `standbyBind`、`bootstrapAndPromptV1`、`compiledExtensionIndexV1`；顶层不含非空 `error`、`errorCode`、`code` 或非 `true` 的 `success`，保留 `workspaces[]` 与 `qwenCodeVersion`。
-   - 一方客户端（`@qwen-code/sdk`、`sdk-java`、`chrome-extension`、Web Shell 可用性探测与 Provider、daemon 通道 worker）自动将布尔映射形态的 `features` 归一化为 `string[]`（保留所有 `true` 项并排除 `false` 项），使既有能力判断在 `--standby-only` 下无缝工作。
+   - 无论标准 `qwen serve` 模式还是 `--standby-only` 模式（同时覆盖启动期 bootstrap 与运行期 `/capabilities` 路由，并计入 ETag `cacheKey`），`features` 始终保持去重后的 `string[]` 数组形态，对既有按数组解析的消费方保持 100% 向后兼容、零破坏性变更。
+   - `--standby-only` 模式下，在全部已启用的标准 serve 特性之外，将启用的 standby/预热能力标识（`standbyBind`、`bootstrapAndPromptV1`、`compiledExtensionIndexV1`）直接追加进 `features` 数组；顶层不含非空 `error`、`errorCode`、`code` 或非 `true` 的 `success`，保留 `workspaces[]` 与 `qwenCodeVersion`。
 
 ### PR-2：L1 预编译扩展索引与 `POST /qwen/control/compiled-index/reload`
 
 - 新增只读内存目录 `SharedCompiledExtensionCatalog`（`packages/core/src/extension/compiled-extension-catalog.ts`），解析 schema v1 `compiled-index.current.json` 的纯 CAS 指针条目 `{ name, version, sha256, casPath }`（安全跟随相对软链、强制 `realpath` 根目录边界与 `basename === sha256` 校验）。索引中的 `skills`、`mcpServers` 与 `hooks` 均为可选字段：未提供或为 `null` 时由 `hydrateExt()` 在 `qwen-code` 内部统一解析 `qwen-extension.json`、`hooks/hooks.json` 与 `<cas>/skills`（与 `ExtensionManager` 保持 1:1 一致，含安装残留过滤、单技能解析失败跳过并标记 `skillsDiscoveryHasErrors`、`O_NOFOLLOW` 防逃逸与 `attachLazySkillBody`），并直接从已加载定义派生 `hookSummaries` 与 MCP 服务键列表（单一解析器防漂移，同时向后兼容预填索引字段）。
 - 新增主监听 Bearer 鉴权的 `POST /qwen/control/compiled-index/reload`（路由归属：**process-global**）：先校验再原子交换内存指针，保存最新索引路径供停泊 Standby 绑定帧下发，并通过 `SERVE_CONTROL_EXT_METHODS` 通知已活 ACP 子进程热切（不重启 ACP，失败时回滚已通知子进程），成功返回 `200 { accepted: true, rev }`。
-- 当扩展 pin 匹配时，从 L1 目录直接水合 `ExtensionManager`、`SkillManager`、Hook 与静态 MCP 元数据并写入 `workspaceSessionCache`；在 `--standby-only` 下置 `features.compiledExtensionIndexV1 = true`。
+- 当扩展 pin 匹配时，从 L1 目录直接水合 `ExtensionManager`、`SkillManager`、Hook 与静态 MCP 元数据并写入 `workspaceSessionCache`；在 `--standby-only` 下于 `features` 数组中宣告 `'compiledExtensionIndexV1'`。
 
 ### PR-3：精简 `POST /session` 与非 Worktree `workingDir`/`initialCwd`
 
@@ -82,7 +81,7 @@
   - 要求目标 `:workspace` 已经完成注册、处于激活且受信任状态（未注册或不受信任按既有错误码拒绝，严禁回退至主运行时）。
   - 原子执行冲突检查（`409 ATTEMPT_IN_FLIGHT`、`409 SESSION_ALREADY_EXISTS`），生成严格区别于 `promptAttemptId` 的 `promptId`，在首轮入队前通过 `suppressStartupEvents: true` 抑制启动早发事件使入队前 cursor 严格为 `"0"` 且匹配 `eventEpoch`（兼容 `QWEN_SERVE_SSE_COALESCE_MS=0` 连续回放），返回 `clientId` 与整型 epoch ms `t3_container_in_ms`、`t4_llm_request_sent_ms`（通过链式 `observeRequestDispatch` / `wrapFetchForRequestDispatch` 经 `CHILD_NOTIFICATIONS.llmRequestDispatched` 上报且不写入 SSE 事件总线，与早结束/错误/短超时竞速，绝不等待 LLM 首 Token）。
 - 扩展 `GET /session/:id/turns/:promptId`（路由归属：**live-session-owner** + 有界融合回执表），在 `withOwnerReadSession` 之前先查融合 attempt 回执（执行中绝不返回 `404`；保留工作区信任/排空校验及既有 `promptId` 实时状态查询行为）。
-- 在 `--standby-only` 下置 `features.bootstrapAndPromptV1 = true`。
+- 在 `--standby-only` 下于 `features` 数组中宣告 `'bootstrapAndPromptV1'`。
 
 ### PR-5：异步 Hook/JSONL、首轮有界 Git 状态与 2 vCPU 首轮 CPU 避让门
 
@@ -98,7 +97,7 @@
 
 ## 风险与后续兼容说明
 
-- **`--standby-only` 下 Object 形态 `features` 的消费侧兼容说明**：`@qwen-code/sdk`、`sdk-java`、`chrome-extension`、Web Shell 与 daemon 通道 worker 已自动兼容并将布尔映射形态的 `features` 归一化为 `string[]`；同一 Pod 上若仍有强断言 `Array.isArray(features)` 的外部旧调用方，须在启用 `--standby-only` 前将其升级为兼容布尔特性对象。
+- **`GET /capabilities` `features` 形态向后兼容**：无论标准模式还是 `--standby-only` 模式，`features` 均保持 `string[]` 数组（开启 `--standby-only` 时在数组中追加 `'standbyBind'`、`'bootstrapAndPromptV1'`、`'compiledExtensionIndexV1'`），对强断言 `Array.isArray(features)` 的既有调用方零破坏性变更；一方客户端（`@qwen-code/sdk`、`sdk-java`、`chrome-extension`、Web Shell 与 daemon 通道 worker）仍无缝兼容数组与旧布尔映射形态。
 - **核心改动门禁与可评审性**：5 个 PR 均按 `feat(...)` 归类，单个 PR 在 `packages/core/src/**` 的净增生产代码控制在 `< 500` 行以内，新增测试按主题拆分至 `< 1,000` 行的独立 sibling 测试文件。
 
 ## 验证方案与验收标准

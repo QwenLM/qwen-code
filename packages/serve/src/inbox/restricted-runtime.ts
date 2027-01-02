@@ -7,22 +7,27 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, sep } from 'node:path';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { parseModelReasoningCapabilities } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { stripRuntimeSnapshotPrefix } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
 import { findCliEntryPath } from '../support/commands/channel/cli-entry-path.js';
+import { isReasoningSelectionSupported } from '../support/acp-integration/model-configuration.js';
 import {
   collectProviderModelsForProtocol,
   getAuthTypeFromEnv,
 } from '../support/utils/modelConfigUtils.js';
+import type { TurnModelOverride } from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import type { InboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import {
   readSettingsSnapshot,
   type Settings,
 } from '@qwen-code/settings/config/settings.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
+import type { ModelRouteHealthListener } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -35,9 +40,11 @@ import {
   type RestrictedThreadConnection,
 } from './restricted-thread.js';
 import { RestrictedNotDeliveredError } from './restricted-delivery.js';
-import type {
-  createInboxRestrictedTurns,
-  RestrictedTurnCeiling,
+import type { InboxModelRoute } from './conversation-model.js';
+import {
+  type createInboxRestrictedTurns,
+  type RestrictedTurnCeiling,
+  RestrictedTurnSideEffectFreeFailureError,
 } from './restricted-turn.js';
 
 const DEFAULT_MAX_CONCURRENT_THREADS = 4;
@@ -273,6 +280,65 @@ export function resolveInboxRestrictedModel(
   };
 }
 
+function resolveTurnModel(
+  settings: Settings,
+  env: Readonly<NodeJS.ProcessEnv>,
+  route: InboxModelRoute | undefined,
+  effort: TurnModelOverride['reasoningEffort'],
+): RestrictedInheritedModel {
+  // The public selector is opaque. Match the daemon's exact registry entry
+  // against the isolated worker's provider settings, including its endpoint.
+  if (route?.protocol === 'openai') {
+    const provider = collectProviderModelsForProtocol(
+      settings.modelProviders,
+      settings.providerProtocol,
+      AuthType.USE_OPENAI,
+    ).find(
+      (p) =>
+        p.id === route.model &&
+        getModelPreferenceKey(AuthType.USE_OPENAI, p.id, p.baseUrl) ===
+          route.registryRouteKey,
+    );
+    if (provider?.baseUrl) {
+      const target = resolveInboxRestrictedModel(
+        {
+          ...settings,
+          model: { name: provider.id, baseUrl: provider.baseUrl },
+        },
+        env,
+      );
+      if (
+        target &&
+        target.model === route.model &&
+        target.apiKey === route.apiKey.trim()
+      ) {
+        if (effort) {
+          const configuredReasoning = parseModelReasoningCapabilities(
+            provider.capabilities?.reasoning,
+          );
+          if (
+            (provider.generationConfig?.reasoning === false &&
+              !configuredReasoning) ||
+            (configuredReasoning &&
+              !isReasoningSelectionSupported(
+                target.model,
+                effort,
+                false,
+                configuredReasoning,
+              ))
+          ) {
+            throw new RestrictedTurnSideEffectFreeFailureError(
+              'context_incompatible',
+            );
+          }
+        }
+        return target;
+      }
+    }
+  }
+  throw new RestrictedTurnSideEffectFreeFailureError('config_invalid');
+}
+
 export function createRestrictedModelSettingsReader(
   workspaceCwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
@@ -340,6 +406,8 @@ export interface InboxRestrictedRuntimeDeps {
   requestedSessionIdAdmission?: RequestedSessionIdAdmission;
   readAgentSettings: () => InboxAgentSettings;
   readUserSettings: () => Settings;
+  listModelRoutes?: () => readonly InboxModelRoute[];
+  onModelRouteHealth?: ModelRouteHealthListener;
   readEnv: () => Readonly<Record<string, string | undefined>>;
   isClosing: () => boolean;
   turns?: ReturnType<typeof createInboxRestrictedTurns>;
@@ -727,6 +795,10 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     expectedCeiling: RestrictedTurnCeiling,
     text: string,
     assertCurrent: () => void,
+    turnOptions?: {
+      modelOverride?: TurnModelOverride;
+      allowSideEffectFreeRetry?: boolean;
+    },
   ) {
     check(turns && !sealed && !isClosing());
     check(input.ceiling === undefined || input.ceiling === expectedCeiling);
@@ -744,27 +816,65 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     delete entry.retainedUntil;
     clearIdleTimer(entry);
     try {
-      return await entry.handle.run((client) =>
-        turns.run(
-          { ...input, ceiling: expectedCeiling },
-          text,
-          entry.runtime,
-          client,
-          () => {
-            const currentOwner = registry.resolveLiveSessionOwner(
-              input.sessionId,
-            );
-            check(
-              !sealed &&
-                !isClosing() &&
-                !entry.handle.isClosed() &&
-                currentOwner.kind === 'found' &&
-                currentOwner.runtime === entry.runtime &&
-                isEntryStillAuthorized(entry),
-            );
-            assertCurrent();
-          },
-        ),
+      const selector = turnOptions?.modelOverride?.modelServiceId;
+      const route = selector
+        ? deps
+            .listModelRoutes?.()
+            .find((candidate) => candidate.id === selector)
+        : undefined;
+      const modelRoute = selector
+        ? resolveTurnModel(
+            readUserSettings(),
+            readEnv(),
+            route,
+            turnOptions?.modelOverride?.reasoningEffort,
+          )
+        : undefined;
+      const workerRouteKey = modelRoute
+        ? getModelPreferenceKey(
+            AuthType.USE_OPENAI,
+            modelRoute.model,
+            modelRoute.baseUrl,
+          )
+        : undefined;
+      return await entry.handle.run(
+        (client) =>
+          turns.run(
+            { ...input, ceiling: expectedCeiling },
+            text,
+            entry.runtime,
+            client,
+            () => {
+              const currentOwner = registry.resolveLiveSessionOwner(
+                input.sessionId,
+              );
+              check(
+                !sealed &&
+                  !isClosing() &&
+                  !entry.handle.isClosed() &&
+                  currentOwner.kind === 'found' &&
+                  currentOwner.runtime === entry.runtime &&
+                  isEntryStillAuthorized(entry),
+              );
+              assertCurrent();
+            },
+            modelRoute ? { ...turnOptions, modelRoute } : turnOptions,
+          ),
+        route && workerRouteKey && deps.onModelRouteHealth
+          ? (event) => {
+              if (
+                event.routeKey === workerRouteKey &&
+                event.modelId === route.model &&
+                event.authType === AuthType.USE_OPENAI
+              ) {
+                deps.onModelRouteHealth?.(
+                  event.routeKey === route.registryRouteKey
+                    ? event
+                    : { ...event, routeKey: route.registryRouteKey },
+                );
+              }
+            }
+          : undefined,
       );
     } finally {
       if (live.get(entry.sessionId) === entry && !entry.handle.isClosed()) {
@@ -888,19 +998,34 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
       input: Omit<RestrictedTurnInput, 'ceiling'>,
       text: string,
       assertCurrent: () => void,
+      turnOptions?: {
+        modelOverride?: TurnModelOverride;
+        allowSideEffectFreeRetry?: boolean;
+      },
     ) {
-      return runTurnWithCeiling(input, 'deny-all-tools', text, assertCurrent);
+      return runTurnWithCeiling(
+        input,
+        'deny-all-tools',
+        text,
+        assertCurrent,
+        turnOptions,
+      );
     },
     runReadOnlyTurn(
       input: Omit<RestrictedTurnInput, 'ceiling'>,
       text: string,
       assertCurrent: () => void,
+      turnOptions?: {
+        modelOverride?: TurnModelOverride;
+        allowSideEffectFreeRetry?: boolean;
+      },
     ) {
       return runTurnWithCeiling(
         input,
         'read-only-workspace',
         text,
         assertCurrent,
+        turnOptions,
       );
     },
     reconcileAuthorization,

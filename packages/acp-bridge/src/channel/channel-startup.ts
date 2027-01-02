@@ -75,7 +75,7 @@ export interface ChannelStartupOptions {
   channelLifecycle: ChannelLifecycle;
   initialRuntimeEpoch: number;
   runtimeEpochSource: BridgeRuntimeEpochSource;
-  delegateReadTextFileToClient: boolean;
+  fileCapabilities: { readTextFile: boolean; writeTextFile: boolean };
   desktopProject?: boolean;
   getSameHostStaging?: () => Promise<SameHostStagingCapability | undefined>;
   isExternalToolGuardRequired(): boolean;
@@ -142,7 +142,7 @@ export function createChannelStartup({
   channelLifecycle,
   initialRuntimeEpoch,
   runtimeEpochSource,
-  delegateReadTextFileToClient,
+  fileCapabilities,
   desktopProject,
   getSameHostStaging,
   isExternalToolGuardRequired,
@@ -348,7 +348,7 @@ export function createChannelStartup({
                 connection.initialize(
                   createChannelInitializeRequest(
                     privateParentCapability,
-                    delegateReadTextFileToClient,
+                    fileCapabilities,
                     sameHostStaging,
                     desktopProject,
                   ),
@@ -364,7 +364,7 @@ export function createChannelStartup({
             );
             if (response._meta?.[PREPARE_SHUTDOWN_EXT_METHOD] === 1) {
               channel.setShutdownPreparation?.(() =>
-                connection.extMethod(PREPARE_SHUTDOWN_EXT_METHOD, {}),
+                requestChild(connection, PREPARE_SHUTDOWN_EXT_METHOD, {}),
               );
             }
             info.retirementReceipts = capabilities.retirementReceipts;

@@ -24,6 +24,7 @@ import {
   PERSONAL_WORKER_BASE_RUNTIME_PATHS,
   PERSONAL_WORKER_SHELL_RUNTIME_PATHS,
 } from '@qwen-code/serve/managed-runtime-worker-routes.js';
+import { WORKSPACE_CAPABILITY_DIGEST } from '@qwen-code/serve/managed-workspace-activation.js';
 import {
   assertPersonalWorkerShellTransportSecure,
   evaluateDirectoryAccess,
@@ -32,6 +33,18 @@ import {
   isPathWithinRoots,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
+import { readPersonalWorkspaceFiles } from './personal-worker-files.js';
+import { createPersonalCommandEnvironment } from './personal-worker-command-environment.js';
+import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
+import {
+  handleWorkspaceGit as handleLegacyWorkspaceGit,
+  workspaceIdentity,
+} from './personal-worker-git-legacy.js';
+import { handleWorkspaceWorktree } from './personal-worker-worktree.js';
+import {
+  diskFreeBytes,
+  WorkerResourceSampler,
+} from './personal-worker-resources.js';
 import {
   RuntimePresenceLease,
   probeRuntimePresence,
@@ -147,6 +160,9 @@ export interface RelayedWorkerRequest {
     | 'PROBE_DIR'
     | 'LIST_DIR'
     | 'REGISTER_STORAGE'
+    | 'WORKSPACE_GIT'
+    | 'WORKSPACE_WORKTREE'
+    | 'WORKSPACE_FILES'
     | 'PROVISION'
     | 'OBSERVE'
     | 'STOP'
@@ -231,6 +247,7 @@ interface PendingProvisionEntry {
 }
 
 interface ManagedLocalRuntime {
+  readonly filesStorageId?: string;
   readonly runtimeInstanceId: string;
   readonly runtimeIncarnation: string;
   readonly leaseId: string;
@@ -326,10 +343,21 @@ export async function rotateWorkerToken(
   return readJsonOrThrow<WorkerRotateTokenResponse>(response);
 }
 
-function reportGateway(event: 'ack' | 'reconnecting' | 'offline') {
+function reportGateway(
+  event: 'ack' | 'reconnecting' | 'offline',
+  clientVersion?: string,
+) {
   if (process.env['QWEN_MANAGED_WORKER_IPC'] !== '1' || !process.connected)
     return;
-  process.send?.({ type: 'worker.gateway', event, at: Date.now() }, () => {});
+  process.send?.(
+    {
+      type: 'worker.gateway',
+      event,
+      at: Date.now(),
+      ...(clientVersion ? { clientVersion } : {}),
+    },
+    () => {},
+  );
 }
 
 export class PersonalWorkerAgent {
@@ -340,6 +368,7 @@ export class PersonalWorkerAgent {
   readonly #agentBootId = `boot_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   readonly #connectionId = `conn_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
   readonly #welcomeTimeoutMs?: number;
+  readonly #resources = new WorkerResourceSampler();
   readonly #heartbeatIntervalMs?: number;
   readonly #pollWaitMillis: number;
   readonly #wsRetryIntervalMs: number;
@@ -390,10 +419,20 @@ export class PersonalWorkerAgent {
     return this.#runtimes.size;
   }
 
+  #canPreviewFiles(): boolean {
+    const server = new URL(this.#config.serverUrl);
+    return server.protocol === 'https:' || isLoopbackHost(server.hostname);
+  }
+
   capabilities(): string[] {
-    return this.#config.allowShell
-      ? ['files/1', 'files/list-dir/1', 'fg-shell/1', 'terminal/1']
-      : ['files/1', 'files/list-dir/1'];
+    return [
+      'files/1',
+      'files/list-dir/1',
+      'workspace/git/1',
+      'workspace/worktree/1',
+      ...(this.#canPreviewFiles() ? ['workspace/files/1'] : []),
+      ...(this.#config.allowShell ? ['fg-shell/1', 'terminal/1'] : []),
+    ];
   }
 
   async start(externalSignal?: AbortSignal): Promise<void> {
@@ -411,6 +450,25 @@ export class PersonalWorkerAgent {
       }
     }
 
+    const reportLeases = (message: unknown) => {
+      if (message !== 'worker.listFiles' || !process.connected) return;
+      const leases = [];
+      for (const {
+        filesStorageId,
+        leaseId,
+        runtimeInstanceId,
+      } of this.#runtimes.values()) {
+        if (filesStorageId)
+          leases.push({
+            storageId: filesStorageId,
+            leaseId,
+            runtimeInstanceId,
+          });
+      }
+      process.send?.({ type: 'worker.files', leases }, () => {});
+    };
+    if (process.env['QWEN_MANAGED_WORKER_IPC'] === '1')
+      process.on('message', reportLeases);
     let useLongPoll = this.#preferLongPoll;
     let nextWsRetryAt = 0;
     let reconnectDelayMs = this.#initialReconnectDelayMs;
@@ -421,6 +479,7 @@ export class PersonalWorkerAgent {
           useLongPoll = false;
           const outcome = await runPersonalWorkerStreamSession({
             config: this.#config,
+            resources: this.#resources,
             connectionId: this.#connectionId,
             agentBootId: this.#agentBootId,
             clientVersion: this.#clientVersion,
@@ -429,14 +488,14 @@ export class PersonalWorkerAgent {
             getRuntimeEndpoint: (runtimeInstanceId) =>
               this.#resolveTerminalEndpoint(runtimeInstanceId),
             onLog: this.#onLog,
-            onGatewayAck: () => reportGateway('ack'),
+            onGatewayAck: () => reportGateway('ack', this.#clientVersion),
             signal: controller.signal,
             welcomeTimeoutMs: this.#welcomeTimeoutMs,
             heartbeatIntervalMs: this.#heartbeatIntervalMs,
           });
 
           if (outcome.outcome === 'replaced') {
-            reportGateway('offline');
+            reportGateway('offline', this.#clientVersion);
             this.#onLog(
               'Personal worker connection was replaced by a newer session (4409); draining active runtimes.',
             );
@@ -448,7 +507,7 @@ export class PersonalWorkerAgent {
             return;
           }
 
-          reportGateway('reconnecting');
+          reportGateway('reconnecting', this.#clientVersion);
           if (outcome.outcome === 'fallback') {
             this.#onLog(
               `WSS stream unavailable (${outcome.reason}); falling back to HTTPS long-poll.`,
@@ -487,7 +546,7 @@ export class PersonalWorkerAgent {
           if (controller.signal.aborted) {
             return;
           }
-          reportGateway('reconnecting');
+          reportGateway('reconnecting', this.#clientVersion);
           const delayMs = withJitter(reconnectDelayMs);
           this.#onLog(
             `Long-poll error (${error instanceof Error ? error.message : 'unknown'}); retrying in ${delayMs}ms.`,
@@ -500,7 +559,8 @@ export class PersonalWorkerAgent {
         }
       }
     } finally {
-      reportGateway('offline');
+      process.off('message', reportLeases);
+      reportGateway('offline', this.#clientVersion);
       externalSignal?.removeEventListener('abort', onExternalAbort);
       await this.stop();
     }
@@ -544,6 +604,20 @@ export class PersonalWorkerAgent {
     if (kind === 'REGISTER_STORAGE' || pathname === '/register-storage') {
       return this.#handleRegisterStorage(req);
     }
+    if (kind === 'WORKSPACE_FILES' && this.#canPreviewFiles()) {
+      const result = await readPersonalWorkspaceFiles(
+        parseJsonObject(req.body),
+        this.#config.allowedRoots,
+      );
+      return this.#jsonReply(result.status, result.body, result.errorCode);
+    }
+    if (kind === 'WORKSPACE_GIT' || pathname === '/workspace-git') {
+      return this.#handleWorkspaceGit(req);
+    }
+    if (kind === 'WORKSPACE_WORKTREE' || pathname === '/workspace-worktree') {
+      const r = await handleWorkspaceWorktree(req, this.#config.allowedRoots);
+      return this.#jsonReply(r.status, r.body, r.errorCode);
+    }
     if (kind === 'PROVISION' || pathname === '/provision') {
       return this.#handleProvision(req);
     }
@@ -582,6 +656,7 @@ export class PersonalWorkerAgent {
           platform: process.platform,
           capabilities: this.capabilities(),
           allowedRoots: this.#config.allowedRoots,
+          resources: await this.#resources.sample(this.#config.allowedRoots),
           maxItems: POLL_MAX_ITEMS,
           waitMillis: this.#pollWaitMillis,
         }),
@@ -598,6 +673,7 @@ export class PersonalWorkerAgent {
           Array.isArray(payload.requests)
           ? 'ack'
           : 'reconnecting',
+        this.#clientVersion,
       );
     }
     const requests = Array.isArray(payload.requests) ? payload.requests : [];
@@ -655,7 +731,13 @@ export class PersonalWorkerAgent {
       targetPath,
       this.#config.allowedRoots,
     );
-    return this.#jsonReply(200, access);
+    if (!access.allowed || !access.canonicalPath) {
+      return this.#jsonReply(200, access);
+    }
+    return this.#jsonReply(200, {
+      ...access,
+      diskFreeBytes: await diskFreeBytes(access.canonicalPath),
+    });
   }
 
   async #handleListDirectory(
@@ -776,6 +858,7 @@ export class PersonalWorkerAgent {
       isDirectory: true,
       allowed: true,
       canonicalPath: access.canonicalPath,
+      diskFreeBytes: await diskFreeBytes(access.canonicalPath),
       directories,
       truncated,
     });
@@ -809,7 +892,27 @@ export class PersonalWorkerAgent {
       allowed: true,
       canonicalRoot: access.canonicalPath,
       displayName: displayName || path.basename(access.canonicalPath),
+      markerId: (await workspaceIdentity(access.canonicalPath)).markerId,
     });
+  }
+
+  async #handleWorkspaceGit(
+    req: RelayedWorkerRequest,
+  ): Promise<RelayedWorkerReply> {
+    const body = parseJsonObject(req.body);
+    if (body && typeof body['protocolVersion'] === 'number') {
+      const reply = await runPersonalWorkerWorkspaceGit({
+        body,
+        allowedRoots: this.#config.allowedRoots,
+        clientVersion: this.#clientVersion,
+      });
+      return this.#jsonReply(reply.status, reply.body, reply.errorCode);
+    }
+    const reply = await handleLegacyWorkspaceGit(
+      req,
+      this.#config.allowedRoots,
+    );
+    return this.#jsonReply(reply.status, reply.body, reply.errorCode);
   }
 
   async #handleProvision(
@@ -1015,6 +1118,11 @@ export class PersonalWorkerAgent {
         undefined,
         {
           disableShell: !this.#config.allowShell,
+          createUserShellEnvironment: () =>
+            createPersonalCommandEnvironment(
+              canonicalRoot,
+              this.#config.allowedRoots,
+            ),
           ...(externalStorage ? { externalStorage } : {}),
         },
       );
@@ -1039,6 +1147,11 @@ export class PersonalWorkerAgent {
 
     presence.publishRuntimeUrl(handle.ready.url);
     const record: ManagedLocalRuntime = {
+      filesStorageId:
+        boot.isolationClass === 'session' &&
+        boot.capabilityDigest === WORKSPACE_CAPABILITY_DIGEST
+          ? boot.storageId
+          : undefined,
       runtimeInstanceId: boot.runtimeInstanceId,
       runtimeIncarnation: boot.runtimeIncarnation,
       leaseId: boot.leaseId,

@@ -71,6 +71,9 @@ export interface ToolInvocation<
    */
   getDefaultPermission(signal?: AbortSignal): Promise<PermissionDecision>;
 
+  /** Whether the resolved skill, agent or MCP call can use Auto while planning. */
+  isReadOnlyForPlan?(): boolean | Promise<boolean>;
+
   /**
    * Whether this invocation must be approved through an explicit host/user
    * interaction. Permission rules and automatic approval modes cannot satisfy
@@ -623,6 +626,10 @@ export interface ToolResult {
   codeModeData?: CodeModeData;
   /** In-process projection used only after a nested shell call settles. */
   projectCodeModeShell?: ProjectShellReceipt;
+  /** Verified read-only shell fingerprint propagated by code mode exec. */
+  shellReadKey?: string;
+  /** Merged active execution duration (ms) of nested read-only shell calls in code mode exec. */
+  shellReadDurationMs?: number;
   /** Numeric size before a producer reduces its semantic result. */
   rawOutputSize?: ToolOutputSize | null;
   /**
@@ -1317,11 +1324,15 @@ export interface ToolInfoConfirmationDetails {
   /** Display the prompt literally instead of interpreting inline Markdown. */
   renderPromptAsPlainText?: boolean;
   urls?: string[];
+  /** Auto-Edit asks for this call instead of approving it. */
+  autoEditAsks?: boolean;
   /** Permission rules for persistence, e.g. 'WebFetch(example.com)'. */
   permissionRules?: string[];
 }
 
 export interface AutoModeFallbackConfirmation {
+  /** Plan may use Auto for review, but approval must not leave Plan. */
+  inPlan?: true;
   reason:
     | 'classifier_blocked_retry'
     | 'classifier_unavailable'
@@ -1345,6 +1356,8 @@ export type ToolCallConfirmationDetails = (
   | ToolPlanConfirmationDetails
   | ToolAskUserQuestionConfirmationDetails
 ) & {
+  /** Allow saving this exact hook approval without creating a general skill rule. */
+  canTrustSkillHooks?: boolean;
   /** Explains why an AUTO-mode call was routed to manual confirmation. */
   autoModeFallback?: AutoModeFallbackConfirmation;
   /**

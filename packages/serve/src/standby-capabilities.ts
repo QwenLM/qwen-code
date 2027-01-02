@@ -19,20 +19,18 @@ export const PR1_STANDBY_CAPABILITY_FLAGS: StandbyCapabilityFlags = {
 };
 
 /**
- * Formats `GET /capabilities` `features` as a boolean map under
- * `--standby-only` mode, keeping every enabled serve feature set to `true`
- * alongside the explicit standby/prewarm capability booleans.
+ * Formats `GET /capabilities` `features` as a deduplicated `string[]` under
+ * `--standby-only` mode, keeping every enabled serve feature alongside the
+ * enabled standby/prewarm capability names without changing the array wire
+ * type expected by existing clients.
  */
 export function formatStandbyCapabilitiesFeatures(
   features: ReadonlyArray<ServeFeature | string>,
   flags: StandbyCapabilityFlags,
-): Record<string, boolean> {
-  const result: Record<string, boolean> = {};
-  for (const feature of features) {
-    result[feature] = true;
-  }
-  result['standbyBind'] = Boolean(flags.standbyBind);
-  result['bootstrapAndPromptV1'] = Boolean(flags.bootstrapAndPromptV1);
-  result['compiledExtensionIndexV1'] = Boolean(flags.compiledExtensionIndexV1);
-  return result;
+): string[] {
+  const result = new Set<string>(features);
+  if (flags.standbyBind) result.add('standbyBind');
+  if (flags.bootstrapAndPromptV1) result.add('bootstrapAndPromptV1');
+  if (flags.compiledExtensionIndexV1) result.add('compiledExtensionIndexV1');
+  return [...result];
 }

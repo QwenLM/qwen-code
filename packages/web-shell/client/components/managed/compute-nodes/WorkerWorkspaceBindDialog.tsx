@@ -23,6 +23,10 @@ import type {
   ManagedAgentWorkspace,
 } from '../managed-agent-provider';
 import { readPersonalWorkspace } from './personal-worker-binding';
+import {
+  formatPersonalWorkerNodeStateLabel,
+  resolvePersonalWorkerNodeState,
+} from './personal-worker-workspace-meta';
 import { WorkerRegistrationSteps } from './WorkerRegistrationSteps';
 import {
   formatWorkerGatewayError,
@@ -37,6 +41,7 @@ import {
   type WorkspaceIsolationClass,
 } from './worker-gateway-client';
 import { directoryProbeReason } from './PersonalWorkerDirectoryBrowser';
+import { WorkerDirectorySpace } from './PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
 export function isUsableFocusTarget(
@@ -72,6 +77,7 @@ export interface WorkerWorkspaceBindDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly node: WorkerGatewayNode | null;
+  readonly catalogNodes?: readonly WorkerGatewayNode[];
   readonly fromWizard?: boolean;
   readonly externalShellEnabled?: boolean | null;
   readonly client: WorkerGatewayClient;
@@ -94,6 +100,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     open,
     onOpenChange,
     node,
+    catalogNodes,
     client,
     managedBinding,
     onWorkspaceCreated,
@@ -115,6 +122,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     readonly nodeId: string;
     readonly path: string;
     readonly result: DirectoryProbeResult;
+    readonly sampledAt: number;
   } | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const [createdWorkspace, setCreatedWorkspace] =
@@ -122,6 +130,13 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   const [error, setError] = useState<string | null>(null);
 
   const nodeId = node?.nodeId;
+  const currentNode = catalogNodes
+    ? catalogNodes.find((item) => item.nodeId === nodeId)
+    : node;
+  const nodeState = currentNode
+    ? resolvePersonalWorkerNodeState(currentNode)
+    : 'UNKNOWN';
+  const available = nodeState === 'ONLINE';
   const [loadedShellEnabled, setLoadedShellEnabled] = useState<boolean | null>(
     null,
   );
@@ -165,6 +180,10 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   }, []);
 
   useEffect(() => {
+    if (!available) cancelInFlightProbe();
+  }, [available, cancelInFlightProbe]);
+
+  useEffect(() => {
     probeSeqRef.current += 1;
     probeAbortRef.current?.abort();
     probeAbortRef.current = null;
@@ -203,7 +222,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
   };
 
   const handleProbe = async () => {
-    if (!node || !cleanTargetPath) return;
+    if (!node || !available || !cleanTargetPath) return;
     const requestNodeId = node.nodeId;
     const requestPath = cleanTargetPath;
     const seq = (probeSeqRef.current += 1);
@@ -227,7 +246,12 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
       ) {
         return;
       }
-      setProbeState({ nodeId: requestNodeId, path: requestPath, result });
+      setProbeState({
+        nodeId: requestNodeId,
+        path: requestPath,
+        result,
+        sampledAt: Date.now(),
+      });
     } catch (failure) {
       if (
         controller.signal.aborted ||
@@ -259,6 +283,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     event.preventDefault();
     if (
       !node ||
+      !available ||
       !cleanTargetPath ||
       createBusy ||
       probeBlocked ||
@@ -350,7 +375,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
       : cleanTargetPath;
   const canCreate =
     !createBusy &&
-    Boolean(node) &&
+    available &&
     Boolean(cleanTargetPath) &&
     cleanTargetPath.length <= 1024 &&
     !probeBlocked &&
@@ -411,6 +436,13 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
               <DialogTitle className="break-all pe-6">
                 {copy.workspaceBindTitle(
                   node?.displayName ?? node?.nodeId ?? '',
+                )}
+                {!available && (
+                  <span role="status" className="whitespace-nowrap">
+                    {workerCopy.badgeStatusSuffix(
+                      formatPersonalWorkerNodeStateLabel(nodeState, workerCopy),
+                    )}
+                  </span>
                 )}
               </DialogTitle>
               <DialogDescription>
@@ -484,7 +516,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                     data-testid="worker-directory-probe"
                     disabled={
                       probeBusy ||
-                      !node ||
+                      !available ||
                       !targetPath.trim() ||
                       cleanTargetPath.length > 1024
                     }
@@ -543,6 +575,19 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                   {probeAllowed
                     ? copy.workspaceProbeAllowed(activeProbe.canonicalPath)
                     : copy.workspaceProbeBlocked(probeReason)}
+                  {node && probeAllowed && probeState && (
+                    <WorkerDirectorySpace
+                      node={node}
+                      measurement={
+                        activeProbe.diskFreeBytes === undefined
+                          ? undefined
+                          : {
+                              bytes: activeProbe.diskFreeBytes,
+                              sampledAt: probeState.sampledAt,
+                            }
+                      }
+                    />
+                  )}
                 </div>
               )}
 

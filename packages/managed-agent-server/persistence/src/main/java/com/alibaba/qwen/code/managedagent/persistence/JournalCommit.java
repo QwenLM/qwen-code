@@ -161,7 +161,20 @@ final class JournalCommit {
      * Session root, so one admission serves them all (design
      * 2026-12-21-hosted-journal-commit-batching).
      */
-    private static final Set<String> BATCHABLE = Set.of("commitMessage", "hostedModelAttempt", "hostedBatchPlan");
+    private static final Set<String> BATCHABLE = Set.of(
+            "commitMessage",
+            "hostedModelAttempt",
+            "hostedBatchPlan",
+            "commitHookRecord",
+            "commitMcpRecord",
+            "applyExtensions.apply.prepared",
+            "applyExtensions.apply.committed");
+    private static final Set<String> BATCHABLE_DOMAINS = Set.of(
+            "hook_registration",
+            "hook_execution",
+            "mcp_configuration",
+            "mcp_operation",
+            "config_install");
 
     List<CommitReceipt> commitBatch(String tenantId, String sessionId, String writerToken,
             List<CommitTransactionRequest> requests, List<Map<String, byte[]>> prefetchedExternalBodies) {
@@ -183,13 +196,12 @@ final class JournalCommit {
             if (!BATCHABLE.contains(request.operation()) || !first.workspaceId().equals(request.workspaceId())
                     || !first.writerId().equals(request.writerId())
                     || first.writerGeneration() != request.writerGeneration()) {
-                throw JournalStoreRows.invalid("A commit batch carries one writer's message, model attempt and"
-                        + " batch plan commits only.");
+                throw JournalStoreRows.invalid("A commit batch carries one writer's batchable commits only.");
             }
             ValidatedCommit commit = validateCommit(request);
             List<JsonNode> parsed = ManagedExtensionRecordStore.parseRecords(commit.recordBytes());
-            if (HostedCleanupReferences.containsCleanup(parsed) || changesActivation(parsed)) {
-                throw JournalStoreRows.invalid("A cleanup or activation commit cannot join a commit batch.");
+            if (HostedCleanupReferences.containsCleanup(parsed) || hasUnbatchableEvent(parsed)) {
+                throw JournalStoreRows.invalid("A cleanup, activation, input or unbatchable domain commit cannot join a commit batch.");
             }
             validated.add(commit);
             records.add(parsed);
@@ -243,9 +255,23 @@ final class JournalCommit {
         return receipts;
     }
 
-    private static boolean changesActivation(List<JsonNode> records) {
-        return records.stream().anyMatch(record -> record != null
-                && "activation.changed".equals(record.path("managedSession").path("kind").asText()));
+    private static boolean hasUnbatchableEvent(List<JsonNode> records) {
+        return records.stream().anyMatch(record -> {
+            if (record == null) {
+                return false;
+            }
+            JsonNode event = record.path("managedSession");
+            String kind = event.path("kind").asText();
+            if ("activation.changed".equals(kind)
+                    || "input.accepted".equals(kind)
+                    || "wake.requested".equals(kind)) {
+                return true;
+            }
+            if ("domain.committed".equals(kind)) {
+                return !BATCHABLE_DOMAINS.contains(event.path("payload").path("domain").asText());
+            }
+            return false;
+        });
     }
 
     private static ManagedAgentException partlyStored() {

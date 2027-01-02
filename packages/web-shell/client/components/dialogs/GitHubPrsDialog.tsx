@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
@@ -45,8 +45,26 @@ export function GitHubPrsContent(props: DaemonGitHubPrsContentProps) {
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
     ) === true;
-  const { linksByPrUrl, activityByPrUrl, recordBoundSession } =
-    useWorkspacePrSessionLinks(props.workspaceCwd);
+  const [sessionLinksNonce, setSessionLinksNonce] = useState(0);
+  const refreshSessionLinks = useCallback(() => {
+    setSessionLinksNonce((value) => value + 1);
+  }, []);
+  const {
+    linksByPrUrl,
+    activityByPrUrl,
+    recordBoundSession: recordBoundSessionOptimistic,
+    stackSessions,
+  } = useWorkspacePrSessionLinks(
+    props.workspaceCwd,
+    (props.reloadNonce ?? 0) + sessionLinksNonce,
+  );
+  const recordBoundSession = useCallback(
+    (prUrl: string, sessionId: string) => {
+      recordBoundSessionOptimistic(prUrl, sessionId);
+      refreshSessionLinks();
+    },
+    [recordBoundSessionOptimistic, refreshSessionLinks],
+  );
   const listPullRequests = useCallback(
     (query: DaemonGitHubPullRequestsQuery) =>
       client
@@ -75,7 +93,9 @@ export function GitHubPrsContent(props: DaemonGitHubPrsContentProps) {
       renderDecisionConsole={(args) => <PrDecisionConsole {...args} />}
       renderPrRowActions={(args) => <GitHubPrRowActions {...args} />}
       supportsRefresh={supportsRefresh}
+      onReload={refreshSessionLinks}
       readOnly={false}
+      stackSessions={stackSessions}
       linksByPrUrl={linksByPrUrl}
       activityByPrUrl={activityByPrUrl}
       recordBoundSession={recordBoundSession}

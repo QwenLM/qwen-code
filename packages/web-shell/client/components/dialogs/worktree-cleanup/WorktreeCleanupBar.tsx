@@ -16,6 +16,7 @@ import styles from './WorktreeCleanup.module.css';
 interface WorktreeCleanupBarProps {
   activeFilter: WorktreeGovernanceFilter;
   counts: WorktreeGovernanceCounts;
+  scopeSafeCount: number;
   selectedSafeCount: number;
   visibleSafeCount: number;
   forceEligibleCount: number;
@@ -31,6 +32,7 @@ interface WorktreeCleanupBarProps {
 export function WorktreeCleanupBar({
   activeFilter,
   counts,
+  scopeSafeCount,
   selectedSafeCount,
   visibleSafeCount,
   forceEligibleCount,
@@ -80,7 +82,7 @@ export function WorktreeCleanupBar({
         <span className={styles.selectionSummary}>
           {t('worktreeOps.select.summary', {
             selected: selectedSafeCount,
-            safe: counts.safe,
+            safe: selectedSafeCount > 0 ? scopeSafeCount : visibleSafeCount,
           })}
         </span>
         <div className={styles.batchActionButtons}>

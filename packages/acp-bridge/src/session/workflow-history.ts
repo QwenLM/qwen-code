@@ -10,17 +10,16 @@ import {
   type WorkflowSnapshot,
 } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import type {
+  SessionTasksResponseWithAnchor,
+  WorkflowHistoryStorageAnchor,
+} from '@qwen-code/acp-protocol/child/families/tasks.js';
+import type {
   ServeSessionTaskStatus,
   ServeSessionTasksStatus,
   ServeSessionWorkflowTaskStatus,
 } from '../status.js';
 
-export type WorkflowHistoryStorageAnchor = 'workspace' | 'effective';
-
-export type SessionTasksResponseWithAnchor = ServeSessionTasksStatus & {
-  workflowHistoryAnchor?: WorkflowHistoryStorageAnchor;
-  deletedWorkflowRunIds?: string[];
-};
+export type { SessionTasksResponseWithAnchor, WorkflowHistoryStorageAnchor };
 
 export function stripWorkflowHistoryAnchor(
   status: SessionTasksResponseWithAnchor,

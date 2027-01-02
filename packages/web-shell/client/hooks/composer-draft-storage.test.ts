@@ -12,6 +12,8 @@ import {
   restorableDraftTags,
 } from './composer-draft-storage';
 import { getComposerDraftSession } from './composer-draft-session';
+import { rememberPreviewTexts } from './composer-preview-texts';
+import { withoutRestoredSnapshots } from './composer-submission';
 import type { InlineTagPlacement } from '../utils/composerTag';
 
 const fileTag = {
@@ -48,6 +50,38 @@ afterEach(() => {
 });
 
 describe('loadComposerDraftData', () => {
+  it('keeps only surviving sample indices when moving a table tag to the top', () => {
+    const key = 'qwen-draft-table';
+    const serialized = '{"rows":[{"values":["Alice"]}]}';
+    const tag = {
+      id: 'selection',
+      kind: 'table-selection',
+      serialized,
+      value: 'A2',
+    };
+    const question = 'compare\n\n"values":["Bob",27]}]}\n\nwhy?';
+    const remaining = question + '\n\n"values":["Carol"]}]}\n\nexplain';
+    localStorage.setItem(
+      key,
+      REFERENCE_DRAFT_PREFIX +
+        JSON.stringify({
+          text: serialized + ' ' + remaining,
+          inlineTags: [{ start: 0, end: serialized.length, tag }],
+          tags: [codexTag],
+          previewValueIndices: [0, 2],
+        }),
+    );
+    const draft = loadComposerDraftData(key, true)!;
+    expect(draft.text).toBe(' ' + remaining);
+    expect(draft.previewValueIndices).toEqual([1]);
+    const known = new Set<string>();
+    rememberPreviewTexts(known, [], draft);
+    expect(withoutRestoredSnapshots(draft.text, [], [...known])).toBe(
+      question + '\n\nexplain',
+    );
+    expect(loadComposerDraftData(key)?.previewValueIndices).toEqual([0, 2]);
+  });
+
   it('strips file payloads and codex metadata from a stored draft without persisted files', () => {
     const key = 'qwen-draft-stored';
     localStorage.setItem(

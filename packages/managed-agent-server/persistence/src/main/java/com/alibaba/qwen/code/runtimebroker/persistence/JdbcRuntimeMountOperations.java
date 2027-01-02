@@ -29,6 +29,9 @@ public final class JdbcRuntimeMountOperations implements RuntimeMountOperation.S
             String claim, Duration lease) {
         String digest = claim == null ? null : DigestUtils.sha256Hex(claim);
         return JdbcRepositorySupport.transaction(source, connection -> {
+            var scope = session.getScope();
+            RuntimeAdmissionFences.requireWorkspaceOwner(connection, scope.getTenantId(), scope.getWorkspaceId());
+            RuntimeAdmissionFences.requireBindingStorage(connection, binding);
             String previous;
             Instant now;
             try (var read = connection.prepareStatement("SELECT harness_session_id, session_state, mount_claim_hash,"

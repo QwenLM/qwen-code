@@ -262,12 +262,9 @@ describe('Managed Agent gate path matching', () => {
       PUSH_BEFORE: '0000000000000000000000000000000000000000',
     });
     expect(out.coverage).toBe('both');
-    expect(out.event_transport).toBe('full');
-    expect(JSON.parse(out.hosted_shards)).toEqual(ALL_HOSTED_SHARDS);
-    expect(out.hosted_failover).toBe('full');
   });
 
-  it('narrows full-tier sub-module scope only on pull_request_review and fails closed on push/merge_group', () => {
+  it('classifies changed paths consistently across push, merge_group, and pull_request', () => {
     const { ws, base, head } = workspace('cli-sdk-scope', (origin) => {
       write(origin, 'README.md', 'a');
       const base = commit(origin, 'base');
@@ -278,28 +275,20 @@ describe('Managed Agent gate path matching', () => {
       );
       return { base, head: commit(origin, 'cli') };
     });
-    const pushOut = runPaths(ws, { EVENT_NAME: 'push', PUSH_BEFORE: base });
-    expect(pushOut.coverage).toBe('java');
-    expect(pushOut.event_transport).toBe('full');
-    expect(JSON.parse(pushOut.hosted_shards)).toEqual(ALL_HOSTED_SHARDS);
-    expect(pushOut.hosted_failover).toBe('full');
+    expect(
+      runPaths(ws, { EVENT_NAME: 'push', PUSH_BEFORE: base }).coverage,
+    ).toBe('java');
+    expect(
+      runPaths(ws, {
+        EVENT_NAME: 'merge_group',
+        MERGE_GROUP_BASE: base,
+      }).coverage,
+    ).toBe('java');
 
-    const mergeOut = runPaths(ws, {
-      EVENT_NAME: 'merge_group',
-      MERGE_GROUP_BASE: base,
-    });
-    expect(mergeOut.event_transport).toBe('full');
-    expect(JSON.parse(mergeOut.hosted_shards)).toEqual(ALL_HOSTED_SHARDS);
-    expect(mergeOut.hosted_failover).toBe('full');
-
-    // Review runs check out depth=2 so HEAD^1 is the base commit.
+    // Pull request runs check out depth=2 so HEAD^1 is the base commit.
     git(ws, 'fetch', '-q', '--no-tags', '--depth=2', 'origin', head);
     git(ws, 'checkout', '-q', 'FETCH_HEAD');
-    const reviewOut = runPaths(ws, { EVENT_NAME: 'pull_request_review' });
-    expect(reviewOut.coverage).toBe('java');
-    expect(reviewOut.event_transport).toBe('skip');
-    expect(JSON.parse(reviewOut.hosted_shards)).toEqual([]);
-    expect(reviewOut.hosted_failover).toBe('skip');
+    expect(runPaths(ws, { EVENT_NAME: 'pull_request' }).coverage).toBe('java');
   });
 });
 
@@ -353,10 +342,9 @@ describe('Managed Agent gate fail-closed full-tier scoping', () => {
 });
 
 describe('Managed Agent gate triggers', () => {
-  it('runs on every PR, approval, main push and merge group', () => {
+  it('runs on PR, main push, and merge group without triggering full runs on PR approval', () => {
     expect(gate.on).toEqual({
       pull_request: { branches: ['main'] },
-      pull_request_review: { types: ['submitted'] },
       push: { branches: ['main'] },
       merge_group: null,
     });
@@ -371,50 +359,20 @@ describe('Managed Agent gate triggers', () => {
         ref: '${{ needs.scope.outputs.sha }}',
         tier: '${{ needs.scope.outputs.tier }}',
         linux_only: true,
-        event_transport: '${{ needs.scope.outputs.event_transport }}',
-        hosted_shards: '${{ needs.scope.outputs.hosted_shards }}',
-        hosted_failover: '${{ needs.scope.outputs.hosted_failover }}',
       },
     });
   });
 
-  it('groups every event of one pull request so a push cancels its approval run', () => {
+  it('groups per pull request so a newer push cancels an in-flight fast run', () => {
     const group = (ctx) => interpolate(gate.concurrency.group, ctx);
-    const review = (state, sha, id = 1) =>
-      github('pull_request_review', {
-        review: { state, id },
-        pull_request: { number: 7, head: { sha } },
-      });
     const pr = (number) => github('pull_request', { pull_request: { number } });
     const push = (sha) => ({ github: { ...github('push'), sha } });
-    // One group per pull request across pushes and approvals: a push
-    // that supersedes an in-flight approval run must be able to cancel it,
-    // since that run reports a head branch protection no longer reads.
-    expect(group({ github: pr(7) })).toBe(
-      group({ github: review('approved', 'h1') }),
-    );
-    expect(group({ github: review('approved', 'h1') })).toBe(
-      group({ github: review('approved', 'h2', 2) }),
-    );
-    // A group keeps one pending run and a newcomer cancels it, so a comment
-    // or change request must stay out of the pull request's group, or it
-    // would cancel an approval run waiting behind the fast tier.
-    for (const state of ['commented', 'changes_requested']) {
-      expect(group({ github: review(state, 'h1', 3) }), state).not.toBe(
-        group({ github: pr(7) }),
-      );
-    }
-    expect(group({ github: review('commented', 'h1', 3) })).not.toBe(
-      group({ github: review('commented', 'h1', 4) }),
-    );
+    expect(group({ github: pr(7) })).toBe(group({ github: pr(7) }));
     expect(group({ github: pr(7) })).not.toBe(group({ github: pr(8) }));
     // A main push carries no pull request, so it stays keyed per commit.
     expect(group(push('s1'))).not.toBe(group(push('s2')));
-    // cancel-in-progress belongs to the incoming run: only a pull_request run
-    // cancels, so a second approval queues behind the first full run and then
-    // finds it through the deduplication instead of displacing it.
     const cancel = gate.concurrency['cancel-in-progress'];
-    for (const event of ['pull_request_review', 'push', 'merge_group']) {
+    for (const event of ['push', 'merge_group']) {
       expect(evaluate(cancel, { github: github(event) }), event).toBe(false);
     }
     expect(evaluate(cancel, { github: github('pull_request') })).toBe(true);
@@ -422,129 +380,29 @@ describe('Managed Agent gate triggers', () => {
 });
 
 describe('Managed Agent gate required check', () => {
-  const name = (event, tier, result) =>
-    evaluate(gate.jobs.gate.name, {
-      github: github(
-        event,
-        event === 'pull_request_review'
-          ? {
-              review: { state: 'approved' },
-              pull_request: { state: 'open' },
-            }
-          : {},
-      ),
-      needs: { scope: { result, outputs: { tier } } },
-    });
-
-  it.each([
-    ['pull_request', 'none', 'success', 'Managed Agent gate'],
-    ['pull_request', 'fast', 'success', 'Managed Agent gate'],
-    ['pull_request', '', 'cancelled', 'Managed Agent gate'],
-    ['pull_request_review', 'full', 'success', 'Managed Agent full suite'],
-    [
-      'pull_request_review',
-      'none',
-      'success',
-      'Managed Agent review (no full run)',
-    ],
-    ['push', 'fast', 'success', 'Managed Agent gate'],
-    ['merge_group', 'fast', 'success', 'Managed Agent gate'],
-    ['pull_request', '', 'failure', 'Managed Agent gate'],
-    ['pull_request_review', '', 'failure', 'Managed Agent full suite'],
-  ])(
-    '%s with tier %j and scope %j reports as %s',
-    (event, tier, result, expected) => {
-      expect(name(event, tier, result)).toBe(expected);
-    },
-  );
+  it('always reports under the stable Managed Agent gate check name', () => {
+    expect(gate.jobs.gate.name).toBe('Managed Agent gate');
+    expect(gate.jobs.scope.if).toBeUndefined();
+  });
 
   it.each([
     ['pull_request', 'fast', false, true],
     ['pull_request', 'fast', true, true],
-    ['pull_request', 'full', true, true],
     ['push', 'fast', true, true],
     ['merge_group', 'fast', true, true],
     ['pull_request', '', false, true],
     ['pull_request', '', true, true],
     ['pull_request', 'none', true, true],
-    // A cancelled full run must still report, so the next approval retries
-    // the suite under this name.
-    ['pull_request_review', 'full', true, true],
   ])(
     '%s %s tier with workflow cancelled=%s reports=%s',
     (event, tier, cancelled, expected) => {
       expect(
         evaluate(gate.jobs.gate.if, {
-          // Only an approval on an open pull request reaches this arm.
-          github: github(
-            event,
-            event === 'pull_request_review'
-              ? {
-                  review: { state: 'approved' },
-                  pull_request: { state: 'open' },
-                }
-              : {},
-          ),
+          github: github(event),
           needs: { scope: { outputs: { tier } } },
           cancelled,
         }),
       ).toBe(expected);
-    },
-  );
-
-  // A review that is not an approval can never select a tier above `none`
-  // (Choose the tier), so starting a run for it buys two runner slots only to
-  // repeat a no-suite result. Both jobs must skip instead. Because a skipped
-  // job leaves this workflow's computed name unevaluated, it cannot publish a
-  // passing check under the required `Managed Agent gate` context.
-  it.each(['commented', 'changes_requested'])(
-    'a %s review starts no job',
-    (state) => {
-      const context = {
-        github: github('pull_request_review', {
-          review: { state },
-          pull_request: { state: 'open' },
-        }),
-        needs: { scope: { outputs: {} } },
-      };
-      expect(evaluate(gate.jobs.scope.if, context)).toBe(false);
-      expect(evaluate(gate.jobs.gate.if, context)).toBe(false);
-    },
-  );
-
-  it('an approval still runs both jobs', () => {
-    const context = {
-      github: github('pull_request_review', {
-        review: { state: 'approved' },
-        pull_request: { state: 'open' },
-      }),
-      needs: { scope: { outputs: { tier: 'none' } } },
-    };
-    expect(evaluate(gate.jobs.scope.if, context)).toBe(true);
-    expect(evaluate(gate.jobs.gate.if, context)).toBe(true);
-  });
-
-  // Branch protection no longer reads the check once a PR closes, and an
-  // automated reviewer can approve after merge (#14774). Starting the run
-  // would take two runners and publish a check nothing reads.
-  it('an approval on a closed pull request starts no job', () => {
-    const context = {
-      github: github('pull_request_review', {
-        review: { state: 'approved' },
-        pull_request: { state: 'closed' },
-      }),
-      needs: { scope: { outputs: {} } },
-    };
-    expect(evaluate(gate.jobs.scope.if, context)).toBe(false);
-    expect(evaluate(gate.jobs.gate.if, context)).toBe(false);
-  });
-
-  it.each(['pull_request', 'push', 'merge_group'])(
-    'a %s event ignores the review guard',
-    (event) => {
-      expect(
-        evaluate(gate.jobs.scope.if, { github: github(event), needs: {} }),
-      ).toBe(true);
     },
   );
 
@@ -565,9 +423,6 @@ describe('Managed Agent gate required check', () => {
     ['success', 'none', 'background', 'skipped', 0],
     ['success', 'fast', 'java', 'success', 0],
     ['success', 'fast', 'daemon', 'failure', 1],
-    ['success', 'full', 'both', 'success', 0],
-    ['success', 'full', 'both', 'failure', 1],
-    ['success', 'full', 'both', 'cancelled', 1],
   ])(
     'scope %s, tier %j, coverage %j, suite %s exits %i',
     (scope, tier, coverage, suite, code) => {
@@ -590,12 +445,6 @@ describe('Managed Agent gate required check', () => {
     // longer matters, but the check stays red so a cancellation without a
     // newer push cannot green the required context.
     ['pull_request', 'fast', 'cancelled', 1],
-    // Every other cancellation stays red: a full run's so the next approval
-    // retries the suite instead of deduping against a green check, and a
-    // push/merge-group arm's because nothing there cancels in progress — a
-    // cancellation is a timeout or an operator stop.
-    ['pull_request', 'full', 'cancelled', 1],
-    ['pull_request_review', 'full', 'cancelled', 1],
     ['push', 'fast', 'cancelled', 1],
     ['merge_group', 'fast', 'cancelled', 1],
     // A genuine failure stays red everywhere.
@@ -624,41 +473,15 @@ describe('Managed Agent gate tier selection', () => {
   );
   const dir = mkdtempSync(join(tmpdir(), 'managed-agent-gate-'));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
-  // A stand-in gh: check-runs prints FAKE_URLS; a run lookup prints event, pull
-  // request numbers and head branch from FAKE_EVENTS ("id=event:prs:branch");
-  // a direct PR lookup supplies the fork fallback's head sha (HEAD_SHA unless
-  // FAKE_PR_HEAD_SHA) and head ref; a jobs lookup reports FAKE_FULL
-  // membership.
-  const fakeGh = [
-    'gh() {',
-    'if [[ -n "${FAKE_FAIL:-}" && "$2" == *"${FAKE_FAIL}"* ]]; then return 22; fi',
-    'case "$2" in',
-    '  */check-runs*check_name=Managed%20Agent%20full%20suite*) printf "%s" "${FAKE_URLS}" ;;',
-    '  */check-runs*) return 5 ;;',
-    '  */pulls/*) printf \'%s\\t%s\\n\' "${FAKE_PR_HEAD_SHA:-${HEAD_SHA}}" "${FAKE_HEAD_REF:-feature}" ;;',
-    '  */actions/runs/*/jobs*) id="${2%/jobs*}"; id="${id##*/}"; [[ " ${FAKE_FULL:-} " == *" ${id} "* ]] && echo true || echo false ;;',
-    '  */actions/runs/*) id="${2##*/}"; for p in ${FAKE_EVENTS}; do if [[ "${p%%=*}" == "${id}" ]]; then rec="${p#*=}"; event="${rec%%:*}"; rest="${rec#*:}"; if [[ "${rest}" == *:* ]]; then prs="${rest%%:*}"; branch="${rest#*:}"; else prs="${rest}"; branch=""; fi; [[ -n "${prs}" ]] || prs=-; printf \'%s\\t%s\\t%s\\n\' "${event}" "${prs}" "${branch}"; fi; done ;;',
-    'esac',
-    '}',
-  ].join('\n');
 
   const runTier = (env) => {
     const output = join(dir, 'output');
     writeFileSync(output, '');
-    const result = spawnSync('bash', ['-c', `${fakeGh}\n${tierScript}`], {
+    const result = spawnSync('bash', ['-c', tierScript], {
       env: {
         PATH: process.env.PATH,
         GITHUB_OUTPUT: output,
-        REPO: 'QwenLM/qwen-code',
-        RUN_ID: '100',
-        HEAD_SHA: 'h1',
-        BASE_REF: 'main',
-        PR_NUMBER: '7',
-        REVIEW_AUTHOR_ASSOCIATION: 'MEMBER',
         COVERAGE: 'both',
-        FAKE_URLS: '',
-        FAKE_EVENTS: '',
-        FAKE_FULL: '',
         ...env,
       },
       encoding: 'utf8',
@@ -670,18 +493,10 @@ describe('Managed Agent gate tier selection', () => {
     expect(result.status, result.stderr).toBe(0);
     return output;
   };
-  const url = (run) =>
-    `https://github.com/QwenLM/qwen-code/actions/runs/${run}/job/9`;
 
-  it('grants the scope token every API scope the tier script reads', () => {
-    // The fork approval fallback reads `pulls/{n}`; without
-    // `pull-requests: read` it fails closed and reds the required check on a
-    // second approval of an already-verified head.
+  it('requests only read-only repository contents permission for scope', () => {
     expect(gate.jobs.scope.permissions).toEqual({
-      actions: 'read',
-      checks: 'read',
       contents: 'read',
-      'pull-requests': 'read',
     });
   });
 
@@ -689,13 +504,9 @@ describe('Managed Agent gate tier selection', () => {
     'runs only the selected fast tier for %s',
     (event) => {
       for (const coverage of ['java', 'both']) {
-        expect(
-          tier({
-            EVENT_NAME: event,
-            COVERAGE: coverage,
-            FAKE_FAIL: 'check-runs',
-          }),
-        ).toBe('tier=fast');
+        expect(tier({ EVENT_NAME: event, COVERAGE: coverage })).toBe(
+          'tier=fast',
+        );
       }
       for (const coverage of ['none', 'background', 'daemon']) {
         expect(tier({ EVENT_NAME: event, COVERAGE: coverage })).toBe(
@@ -705,125 +516,12 @@ describe('Managed Agent gate tier selection', () => {
     },
   );
 
-  it('fails tier selection when a prior full-run lookup fails', () => {
-    const { result } = runTier({
-      EVENT_NAME: 'pull_request_review',
-      REVIEW_STATE: 'approved',
-      FAKE_URLS: url(42),
-      FAKE_FAIL: 'actions/runs/42',
-    });
-    expect(result.status).not.toBe(0);
-  });
-
-  it('runs the full suite on the first approval of a touched head', () => {
-    const approve = {
-      EVENT_NAME: 'pull_request_review',
-      REVIEW_STATE: 'approved',
-    };
-    expect(tier(approve)).toBe('tier=full');
-    expect(tier({ ...approve, COVERAGE: 'background' })).toBe('tier=full');
-    expect(tier({ ...approve, COVERAGE: 'none' })).toBe('tier=none');
-    expect(tier({ ...approve, REVIEW_STATE: 'commented' })).toBe('tier=none');
-    expect(tier({ ...approve, BASE_REF: 'feature' })).toBe('tier=none');
-  });
-
-  it('starts the full tier only for a maintainer approval', () => {
-    const approve = {
-      EVENT_NAME: 'pull_request_review',
-      REVIEW_STATE: 'approved',
-    };
-    // qwen-triage-finalize.yml watches this workflow and posts a deferred
-    // APPROVE once a PR's checks land green; without this gate the fast tier
-    // would buy the full suite with no human involved.
-    for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR']) {
-      expect(tier({ ...approve, REVIEW_AUTHOR_ASSOCIATION: association })).toBe(
-        'tier=full',
-      );
-    }
-    for (const association of ['NONE', 'FIRST_TIME_CONTRIBUTOR', '']) {
+  it('never selects a tier for pull_request_review', () => {
+    for (const coverage of ['java', 'both', 'daemon', 'background', 'none']) {
       expect(
-        tier({ ...approve, REVIEW_AUTHOR_ASSOCIATION: association }),
-        JSON.stringify(association),
+        tier({ EVENT_NAME: 'pull_request_review', COVERAGE: coverage }),
       ).toBe('tier=none');
     }
-  });
-
-  it('skips an approval only when an earlier approval run covers the head', () => {
-    const approve = {
-      EVENT_NAME: 'pull_request_review',
-      REVIEW_STATE: 'approved',
-    };
-    expect(
-      tier({
-        ...approve,
-        FAKE_URLS: url(42),
-        FAKE_EVENTS: '42=pull_request_review:7',
-        FAKE_FULL: '42',
-      }),
-    ).toBe('tier=none');
-    // A fast-tier or unaffected-change pass from the PR push run is no full run.
-    expect(
-      tier({ ...approve, FAKE_URLS: url(42), FAKE_EVENTS: '42=pull_request:' }),
-    ).toBe('tier=full');
-    // A rerun of this run's own jobs is not an earlier approval.
-    expect(
-      tier({
-        ...approve,
-        FAKE_URLS: url(100),
-        FAKE_EVENTS: '100=pull_request_review:7',
-        FAKE_FULL: '100',
-      }),
-    ).toBe('tier=full');
-    // A review run of ANOTHER pull request whose head shares this sha ran no
-    // suite for this PR: the dedup is scoped to the pull request.
-    expect(
-      tier({
-        ...approve,
-        FAKE_URLS: url(42),
-        FAKE_EVENTS: '42=pull_request_review:8',
-        FAKE_FULL: '42',
-      }),
-    ).toBe('tier=full');
-    // A check with the right name still needs the full callee.
-    expect(
-      tier({
-        ...approve,
-        FAKE_URLS: url(42),
-        FAKE_EVENTS: '42=pull_request_review:7',
-      }),
-    ).toBe('tier=full');
-    // Fork review runs omit pull_requests; the fallback also matches the run's
-    // head branch to the current PR after confirming its head SHA.
-    expect(
-      tier({
-        ...approve,
-        FAKE_URLS: url(42),
-        FAKE_EVENTS: '42=pull_request_review::feature',
-        FAKE_FULL: '42',
-        FAKE_HEAD_REF: 'feature',
-      }),
-    ).toBe('tier=none');
-    expect(
-      tier({
-        ...approve,
-        FAKE_URLS: url(42),
-        FAKE_EVENTS: '42=pull_request_review::other-branch',
-        FAKE_FULL: '42',
-        FAKE_HEAD_REF: 'feature',
-      }),
-    ).toBe('tier=full');
-    // The branch alone is not enough: a PR that has since moved to another
-    // head cannot let this candidate run pass for it.
-    expect(
-      tier({
-        ...approve,
-        FAKE_URLS: url(42),
-        FAKE_EVENTS: '42=pull_request_review::feature',
-        FAKE_FULL: '42',
-        FAKE_HEAD_REF: 'feature',
-        FAKE_PR_HEAD_SHA: 'h2',
-      }),
-    ).toBe('tier=full');
   });
 });
 
@@ -833,8 +531,8 @@ describe('SDK Java fast tier', () => {
       inputs: { tier, linux_only },
     });
 
-  it('uses the full Linux suite on approval and retains the release default', () => {
-    expect(legs('full', gate.jobs.suite.with.linux_only)).toEqual([
+  it('passes linux_only for gate calls and retains the multi-OS release default', () => {
+    expect(legs('fast', gate.jobs.suite.with.linux_only)).toEqual([
       { os: 'ubuntu-latest', java: '21' },
     ]);
     expect(sdkJava.on.workflow_call.inputs.linux_only).toMatchObject({

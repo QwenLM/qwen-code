@@ -27,6 +27,7 @@ import {
 import { resetManagedRuntimeDispatchGatesForTest } from '@qwen-code/qwen-code-core/managed-runtime/managed-runtime-dispatch-gate.js';
 import type { ManagedQueuedUserMessage } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import type { ManagedWakeTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import type {
@@ -42,12 +43,17 @@ import {
 } from './hosted-harness-contract.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
-import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
+import {
+  HostedWorkspaceBroker,
+  HostedWorkspaceBrokerRejection,
+  type HostedWorkspaceBrokerOptions,
+} from './hosted-workspace-broker.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import {
   HostedToolRecoveryRequiredError,
   type HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
+import type { HostedWorkspaceRules } from './hosted-workspace-rules.js';
 import { isSlowTestHost } from './support/test-utils/slow-test-host.js';
 import { createSettleTimeout } from './support/test-utils/settle-timeout.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
@@ -215,6 +221,12 @@ const state = vi.hoisted(() => ({
   memory: vi.fn(),
   authorizeLifecycle: vi.fn(async () => undefined),
   authorizeOrdinary: vi.fn(async (_kind?: 'legacy-close') => undefined),
+  delegationsDispatch: vi.fn(),
+  /** What the Store answers for a Turn the Harness started, by input. */
+  turnSettings: new Map<string, ManagedWakeTurnSettings>(),
+  turnSettingsReads: [] as string[],
+  /** Each read takes the next one and fails with it. */
+  turnSettingsFaults: [] as Error[],
   approvalSelections: new Map<
     string,
     { mode: 'default' | 'auto-edit' | 'yolo'; revision: number }
@@ -254,6 +266,8 @@ const state = vi.hoisted(() => ({
       maxRounds?: number;
       textDeltas?: import('./hosted-text-deltas.js').HostedTextDeltaStream;
       workspaceContext?: { read(): string | undefined };
+      hostInstructions?: string;
+      rules?: HostedWorkspaceRules;
       modelSelection?: { modelId: string; revision: number };
       modelConfig?: import('./hosted-model-config.js').HostedModelConfigReader;
       memory?: import('./hosted-memory-session.js').HostedMemorySession;
@@ -450,10 +464,17 @@ vi.mock(
         modelConfig: state.modelConfig,
         memory: state.memory,
         authorizeOrdinary: state.authorizeOrdinary,
+        delegationsDispatch: state.delegationsDispatch,
         authorizeLifecycle: state.authorizeLifecycle,
         approvalSelection: async () => {
           state.approvalQueries.push(options.sessionKey.sessionId);
           return state.approvalSelections.get(options.sessionKey.sessionId);
+        },
+        turnSettings: async (inputId: string) => {
+          state.turnSettingsReads.push(inputId);
+          const fault = state.turnSettingsFaults.shift();
+          if (fault) throw fault;
+          return state.turnSettings.get(inputId) ?? {};
         },
         skillGrants: async () => {
           state.skillGrantQueries.push(options.sessionKey.sessionId);
@@ -678,6 +699,9 @@ beforeEach(({ task }) => {
     HostedWorkspaceBroker.prototype,
     'resolveCapabilities',
   ).mockResolvedValue();
+  state.turnSettings.clear();
+  state.turnSettingsReads = [];
+  state.turnSettingsFaults = [];
   state.approvalSelections.clear();
   state.actionParkIdleMs = undefined;
   state.approvalQueries.length = 0;
@@ -1212,6 +1236,7 @@ async function setupHostedTextSession() {
   state.authorizeLifecycle.mockReset();
   state.authorizeLifecycle.mockResolvedValue(undefined);
   state.setLifecycleAuthority.mockReset();
+  state.delegationsDispatch.mockReset();
   state.authorizeOrdinary.mockReset();
   state.authorizeOrdinary.mockResolvedValue(undefined);
   state.model.mockReset();
@@ -1283,3 +1308,14 @@ export {
   setupHostedTextSession,
   useHostedTextSession,
 };
+
+/** The Broker refuses to release a Runtime of a closing v2 Session unless the
+ * request carries the Session's lifecycle claim. */
+export function requireLifecycleClaim(broker: HostedWorkspaceBroker): void {
+  const options = Reflect.get(
+    broker,
+    'options',
+  ) as HostedWorkspaceBrokerOptions;
+  if (!options.lifecycleAuthority?.())
+    throw new HostedWorkspaceBrokerRejection(409, 'runtime_admission_closed');
+}

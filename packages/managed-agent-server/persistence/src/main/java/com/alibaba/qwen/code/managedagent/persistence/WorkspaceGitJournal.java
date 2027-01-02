@@ -35,6 +35,10 @@ import java.util.regex.Pattern;
 public final class WorkspaceGitJournal {
     public record Entry(String tenant, String actor, String operationId, long generation,
                         String state, Map<String, Object> data, String operation) {
+        public boolean checkoutWrite() {
+            return operation != null && WRITE.contains(operation);
+        }
+
         public boolean cloneJob() {
             return isJob(operation);
         }
@@ -145,6 +149,22 @@ public final class WorkspaceGitJournal {
         return find(tenant, actor, operationId, false).entry();
     }
 
+    List<Entry> lockCloneJobs(int limit) {
+        var jobs = rows("operation_kind IN ('cloneStart','cloneRetry') ORDER BY id LIMIT ? FOR UPDATE", limit);
+        for (var row : jobs) {
+            var job = row.entry();
+            var intent = object(job.data().get("intent"));
+            validateIntent(job.operation(), intent);
+            require(HEX32.matcher(job.operationId()).matches());
+            if ("cloneRetry".equals(job.operation())) {
+                require(HEX32.matcher(row.target()).matches() && row.target().equals(intent.get("sourceJobId")));
+            } else {
+                require("cloneStart".equals(job.operation()) && !intent.containsKey("sourceJobId"));
+            }
+        }
+        return jobs.stream().map(Row::entry).toList();
+    }
+
     public synchronized List<Entry> pending(int limit) {
         valid(limit > 0 && limit <= 256);
         // A fixed high-water mark lets every replica wrap even under continuous admission.
@@ -175,7 +195,7 @@ public final class WorkspaceGitJournal {
         return transaction.execute(status -> {
             Row row = find(expected.tenant(), expected.actor(), expected.operationId(), true);
             Entry current = row.entry();
-            require(current.equals(expected));
+            require(current.equals(expected) && (current.cloneJob() || current.checkoutWrite()));
             boolean job = current.cloneJob();
             String from = current.state();
             boolean claim = ("pending".equals(from) || "queued".equals(from)) && "running".equals(state);
@@ -271,12 +291,17 @@ public final class WorkspaceGitJournal {
 
     public void verifyStop(Entry entry, Map<String, Object> proof) {
         Entry current = get(entry.tenant(), entry.actor(), entry.operationId());
-        require(current.equals(entry));
+        require(current.equals(entry) && (current.cloneJob() || current.checkoutWrite()));
         checkProof(current, decode(encode(proof)));
     }
 
     private void checkProof(Entry current, Map<String, Object> proof) {
         require(Set.of("running", "cancelling").contains(current.state()));
+        checkProofShape(current, proof);
+        require(stopVerifier.test(current, proof));
+    }
+
+    static void checkProofShape(Entry current, Map<?, ?> proof) {
         var facts = object(current.data().get("evidence"));
         require(current.operationId().equals(proof.get("operationId"))
                 && proof.get("generation") instanceof Integer generation && generation == current.generation()
@@ -290,7 +315,6 @@ public final class WorkspaceGitJournal {
         } else {
             require(proof.size() == 6 && !facts.containsKey("isolationId"));
         }
-        require(stopVerifier.test(current, proof));
     }
 
     private static boolean isJob(String operation) {
@@ -344,7 +368,7 @@ public final class WorkspaceGitJournal {
                 for (Object item : (List<?>) intent.get("files")) {
                     var file = object(item);
                     require(file.size() == 2);
-                    if (!WorkspaceGitProtocol.path(file.get("path"))) {
+                    if (!WorkspaceGitProtocol.indexPath(file.get("path"))) {
                         throw new IllegalArgumentException();
                     }
                     field(file, "version", HASH);

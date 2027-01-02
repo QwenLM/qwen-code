@@ -9,8 +9,8 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
-import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
@@ -18,6 +18,7 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -27,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
@@ -46,6 +48,7 @@ final class RuntimeBindingRegistry {
     private final String brokerOwnerId;
     private final Duration operationLeaseDuration;
     private final Clock clock;
+    private volatile Duration confirmFreshness = Duration.ZERO;
     private volatile DeploymentEvidence evidence;
     private Consumer<String> workerFailure = ignored -> {};
 
@@ -57,11 +60,48 @@ final class RuntimeBindingRegistry {
         return evidence;
     }
 
+    DeploymentEvidence deploymentEvidence() {
+        return evidence;
+    }
+
+    void configureConfirmFreshness(Duration freshness) {
+        if (freshness == null || freshness.isNegative()) {
+            throw new IllegalArgumentException("confirmFreshness must be non-negative");
+        }
+        confirmFreshness = freshness;
+    }
+
+    boolean isConfirmFreshnessEnabled() {
+        return !confirmFreshness.isZero();
+    }
+
+    boolean isDeploymentCurrent() {
+        DeploymentEvidence selected = evidence;
+        if (selected == null) {
+            return true;
+        }
+        try {
+            selected.requireCurrent();
+            return true;
+        } catch (RuntimeException denied) {
+            return false;
+        }
+    }
+
     void checkDeployment() {
         DeploymentEvidence selected = evidence;
         if (selected != null) {
             selected.requireCurrent();
         }
+    }
+
+    <T> T handoffDeployment(Supplier<T> send) {
+        return handoffDeployment(true, send);
+    }
+
+    <T> T handoffDeployment(boolean enforce, Supplier<T> send) {
+        DeploymentEvidence selected = evidence;
+        return !enforce || selected == null ? send.get() : selected.handoff(send);
     }
 
     void handleFailedConfirm(BindingContext context, boolean invalidate, Throwable cause) {
@@ -246,7 +286,46 @@ final class RuntimeBindingRegistry {
     }
 
     void registerBinding(RuntimeBindingRecord record, RuntimeLease lease) {
-        liveBindings.put(record.getBindingId(), new LiveBinding(record.getGeneration(), lease));
+        liveBindings.put(record.getBindingId(), new LiveBinding(record.getGeneration(), lease, null));
+    }
+
+    void registerConfirmedBinding(RuntimeBindingRecord record, RuntimeLease lease) {
+        liveBindings.put(record.getBindingId(), new LiveBinding(record.getGeneration(), lease, clock.instant()));
+    }
+
+    void markConfirmed(BindingContext context) {
+        Instant now = clock.instant();
+        liveBindings.computeIfPresent(context.record().getBindingId(), (id, live) ->
+                live.generation() == context.record().getGeneration() && sameLease(live.lease(), context.lease())
+                        ? new LiveBinding(live.generation(), live.lease(), now) : live);
+    }
+
+    void forgetConfirmation(String bindingId) {
+        liveBindings.computeIfPresent(bindingId, (id, live) -> new LiveBinding(live.generation(), live.lease(), null));
+    }
+
+    boolean isConfirmedFresh(RuntimeBindingRecord record, RuntimeLease lease) {
+        Duration freshness = confirmFreshness;
+        if (freshness.isZero()) {
+            return false;
+        }
+        LiveBinding live = liveBindings.get(record.getBindingId());
+        if (live == null || live.confirmedAt() == null || live.generation() != record.getGeneration()
+                || !sameLease(live.lease(), lease) || !provisioner.isUsable(live.lease())) {
+            return false;
+        }
+        Duration elapsed = Duration.between(live.confirmedAt(), clock.instant());
+        return !elapsed.isNegative() && elapsed.compareTo(freshness) < 0;
+    }
+
+    boolean isBindingWarm(RuntimeBindingRecord record) {
+        if (record == null || record.getState() != RuntimeBindingRecord.State.READY
+                || record.isDrainRequested() || bindingOperation(record.getBindingId()) != null
+                || !isDeploymentCurrent()) {
+            return false;
+        }
+        BindingContext live = matchingLiveBinding(record);
+        return live != null && isConfirmedFresh(record, live.lease());
     }
 
     boolean hasBinding(String bindingId) {
@@ -363,6 +442,30 @@ final class RuntimeBindingRegistry {
         }
     }
 
+    <T> CompletionStage<T> dispatchControl(RuntimeBindingRecord binding,
+            Supplier<CompletionStage<T>> dispatch) {
+        Runnable release = bindingRepository.beginControlDispatch(binding);
+        CompletionStage<T> stage;
+        try {
+            stage = dispatch.get();
+            if (stage == null) {
+                throw new IllegalStateException("operation returned no CompletionStage");
+            }
+        } catch (RuntimeException | Error failure) {
+            release.run();
+            if (failure instanceof RuntimeBrokerException refusal
+                    && "runtime_deployment_evidence_required".equals(refusal.getCode())) {
+                throw refusal;
+            }
+            return CompletableFuture.failedFuture(failure);
+        }
+        // A failed exchange (including timeout or cancellation) cannot prove the Worker stopped.
+        return stage.thenApply(result -> {
+            release.run();
+            return result;
+        });
+    }
+
     void requireUsableLease(SessionContext context) {
         if (!provisioner.isUsable(context.lease())) {
             invalidateBinding(context.binding());
@@ -424,7 +527,7 @@ final class RuntimeBindingRegistry {
         return new RuntimeBrokerException(503, code, message, true);
     }
 
-    private record LiveBinding(long generation, RuntimeLease lease) {
+    private record LiveBinding(long generation, RuntimeLease lease, Instant confirmedAt) {
     }
 
     record BindingContext(RuntimeBindingRecord record,

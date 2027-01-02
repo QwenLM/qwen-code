@@ -239,7 +239,10 @@ class Session {
       if (failedMcpServers.length > 0) {
         process.stderr.write(
           `Warning: MCP server(s) failed to start: ${failedMcpServers.join(', ')}. ` +
-            `Continuing with built-in tools and any servers that did connect.\n`,
+            `Continuing with built-in tools and any servers that did connect.` +
+            (this.config.isTrustedFolder?.() === false
+              ? ` MCP servers start only in a trusted folder.\n`
+              : `\n`),
         );
       }
       // Finalize the startup profile here so `config_initialize_*` and the
@@ -585,8 +588,6 @@ class Session {
         memoryWaitStopSignal: this.memoryWaitStopController.signal,
         adapter: this.outputAdapter,
         controlService: this.controlService ?? undefined,
-        captureMonitorNotifications: false,
-        captureMonitorRegistrations: false,
         sessionTurn: true,
         recoverableCancellation: true,
       });
@@ -688,8 +689,6 @@ class Session {
         adapter: this.outputAdapter,
         controlService: this.controlService ?? undefined,
         continueInterrupted: true,
-        captureMonitorNotifications: false,
-        captureMonitorRegistrations: false,
         sessionTurn: true,
         recoverableCancellation: true,
         onResultEmitted: () => {
@@ -763,8 +762,6 @@ class Session {
           controlService: this.controlService ?? undefined,
           sendMessageType: SendMessageType.Notification,
           notificationDisplayText: combinedDisplayText,
-          captureMonitorNotifications: false,
-          captureMonitorRegistrations: false,
           sessionTurn: true,
           recoverableCancellation: true,
         },

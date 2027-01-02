@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export function resolveModelLabelFromModelsState(
+function resolveModelLabelFromModelsState(
   models: unknown,
   modelId: string | undefined,
 ): string | undefined {
@@ -21,7 +21,7 @@ export function resolveModelLabelFromModelsState(
     : undefined;
 }
 
-export function resolveReasoningEffortFromConfigOptions(
+function resolveReasoningEffortFromConfigOptions(
   configOptions: unknown,
 ): string | undefined {
   if (!Array.isArray(configOptions)) return undefined;
@@ -77,6 +77,7 @@ export function buildModelSwitchedEventData(options: {
   modelId: string;
   previousModelId?: string;
   modelsState?: unknown;
+  initialSelection?: boolean;
   reconciled?: boolean;
   subscriptionSignedOut?: boolean;
 }): Record<string, unknown> {
@@ -85,6 +86,7 @@ export function buildModelSwitchedEventData(options: {
     modelId,
     previousModelId,
     modelsState,
+    initialSelection,
     reconciled,
     subscriptionSignedOut,
   } = options;
@@ -99,85 +101,76 @@ export function buildModelSwitchedEventData(options: {
     ...(changed ? { previousModelId } : {}),
     ...(modelLabel ? { modelLabel } : {}),
     ...(previousModelLabel ? { previousModelLabel } : {}),
+    ...(initialSelection && !reconciled && !subscriptionSignedOut
+      ? { initialSelection: true }
+      : {}),
     ...(reconciled ? { reconciled: true } : {}),
     ...(subscriptionSignedOut ? { subscriptionSignedOut: true } : {}),
   };
 }
 
-export function publishReasoningEffortUpdateEvent(
-  events: { publish(event: Record<string, unknown>): void },
-  options: {
-    sessionId: string;
-    activePromptId?: string;
-    previousEffort?: string;
-    configOptions: unknown;
-    responseMeta?: Record<string, unknown>;
-    originatorClientId?: string;
-  },
-): void {
-  const event = buildReasoningEffortUpdateEvent(options);
-  if (event) events.publish(event);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function withEffortInitialSelection(
+  data: unknown,
+  beforeFirstPrompt: boolean,
+): unknown {
+  if (!isRecord(data)) return data;
+  // Transcript pages can carry a flat update instead of a session notification.
+  const update = isRecord(data['update']) ? data['update'] : data;
+  if (update['sessionUpdate'] !== 'config_option_update') return data;
+  const meta = update['_meta'];
+  if (!isRecord(meta)) return data;
+
+  const initial =
+    beforeFirstPrompt && Boolean(meta['qwenReasoningEffortChange']);
+  if (!initial && !('qwenInitialSelection' in meta)) return data;
+  const nextMeta = { ...meta };
+  if (initial) {
+    nextMeta['qwenInitialSelection'] = true;
+  } else {
+    delete nextMeta['qwenInitialSelection'];
+  }
+  const next = { ...update, _meta: nextMeta };
+  return update === data ? next : { ...data, update: next };
 }
 
 export function publishReasoningEffortUpdateFromResponse(
   entry: {
     events: { publish(event: Record<string, unknown>): void };
     sessionId: string;
+    hasAdmittedPrompt: boolean;
     activePromptId?: string;
   },
   response: { configOptions?: unknown; _meta?: unknown },
   options: { previousEffort?: string; originatorClientId?: string } = {},
 ): void {
-  publishReasoningEffortUpdateEvent(entry.events, {
-    sessionId: entry.sessionId,
-    activePromptId: entry.activePromptId,
-    previousEffort: options.previousEffort,
-    configOptions: response.configOptions,
-    responseMeta: response._meta as Record<string, unknown> | undefined,
-    originatorClientId: options.originatorClientId,
-  });
-}
-
-export function buildReasoningEffortUpdateEvent(options: {
-  sessionId: string;
-  activePromptId?: string;
-  previousEffort?: string;
-  configOptions: unknown;
-  responseMeta?: Record<string, unknown>;
-  originatorClientId?: string;
-}):
-  | {
-      type: 'session_update';
-      promptId?: string;
-      data: Record<string, unknown>;
-      originatorClientId?: string;
-    }
-  | undefined {
   const nextEffort = resolveReasoningEffortFromConfigOptions(
-    options.configOptions,
+    response.configOptions,
   );
-  if (!nextEffort || nextEffort === options.previousEffort) return undefined;
-  return {
-    type: 'session_update',
-    ...(options.activePromptId ? { promptId: options.activePromptId } : {}),
-    data: {
-      sessionId: options.sessionId,
-      update: {
-        sessionUpdate: 'config_option_update',
-        configOptions: options.configOptions,
-        _meta: {
-          ...(options.responseMeta ?? {}),
-          qwenReasoningEffortChange: {
-            ...(options.previousEffort
-              ? { previous: options.previousEffort }
-              : {}),
-            next: nextEffort,
-          },
-        },
+  if (!nextEffort || nextEffort === options.previousEffort) return;
+  const update = {
+    sessionUpdate: 'config_option_update',
+    configOptions: response.configOptions,
+    _meta: {
+      ...(isRecord(response._meta) ? response._meta : {}),
+      qwenReasoningEffortChange: {
+        ...(options.previousEffort ? { previous: options.previousEffort } : {}),
+        next: nextEffort,
       },
     },
+  };
+  entry.events.publish({
+    type: 'session_update',
+    ...(entry.activePromptId ? { promptId: entry.activePromptId } : {}),
+    data: withEffortInitialSelection(
+      { sessionId: entry.sessionId, update },
+      !entry.hasAdmittedPrompt,
+    ),
     ...(options.originatorClientId
       ? { originatorClientId: options.originatorClientId }
       : {}),
-  };
+  });
 }

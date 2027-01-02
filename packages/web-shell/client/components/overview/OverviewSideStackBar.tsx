@@ -6,11 +6,19 @@
 
 import { Fragment } from 'react';
 import { ChevronRightIcon, ListTreeIcon } from 'lucide-react';
+import { describeCompactPrStatus } from '../SessionPrBadge';
+import { SessionPrStateIcon } from '../SessionPrStateIcon';
+import { selectStackMemberDeliveryPr } from '../sidebar/session-stack';
 import {
   getStackMemberLabel,
   isStackBlockingCard,
   type SessionCard,
 } from './overview-model';
+import {
+  stackMemberSummary,
+  StackPrSignal,
+  useStackPrAttention,
+} from '../StackPrStatus';
 import { canOpenCardInSidePane } from './overview-side-session-model';
 import styles from './OverviewSideSessionPane.module.css';
 
@@ -31,6 +39,7 @@ export function OverviewSideStackBar({
   t: Translate;
 }) {
   const stack = card.stack;
+  useStackPrAttention(Boolean(stack));
   if (!stack) return null;
   const position = `${stack.stackPosition}/${stack.stackSize}`;
   const positionLabel = t('sessionsOverview.stackPosition', {
@@ -59,9 +68,25 @@ export function OverviewSideStackBar({
         {stack.stackChain.map((sessionId, index) => {
           const member = cardsById.get(sessionId);
           const current = sessionId === card.sessionId;
-          const name = getStackMemberLabel(member, sessionId);
+          const pr = selectStackMemberDeliveryPr(member?.prs);
+          const name = getStackMemberLabel(member, sessionId, pr);
+          const prStatus = pr
+            ? describeCompactPrStatus(sessionId, pr, t)
+            : undefined;
+          const memberSummary = stackMemberSummary(name, prStatus);
+          const prIcon = pr ? (
+            <SessionPrStateIcon state={pr.state} isDraft={prStatus?.isDraft} />
+          ) : null;
           const navigable = Boolean(
             member && !current && canOpenCardInSidePane(member),
+          );
+          const signal = (
+            <StackPrSignal
+              sideBar
+              status={prStatus}
+              interactive={navigable}
+              className={styles.stackBarSignalDot}
+            />
           );
           return (
             <Fragment key={sessionId}>
@@ -77,28 +102,40 @@ export function OverviewSideStackBar({
                   aria-current="true"
                   data-web-shell-overview-side-stack-current
                   data-web-shell-overview-side-stack-member={index + 1}
-                  title={name}
+                  title={memberSummary}
                 >
-                  {name} ({t('sessionsOverview.stackCurrent')})
+                  {prIcon}
+                  {name} ({t('sessionsOverview.stackCurrent')}){signal}
                 </span>
               ) : navigable && member ? (
                 <button
                   type="button"
                   className={`${styles.stackBarMember} ${styles.stackBarButton}`}
                   data-web-shell-overview-side-stack-member={index + 1}
-                  aria-label={t('sessionsOverview.stackMember', { name })}
-                  title={name}
+                  aria-label={t('sessionsOverview.stackMember', {
+                    name: memberSummary,
+                  })}
                   onClick={() => onNavigate(member)}
                 >
-                  {name}
+                  {prIcon}
+                  <span
+                    aria-hidden="true"
+                    title={memberSummary}
+                    className="truncate"
+                  >
+                    {name}
+                  </span>
+                  {signal}
                 </button>
               ) : (
                 <span
                   className={styles.stackBarMember}
                   data-web-shell-overview-side-stack-member={index + 1}
-                  title={name}
+                  title={memberSummary}
                 >
+                  {prIcon}
                   {name}
+                  {signal}
                 </span>
               )}
             </Fragment>

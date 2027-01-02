@@ -97,6 +97,115 @@ function renderSelector(
 }
 
 describe('WorkspaceSelector mobile sheet edge cases', () => {
+  it('includes the host in the trigger aria-label for an idle remote worker', () => {
+    stubMedia(() => false);
+    const { container: view } = renderSelector({
+      workspaces: [
+        {
+          id: 'remote',
+          cwd: 'remote',
+          label: 'fastjson2',
+          primary: true,
+          trusted: true,
+          remoteWorker: true,
+          executionBadge: 'MacBook Pro',
+        },
+      ],
+      selectedWorkspaceCwd: 'remote',
+    });
+    const trigger = view.querySelector('button')!;
+    expect(trigger.getAttribute('aria-label')).toContain('MacBook Pro');
+    expect(trigger.getAttribute('aria-label')).toContain('fastjson2');
+  });
+
+  it('keeps a busy remote workspace visible when searching its status suffix', async () => {
+    mockCoarseSheetMedia();
+    const fillers = Array.from({ length: 5 }, (_, index) => ({
+      id: `ws-${index}`,
+      cwd: `/repos/p-${index}`,
+      label: `plainrepo-${index}`,
+      primary: false,
+      trusted: true,
+    }));
+    const { container: view } = renderSelector({
+      workspaces: [
+        {
+          id: 'pw_e3690eef6ced117d',
+          cwd: 'pw_e3690eef6ced117d',
+          label: 'fastjson2',
+          primary: true,
+          trusted: true,
+          remoteWorker: true,
+          executionBadge: 'MacBook Pro',
+          executionStatus: { state: 'BUSY', suffix: ' (Busy)' },
+        },
+        ...fillers,
+      ],
+    });
+    await act(async () =>
+      view.querySelector<HTMLButtonElement>('button')!.click(),
+    );
+    const search = document.querySelector<HTMLInputElement>(
+      '[data-testid="workspace-sheet-search"]',
+    )!;
+    expect(search).not.toBeNull();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      setter.call(search, 'Busy');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const items = Array.from(
+      document.querySelectorAll(
+        '[data-web-shell-workspace-sheet] [role="menuitemradio"]',
+      ),
+    ).map((item) => item.textContent ?? '');
+    expect(items.some((text) => text.includes('fastjson2'))).toBe(true);
+    expect(items.some((text) => text.includes('plainrepo'))).toBe(false);
+  });
+
+  it.each(['desktop', 'mobile'])(
+    'keeps the busy suffix separate on the %s trigger and menu item',
+    async (mode) => {
+      if (mode === 'mobile') mockCoarseSheetMedia();
+      else stubMedia(() => false);
+      const host = 'Fixture Worker With A Very Long Name';
+      const { container: view } = renderSelector({
+        workspaces: [
+          {
+            id: 'remote',
+            cwd: 'remote',
+            label: 'Project',
+            primary: true,
+            trusted: true,
+            remoteWorker: true,
+            executionBadge: host,
+            executionStatus: { state: 'BUSY', suffix: ' (Busy)' },
+          },
+        ],
+      });
+      const trigger = view.querySelector('button')!;
+      expect(trigger.getAttribute('aria-label')).toContain(`${host} (Busy)`);
+      await act(async () => {
+        if (mode === 'mobile') trigger.click();
+        else
+          trigger.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+          );
+      });
+      const item = document.querySelector('[role="menuitemradio"]')!;
+      for (const row of [trigger, item]) {
+        const pill = row.querySelector(
+          '[data-workspace-execution="remote-worker"]',
+        )!;
+        expect(pill.firstElementChild?.textContent).toBe(host);
+        expect(pill.lastElementChild?.textContent).toBe(' (Busy)');
+      }
+    },
+  );
+
   it.each(['desktop', 'mobile'])(
     'shows the SSH destination but selects the daemon cwd on %s',
     async (mode) => {

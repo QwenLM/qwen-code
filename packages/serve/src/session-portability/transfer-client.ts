@@ -86,6 +86,14 @@ export function configuredLink(name: string) {
   return link;
 }
 
+export function destinationReportStateConflict() {
+  return new PortabilityError(
+    409,
+    'session_artifact_snapshot',
+    'The destination has saved report state for this session ID. Choose another destination or have its operator inspect the report state.',
+  );
+}
+
 async function request(
   link: DaemonLink,
   route = '',
@@ -129,6 +137,11 @@ async function request(
     const error = z.object({ code: z.string() }).safeParse(data);
     if (response.status === 404 && error.data?.code === 'operation_not_found')
       return undefined;
+    if (
+      response.status === 409 &&
+      error.data?.code === 'session_artifact_snapshot'
+    )
+      throw destinationReportStateConflict();
     if (response.status === 409 && error.data?.code === 'target_changed')
       throw new PortabilityError(
         409,
@@ -258,6 +271,8 @@ export async function confirm(
     saved.includeArtifacts !== item.includeArtifacts
   )
     return 'target_changed';
+  if (saved.status === 'failed' && saved.code === 'session_artifact_snapshot')
+    return 'report_state_conflict';
   if (saved.status === 'failed')
     return saved.code === 'target_changed' ? 'target_changed' : 'failed';
   if (

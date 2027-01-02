@@ -6,6 +6,8 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.RefusedGrant;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy.SkillGrantDecision;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
+import com.alibaba.qwen.code.managedagent.contracts.session.DisabledSkillsStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.DisabledSkillsStore.SessionDisabledSkills;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.extensions.ManagedSkillGrantAuthorizer;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSkill;
@@ -249,7 +251,8 @@ class ManagedSessionResourcesServiceTest {
         latest(config(1, 1, "active", null, resource("managed-extension-config-bundle", bundle), null));
         assertThat(service.installedSkills(session)).hasValue(List.of(new WebShellSkill("package-skill", "Package")));
         var packages = mock(ExtensionPackageRepository.class);
-        var catalog = new ManagedSkillCatalogService(sessions, skills, service, packages, JSON);
+        var catalog = new ManagedSkillCatalogService(sessions, skills, service, packages, mock(DisabledSkillsStore.class),
+                JSON);
         assertThat(catalog.get("tenant", "actor", "session").skills())
                 .containsExactly(new WebShellSkill("package-skill", "Package"));
     }
@@ -259,7 +262,8 @@ class ManagedSessionResourcesServiceTest {
         when(session.tenantId()).thenReturn("tenant");
         when(session.sessionId()).thenReturn("session");
         var packages = mock(ExtensionPackageRepository.class);
-        var catalog = new ManagedSkillCatalogService(sessions, skills, service, packages, JSON);
+        var catalog = new ManagedSkillCatalogService(sessions, skills, service, packages, mock(DisabledSkillsStore.class),
+                JSON);
         var data = JSON.createObjectNode();
         var contents = data.putArray("skills");
         contents.addObject().put("name", "suite:review").put("description", "New review").put("user_invocable", true);
@@ -278,6 +282,40 @@ class ManagedSessionResourcesServiceTest {
         assertThat(catalog.get("tenant", "actor", "session").skills()).isEmpty();
         verify(skills, never()).initialSelection(any(), any());
         verifyNoInteractions(packages);
+    }
+
+    @Test
+    void theSlashCatalogLeavesOutTheSkillsThatTheSessionDisables() throws Exception {
+        when(session.tenantId()).thenReturn("tenant");
+        when(session.sessionId()).thenReturn("session");
+        when(skills.effective(session)).thenReturn(List.of(
+                Map.of("name", "Export", "description", "Direct", "body", "x"),
+                Map.of("name", "team:lint", "description", "Direct", "body", "x")));
+        var data = JSON.createObjectNode();
+        var contents = data.putArray("skills");
+        contents.addObject().put("name", "suite:export").put("description", "Extension").put("user_invocable", true);
+        contents.addObject().put("name", "suite:lint").put("description", "Extension").put("user_invocable", true);
+        data.putArray("commands");
+        var bundle = bundle(1);
+        var member = bundle.withArray("packages").addObject();
+        member.putObject("pin").put("extensionId", "suite");
+        member.set("contributionsRef", contributions(data));
+        latest(config(1, 1, "active", null, resource("managed-extension-config-bundle", bundle), null));
+        var disabled = mock(DisabledSkillsStore.class);
+        var catalog = new ManagedSkillCatalogService(sessions, skills, service,
+                mock(ExtensionPackageRepository.class), disabled, JSON);
+        for (var expected : List.of(
+                Map.entry(List.<String>of(), List.of("Export", "team:lint", "suite:export", "suite:lint")),
+                Map.entry(List.of("export", "lint"), List.of("team:lint")),
+                Map.entry(List.of("SUITE:EXPORT", "team:lint"), List.of("Export", "suite:lint")))) {
+            when(disabled.read("tenant", "session")).thenReturn(new SessionDisabledSkills(1, expected.getKey()));
+            when(disabled.enabled()).thenReturn(true);
+            assertThat(catalog.get("tenant", "actor", "session").skills()).extracting(WebShellSkill::name)
+                    .containsExactlyElementsOf(expected.getValue());
+            // Turns get no list while the feature is off, so the menu shows every Skill.
+            when(disabled.enabled()).thenReturn(false);
+            assertThat(catalog.get("tenant", "actor", "session").skills()).hasSize(4);
+        }
     }
 
     @Test

@@ -145,6 +145,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
+import { isManagedSend, parseSendCommand } from '../utils/sendCommand';
 import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import {
@@ -156,6 +157,7 @@ import { focusIfFocusLost, useGoalFocusFallback } from '../utils/goalFocus';
 import {
   canRunDirectPrCommand,
   dispatchDirectPrCommand,
+  isBuiltinPrCommand,
 } from '../utils/pr-command';
 import {
   useContextUsageControls,
@@ -185,6 +187,10 @@ import {
   skillDescriptionKey,
 } from '../constants/localCommands';
 import { mergeCommands } from '../hooks/daemonSessionMappers';
+import {
+  availableSessionSkillInfos,
+  visibleComposerSkills,
+} from '../utils/appSkills';
 import { getCommandDisplayCategory } from '../utils/commandDisplay';
 import {
   useSessionCatalogController,
@@ -488,6 +494,8 @@ export function ChatPane({
     askUserFreeTextLabel,
     onRefreshModels,
     allowedApprovalModes,
+    hiddenCommands,
+    hiddenSlashCommandScope,
     backendCapabilities,
     artifactsProvider,
   } = useWebShellCustomization();
@@ -579,6 +587,11 @@ export function ChatPane({
     supportsTasks && connection.status === 'connected',
     0,
     workflowsEnabled,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    sessionSummary?.hasRunningBackgroundTasks === true,
   );
   const transcriptHistory = useTranscriptHistory();
   const store = useTranscriptStore();
@@ -1445,6 +1458,12 @@ export function ChatPane({
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
       const slashMatch = trimmed.match(SLASH_COMMAND_PATTERN);
       const slashCommand = slashMatch?.[1]?.toLowerCase();
+      const draftForSend = (metadata?.draftText ?? trimmed).trim();
+      const draftMatch = draftForSend.match(SLASH_COMMAND_PATTERN);
+      const sendArgs =
+        draftMatch?.[1]?.toLowerCase() === 'send'
+          ? draftForSend.slice(draftMatch[0].length)
+          : undefined;
       if (
         slashCommand &&
         isBackendSlashCommandBlocked(slashCommand, backendCaps)
@@ -1470,6 +1489,24 @@ export function ChatPane({
             trimmed.slice(slashMatch?.[0].length ?? 0).trim(),
           );
           return true;
+        }
+      }
+      // Embedded panes share neither the main composer's caller session nor
+      // its binding context; never forward a Managed target to the model.
+      if (sendArgs !== undefined) {
+        const managed = isManagedSend(sendArgs);
+        const parsed = parseSendCommand(sendArgs);
+        if (managed || !parsed.ok) {
+          const message =
+            managed || parsed.ok
+              ? t('managed.unavailable')
+              : parsed.error === 'missing-message'
+                ? t('send.missingMessage')
+                : parsed.error === 'missing-value'
+                  ? t('send.missingValue', { option: parsed.option ?? '' })
+                  : t('send.duplicateOption', { option: parsed.option ?? '' });
+          reportError(new Error(message), message);
+          return false;
         }
       }
       const planOperation = planCommand
@@ -1515,7 +1552,20 @@ export function ChatPane({
       if (
         prCommandMatch &&
         Boolean(connectionRef.current.sessionId) &&
+        isBuiltinPrCommand(connectionRef.current.commands) &&
+        ((images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (metadata?.inputAnnotations?.length ?? 0) > 0)
+      ) {
+        const message = t('prCommand.attachmentsUnsupported');
+        reportError(new Error(message), message);
+        return false;
+      }
+      if (
+        prCommandMatch &&
+        Boolean(connectionRef.current.sessionId) &&
         canRunDirectPrCommand({
+          rawArgs: prCommandMatch[1],
           sessionContextKind: connectionRef.current.sessionContext?.kind,
           workspaceCwd: connectionRef.current.workspaceCwd,
           commands: connectionRef.current.commands,
@@ -1527,15 +1577,6 @@ export function ChatPane({
             hasSession: Boolean(connectionRef.current.sessionId),
           })
         ) {
-          return false;
-        }
-        if (
-          (images?.length ?? 0) > 0 ||
-          (files?.length ?? 0) > 0 ||
-          (metadata?.inputAnnotations?.length ?? 0) > 0
-        ) {
-          const message = t('prCommand.attachmentsUnsupported');
-          reportError(new Error(message), message);
           return false;
         }
         const targetSessionId = connectionRef.current.sessionId;
@@ -2322,6 +2363,7 @@ export function ChatPane({
   const commands = useMemo(() => {
     return localizeBuiltinDescriptions(
       mergeCommands(
+        { hiddenCommands, hiddenSlashCommandScope },
         connection.commands ?? [],
         getLocalCommands(t, { subscriptionAvailable }),
       ),
@@ -2353,29 +2395,22 @@ export function ChatPane({
       });
   }, [
     connection.commands,
+    hiddenCommands,
+    hiddenSlashCommandScope,
     backendCaps,
     backendCompressContext,
     modelManagementPolicy.allowAdd,
     subscriptionAvailable,
     t,
   ]);
-  const skills = useMemo(() => {
-    const commandsByName = new Map(
-      commands.map((command) => [command.name.toLowerCase(), command]),
-    );
-    return (connection.skills ?? [])
-      .map((name) => {
-        const command = commandsByName.get(name.toLowerCase());
-        return {
-          name,
-          description: command?.description ?? '',
-          ...(command?.argumentHint
-            ? { argumentHint: command.argumentHint }
-            : {}),
-        };
-      })
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [commands, connection.skills]);
+  const skills = useMemo(
+    () =>
+      visibleComposerSkills(
+        availableSessionSkillInfos(connection.skills ?? [], commands),
+        { hiddenCommands, hiddenSlashCommandScope },
+      ),
+    [commands, connection.skills, hiddenCommands, hiddenSlashCommandScope],
+  );
   const contextUsageAvailable =
     supportsContextUsage &&
     !shouldBlockComposerSubmit({
@@ -3197,6 +3232,7 @@ export function ChatPane({
                                       .catch(() => undefined);
                                   }
                             }
+                            cancelHint={!readOnly}
                             onCancel={
                               readOnly
                                 ? undefined

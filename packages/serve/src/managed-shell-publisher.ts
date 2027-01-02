@@ -31,6 +31,7 @@ import { processGroupLiveness } from './managed-runtime-ledger.js';
 import {
   BackgroundDeliveryRun,
   WorkerBackgroundCaptureSink,
+  WorkerOutboxBudget,
 } from './managed-background-delivery.js';
 import { extractWorkerTraceHeaders } from './worker-trace-headers.js';
 import {
@@ -454,10 +455,18 @@ export class ManagedShellPublisherRegistry
       readonly enabled: boolean;
       readonly workspaceId?: string;
     } = { enabled: false },
+    private readonly outboxBudget = new WorkerOutboxBudget(),
   ) {}
 
   get hasInstalledPublication(): boolean {
     return this.sessions.size > 0 || this.executions.size > 0;
+  }
+
+  /** Whether a background capture needs no publisher of its Session. */
+  get ownsBackgroundCaptures(): boolean {
+    return (
+      this.observation.enabled && this.observation.workspaceId !== undefined
+    );
   }
 
   hasSession(sessionId: string): boolean {
@@ -768,11 +777,7 @@ export class ManagedShellPublisherRegistry
   }> {
     const background =
       (request.capture as { background?: boolean }).background === true;
-    if (
-      background &&
-      this.observation.enabled &&
-      this.observation.workspaceId !== undefined
-    ) {
+    if (background && this.ownsBackgroundCaptures) {
       return this.prepareWorkerOwned(request);
     }
     const descriptor = this.sessions.get(request.reference.sessionId);
@@ -851,6 +856,7 @@ export class ManagedShellPublisherRegistry
       capture.executionCallId,
       capture.bindingGeneration,
       monitoring ? 'monitor_run' : 'child_run',
+      this.outboxBudget,
     );
     const sink = new WorkerBackgroundCaptureSink(identity, run);
     this.workerRuns.set(capture.executionCallId, {
@@ -893,6 +899,7 @@ export class ManagedShellPublisherRegistry
     const workerRun = this.workerRuns.get(executionCallId);
     if (!workerRun || workerRun.accepted) return;
     this.workerRuns.delete(executionCallId);
+    workerRun.run.close();
     void workerRun.sink.close();
   }
 

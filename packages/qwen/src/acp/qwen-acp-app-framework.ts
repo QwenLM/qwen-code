@@ -7,6 +7,16 @@
 import type { AppPlugin } from '@qwen-code/cli';
 import type { AcpServer, AcpServerParams } from '@qwen-code/cli/acp';
 import { AcpAppFramework } from '@qwen-code/cli/framework';
+import type {
+  ModelProvider,
+  ModelTransport,
+  PluginManager,
+  PluginManagerHost,
+} from '@qwen-code/core';
+import { withEnvOpenAIProviders } from '../framework-factory.js';
+import { createQwenPluginManager } from '../legacy-extensions-plugin-manager.js';
+import { withHistoryOwners } from '../legacy-transcript/history-owner.js';
+import { withQwenModelTransports } from '../transport/qwen-chat-completions-transport.js';
 import {
   PRIVATE_PARENT_CAPABILITY_ENV,
   TOOL_GUARD_ENV,
@@ -14,7 +24,8 @@ import {
   TOOL_GUARD_REQUIRED_VALUE,
 } from './daemon-protocol.js';
 import { DaemonHookRunner } from './daemon-hook-runner.js';
-import { DaemonMidTurnPlugin } from './daemon-mid-turn.js';
+import { DaemonSessionAccessPlugin } from './daemon-session-access.js';
+import { DaemonSkillHookTrustPlugin } from './daemon-skill-hook-trust.js';
 import { DaemonSubSessionsPlugin } from './daemon-sub-sessions.js';
 import { DaemonToolGuardPlugin } from './daemon-tool-guard.js';
 import { QwenAcpServer } from './qwen-acp-server.js';
@@ -25,10 +36,17 @@ export class QwenAcpAppFramework extends AcpAppFramework {
   // otherwise inherit these variables.
   private readonly parentCapability = takeEnv(PRIVATE_PARENT_CAPABILITY_ENV);
   private readonly toolGuard = createToolGuard();
-  private readonly midTurn = new DaemonMidTurnPlugin();
   private readonly subSessions =
     this.parentCapability !== undefined
       ? new DaemonSubSessionsPlugin()
+      : undefined;
+  private readonly sessionAccess =
+    this.parentCapability !== undefined
+      ? new DaemonSessionAccessPlugin()
+      : undefined;
+  private readonly skillHookTrust =
+    this.parentCapability !== undefined
+      ? new DaemonSkillHookTrustPlugin()
       : undefined;
 
   constructor(
@@ -37,21 +55,40 @@ export class QwenAcpAppFramework extends AcpAppFramework {
     super(
       signal,
       settings,
-      process.env[PRIVATE_PARENT_CAPABILITY_ENV] === undefined
-        ? input
-        : {
-            ...input,
-            createHookRunner: (config) => new DaemonHookRunner(config),
-          },
+      withHistoryOwners(
+        process.env[PRIVATE_PARENT_CAPABILITY_ENV] === undefined
+          ? input
+          : {
+              ...input,
+              createHookRunner: (config) => new DaemonHookRunner(config),
+            },
+      ),
     );
+  }
+
+  protected override createModelTransports(): readonly ModelTransport[] {
+    return withQwenModelTransports(super.createModelTransports());
+  }
+
+  protected override createModelProviders(): readonly ModelProvider[] {
+    return withEnvOpenAIProviders(
+      super.createModelProviders(),
+      this.settingsService,
+      this.modelTransportManager!.get(),
+    );
+  }
+
+  override createPluginManager(host: PluginManagerHost): PluginManager {
+    return createQwenPluginManager(host);
   }
 
   protected override createAppPlugins(): readonly AppPlugin[] {
     return [
       ...super.createAppPlugins(),
-      this.midTurn,
       ...(this.toolGuard ? [this.toolGuard] : []),
       ...(this.subSessions ? [this.subSessions] : []),
+      ...(this.sessionAccess ? [this.sessionAccess] : []),
+      ...(this.skillHookTrust ? [this.skillHookTrust] : []),
     ];
   }
 
@@ -66,8 +103,9 @@ export class QwenAcpAppFramework extends AcpAppFramework {
       {
         parentCapability: this.parentCapability,
         toolGuardInstalled: this.toolGuard !== undefined,
-        midTurn: this.midTurn,
         subSessions: this.subSessions,
+        sessionAccess: this.sessionAccess,
+        skillHookTrust: this.skillHookTrust,
         updateMeta: tracker,
         flagSettings: this.input?.settings?.flag?.settings as
           | Record<string, unknown>
