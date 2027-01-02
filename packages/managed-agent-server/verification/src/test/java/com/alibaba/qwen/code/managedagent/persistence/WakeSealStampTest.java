@@ -273,6 +273,12 @@ class WakeSealStampTest {
         jdbc.update("UPDATE ma_session_head SET wake_retry_at = 5");
         acquire();
         assertThat(head().get("wake_retry_at")).isEqualTo(5L);
+
+        long nearCap = System.currentTimeMillis() + JdbcWakeRecoveryStore.RETRY_MS - 5_000L;
+        seal(new WakeStamp(1, true, 0));
+        jdbc.update("UPDATE ma_session_head SET wake_retry_at = ?", nearCap);
+        acquire();
+        assertThat(head().get("wake_retry_at")).isEqualTo(nearCap);
     }
 
     // Phase 3b §4.8: the background certificate rides the same stamp, under

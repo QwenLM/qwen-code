@@ -11,7 +11,9 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcWakeRecoveryStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.Candidate;
+import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.PendingPage;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.WakeCursor;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -44,6 +46,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -522,6 +526,109 @@ class WakeRecoveryScalingTest {
             assertThatThrownBy(props::validateForPreflight)
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("Wake-recovery");
+        }
+
+        var tooLong = new ManagedAgentProperties();
+        tooLong.getSessionStore().setEnabled(true);
+        tooLong.getWakeRecovery().setClaimRetryDelay(Duration.ofSeconds(31));
+        assertThatThrownBy(tooLong::validateForPreflight)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("claim-retry-delay");
+    }
+
+    @Test
+    void pagesPerScanOneStillEnforcesTenantFairSliceAndYieldsToWaitingTenant() {
+        DataSource source = initializedSource();
+        JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(source);
+        long now = dbNow(jdbc);
+        for (int i = 0; i < 8; i++) {
+            String sid = String.format("p1-a-%02d", i);
+            insertSession(jdbc, "tenant-a", sid, "ACTIVE", null);
+            insertHead(jdbc, "tenant-a", sid, "SEALED", null, null, null, true, 1, now - 5_000L, 1L);
+        }
+        for (int i = 0; i < 2; i++) {
+            String sid = String.format("p1-z-%02d", i);
+            insertSession(jdbc, "tenant-z", sid, "ACTIVE", null);
+            insertHead(jdbc, "tenant-z", sid, "SEALED", null, null, null, true, 1, now - 5_000L, 1L);
+        }
+
+        var store = new JdbcWakeRecoveryStore(jdbc);
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        var properties = new ManagedAgentProperties();
+        properties.getSessionStore().setWorkspaceId(WS);
+        properties.getWakeRecovery().setThreads(2);
+        properties.getWakeRecovery().setQueueCapacity(2);
+        properties.getWakeRecovery().setPageSize(4);
+        properties.getWakeRecovery().setPagesPerScan(1);
+
+        var recovery = new WakeRecovery(store, harness, mock(JdbcChildResultRelayStore.class),
+                properties, task -> {}, 0);
+        recovery.scan();
+
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-a' AND wake_retry_at <= "
+                        + ManagedSchemaTime.SQL_NOW, Integer.class)).isEqualTo(6);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-z' AND wake_retry_at <= "
+                        + ManagedSchemaTime.SQL_NOW, Integer.class)).isZero();
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_head WHERE tenant_id = 'tenant-a' AND wake_retry_at > "
+                        + ManagedSchemaTime.SQL_NOW, Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void discoversBootLapsedHeadsBeyondSixtyFourSuspectBoots() {
+        DataSource source = initializedSource();
+        JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(source);
+        long now = dbNow(jdbc);
+        for (int i = 0; i < 70; i++) {
+            jdbc.update("INSERT INTO ma_harness_boot (boot_id, instance_id, lease_until, lease_epoch,"
+                            + " gmt_create, gmt_modified) VALUES (?, ?, ?, 2, 1, 1)",
+                    String.format("bumped-%02d", i), "pod-bumped-" + i, now + 600_000 + i);
+            jdbc.update("INSERT INTO ma_harness_boot (boot_id, instance_id, lease_until, lease_epoch,"
+                            + " gmt_create, gmt_modified) VALUES (?, ?, ?, 1, 1, 1)",
+                    String.format("expired-%02d", i), "pod-expired-" + i, now - 120_000 + i * 100);
+        }
+        insertSession(jdbc, "t-bumped", "stranded-bumped", "ACTIVE", null);
+        insertHead(jdbc, "t-bumped", "stranded-bumped", "ACTIVE", "bumped-69", 1L,
+                now + 600_000, true, 1, now - 1_000, null);
+        insertSession(jdbc, "t-expired", "stranded-expired", "ACTIVE", null);
+        insertHead(jdbc, "t-expired", "stranded-expired", "ACTIVE", "expired-69", 1L,
+                now + 600_000, true, 1, now - 2_000, null);
+
+        var store = new JdbcWakeRecoveryStore(jdbc);
+        assertThat(store.findPending(WS, 16)).extracting(Candidate::sessionId)
+                .containsExactly("stranded-expired", "stranded-bumped");
+    }
+
+    @Test
+    void pageStartRotationOffsetsFirstClaimByReplicaSeed() {
+        var candidates = List.of(
+                new Candidate("t1", WS, "s0", 1, 2, 0, null, null, true),
+                new Candidate("t1", WS, "s1", 1, 2, 0, null, null, true),
+                new Candidate("t1", WS, "s2", 1, 2, 0, null, null, true),
+                new Candidate("t1", WS, "s3", 1, 2, 0, null, null, true));
+        for (int seed : List.of(1, 2)) {
+            WakeRecoveryStore store = mock(WakeRecoveryStore.class);
+            HarnessConnector harness = mock(HarnessConnector.class);
+            when(harness.isAvailable()).thenReturn(true);
+            when(store.findPendingPage(WS, 16, Set.of(), Set.of(), null))
+                    .thenReturn(new PendingPage(candidates, null));
+            when(store.claim(any(Candidate.class), anyLong())).thenReturn(true);
+            List<String> order = new ArrayList<>();
+            doAnswer(inv -> {
+                order.add(inv.<String>getArgument(1));
+                return null;
+            }).when(harness).recoverForWake(anyString(), anyString());
+            var properties = new ManagedAgentProperties();
+            properties.getSessionStore().setWorkspaceId(WS);
+            var recovery = new WakeRecovery(store, harness, mock(JdbcChildResultRelayStore.class),
+                    properties, Runnable::run, seed);
+            recovery.scan();
+            assertThat(order).containsExactlyElementsOf(seed == 1
+                    ? List.of("s2", "s3", "s0", "s1")
+                    : List.of("s3", "s0", "s1", "s2"));
         }
     }
 }

@@ -292,9 +292,9 @@ final class JournalWriterLifecycle {
         }
         Timestamp leaseUntil = plusMillis(now, request.leaseMillis());
         // A new writer may commit, so it voids any seal-time wake stamp. The
-        // cap pulls a stamped future due time back to the backstop's claim
-        // pace, so a crash after accepting an immediate input is recovered as
-        // today; it never lowers a delay a claim just set.
+        // cap matches the maximum configured claim-retry delay, pulling a
+        // stamped future due time down to the backstop's claim pace while never
+        // lowering a delay a claim just set.
         jdbc.update(
                 "UPDATE ma_session_head SET state = 'ACTIVE', writer_generation = ?, writer_id = ?, writer_lease_until = ?, writer_boot_epoch = ?, lease_token_hash = ?, gmt_modified = ?, wake_seal_revision = NULL, wake_seal_background = 0, wake_seal_parked_prompt_id = NULL, wake_seal_parked_until = NULL, wake_seal_parked_approval_revision = NULL, wake_seal_parked_owner = NULL, wake_retry_at = LEAST(wake_retry_at, ?) WHERE tenant_id = ? AND harness_session_id = ?",
                 generation,

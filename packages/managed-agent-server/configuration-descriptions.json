@@ -1075,16 +1075,16 @@
       "type": "boolean"
     },
     "qwen.managed-agent.wake-recovery.claim-retry-delay": {
-      "en": "How long a claimed Session stays hidden in `ma_session_head.wake_retry_at` before another wake-recovery pass may claim it again after a transient load refusal or crash. Applies when `qwen.managed-agent.session-store.enabled` is true. Must be a positive duration; a bare number is seconds.",
-      "zh": "一次唤醒恢复抢占后，Session 在 `ma_session_head.wake_retry_at` 中保持延后重试的时长，用于避免瞬时加载拒绝或崩溃后的紧密重试。在开启 `qwen.managed-agent.session-store.enabled` 时生效。必须为正时长；不带单位的数字按秒解析。"
+      "en": "How long a claimed Session stays hidden in `ma_session_head.wake_retry_at` before another wake-recovery pass may claim it again after a transient load refusal or crash. Applies when `qwen.managed-agent.session-store.enabled` is true. Must be a positive duration no greater than 30s (the writer acquisition cap uses the same 30s ceiling); a bare number is seconds.",
+      "zh": "一次唤醒恢复抢占后，Session 在 `ma_session_head.wake_retry_at` 中保持延后重试的时长，用于避免瞬时加载拒绝或崩溃后的紧密重试。在开启 `qwen.managed-agent.session-store.enabled` 时生效。必须为大于 0 且不超过 30 秒的时长（与写者获取时的 30 秒上限一致）；不带单位的数字按秒解析。"
     },
     "qwen.managed-agent.wake-recovery.page-size": {
       "en": "Maximum number of candidate Sessions fetched per wake-recovery discovery page. Applies when `qwen.managed-agent.session-store.enabled` is true. Must be at least `1`.",
       "zh": "唤醒恢复每页最多拉取的候选 Session 数量。在开启 `qwen.managed-agent.session-store.enabled` 时生效。必须至少为 `1`。"
     },
     "qwen.managed-agent.wake-recovery.pages-per-scan": {
-      "en": "Maximum number of non-empty discovery pages drained within one wake-recovery scan tick while worker slots remain available. Higher values drain synchronized `/loop` bursts without waiting for the next `scan-delay`. Must be at least `1`.",
-      "zh": "单轮唤醒恢复扫描在工作槽位有余量时最多连续排空的非空候选页数。增大该值可在不等待下一轮 `scan-delay` 的情况下消化集中到期的 `/loop` 突发。必须至少为 `1`。"
+      "en": "Maximum number of primary discovery pages drained within one wake-recovery scan tick while worker slots remain available; up to two extra page fetches may run for tenant-fairness re-queries or unrestricted top-up. Higher values drain synchronized `/loop` bursts without waiting for the next `scan-delay`. Must be at least `1`.",
+      "zh": "单轮唤醒恢复扫描在工作槽位有余量时最多连续排空的主候选页数；租户公平重查或非受限补满最多可额外执行 2 次抓取。增大该值可在不等待下一轮 `scan-delay` 的情况下消化集中到期的 `/loop` 突发。必须至少为 `1`。"
     },
     "qwen.managed-agent.wake-recovery.queue-capacity": {
       "en": "Bounded queue depth of the dedicated wake-recovery worker pool. The scanner reserves slots up to `threads + queue-capacity` before claiming Sessions in SQL so saturated replicas stop claiming instead of delaying unclaimed work. Must be at least `1`.",

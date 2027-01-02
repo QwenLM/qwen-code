@@ -624,9 +624,13 @@ public class ManagedAgentProperties
             if (wakeRecovery.getPagesPerScan() < 1) {
                 throw new IllegalStateException("Wake-recovery pages-per-scan must be a positive count.");
             }
-            if (wakeRecovery.getClaimRetryDelay() == null
-                    || !(wakeRecovery.getClaimRetryDelay().toMillis() > 0)) {
+            long claimRetryMillis = wakeRecovery.getClaimRetryDelay() == null
+                    ? 0L : wakeRecovery.getClaimRetryDelay().toMillis();
+            if (claimRetryMillis <= 0L) {
                 throw new IllegalStateException("Wake-recovery claim-retry-delay must be a positive duration.");
+            }
+            if (claimRetryMillis > ManagedAgentSettings.WakeRecovery.MAX_CLAIM_RETRY_DELAY_MILLIS) {
+                throw new IllegalStateException("Wake-recovery claim-retry-delay must not exceed 30s.");
             }
         }
         // Snapshot children (#13753 I3) are read-only child Workspaces: they

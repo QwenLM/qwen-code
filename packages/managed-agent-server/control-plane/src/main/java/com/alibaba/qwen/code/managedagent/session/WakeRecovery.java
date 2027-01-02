@@ -99,8 +99,10 @@ public class WakeRecovery {
         int pagesProcessed = 0;
         int maxFetches = pagesPerScan + 2;
         int fetches = 0;
-        while (pagesProcessed < pagesPerScan && fetches < maxFetches
+        boolean allowExtraFetch = false;
+        while ((pagesProcessed < pagesPerScan || allowExtraFetch) && fetches < maxFetches
                 && harness.isAvailable() && reserved.get() < maxInFlight) {
+            allowExtraFetch = false;
             Set<String> excludedTenants = unrestricted ? Set.of() : Set.copyOf(saturatedTenants);
             PendingPage page = store.findPendingPage(
                     defaultWorkspace, pageSize, Set.copyOf(inFlight), excludedTenants, cursor);
@@ -111,6 +113,7 @@ public class WakeRecovery {
                 if (!unrestricted && !excludedTenants.isEmpty()) {
                     unrestricted = true;
                     cursor = null;
+                    allowExtraFetch = true;
                     continue;
                 }
                 break;
@@ -118,7 +121,7 @@ public class WakeRecovery {
             pagesProcessed++;
             int start = spreadSeed == 0 || candidates.size() <= 1
                     ? 0 : Math.floorMod(spreadSeed + fetches, candidates.size());
-            boolean enforceFairSlice = !unrestricted && pagesPerScan > 1;
+            boolean enforceFairSlice = !unrestricted;
             boolean tenantHitFairCap = false;
             boolean rejected = false;
             for (int offset = 0; offset < candidates.size(); offset++) {
@@ -161,12 +164,14 @@ public class WakeRecovery {
             if (tenantHitFairCap && !unrestricted) {
                 // Re-query from the front excluding newly saturated tenants so waiting tenants run on this tick.
                 cursor = null;
+                allowExtraFetch = true;
                 continue;
             }
             if (candidates.size() < pageSize || page.nextCursor() == null) {
                 if (!unrestricted && !saturatedTenants.isEmpty()) {
                     unrestricted = true;
                     cursor = null;
+                    allowExtraFetch = true;
                     continue;
                 }
                 break;

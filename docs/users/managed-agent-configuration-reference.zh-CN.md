@@ -518,9 +518,9 @@ Managed Agent 控制面、Session Store 与 Runtime Broker 的可选内置 OpenT
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `claim-retry-delay` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_CLAIM_RETRY_DELAY` | 时长 | `30s` | 一次唤醒恢复抢占后，Session 在 `ma_session_head.wake_retry_at` 中保持延后重试的时长，用于避免瞬时加载拒绝或崩溃后的紧密重试。在开启 `qwen.managed-agent.session-store.enabled` 时生效。必须为正时长；不带单位的数字按秒解析。 |
+| `claim-retry-delay` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_CLAIM_RETRY_DELAY` | 时长 | `30s` | 一次唤醒恢复抢占后，Session 在 `ma_session_head.wake_retry_at` 中保持延后重试的时长，用于避免瞬时加载拒绝或崩溃后的紧密重试。在开启 `qwen.managed-agent.session-store.enabled` 时生效。必须为大于 0 且不超过 30 秒的时长（与写者获取时的 30 秒上限一致）；不带单位的数字按秒解析。 |
 | `page-size` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_PAGE_SIZE` | 整数 | `16` | 唤醒恢复每页最多拉取的候选 Session 数量。在开启 `qwen.managed-agent.session-store.enabled` 时生效。必须至少为 `1`。 |
-| `pages-per-scan` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_PAGES_PER_SCAN` | 整数 | `4` | 单轮唤醒恢复扫描在工作槽位有余量时最多连续排空的非空候选页数。增大该值可在不等待下一轮 `scan-delay` 的情况下消化集中到期的 `/loop` 突发。必须至少为 `1`。 |
+| `pages-per-scan` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_PAGES_PER_SCAN` | 整数 | `4` | 单轮唤醒恢复扫描在工作槽位有余量时最多连续排空的主候选页数；租户公平重查或非受限补满最多可额外执行 2 次抓取。增大该值可在不等待下一轮 `scan-delay` 的情况下消化集中到期的 `/loop` 突发。必须至少为 `1`。 |
 | `queue-capacity` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_QUEUE_CAPACITY` | 整数 | `64` | 唤醒恢复专用工作线程池的有界队列容量。扫描器在 SQL 抢占前按 `threads + queue-capacity` 预占槽位，副本饱和时停止抢占，避免无谓推迟未执行任务。必须至少为 `1`。 |
 | `scan-delay` | — | 时长 | `2s` | 唤醒恢复扫描两次运行之间的间隔；每轮在工作槽位充足时最多连续排空 `pages-per-scan` 页（每页 `page-size` 条）存有已提交输入但无写入者持有的 Session，并在 `wakeRecoveryExecutor` 上异步重新挂接以运行唤醒。仅在开启 `qwen.managed-agent.session-store.enabled` 且 Hosted Harness 可用时运行。接受 `2s` 这类时长；不带单位的数字按毫秒计。 |
 | `threads` | `QWEN_MANAGED_AGENT_WAKE_RECOVERY_THREADS` | 整数 | `4` | 唤醒恢复专用线程池（`wake-recovery-worker-`）的工作线程数，同时作为同轮扫描中优先让渡给其他等待租户前的单租户公平并发切片。必须至少为 `1`。 |

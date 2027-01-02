@@ -127,6 +127,17 @@ class ManagedSchemaConfigurationTest {
                 .containsExactly("outcome", "shard_id", "tenant_id", "gmt_create", "next_retry_at");
         assertThat(indexColumns(source, "ma_automation_scheduler", "idx_ma_automation_scheduler_expiry"))
                 .containsExactly("lease_until");
+        assertThat(indexColumns(source, "ma_session_head", "idx_ma_head_wake_state"))
+                .containsExactly("head_kind", "is_wake_scan_pending", "compacted_through_revision",
+                        "is_wake_pending", "state", "wake_retry_at", "tenant_id", "harness_session_id");
+        assertThat(indexColumns(source, "ma_session_head", "idx_ma_head_wake_active_lease"))
+                .containsExactly("head_kind", "is_wake_scan_pending", "compacted_through_revision",
+                        "is_wake_pending", "state", "writer_lease_until", "wake_retry_at", "tenant_id",
+                        "harness_session_id");
+        assertThat(indexColumns(source, "ma_session_head", "idx_ma_head_wake_writer"))
+                .containsExactly("head_kind", "is_wake_scan_pending", "compacted_through_revision",
+                        "is_wake_pending", "state", "writer_id", "writer_boot_epoch", "wake_retry_at",
+                        "tenant_id", "harness_session_id");
     }
 
     private static List<String> indexColumns(DataSource source, String table, String index) throws SQLException {
