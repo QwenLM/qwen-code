@@ -199,9 +199,12 @@ class LinuxGitSupervisorTest {
             assertTrue(hasFlagTriple(command, "--bind", checkout.toString(), "/checkout"));
             assertFalse(hasFlagTriple(command, "--ro-bind", checkout.toString(), "/checkout"));
             assertEquals(1, countFlag(command, "--bind"));
-            assertEquals(2, countFlag(command, "--ro-bind"));
+            assertEquals(1, countFlag(command, "--ro-bind"));
             assertTrue(command.contains("--unshare-net"));
             assertFalse(command.contains("--share-net"));
+            assertFalse(command.contains("--dev-bind"));
+            assertFalse(command.contains("--bind-try"));
+            assertFalse(command.contains("--rbind"));
             assertTrue(hasFlagPair(command, "--cap-drop", "ALL"));
             assertTrue(hasFlagTriple(command, "--ro-bind", "/worker-image", "/"));
             assertTrue(hasFlagPair(command, "--tmpfs", "/tmp"));

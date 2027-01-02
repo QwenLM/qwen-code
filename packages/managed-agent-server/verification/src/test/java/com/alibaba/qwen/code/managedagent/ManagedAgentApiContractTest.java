@@ -4229,24 +4229,35 @@ class ManagedAgentApiContractTest {
     void webShellMutateVariantsKeepSwitchBranchWorkspaceOnly() {
         JsonNode session = null;
         JsonNode workspace = null;
+        int switched = 0;
         for (JsonNode branch : CONTRACT.node("/components/schemas/WebShellWorkspaceGitMutateRequest/oneOf")) {
             boolean createBranch = false;
+            boolean switchBranch = false;
             for (JsonNode operation : branch.path("properties").path("operation").path("enum")) {
                 createBranch |= "createBranch".equals(operation.asText());
+                switchBranch |= "switchBranch".equals(operation.asText());
+            }
+            boolean sessionScope = false;
+            boolean workspaceScope = false;
+            for (JsonNode field : branch.path("required")) {
+                sessionScope |= "sessionId".equals(field.asText());
+                workspaceScope |= "workspaceId".equals(field.asText());
+            }
+            if (switchBranch) {
+                switched++;
+                assertThat(workspaceScope).isTrue();
+                assertThat(sessionScope).isFalse();
             }
             if (!createBranch) {
                 continue;
             }
-            boolean sessionScope = false;
-            for (JsonNode field : branch.path("required")) {
-                sessionScope |= "sessionId".equals(field.asText());
-            }
             if (sessionScope) {
                 session = branch;
-            } else {
+            } else if (workspaceScope) {
                 workspace = branch;
             }
         }
+        assertThat(switched).isOne();
         assertThat(session).isNotNull();
         assertThat(workspace).isNotNull();
         assertThat(session.path("properties").path("operation").path("enum"))
