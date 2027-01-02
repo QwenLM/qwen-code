@@ -8,16 +8,18 @@ Normalized events alone cannot prevent duplicate work or stale publication acros
 
 ## Scheduling and authority
 
-- Reserve 1–16 global slots across repositories, including checks and exiting workers. Serialize by normalized repository, PR number and action. Deduplicate deliveries per key and heads within an open period while history is retained.
+- Reserve 1–16 global slots across repositories, including checks and exiting workers. Serialize by normalized repository, PR number and action. Deduplicate deliveries per key. Within an open period and retained history, only `blocked` and `failed` heads can be retried, and only with a fresh delivery; all other same-head records suppress duplicates.
 - If A runs and B then C arrive, only C waits. A keeps its slot without being aborted but immediately loses `isCurrent` and cannot update its session. Publishers must check ownership before publishing.
-- Close cancels queued work and signals all active actions immediately. Only an authoritative reopen notification may lift a closed marker, never a merged one. `reopen` does not schedule work or forget deliveries. A fresh push still requires `recheck` to return `current`; errors block dispatch.
+- Close cancels queued work and signals all active actions immediately. Closing marks matching task history as belonging to the prior open period, so reopening or marker eviction cannot let canceled records suppress the same head; delivery IDs remain for replay protection. While retained, only an authoritative reopen notification or a push explicitly confirmed open may lift a `closed` marker, never a `merged` one. `reopen` does not schedule work or forget deliveries. A fresh push still requires `recheck` to return `current`; errors block dispatch.
+- `confirmedOpen` is reserved for a caller that has just observed the PR open: after delivery replay is rejected, it clears a `closed` marker and queues the head in one serialized write, but never clears `merged`. A fresh authoritative delivery also immediately revokes queued or running work for a different head before historical deduplication; a head whose earlier attempt was only queued and superseded is queued for a fresh check. `isClosed` reports only `closed` markers for reconciliation. Upgrading a marker to `merged` moves it to the newest position, and capacity eviction drops a `closed` marker before any `merged` marker.
 
 ## Persistence and recovery
 
-Create directories with `0700` and atomically replace the file via a flushed `0600` temporary file. Store only allowlisted `PrTaskFailure` codes, not exception text. Reject invalid or oversized state and stop on write failure. Limits: 8 MiB, 512 tasks, 1024 close markers and 2048 deliveries; eviction limits deduplication, not the need for authoritative checks.
+- Create directories with `0700`. Read the ledger only from an owned regular file that is not multiply linked, opened without following symlinks; reject symlinks, FIFOs and other non-regular files, loose permissions and files over 8 MiB on the opened handle. Atomically replace the file via a flushed `0600` temporary file; recovery best-effort sweeps matching orphaned temporary files older than one minute.
+- Store only allowlisted `PrTaskFailure` codes, not exception text. Reject invalid state and stop on write failure. Limits: 8 MiB, 512 tasks, 1024 close markers and 2048 deliveries; eviction limits deduplication, not the need for authoritative checks.
 
 Recover only the newest eligible task per key. Rotate interrupted task IDs and pass prior sessions only to `recheck`. Cancellation survives restart. Recovery does not guarantee exactly-once external effects.
 
 ## Acceptance
 
-From `packages/serve`, run `npm run test -- src/inbox/github-pr-scheduler.test.ts`. With temporary files and controlled workers, verify slot limits, A/B/C ownership, close and reopen checks, restart deduplication, permissions, failure redaction and refusal of corrupt or unwritable state.
+From `packages/serve`, run `npm run test -- src/inbox/github-pr-scheduler.test.ts`. With temporary files and controlled workers, verify slot limits, A/B/C ownership, close and reopen checks, confirmed-open replay ordering, retryability, close-marker eviction, restart deduplication, permissions, temporary-file cleanup, failure redaction and refusal of corrupt, symlinked or unwritable state.

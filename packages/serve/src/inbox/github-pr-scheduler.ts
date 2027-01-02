@@ -19,6 +19,7 @@ import {
   MAX_CLOSED,
   MAX_TASKS,
   saveGitHubPrLedger,
+  sweepGitHubPrTempFiles,
 } from './github-pr-store.js';
 
 export type GitHubPrRunTask = GitHubPrTask & {
@@ -79,6 +80,7 @@ export class GitHubPrScheduler {
     const limit = options.maxConcurrentTasks;
     if (!Number.isInteger(limit) || limit < 1 || limit > 16)
       throw new Error('Invalid maxConcurrentTasks');
+    await sweepGitHubPrTempFiles(options.file);
     const ledger = await loadGitHubPrLedger(options.file);
     const scheduler = new GitHubPrScheduler({ ...options }, ledger);
     const seen = new Set<string>();
@@ -158,7 +160,20 @@ export class GitHubPrScheduler {
     const same = tasks.filter(
       (t) => t.taskKey === task.taskKey && !t.previousOpen,
     );
-    const duplicate = same.some((t) => t.payload.headSha === headSha);
+    if (confirmedOpen) {
+      for (const old of same) {
+        if (old.payload.headSha === headSha) continue;
+        if (old.state === 'queued') old.state = 'superseded';
+        else if (old.state === 'running') old.reason = 'new_head';
+      }
+    }
+    const duplicate = same.some(
+      (t) =>
+        t.payload.headSha === headSha &&
+        t.state !== 'blocked' &&
+        t.state !== 'failed' &&
+        !(confirmedOpen && t.state === 'superseded' && !t.reason),
+    );
     if (reopening || (!duplicate && !marker)) {
       const pending = same.find((t) => t.state === 'queued');
       if (tasks.length === MAX_TASKS) {
@@ -199,11 +214,17 @@ export class GitHubPrScheduler {
     if (existing) {
       if (existing.reason === reason || existing.reason === 'merged')
         return this.writes;
-      existing.reason = reason;
-    } else {
+      closed.splice(closed.indexOf(existing), 1);
       closed.push({ key, reason });
-      if (closed.length > MAX_CLOSED) closed.shift();
+    } else {
+      if (closed.length >= MAX_CLOSED) {
+        const index = closed.findIndex((entry) => entry.reason === 'closed');
+        const [evicted] = closed.splice(index < 0 ? 0 : index, 1);
+        if (evicted) this.markPreviousOpen(evicted.key);
+      }
+      closed.push({ key, reason });
     }
+    this.markPreviousOpen(key);
     const abort = new Set<AbortController>();
     for (const task of tasks) {
       if (!matches(task, key) || !active(task)) continue;
@@ -229,10 +250,14 @@ export class GitHubPrScheduler {
     );
     if (index < 0) return false;
     this.ledger.closed.splice(index, 1);
+    this.markPreviousOpen(key);
+    return true;
+  }
+
+  private markPreviousOpen(key: string) {
     for (const task of this.ledger.tasks) {
       if (matches(task, key)) task.previousOpen = true;
     }
-    return true;
   }
 
   dispose(): Promise<void> {
