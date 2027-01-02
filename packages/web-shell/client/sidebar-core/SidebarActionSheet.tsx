@@ -358,12 +358,17 @@ export function SidebarActionSheet({
                 const ownerId = activeInlineSubpageOwner?.id;
                 setActiveSubpageId(null);
                 window.requestAnimationFrame(() => {
-                  const selector = ownerId
-                    ? `[data-web-shell-action-id="${ownerId}"]`
-                    : '[role="menuitem"], button';
-                  contentRef.current
-                    ?.querySelector<HTMLElement>(selector)
-                    ?.focus({ preventScroll: true });
+                  const candidates = Array.from(
+                    contentRef.current?.querySelectorAll<HTMLElement>(
+                      '[data-web-shell-action-id], [role="menuitem"], button',
+                    ) ?? [],
+                  );
+                  const target = ownerId
+                    ? candidates.find(
+                        (el) => el.dataset.webShellActionId === ownerId,
+                      )
+                    : candidates.find((el) => el.dataset.webShellActionId);
+                  target?.focus({ preventScroll: true });
                 });
               }}
             >
