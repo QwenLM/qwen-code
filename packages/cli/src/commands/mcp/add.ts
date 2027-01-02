@@ -5,9 +5,11 @@
  */
 
 // File for 'qwen mcp add' command
+import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { CommandModule } from 'yargs';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
+import { AlreadyReportedError } from '../../utils/errors.js';
 import type {
   MCPServerConfig,
   MCPOAuthConfig,
@@ -97,14 +99,14 @@ async function addMcpServer(
 
   const hasOAuth = Boolean(
     oauthEnabled ||
-      oauthClientId ||
-      oauthClientSecret ||
-      oauthRedirectUri ||
-      oauthAuthorizationUrl ||
-      oauthTokenUrl ||
-      (scopes && scopes.length > 0) ||
-      (audiences && audiences.length > 0) ||
-      oauthRegistrationUrl,
+    oauthClientId ||
+    oauthClientSecret ||
+    oauthRedirectUri ||
+    oauthAuthorizationUrl ||
+    oauthTokenUrl ||
+    (scopes && scopes.length > 0) ||
+    (audiences && audiences.length > 0) ||
+    oauthRegistrationUrl,
   );
 
   // OAuth only applies to remote HTTP/SSE transports. Reject mixing with stdio
@@ -224,7 +226,7 @@ async function addMcpServer(
 }
 
 export const addCommand: CommandModule = {
-  command: 'add <name> <commandOrUrl> [args...]',
+  command: 'add <name> <commandOrUrl>',
   describe: 'Add a server',
   builder: (yargs) =>
     yargs
@@ -232,6 +234,19 @@ export const addCommand: CommandModule = {
       .parserConfiguration({
         'unknown-options-as-args': true, // Pass unknown options as server args
         'populate--': true, // Populate server args after -- separator
+        'parse-positional-numbers': false,
+      })
+      .strict(false)
+      .strictOptions()
+      .strictCommands(false)
+      // Throw after reporting so a parent failure handler cannot allow a write.
+      .fail((message, error, parser) => {
+        // Yargs propagates the handler's original rejection even if fail throws.
+        if (!message && error) throw error;
+        const failure = message || 'Unknown argument error';
+        writeStderrLine(failure);
+        parser.showHelp(writeStdoutLine);
+        throw new AlreadyReportedError(failure);
       })
       .positional('name', {
         describe: 'Name of the server',
@@ -336,11 +351,11 @@ export const addCommand: CommandModule = {
         type: 'string',
       })
       .middleware((argv) => {
-        // Handle -- separator args as server args if present
-        if (argv['--']) {
-          const existingArgs = (argv['args'] as Array<string | number>) || [];
-          argv['args'] = [...existingArgs, ...(argv['--'] as string[])];
-        }
+        // A named variadic positional reparses server flags as CLI options.
+        const existingArgs = argv._.slice(argv._.indexOf('add') + 1);
+        argv['args'] = argv['--']
+          ? [...existingArgs, ...(argv['--'] as string[])]
+          : existingArgs;
 
         // Auto-detect transport from URL if not explicitly specified
         if (!argv['transport']) {
@@ -376,15 +391,23 @@ export const addCommand: CommandModule = {
         oauthClientSecret: argv['oauthClientSecret'] as string | undefined,
         oauthRedirectUri: argv['oauthRedirectUri'] as string | undefined,
         oauthAuthorizationUrl: argv['oauthAuthorizationUrl'] as
-          | string
-          | undefined,
+          string | undefined,
         oauthTokenUrl: argv['oauthTokenUrl'] as string | undefined,
         oauthScopes: argv['oauthScopes'] as unknown[] | undefined,
         oauthAudience: argv['oauthAudience'] as unknown[] | undefined,
         oauthRegistrationUrl: argv['oauthRegistrationUrl'] as
-          | string
-          | undefined,
+          string | undefined,
       },
-    );
+    ).catch((error: unknown) => {
+      if (
+        error instanceof FatalError ||
+        error instanceof AlreadyReportedError
+      ) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      writeStderrLine(message);
+      throw new AlreadyReportedError(message);
+    });
   },
 };
