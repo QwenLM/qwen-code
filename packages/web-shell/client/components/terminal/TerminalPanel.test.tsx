@@ -1450,7 +1450,9 @@ describe('TerminalPanel', () => {
     const preview = container.querySelector('[data-terminal-ai] section')!;
     expect(preview).not.toBeNull();
     expect(preview.classList.contains('absolute')).toBe(true);
-    expect(preview.classList.contains('bottom-2')).toBe(true);
+    expect((preview as HTMLElement).style.bottom).toBe(
+      'calc(var(--spacing) * 2)',
+    );
     expect(
       container.querySelector('[data-terminal-viewport]')?.contains(preview),
     ).toBe(true);

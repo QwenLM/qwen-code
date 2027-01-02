@@ -543,7 +543,8 @@ it('places the selection actions at the bottom when the selection ends in the up
   } as never);
   render(<TerminalSelection composer={composer} term={term} />);
   const section = host.querySelector('section')!;
-  expect(section.classList.contains('bottom-2')).toBe(true);
+  expect(section.style.bottom).toBe('calc(var(--spacing) * 2)');
+  expect(section.style.maxHeight).toBe('40%');
   expect(section.classList.contains('top-2')).toBe(false);
 });
 it('tracks selection changes and resets xterm coordinates after a native clear', () => {

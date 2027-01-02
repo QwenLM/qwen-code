@@ -292,7 +292,8 @@ export function TerminalPreview({
   const safe = isSafeTerminalCommand(text);
   return (
     <section
-      className="absolute inset-x-2 bottom-2 z-10 flex max-h-[45%] flex-col gap-1 overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md"
+      className="absolute left-2 right-2 z-10 flex flex-col gap-1 overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md"
+      style={{ bottom: 'calc(var(--spacing) * 2)', maxHeight: '45%' }}
       onMouseDown={preserveOverlayFocus}
       onBlur={(event) => {
         const next = event.relatedTarget;

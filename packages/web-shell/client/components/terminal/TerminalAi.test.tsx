@@ -77,7 +77,8 @@ it('focuses the staged preview and dismisses it with Escape', () => {
   render(<TerminalPreview bridge={bridge} term={term} fill={vi.fn()} />);
   const section = host.querySelector('section')!;
   expect(section.classList.contains('absolute')).toBe(true);
-  expect(section.classList.contains('bottom-2')).toBe(true);
+  expect(section.style.bottom).toBe('calc(var(--spacing) * 2)');
+  expect(section.style.maxHeight).toBe('45%');
   const textarea = host.querySelector('textarea');
   expect(document.activeElement).toBe(textarea);
   act(() => {
