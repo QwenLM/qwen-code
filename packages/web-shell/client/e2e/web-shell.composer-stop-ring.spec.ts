@@ -67,15 +67,18 @@ test('desktop stop ring stays centered on the button @smoke', async ({
   expect(running.strokeWidth).toBe('1.5px');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(async () => (await ringStyle()).animation).toBe('none');
-  const track = ring.locator('circle');
-  await expect(track).toHaveCount(1);
-  expect(
-    Number(await track.evaluate((el) => getComputedStyle(el).strokeOpacity)),
-  ).toBeGreaterThan(0);
+  const shapes = ring.locator(
+    'circle, ellipse, line, path, polygon, polyline, rect',
+  );
+  const strokeOpacities = await shapes.evaluateAll((nodes) =>
+    nodes.map((el) => Number(getComputedStyle(el).strokeOpacity)),
+  );
+  expect(strokeOpacities.length).toBeGreaterThan(0);
+  expect(strokeOpacities.every((opacity) => opacity > 0)).toBe(true);
   const strokeColors = () =>
-    ring
-      .locator('circle, ellipse, line, path, polygon, polyline, rect')
-      .evaluateAll((nodes) => nodes.map((el) => getComputedStyle(el).stroke));
+    shapes.evaluateAll((nodes) =>
+      nodes.map((el) => getComputedStyle(el).stroke),
+    );
   const iconColor = await icon.evaluate(
     (el) => getComputedStyle(el).backgroundColor,
   );

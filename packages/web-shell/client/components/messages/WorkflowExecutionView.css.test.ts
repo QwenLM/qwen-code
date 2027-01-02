@@ -83,6 +83,20 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
   );
   expect(animations.length).toBeGreaterThan(0);
   expect(animations.every((decl) => decl.value === 'none')).toBe(true);
+  const hiding = declarations.filter((decl) => {
+    const prop = decl.prop.toLowerCase();
+    const value = decl.value.toLowerCase().replace(/\s+/g, ' ');
+    if (prop === 'display') return value === 'none';
+    if (prop === 'visibility')
+      return value === 'hidden' || value === 'collapse';
+    if (prop === 'opacity' || prop === 'stroke-opacity') {
+      return Number(value) === 0;
+    }
+    if (prop === 'stroke') return value === 'none' || value === 'transparent';
+    if (prop === 'stroke-width') return Number.parseFloat(value) === 0;
+    return false;
+  });
+  expect(hiding).toEqual([]);
   expect(
     declarations.some(
       (decl) =>
