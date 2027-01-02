@@ -22,6 +22,7 @@ vi.mock('./session-organization-helpers.js', () => ({
 }));
 
 import {
+  appendStructuredTurnError,
   formatSubSessionRejectedTurnError,
   formatSubSessionTurnErrorData,
 } from './create-sub-session-turn-error.js';
@@ -225,5 +226,53 @@ describe('createSubSessionLauncher turn_tool_call_cap parent reporting', () => {
       'Sub-session paused at the default per-turn safety limit (1000 tool calls).',
     );
     expect(res.result).toContain(SUMMARY);
+  });
+
+  it('truncates cleanly on UTF-16 surrogate boundaries, handles error.cause.data, and sanitizes summary punctuation', () => {
+    const emojiPrefix = '😀'.repeat(20);
+    const truncated = appendStructuredTurnError(
+      emojiPrefix,
+      'cap stopped',
+      true,
+      50,
+    );
+    expect(truncated.length).toBeLessThanOrEqual(50);
+    expect(truncated).toContain('[turn error] cap stopped');
+    // No lone UTF-16 high/low surrogates should remain after truncation.
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+        truncated,
+      ),
+    ).toBe(false);
+
+    const wrapped = new Error('wrapper', {
+      cause: {
+        data: {
+          errorKind: 'loop_detected',
+          loopType: 'turn_tool_call_cap',
+          loopReason: 'default_cap',
+          toolCallLimit: 1000,
+          toolCallSummary: 'read_file ×10,\n 0 writes...',
+        },
+      },
+    });
+    const formatted = formatSubSessionRejectedTurnError(wrapped);
+    expect(formatted.isStructuredTurnStop).toBe(true);
+    expect(formatted.message).toContain('Tool calls: read_file ×10, 0 writes.');
+    expect(formatted.message).not.toContain('..');
+
+    const dup = formatSubSessionTurnErrorData(
+      {
+        errorKind: 'loop_detected',
+        loopType: 'global_tool_call_duplicate',
+        loopReason: 'provider_duplicate_id',
+      },
+      'Provider replayed an answered id.',
+    );
+    expect(dup).toEqual({
+      isStructuredTurnStop: true,
+      message:
+        'Provider replayed an answered id. (global_tool_call_duplicate: provider_duplicate_id)',
+    });
   });
 });

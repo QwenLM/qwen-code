@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { getTranslator, I18nProvider, type Language } from '../../i18n';
+import { insertRecoveryPrompt } from '../../chat-core/ChatSurface';
 import { SystemMessage } from './SystemMessage';
 
 (
@@ -144,5 +145,92 @@ describe('SystemMessage — turn_tool_call_cap quick recovery actions', () => {
         '[data-web-shell-turn-cap-recovery-actions]',
       ),
     ).toBeNull();
+  });
+
+  it('enforces source === turn_error and variant === error gates and accepts flat loopType metadata', () => {
+    const onInsertPrompt = vi.fn();
+    const wrongSource = render(
+      <SystemMessage
+        variant="error"
+        content="Not a turn_error source"
+        data={capData}
+        onInsertPrompt={onInsertPrompt}
+      />,
+      'en',
+    );
+    expect(
+      wrongSource.querySelector('[data-web-shell-turn-cap-recovery-actions]'),
+    ).toBeNull();
+
+    const wrongVariant = render(
+      <SystemMessage
+        variant="info"
+        source="turn_error"
+        content="Not an error variant"
+        data={capData}
+        onInsertPrompt={onInsertPrompt}
+      />,
+      'en',
+    );
+    expect(
+      wrongVariant.querySelector('[data-web-shell-turn-cap-recovery-actions]'),
+    ).toBeNull();
+
+    const flatMeta = render(
+      <SystemMessage
+        variant="error"
+        source="turn_error"
+        content="Flat loopType metadata"
+        data={{ loopType: 'turn_tool_call_cap' }}
+        onInsertPrompt={onInsertPrompt}
+      />,
+      'en',
+    );
+    const buttons = Array.from(
+      flatMeta.querySelectorAll(
+        '[data-web-shell-turn-cap-recovery-actions] button',
+      ),
+    );
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual([
+      'Continue implementation',
+      'Summarize progress',
+    ]);
+  });
+
+  it('keeps recovery prompt insertion idempotent, switches cleanly between presets, and preserves custom drafts', () => {
+    let text = '';
+    const focus = vi.fn();
+    const editor = {
+      getText: () => text,
+      clearText: () => {
+        text = '';
+      },
+      insertText: (next: string) => {
+        text += next;
+      },
+      focus,
+    };
+    const lastRef = { current: undefined as string | undefined };
+
+    // First click inserts preset A
+    insertRecoveryPrompt(editor, 'Continue now', lastRef);
+    expect(text).toBe('Continue now');
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    // Double-click preset A does not duplicate
+    insertRecoveryPrompt(editor, 'Continue now', lastRef);
+    expect(text).toBe('Continue now');
+    expect(focus).toHaveBeenCalledTimes(2);
+
+    // Switching to preset B replaces preset A instead of concatenating
+    insertRecoveryPrompt(editor, 'Summarize progress', lastRef);
+    expect(text).toBe('Summarize progress');
+    expect(focus).toHaveBeenCalledTimes(3);
+
+    // Custom user draft is preserved rather than cleared
+    text = 'Custom note: ';
+    insertRecoveryPrompt(editor, 'Continue now', lastRef);
+    expect(text).toBe('Custom note: Continue now');
+    expect(focus).toHaveBeenCalledTimes(4);
   });
 });

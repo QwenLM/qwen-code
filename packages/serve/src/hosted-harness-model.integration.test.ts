@@ -250,11 +250,23 @@ function toolCapHooks() {
 }
 
 it.each([
-  { setting: 2, limit: 2, batches: [2] },
-  { setting: undefined, limit: 1000, batches: Array<number>(20).fill(50) },
+  {
+    setting: 2,
+    limit: 2,
+    expectedReason: 'explicit_cap',
+    expectedMessage: '`model.maxToolCallsPerTurn` (2)',
+    batches: [2],
+  },
+  {
+    setting: undefined,
+    limit: 1000,
+    expectedReason: 'default_cap',
+    expectedMessage: 'default per-turn safety limit (1000 tool calls)',
+    batches: Array<number>(20).fill(50),
+  },
 ])(
   'reports a hosted cap stop and runs StopFailure with setting $setting',
-  async ({ setting, limit, batches }) => {
+  async ({ setting, limit, expectedReason, expectedMessage, batches }) => {
     if (setting !== undefined) await setHostedToolCallLimit(setting);
     plannedReplies = [...batches, 1];
     const input = toolCapTurnInput();
@@ -266,9 +278,10 @@ it.each([
       code: 'loop_detected',
       detail: {
         loopType: 'turn_tool_call_cap',
-        loopReason: 'explicit_cap',
+        loopReason: expectedReason,
         toolCallCount: limit + 1,
         toolCallLimit: limit,
+        toolCallSummary: `read_file ×${limit + 1}, 0 writes`,
       },
     });
     expect(
@@ -283,9 +296,7 @@ it.each([
       expect.any(String),
       expect.objectContaining({
         error: 'loop_detected',
-        error_details: expect.stringContaining(
-          `\`model.maxToolCallsPerTurn\` (${limit})`,
-        ),
+        error_details: expect.stringContaining(expectedMessage),
       }),
       expect.any(AbortSignal),
       undefined,
@@ -293,6 +304,14 @@ it.each([
       undefined,
       undefined,
     );
+    const stopFailureCall = fire.mock.calls.find(
+      ([event]) => event === HookEventName.StopFailure,
+    );
+    expect(stopFailureCall?.[2]).toMatchObject({
+      error_details: expect.stringContaining(
+        `Tool calls: read_file ×${limit + 1}, 0 writes.`,
+      ),
+    });
   },
 );
 

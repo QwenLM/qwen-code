@@ -19,6 +19,7 @@ import { ToolNames } from '../tools/tool-names.js';
 
 const MAX_TRACKED_READ_PATHS = 2048;
 const REPEATED_READ_THRESHOLD = 3;
+const MAX_SUMMARY_TOOL_NAME_CHARS = 64;
 const MAX_SUMMARY_BASENAME_CHARS = 80;
 
 export interface ToolCallSummarySample {
@@ -55,9 +56,10 @@ function extractReadFilePath(args: unknown): string | undefined {
   return undefined;
 }
 
-function formatSummaryBasename(normalizedPath: string): string | undefined {
-  const idx = normalizedPath.lastIndexOf('/');
-  const raw = idx >= 0 ? normalizedPath.slice(idx + 1) : normalizedPath;
+function sanitizeSummaryToken(
+  raw: string,
+  maxChars: number,
+): string | undefined {
   let stripped = '';
   for (let i = 0; i < raw.length; i++) {
     const code = raw.charCodeAt(i);
@@ -67,9 +69,15 @@ function formatSummaryBasename(normalizedPath: string): string | undefined {
   }
   const cleaned = stripped.trim();
   if (!cleaned) return undefined;
-  return cleaned.length > MAX_SUMMARY_BASENAME_CHARS
-    ? `${cleaned.slice(0, MAX_SUMMARY_BASENAME_CHARS - 1)}…`
+  return cleaned.length > maxChars
+    ? `${cleaned.slice(0, maxChars - 1)}…`
     : cleaned;
+}
+
+function formatSummaryBasename(normalizedPath: string): string | undefined {
+  const idx = normalizedPath.lastIndexOf('/');
+  const raw = idx >= 0 ? normalizedPath.slice(idx + 1) : normalizedPath;
+  return sanitizeSummaryToken(raw, MAX_SUMMARY_BASENAME_CHARS);
 }
 
 function isWriteToolName(name: string): boolean {
@@ -93,24 +101,25 @@ function formatStatsMaps(
   ];
 
   let topReadPath: string | undefined;
+  let topReadBasename: string | undefined;
   let topReadCount = 0;
   for (const [filePath, count] of readPathCounts.entries()) {
+    if (count < REPEATED_READ_THRESHOLD) continue;
+    const basename = formatSummaryBasename(filePath);
+    if (!basename) continue;
     if (
-      count >= REPEATED_READ_THRESHOLD &&
-      (count > topReadCount ||
-        (count === topReadCount &&
-          topReadPath !== undefined &&
-          filePath.localeCompare(topReadPath) < 0))
+      count > topReadCount ||
+      (count === topReadCount &&
+        topReadPath !== undefined &&
+        filePath.localeCompare(topReadPath) < 0)
     ) {
       topReadPath = filePath;
+      topReadBasename = basename;
       topReadCount = count;
     }
   }
-  if (topReadPath !== undefined) {
-    const basename = formatSummaryBasename(topReadPath);
-    if (basename) {
-      parts.push(`repeated read: ${basename} ×${topReadCount}`);
-    }
+  if (topReadBasename !== undefined) {
+    parts.push(`repeated read: ${topReadBasename} ×${topReadCount}`);
   }
   return parts.join(', ');
 }
@@ -121,7 +130,10 @@ export class TurnToolCallStats {
   private writeCount = 0;
 
   record(sample: ToolCallSummarySample): void {
-    const name = typeof sample.name === 'string' ? sample.name.trim() : '';
+    const name =
+      typeof sample.name === 'string'
+        ? sanitizeSummaryToken(sample.name, MAX_SUMMARY_TOOL_NAME_CHARS)
+        : undefined;
     if (!name) return;
     this.toolCounts.set(name, (this.toolCounts.get(name) ?? 0) + 1);
     if (isWriteToolName(name)) {

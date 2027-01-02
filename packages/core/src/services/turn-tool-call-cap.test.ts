@@ -214,6 +214,26 @@ describe('TurnToolCallStats', () => {
     stats.record({});
     expect(stats.format()).toBeUndefined();
   });
+
+  it('sanitizes control characters in tool names and avoids degenerate paths shadowing valid repeated reads', () => {
+    const stats = new TurnToolCallStats();
+    for (let i = 0; i < 4; i++) {
+      stats.record({
+        name: 'read_file',
+        args: { file_path: '/repo/\u0000\u001b\u007f' },
+      });
+    }
+    for (let i = 0; i < 3; i++) {
+      stats.record({
+        name: 'read_file',
+        args: { file_path: '/repo/src/target.ts' },
+      });
+    }
+    stats.record({ name: 'mcp_tool\n\rinjected', args: {} });
+    expect(stats.format()).toBe(
+      'read_file ×7, mcp_toolinjected ×1, 0 writes, repeated read: target.ts ×3',
+    );
+  });
 });
 
 describe('Config.isMaxToolCallsPerTurnExplicit & resolveTurnToolCallCapReason', () => {

@@ -209,6 +209,25 @@ export interface ChatSurfaceProps {
  * establishment — the composer defers its draft commit to admission, while turn
  * and decision outcomes are reflected through the controller's observable state.
  */
+export function insertRecoveryPrompt(
+  editor: Pick<EditorHandle, 'insertText' | 'focus'> &
+    Partial<Pick<EditorHandle, 'getText' | 'clearText'>>,
+  text: string,
+  lastInsertedRef: { current: string | undefined },
+): void {
+  const current = editor.getText?.().trim() ?? '';
+  if (current === text) {
+    editor.focus();
+    return;
+  }
+  if (lastInsertedRef.current && current === lastInsertedRef.current) {
+    editor.clearText?.();
+  }
+  lastInsertedRef.current = text;
+  editor.insertText(text);
+  editor.focus();
+}
+
 export function ChatSurface({
   controller,
   className,
@@ -348,9 +367,11 @@ export function ChatSurface({
     },
     [],
   );
+  const lastInsertedPromptRef = useRef<string | undefined>(undefined);
   const handleInsertPrompt = useCallback((text: string) => {
-    internalComposerRef.current?.insertText(text);
-    internalComposerRef.current?.focus();
+    const editor = internalComposerRef.current;
+    if (!editor) return;
+    insertRecoveryPrompt(editor, text, lastInsertedPromptRef);
   }, []);
   const activeApproval = controller.pendingApprovals.find(
     (approval) => approval.status === 'pending',

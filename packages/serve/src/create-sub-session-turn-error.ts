@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { MAX_RESULT_CHARS } from './sub-session-completion-notification.js';
+import {
+  MAX_RESULT_CHARS,
+  truncateUtf16,
+} from './sub-session-completion-notification.js';
 
 export interface FormattedSubSessionTurnError {
   message: string;
@@ -44,11 +47,11 @@ export function formatSubSessionTurnErrorData(
     Number.isFinite(data['toolCallLimit'])
       ? data['toolCallLimit']
       : undefined;
-  const toolCallSummary =
-    typeof data?.['toolCallSummary'] === 'string' &&
-    data['toolCallSummary'].trim().length > 0
-      ? data['toolCallSummary'].trim()
-      : undefined;
+  const rawSummary =
+    typeof data?.['toolCallSummary'] === 'string'
+      ? data['toolCallSummary'].replace(/\s+/g, ' ').trim().replace(/\.+$/, '')
+      : '';
+  const toolCallSummary = rawSummary.length > 0 ? rawSummary : undefined;
 
   if (
     loopType === 'turn_tool_call_cap' ||
@@ -119,9 +122,9 @@ export function appendStructuredTurnError(
   const marker = '\n[…output truncated]\n';
   const budget = maxResultChars - marker.length - tail.length;
   if (budget > 0 && acc.length > 0) {
-    return `${acc.slice(0, budget)}${marker}${tail}`;
+    return `${truncateUtf16(acc, budget)}${marker}${tail}`;
   }
-  return tail.slice(0, maxResultChars);
+  return truncateUtf16(tail, maxResultChars);
 }
 
 export function applySubSessionTurnError(
