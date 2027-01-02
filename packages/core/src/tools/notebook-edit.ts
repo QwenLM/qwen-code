@@ -665,6 +665,8 @@ class NotebookEditInvocation extends BaseToolInvocation<
         };
       }
 
+      signal.throwIfAborted();
+
       const meta = {
         bom: prepared.bom,
         encoding: prepared.encoding,
@@ -785,6 +787,7 @@ class NotebookEditInvocation extends BaseToolInvocation<
         ...(artifact ? { artifacts: [artifact] } : {}),
       };
     } catch (error) {
+      if (signal.aborted && error === signal.reason) throw error;
       const message = error instanceof Error ? error.message : String(error);
       return {
         llmContent: `Error writing notebook: ${message}`,
