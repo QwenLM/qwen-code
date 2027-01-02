@@ -6595,6 +6595,38 @@ ${v?.facts ?? ''}`,
   ...MANAGED_LOCAL_OPS_MESSAGES_JA,
   ...MONITOR_MESSAGES_JA,
   ...WORKTREE_LOCK_MESSAGES_JA,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          'セッション数またはプロセス数が上限に達しました。空きができてから確認してください。',
+        'worktreeRestore.untrusted':
+          'ワークスペースが信頼されていません。元のディレクトリと信頼設定を確認してください。',
+        'worktreeRestore.runtime':
+          'ワークスペースの準備ができていません。再試行の前に状態を確認してください。',
+        'worktreeRestore.unavailable':
+          'スナップショットを復元できません。一覧を更新し、元のワークスペースで利用可能か確認してください。',
+        'worktreeRestore.busy':
+          'セッションは使用中です。処理が終わってから一覧を更新してください。',
+        'worktreeRestore.overloaded':
+          'サーバーが過負荷です。しばらくしてからセッションの状態を確認してください。',
+        'worktreeRestore.unsupported':
+          'ここでは復元できません。元のワークスペースでセッションを確認してください。',
+        'worktreeRestore.workspace':
+          'ワークスペースが一致しません。元のワークスペースとセッションのディレクトリを確認してください。',
+        'worktreeRestore.session':
+          'アクティブな一覧でセッションを特定できません。一覧を更新し、アーカイブも確認してください。',
+        'worktreeRestore.superseded':
+          'この作業ツリーセッションは新しいセッションに置き換えられました。セッション一覧を更新し、後継セッションを開いてください。',
+        'worktreeRestore.checkout':
+          '作業ツリーがないか、アクセスできません。元のディレクトリと権限を確認してください。',
+        'worktreeRestore.integrity':
+          '作業ツリーを検証できません。変更前に所有者とメタデータを確認してください。',
+        'worktreeRestore.unknown':
+          '復元結果を確認できません。再試行の前に接続を確認し、セッション一覧を更新してください。',
+        'worktreeRestore.openFailed':
+          '復元しましたが、セッションを開けませんでした。一覧を更新して開き直してください。',
+      }),
   ...LIVE_COMMAND_MESSAGES.ja,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
   ...GOAL_STAGES_MESSAGES_JA,

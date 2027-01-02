@@ -871,6 +871,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'DEFAULT_USER_INSTRUCTIONS_SET',
   'OPERATOR_WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SYNC',
+  'OPERATOR_WORKSPACE_RULES_GET',
+  'WORKSPACE_RULES_SYNC',
   // Internal relay MCP leg the Hosted Harness connects back to, behind the
   // relay credential, never a client capability.
   'INTERNAL_CLIENT_FILES_MCP',

@@ -57,6 +57,7 @@ const proseWords = new Set([
   'setup',
   'of',
   'in',
+  'active',
 ]);
 
 const placeholderValues = new Set([
@@ -75,7 +76,7 @@ const placeholderValues = new Set([
 // same field names there as in assignments and JSON.
 const secretKeySource =
   `(?!(?:tokenizer|secretary|passwordless|tokenless)["' \\t:=])` +
-  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)|api[._-]?key)([A-Za-z0-9_.-]{0,64})';
+  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session|credentials?)|api[._-]?key)([A-Za-z0-9_.-]{0,64})';
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
 const quotedKeys = new RegExp(
   `(["']?\\b${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
@@ -97,6 +98,36 @@ const whitespaceKeys = new RegExp(
   `(\\b${secretKeySource}["']?[ \\t]+)([^\\s,;}]+)`,
   'gi',
 );
+const connectorKeys = new RegExp(
+  `(\\b${secretKeySource}["']?[ \\t]+(?:is|was|has|have|had|be|been|needs|requires)[ \\t]+)([^\\r\\n]+)`,
+  'gi',
+);
+
+// A benign connector can be followed by another credential on the same line.
+function replaceConnectors(value: string) {
+  const pattern = new RegExp(connectorKeys.source, 'gi');
+  let result = '';
+  let index = 0;
+  while (index < value.length) {
+    pattern.lastIndex = index;
+    const match = pattern.exec(value);
+    if (!match) break;
+    const whole = match[0];
+    const prefix = match[1]!;
+    const raw = match[3]!;
+    const firstToken = raw.split(/[ \t]/, 1)[0]!;
+    const first = firstToken.replace(/[.,;:!?]+$/, '').toLowerCase();
+    result += value.slice(index, match.index);
+    if (!/^["']/.test(raw) && proseWords.has(first)) {
+      result += prefix + firstToken;
+      index = match.index + prefix.length + firstToken.length;
+    } else {
+      result += `${prefix}[redacted]`;
+      index = match.index + whole.length;
+    }
+  }
+  return index === 0 ? value : result + value.slice(index);
+}
 
 function replaceJoinedHeader(match: string, prefix: string, raw: string) {
   // A status word can precede a cookie list. Otherwise the sentence may
@@ -163,7 +194,7 @@ function replacePunctuationKey(
   if (candidate.startsWith('[redacted]')) return match;
   if (proseWords.has(candidate.toLowerCase())) return match;
   // Keep distinct compound labels in separate groups even if the value is masked.
-  return suffix ? `${prefix}[redacted]` : '[redacted]';
+  return `${prefix}[redacted]`;
 }
 
 function replaceWhitespaceKey(
@@ -224,7 +255,7 @@ function isStackFrame(line: string) {
     /^at [^\s()]+ \(eval at [^\s()]+ \([^\s()]+:\d+:\d+\), <anonymous>:\d+:\d+\)$/.test(
       frame,
     ) ||
-    /^(?:[^@\s]*|(?:global|module) code)@[^@\s]+:\d+$/.test(frame)
+    /^(?:[^@\s]*|(?:global|module|eval) code)@[^@\s]+:\d+$/.test(frame)
   );
 }
 
@@ -239,7 +270,7 @@ function draftFrame(stack?: string) {
 
 function sanitize(value: string, proxyOrigin: string) {
   // A numeric query suffix is only a source location in a stack frame.
-  return value
+  const masked = value
     .replace(/^.*[?#].*$/gm, (line) =>
       isStackFrame(line)
         ? line.replace(/[?#]\S*(:\d+:\d+\)?)(?=, |$)/, '[redacted]$1')
@@ -296,10 +327,40 @@ function sanitize(value: string, proxyOrigin: string) {
       replaceJoinedHeader,
     )
     .replace(assignmentKeys, replaceAssignment)
-    .replace(punctuationKeys, replacePunctuationKey)
+    .replace(punctuationKeys, replacePunctuationKey);
+  return replaceConnectors(masked)
     .replace(whitespaceKeys, replaceWhitespaceKey)
     .replace(/\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi, '[redacted]')
     .slice(0, 4000);
+}
+
+function stripInlineFrames(message: string) {
+  const kept: string[] = [];
+  let afterErrorHeader = false;
+  for (const line of message.split('\n')) {
+    if (line.trim() === '') {
+      kept.push(line);
+      continue;
+    }
+    if (isStackFrame(line)) {
+      if (afterErrorHeader) continue;
+      kept.push(line);
+      continue;
+    }
+    kept.push(line);
+    afterErrorHeader =
+      /\b(?:[A-Za-z_$][\w$]*)?(?:Error|Exception)(?: \[[^\]]+\])?:[ \t]/.test(
+        line,
+      );
+  }
+  return kept.join('\n');
+}
+
+function stripAllFrames(text: string) {
+  return text
+    .split('\n')
+    .filter((line) => !isStackFrame(line))
+    .join('\n');
 }
 
 // Older bridges included the entire Error stack among the console arguments.
@@ -307,10 +368,17 @@ function diagnosticSummary({ message, stack }: PreviewDiagnosticEvent) {
   if (!stack || !message.includes('\n')) return message;
   const lines = stack.split('\n');
   const firstFrame = lines.findIndex(isStackFrame);
-  if (firstFrame <= 0) return message;
+  if (firstFrame < 0) return message;
+  if (firstFrame === 0) {
+    if (!message.includes(stack)) return message;
+    const rest = stripAllFrames(message.split(stack).join('')).trim();
+    return rest || stack;
+  }
   const marker = lines.slice(0, firstFrame).join('\n') + '\n';
   const header = marker.replace(/\r?\n$/, '');
-  if (message.includes(stack)) return message.replace(stack, () => header);
+  if (message.includes(stack)) {
+    return stripInlineFrames(message.split(stack).join(header));
+  }
 
   // The bridge clips the message before it clips the stack.
   const start = message.lastIndexOf(marker);

@@ -3334,23 +3334,7 @@ export function createDaemonSessionActions({
     },
 
     async restoreWorktreeSession(sessionId, options) {
-      try {
-        return await restoreDetachedWorktreeSession(
-          sessionId,
-          options.workspaceCwd,
-        );
-      } catch (error) {
-        if (isSystemOverloadedError(error)) {
-          dispatchActionError(
-            addNotice,
-            'Restore worktree session failed',
-            error,
-            'load_session',
-            { code: 'system_overloaded' },
-          );
-        }
-        throw error;
-      }
+      return restoreDetachedWorktreeSession(sessionId, options.workspaceCwd);
     },
 
     async reloadSession(signal, options) {

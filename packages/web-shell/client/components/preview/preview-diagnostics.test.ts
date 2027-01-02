@@ -233,6 +233,16 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
     ['secret: sauce recipe missing', ['sauce']],
     ['secret: butter recipe missing', ['butter']],
     ['token abcdef123456', ['abcdef123456']],
+    ['token is SAMPLE42', ['SAMPLE42']],
+    ['password is SAMPLE42', ['SAMPLE42']],
+    ['secret is SAMPLE42', ['SAMPLE42']],
+    ['password is "correct horse battery"', ['correct', 'horse', 'battery']],
+    ['password is hunter2 extra', ['hunter2', 'extra']],
+    ['token is expired password is hunter2', ['hunter2']],
+    ['token is expired secret is "two words"', ['two', 'words']],
+    ['credentials=SAMPLE42ABCD', ['SAMPLE42ABCD']],
+    ['credentials: SAMPLE42ABCD', ['SAMPLE42ABCD']],
+    ['{"credentials":"SAMPLE42ABCD"}', ['SAMPLE42ABCD']],
     ['api-key 9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
     ['session.id=9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
     ['session_id: 9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
@@ -259,6 +269,9 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
   );
   expect(record('{"cookie":"sid=abc def"}').message).toBe(
     '{"cookie":[redacted]}',
+  );
+  expect(record('token is expired password is hunter2').message).toBe(
+    'token is expired password is [redacted]',
   );
 });
 
@@ -390,9 +403,13 @@ it('keeps different labels distinct when masking their values', () => {
   const record = (message: string) =>
     recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
   expect(record('token abcdef').message).toBe('token [redacted]');
+  expect(record('token is abc123def456').message).toBe('token is [redacted]');
   expect(record('api-key 9f8e7d6c5b4a').message).toBe('api-key [redacted]');
   expect(record('sessionKey: abcdef').message).toBe('sessionKey: [redacted]');
   expect(record('sessionId: abcdef').message).toBe('sessionId: [redacted]');
+  expect(record('password: hunter').message).toBe('password: [redacted]');
+  expect(record('token: swordfish').message).toBe('token: [redacted]');
+  expect(record('token: aaa').key).not.toBe(record('password: bbb').key);
 });
 
 it('preserves quoted trailing context and masks multiword unquoted assignments', () => {
@@ -544,6 +561,13 @@ it('keeps benign diagnostic prose readable', () => {
     'What? Nothing happened',
     "Uncaught SyntaxError: Unexpected token '}' in JSON at position 5",
     'Missing token in request',
+    'token is expired',
+    'password is required',
+    'session is active',
+    'token is expired and password is required',
+    'session is active and token was revoked',
+    'token was revoked',
+    'Credential is invalid',
     'Invalid token: expired at 12:00',
     'Invalid token: expired.',
     'invalid token: expected string',
@@ -682,8 +706,8 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
     { ...event, message: 'password: butter retry' },
     proxy,
   ).current;
+  expect(prose[0]!.message).toBe('password: [redacted] retry');
   expect(prose[0]!.message).not.toContain('butter');
-  expect(prose[0]!.message).not.toContain('password');
   const proseDraft = repairDraft(prose, 'Current', 'Fix');
   expect(proseDraft).not.toContain('butter');
   expect(proseDraft).not.toContain('password');
@@ -771,7 +795,7 @@ it('never starts a frame inside a bridge header', () => {
   }
 });
 
-it.each(['global code', 'module code'])(
+it.each(['global code', 'module code', 'eval code', 'anonymous'])(
   'keeps WebKit %s frame locations',
   (label) => {
     const stack = `Error: boom\n${label}@${proxy}/src/top.js:1:24`;
@@ -785,6 +809,26 @@ it.each(['global code', 'module code'])(
     );
   },
 );
+
+it('keeps eval code frame in legacy summary and ignores native code frames', () => {
+  const evalStack = `Error: boom\neval code@${proxy}/src/top.js:1:24`;
+  const evalResult = recordDiagnostic(
+    { current: [] },
+    { ...event, message: evalStack, stack: evalStack },
+    proxy,
+  ).current[0]!;
+  expect(evalResult.message).toBe('Error: boom');
+
+  const nativeStack = 'Error: boom\n[native code]@[preview]/src/top.js:1:24';
+  const nativeResult = recordDiagnostic(
+    { current: [] },
+    { ...event, stack: nativeStack },
+    proxy,
+  ).current;
+  expect(repairDraft(nativeResult, 'Current', 'Fix')).not.toContain(
+    'native code',
+  );
+});
 
 it.each([
   'at Object.realName [as m] (/app.js:3:49)',
@@ -858,8 +902,50 @@ it('keeps distinct error text for normalized bare stacks and ignores frame heade
     'Error: C\n@frame:1:2\n@frame:2:3 trailing',
     '@frame:1:2\n@frame:2:3',
   );
-  expect(guarded.message).toContain('@frame:2:3');
-  expect(guarded.message).toContain('trailing');
+  expect(guarded.message).toBe('Error: C\n trailing');
+
+  const bareOnly = record('@frame:1:2\n@frame:2:3', '@frame:1:2\n@frame:2:3');
+  expect(bareOnly.message).toBe('@frame:1:2\n@frame:2:3');
+  const repeatedBare = record(
+    '@frame:1:2\n@frame:2:3 @frame:1:2\n@frame:2:3',
+    '@frame:1:2\n@frame:2:3',
+  );
+  expect(repeatedBare.message).toBe('@frame:1:2\n@frame:2:3');
+  const extraBare = record(
+    '@frame:1:2\n@frame:2:3\n@frame:3:4',
+    '@frame:1:2\n@frame:2:3',
+  );
+  expect(extraBare.message).toBe('@frame:1:2\n@frame:2:3');
+
+  const legacy1 = record(
+    'failed: @frame:1:2\n@frame:2:3',
+    '@frame:1:2\n@frame:2:3',
+  );
+  const legacy2 = record(
+    'failed: @frame:4:4\n@frame:5:5',
+    '@frame:4:4\n@frame:5:5',
+  );
+  expect(legacy1.message).toBe('failed:');
+  expect(legacy1.key).toBe(legacy2.key);
+
+  const s1 = 'Error: alpha\n at f1 (/app.js:1:2)';
+  const s2 = 'Error: beta\n at f2 (/app.js:3:4)';
+  const twoDistinct = record(`${s1} ${s2}`, s1);
+  expect(twoDistinct.message).toBe('Error: alpha Error: beta');
+  expect(twoDistinct.message).not.toMatch(/\n\s*at /);
+  const twoIdentical = record(`${s1} ${s1}`, s1);
+  expect(twoIdentical.message).toBe('Error: alpha Error: alpha');
+
+  const n1 = 'Error [ERR_ASSERTION]: alpha\n at f1 (/app.js:1:2)';
+  const n2 = 'Error [ERR_ASSERTION]: beta\n at f2 (/app.js:3:4)';
+  const nodeTwo = record(`${n1} ${n2}`, n1);
+  expect(nodeTwo.message).toBe(
+    'Error [ERR_ASSERTION]: alpha Error [ERR_ASSERTION]: beta',
+  );
+  const blankFrames =
+    'Error: boom\n\n at f1 (/app.js:1:2)\n\n at other (/b.js:2:3)';
+  const blankResult = record(blankFrames, blankFrames);
+  expect(blankResult.message).not.toMatch(/\n\s*at /);
 
   const headerWithUrl = record(
     'Error: Failed to fetch https://user@host:8080\n at /app.js:1',

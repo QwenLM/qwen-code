@@ -6697,6 +6697,38 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          'The server has reached its session or process limit. Check again when capacity is available.',
+        'worktreeRestore.untrusted':
+          'The workspace is not trusted. Verify the original directory and review its trust settings.',
+        'worktreeRestore.runtime':
+          'The workspace is not ready. Check its status before trying again.',
+        'worktreeRestore.unavailable':
+          'The snapshot cannot be restored. Refresh the session list and check snapshot availability in the original workspace.',
+        'worktreeRestore.busy':
+          'The session is busy. Wait for the current operation to finish, then refresh the session list.',
+        'worktreeRestore.overloaded':
+          'The server is overloaded. Check the session status again later.',
+        'worktreeRestore.unsupported':
+          'Snapshot restore is not supported here. Check the session in its original workspace.',
+        'worktreeRestore.workspace':
+          'The workspace no longer matches. Check the original workspace and session directory.',
+        'worktreeRestore.session':
+          'The session could not be uniquely located in the active list. Refresh the list and check archived sessions.',
+        'worktreeRestore.superseded':
+          'This worktree session was replaced by a newer session. Refresh the session list and open the replacement session.',
+        'worktreeRestore.checkout':
+          'The worktree is missing or inaccessible. Check the original directory and its permissions.',
+        'worktreeRestore.integrity':
+          'The worktree could not be verified. Check its ownership and metadata before making changes.',
+        'worktreeRestore.unknown':
+          'Could not confirm snapshot restoration. Check the connection and refresh the session list before retrying.',
+        'worktreeRestore.openFailed':
+          'Snapshot restored, but the session did not open. Refresh the session list and open it again.',
+      }),
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_EN,
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,

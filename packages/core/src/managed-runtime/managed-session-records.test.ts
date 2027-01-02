@@ -864,8 +864,8 @@ describe('managed session per-kind rules', () => {
   });
 
   it('registers the v1 domains including file history and session source', () => {
-    expect(MANAGED_SESSION_DOMAINS).toHaveLength(35);
-    expect(new Set(MANAGED_SESSION_DOMAINS).size).toBe(35);
+    expect(MANAGED_SESSION_DOMAINS).toHaveLength(36);
+    expect(new Set(MANAGED_SESSION_DOMAINS).size).toBe(36);
     expect(MANAGED_SESSION_DOMAINS).toContain('session_command');
   });
 

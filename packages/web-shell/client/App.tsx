@@ -82,13 +82,17 @@ import {
 import { TurnNotificationNavigationContext } from './daemon/session/turn-notification-context';
 import { useBrowserNotificationSettings } from './browser-turn-notifications';
 import {
-  isWebPreviewViewport,
   parseWebPreviewUrl,
   type WebPreviewState,
 } from './components/preview/web-preview';
+import { insertPreviewText } from './components/preview/preview-composer';
 import {
   blankPreviewTab,
+  isTabViewport,
   livePreviewTab,
+  removePendingPreviews,
+  tabsWithPendingPreviews,
+  updatePreviewTab,
 } from './components/preview/web-preview-tabs';
 import { useDockedFullscreen } from './hooks/use-docked-fullscreen';
 import { isPreviewBlockingCommand } from './hooks/composer-submission';
@@ -665,6 +669,7 @@ import {
   artifactDisplayName,
   createProviderArtifactDownloader,
   getArtifactPanelTabStops,
+  mergePersistedArtifactPanelTabs,
   publishedPreviewUrl,
   resolvePendingArtifactJumpOpen,
   runArtifactLibrarySessionJump,
@@ -2654,10 +2659,7 @@ function parsePersistedArtifactPanelTab(
         workspaceCwd: tab['workspaceCwd'],
       } as PersistedArtifactPanelTab;
     case 'web_preview':
-      if (
-        typeof tab['url'] !== 'string' ||
-        !isWebPreviewViewport(tab['viewport'])
-      ) {
+      if (typeof tab['url'] !== 'string' || !isTabViewport(tab['viewport'])) {
         return;
       }
       return {
@@ -2987,22 +2989,6 @@ function serializeArtifactPanelTabs(
       }
     }
   });
-}
-
-function mergePersistedArtifactPanelTabs(
-  tabs: readonly PersistedArtifactPanelTab[],
-  retainedTabs: readonly PersistedArtifactPanelTab[],
-  previousOrder: readonly PersistedArtifactPanelTab[] = retainedTabs,
-): PersistedArtifactPanelTab[] {
-  const byId = new Map(retainedTabs.map((tab) => [tab.id, tab]));
-  for (const tab of tabs) byId.set(tab.id, tab);
-  const merged = previousOrder.flatMap((tab) => {
-    const current = byId.get(tab.id);
-    if (!current) return [];
-    byId.delete(tab.id);
-    return [current];
-  });
-  return [...merged, ...byId.values()];
 }
 
 function getEvictedArtifactPanelStateKeys(keys: Iterable<string>): string[] {
@@ -6477,10 +6463,27 @@ export function App({
     }
     pushToast('error', t('sideTask.createFailed'));
   }, [createSideTask, pushToast, t]);
+  const panelTabsById = useCallback(
+    (key: string) =>
+      tabsWithPendingPreviews(
+        artifactPanelTabsRef.current,
+        artifactPanelStateBySessionRef.current.get(key),
+        artifactPanelPersistedStatesRef.current[key],
+      ),
+    [],
+  );
+  const previewTabsForOpen = useCallback(
+    () =>
+      panelStateKey &&
+      artifactPanelRestoredSessionKeyRef.current !== panelStateKey
+        ? [...panelTabsById(panelStateKey).values()]
+        : artifactPanelTabsRef.current,
+    [panelStateKey, panelTabsById],
+  );
   const openWebPreviewTab = useCallback(
     (mode?: 'new') => {
       const tab = blankPreviewTab(
-        mode === 'new' ? [] : artifactPanelTabsRef.current,
+        mode === 'new' ? [] : previewTabsForOpen(),
         activeArtifactPanelTabIdRef.current,
         t('webPreview.title'),
       );
@@ -6490,24 +6493,11 @@ export function App({
       setActiveArtifactPanelTabId(tab.id);
       setArtifactPanelOpen(true);
     },
-    [t],
+    [previewTabsForOpen, t],
   );
   const updateWebPreviewTab = useCallback(
     (tabId: string, state: WebPreviewState) => {
-      setArtifactPanelTabs((tabs) =>
-        tabs.map((tab) =>
-          tab.id === tabId && tab.kind === 'web_preview'
-            ? {
-                ...tab,
-                title:
-                  state.url === tab.url ? tab.title : state.url || tab.title,
-                liveSource: state.url === tab.url ? tab.liveSource : undefined,
-                url: state.url,
-                viewport: state.viewport,
-              }
-            : tab,
-        ),
-      );
+      setArtifactPanelTabs((tabs) => updatePreviewTab(tabs, tabId, state));
     },
     [],
   );
@@ -8924,20 +8914,21 @@ export function App({
         ...savedRuntimeTabs,
       ];
       if (cancelled) return;
+      const currentById = panelTabsById(nextSessionId);
       artifactPanelStateBySessionRef.current.delete(nextSessionId);
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
       const desiredActiveTabId = dedupedRestored.activeTabId;
       const tabsOpenedDuringRestore = artifactPanelTabsRef.current;
-      const openedById = new Map(
-        tabsOpenedDuringRestore.map((tab) => [tab.id, tab]),
-      );
       const restoredIds = new Set(mergedRestoredTabs.map((tab) => tab.id));
       const candidateTabs = [
-        ...mergedRestoredTabs.map((tab) => openedById.get(tab.id) ?? tab),
+        ...mergedRestoredTabs.map((tab) => currentById.get(tab.id) ?? tab),
         ...tabsOpenedDuringRestore.filter((tab) => !restoredIds.has(tab.id)),
       ];
       const mergedTabs = candidateTabs.filter((tab) => {
+        // Another tab's async restore may have captured this preview before close.
+        if (tab.kind === 'web_preview' && !currentById.has(tab.id))
+          return false;
         if (
           tab.kind === 'side_task' &&
           tab.sessionId &&
@@ -9025,6 +9016,7 @@ export function App({
     hydrateRestoredAttachmentTab,
     hydrateReviewTurnHistoryTab,
     panelStateKey,
+    panelTabsById,
     supportsTasks,
     resetEmptyArtifactPanel,
     restoreScheduledTaskFromLiveSource,
@@ -9443,7 +9435,7 @@ export function App({
         : undefined;
       if (previewUrl) {
         const tab = livePreviewTab(
-          artifactPanelTabsRef.current,
+          previewTabsForOpen(),
           previewUrl,
           request.title,
           request.sourceSessionId ?? connection.sessionId,
@@ -9507,6 +9499,7 @@ export function App({
       openImagePanel,
       openAttachmentPanel,
       openSubagentPanelForSession,
+      previewTabsForOpen,
       webPreviewAvailable,
       workspace.baseUrl,
       connection.sessionId,
@@ -9644,6 +9637,25 @@ export function App({
       for (const tab of artifactPanelTabsRef.current) {
         if (tabIds.has(tab.id) && tab.kind === 'terminal') {
           releaseWebTerminal(tab.id);
+        }
+      }
+      const key = artifactPanelSessionIdRef.current;
+      if (key && artifactPanelRestoredSessionKeyRef.current !== key) {
+        // Normal panel persistence is suspended until restore completes.
+        removePendingPreviews(
+          artifactPanelStateBySessionRef.current.get(key),
+          tabIds,
+        );
+        if (
+          removePendingPreviews(
+            artifactPanelPersistedStatesRef.current[key],
+            tabIds,
+          )
+        ) {
+          writeStoredArtifactPanelStates(
+            RIGHT_PANEL_STATE_STORAGE_KEY,
+            artifactPanelPersistedStatesRef.current,
+          );
         }
       }
       setArtifactPanelTabs((tabs) => {
@@ -20315,6 +20327,7 @@ export function App({
       artifactCountHint?: number,
       restoredSession?: DaemonSessionClient,
       historyMode?: 'replace',
+      onRestoreAccepted?: () => void,
     ) => {
       if (!canLeaveRef.current()) return;
       // Suppress the generation bump for the jump's own load so a rejection
@@ -20386,7 +20399,7 @@ export function App({
       // Explicit navigation cancels any pending shrink-fold split restore.
       splitFoldedByShrinkRef.current = false;
       try {
-        await sessionActions.loadSession(sessionId, {
+        const loading = sessionActions.loadSession(sessionId, {
           workspaceCwd:
             targetContext?.kind === 'workspace'
               ? targetContext.cwd
@@ -20397,6 +20410,9 @@ export function App({
           artifactCountHint,
           ...(restoredSession ? { restoredSession } : {}),
         });
+        // loadSession owns cleanup even when its promise later rejects.
+        onRestoreAccepted?.();
+        await loading;
         if (
           sessionOpenInvocationRef.current === invocation &&
           pendingSessionContextRef.current === targetContext
@@ -20570,11 +20586,12 @@ export function App({
     sessionOpenInvocationRef,
     navigation?.historyRevision,
     navigationRef,
-    (error) => reportError(error, t('sessionsOverview.restoreWorktreeFailed')),
+    { t, setOverloadRefusal, pushToast },
     currentSessionSummary,
     restoredSubmitRef,
     sessionWriteBlocked,
   );
+  const finishOverview = RetainedUi.useOverviewOpen(t, pushToast, reportError);
 
   const retrySessionPreview = () => {
     const { sessionId, workspaceCwd, sessionContext } = connection;
@@ -20870,7 +20887,7 @@ export function App({
       workspaceCwd?: string,
       explicitContext?: DaemonProductSessionContext,
       restoredSession?: DaemonSessionClient,
-      options?: { historyMode?: 'replace' },
+      options?: { historyMode?: 'replace'; onRestoreAccepted?: () => void },
     ) => {
       setManagedHome(false);
       splitClassificationGenerationRef.current += 1;
@@ -20909,25 +20926,27 @@ export function App({
         workspaceCwd === undefined && currentContext?.kind !== 'workspace'
           ? currentContext
           : undefined;
-      void loadSidebarSession(
-        sessionId,
-        workspaceCwd,
-        explicitContext ?? inheritedContext,
-        undefined,
-        restoredSession,
-        options?.historyMode,
-      ).catch((error: unknown) => {
-        reportError(error, 'Failed to open session');
-      });
+      return finishOverview(
+        loadSidebarSession(
+          sessionId,
+          workspaceCwd,
+          explicitContext ?? inheritedContext,
+          undefined,
+          restoredSession,
+          options?.historyMode,
+          options?.onRestoreAccepted,
+        ),
+        options?.onRestoreAccepted,
+      );
     },
     [
       closeMobileDrawer,
       closePanel,
+      finishOverview,
       loadSidebarSession,
       mainView,
       notifyControlledSplitClose,
       resumeChatBottomFollow,
-      reportError,
       showChat,
     ],
   );
@@ -28420,12 +28439,6 @@ export function App({
     }
     expandMobileComposerIfCollapsed();
   };
-  const appendPreviewText = (editor: EditorHandle, text: string) => {
-    const draft = editor.getText();
-    editor.insertText(draft && !draft.endsWith('\n') ? `\n${text}` : text, {
-      position: 'end',
-    });
-  };
   const localFilesComposer = useLocalFilesComposer({
     enabled: chatActive && !dialogOpen && !showMissingSessionState,
     grantRef: localFilesGrantRef,
@@ -28545,9 +28558,7 @@ export function App({
       workspaceContextActive && !dialogOpen && mainView === 'chat'
         ? (text: string, source?: 'web') => {
             revealPanelComposer();
-            const editor = editorRef.current;
-            if (editor && source === 'web') appendPreviewText(editor, text);
-            else editor?.insertText(text);
+            insertPreviewText(editorRef.current, text, source);
             requestAnimationFrame(() => editorRef.current?.focus());
           }
         : undefined,

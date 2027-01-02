@@ -167,7 +167,7 @@ class ManagedStoreDecompositionTest {
                 listTurnPhaseDiagnosticsPage/4:- findTurnPhaseDiagnosticsByTurnIds/3:-
                 findTurnPhaseDiagnosticsByPromptIds/3:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
-                actionParkingMetrics/0:-
+                actionParkingMetrics/0:- projectRelative/2:-
                 insertTurnCommand/9::REQUIRED:DEFAULT:false findTurnSelection/3:- turnSettings/0:-
                 """);
         assertEntries(JdbcManagedSessionStore.class, """
@@ -228,7 +228,7 @@ class ManagedStoreDecompositionTest {
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
                 "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-",
                 "externalPackageChildAdmissions/2:-", "findSession/2:-", "findSessionById/1:-",
-                "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-",
+                "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-", "projectRelative/2:-",
                 "findChildLineage/2:-", "findChildLineages/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
                 "listSessions/5:-", "listSessions/6:-", "listSessions/7:-", "searchSessions/7:-",
                 "findLatestLifecycleOperations/2:-", "findTurn/3:-", "findActiveTurns/2:-",
