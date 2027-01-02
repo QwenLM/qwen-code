@@ -722,6 +722,22 @@ describe('findComposerTaskTab', () => {
     workspaceCwd: '/ws',
   });
 
+  it('keeps same-ID launches distinct across Managed workspaces and daemon links', () => {
+    const managed = { ...session, managedWorkspaceId: 'w1' };
+    const tasks = [
+      session,
+      managed,
+      { ...session, managedWorkspaceId: 'w2' },
+      { ...session, daemonLink: 'peer' },
+    ];
+    expect(getComposerTaskChipGroups(tasks, { includeAgents: false })).toEqual([
+      { kind: 'session', tasks },
+    ]);
+    const local = tab(sessionTabId(session));
+    expect(findComposerTaskTab([local], session, 'source')).toBe(local);
+    expect(findComposerTaskTab([local], managed, 'source')).toBeUndefined();
+  });
+
   it('keeps a session on a linked daemon apart from one with the same id here', () => {
     const target = {
       daemonLink: 'devbox',
@@ -762,5 +778,33 @@ describe('findComposerTaskTab', () => {
     expect(findComposerTaskTab([tabA, tabB], taskB, 'source')).toBe(tabB);
     expect(findComposerTaskTab([tabA], taskB, 'source')).toBeUndefined();
     expect(sessionTabIdForTask([tabA, tabB], taskB)).toBe(idB);
+  });
+
+  it('never resolves a Managed child to a local session tab', () => {
+    const managed = {
+      ...session,
+      workspaceCwd: 'managed:w1',
+      managedWorkspaceId: 'w1',
+    };
+    const local = tab(sessionTabId(session));
+    expect(findComposerTaskTab([local], managed, 'source')).toBeUndefined();
+  });
+
+  it('keeps Managed chip identity on the workspace, not just the session id', () => {
+    const first = {
+      ...session,
+      sessionId: 'child',
+      workspaceCwd: 'managed:w1',
+      managedWorkspaceId: 'w1',
+    };
+    const second = {
+      ...first,
+      id: 'second',
+      managedWorkspaceId: 'w2',
+    };
+    const groups = getComposerTaskChipGroups([first, second], {
+      includeAgents: false,
+    });
+    expect(groups.flatMap((group) => group.tasks)).toHaveLength(2);
   });
 });

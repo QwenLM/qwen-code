@@ -6,6 +6,7 @@
 
 import type { RefObject } from 'react';
 import {
+  resolveDaemonPrActionCancelSession,
   resolveDaemonPrActionCompactSession,
   type DaemonCompactCapableClient,
   type RunPrActionPrecompressInput,
@@ -86,7 +87,10 @@ export interface WorkspaceConflictPreflightCapableClient
 interface WorkspaceSettingsLike {
   readonly settings: readonly {
     readonly key: string;
-    readonly values: { readonly effective?: unknown };
+    readonly values: {
+      readonly user?: unknown;
+      readonly effective?: unknown;
+    };
   }[];
 }
 
@@ -307,12 +311,19 @@ export function buildConflictBarSummaryFromPreflight(
 function readConfiguredPrecompressRatio(
   settings: WorkspaceSettingsLike | undefined,
 ): number | undefined {
+  const autoCompressEntry = settings?.settings.find(
+    (item) => item.key === 'autofixPr.autoCompressBeforeRound',
+  );
+  const autoCompressEnabled =
+    (autoCompressEntry?.values.user ?? autoCompressEntry?.values.effective) ===
+    true;
+  if (!autoCompressEnabled) return undefined;
   const entry = settings?.settings.find(
     (item) => item.key === 'autofixPr.autoCompressContextRatio',
   );
-  const effective = entry?.values.effective;
-  return typeof effective === 'number' && Number.isFinite(effective)
-    ? effective
+  const configured = entry?.values.user ?? entry?.values.effective;
+  return typeof configured === 'number' && Number.isFinite(configured)
+    ? configured
     : undefined;
 }
 
@@ -335,6 +346,7 @@ export function buildPrSuggestionPrecompressInput(args: {
     args.workspaceCwd,
   );
   if (!compactSession) return undefined;
+  const cancelSession = resolveDaemonPrActionCancelSession(client);
   const threshold = readConfiguredPrecompressRatio(args.settings);
   return {
     sessionId: args.sessionId,
@@ -347,5 +359,6 @@ export function buildPrSuggestionPrecompressInput(args: {
     modelSwitchedSinceLastTurn: args.modelSwitchedSinceLastTurn,
     ...(threshold !== undefined ? { threshold } : {}),
     compactSession,
+    ...(cancelSession ? { cancelSession } : {}),
   };
 }

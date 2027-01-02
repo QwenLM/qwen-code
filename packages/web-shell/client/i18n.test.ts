@@ -19,6 +19,7 @@ import { ZH_TW } from './i18n-zh-tw';
 import { JA } from './i18n-ja';
 import { AR } from './i18n-ar';
 import { SIMPLIFIED_ONLY_GLYPHS } from './test/zh-tw-glyphs';
+import { sendRefusal } from './send-refusal-messages';
 import { CHANNEL_METHOD_PLATFORMS } from './components/channels/channel-platform';
 import { RU_PART6 } from './i18n-ru-part6';
 import * as ruPart1Stub from './i18n-ru-part1.transcript-stub';
@@ -1820,6 +1821,32 @@ describe('model shortcut catalog parity', () => {
       expect(en).not.toBe(key);
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+describe('send command refusal parity', () => {
+  const APP_ONLY_KEYS = [
+    'commandCase',
+    'managedNewOnly',
+    'managedInvalid',
+    'managedUnavailable',
+  ] as const;
+
+  it('localizes the App-only refusals in every shipped language', () => {
+    for (const key of APP_ONLY_KEYS) {
+      const en = sendRefusal('en', key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
+        const translated = sendRefusal(language, key);
+        expect(typeof translated).toBe('string');
+        expect(translated.trim().length).toBeGreaterThan(0);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
         if (language === 'zh-TW') {

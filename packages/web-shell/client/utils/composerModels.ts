@@ -62,14 +62,18 @@ export function isDiscontinuedSettingsModel(
 /**
  * Whether the model picker is unavailable for a fresh standalone draft: no
  * session attached yet and the hydrated catalog has no user-selectable
- * models. Shared by every picker entry point (composer toolbar, StatusBar
- * button, /model command) so the gates never drift apart.
+ * models. Keeps the picker reachable when standalone options failed to load so
+ * the user can inspect the error and retry. Shared by every picker entry point
+ * (composer toolbar, StatusBar button, /model command) so the gates never drift
+ * apart.
  */
 export function isStandaloneModelPickerUnavailable(input: {
   sessionId: string | null | undefined;
   sessionContextKind: string | undefined;
   models: readonly { id: string }[] | undefined;
+  optionsError?: string;
 }): boolean {
+  if (input.optionsError) return false;
   return (
     !input.sessionId &&
     input.sessionContextKind === 'standalone' &&

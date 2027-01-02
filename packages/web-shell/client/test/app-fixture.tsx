@@ -352,6 +352,7 @@ type MockConnection = {
       sessionId: string;
     };
     errorCode?: 'working_directory_missing';
+    optionsError?: string;
   };
 };
 

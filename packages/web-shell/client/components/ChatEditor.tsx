@@ -1,4 +1,7 @@
-import type { ModelRefreshState } from './ModelRefreshControl';
+import {
+  ModelRefreshError,
+  type ModelRefreshState,
+} from './ModelRefreshControl';
 import {
   forwardRef,
   memo,
@@ -1242,6 +1245,9 @@ function SlashCommandPanel({
                         type="button"
                         role="option"
                         aria-selected={index === menu.selectedIndex}
+                        aria-disabled={item.disabled || undefined}
+                        disabled={item.disabled}
+                        data-managed-target={item.beforeApply ? '' : undefined}
                         data-has-description={item.detail ? '' : undefined}
                         className={`${styles.slashItem} ${
                           index === menu.selectedIndex
@@ -2895,7 +2901,7 @@ export const ChatEditor = memo(
     const { modelLabel, modelLabelReady } = resolveToolbarModelLabel({
       currentModelLabel: onConnectModel
         ? t('auth.connectModel')
-        : currentModelLabel,
+        : currentModelLabel || (modelRefresh?.error ? t('model.select') : ''),
       lastConfirmedModelLabel,
     });
     const effort = reasoning ? getReasoningStatusLabel(reasoning, t) : '';
@@ -4594,6 +4600,27 @@ export const ChatEditor = memo(
             })}
           </div>
         )}
+        {showModelAction &&
+          !modelDropdownOpen &&
+          modelRefresh?.refresh &&
+          modelRefresh.error && (
+            <div
+              className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 [overflow-wrap:anywhere]"
+              data-web-shell-model-refresh-alert
+            >
+              <ModelRefreshError state={modelRefresh} />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={modelRefresh.refreshing}
+                data-web-shell-model-refresh-retry
+                onClick={() => void modelRefresh.refresh?.()}
+              >
+                {t('common.retry')}
+              </Button>
+            </div>
+          )}
         <div
           ref={containerRef}
           className={styles.container}

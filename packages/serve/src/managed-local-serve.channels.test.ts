@@ -79,6 +79,7 @@ vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStderrLineSafe: mocks.stderr,
 }));
 
+import { MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS } from './managed-local-worker-gateway.js';
 import {
   managedLocalJavaEnvironment,
   runManagedLocalServe,
@@ -108,6 +109,10 @@ const tempDirs: string[] = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  for (const key of Object.values(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS)) {
+    vi.stubEnv(key, '');
+  }
+  vi.stubEnv(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled, 'false');
   mocks.readStateFile.mockResolvedValue(undefined);
   mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
 });

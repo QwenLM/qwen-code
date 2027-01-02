@@ -50,6 +50,28 @@ describe('parseSendCommand', () => {
     expect(getSendWorkspace(args)).not.toBeNull();
   });
 
+  it('reserves the Managed prefix in any case', () => {
+    expect(isManagedSend('--workspace MANAGED:ws look')).toBe(true);
+    expect(getSendWorkspace('--workspace MANAGED:ws look')).toBeNull();
+    expect(getSendWorkspace('--workspace "Managed:ws look')).toBeNull();
+    expect(parseSendCommand('--workspace Managed:ws look')).toMatchObject({
+      ok: true,
+      workspace: 'Managed:ws',
+    });
+  });
+
+  it('falls back to the local id for a workspace named like the prefix', () => {
+    const local = {
+      id: 'loc-1',
+      displayName: 'Managed:docs',
+      cwd: '/work/local',
+      trusted: true,
+      primary: true,
+    };
+    expect(resolveSendWorkspace([local], 'Managed:docs')).toBe('Managed:docs');
+    expect(resolveSendWorkspace([local], 'loc-1')).toBe('/work/local');
+  });
+
   it('never completes a Managed target as a local workspace', () => {
     const args = '--workspace " managed:ws " look';
     expect(getSendWorkspace(args)).toBeNull();
@@ -67,6 +89,27 @@ describe('parseSendCommand', () => {
       workspace: 'managed:ws',
       message: 'look',
     });
+  });
+
+  it('treats a Managed selector prefix case-insensitively', () => {
+    expect(getSendWorkspace('--workspace MANAGED:ws look')).toBeNull();
+    expect(getSendWorkspace('--workspace "Managed:ws look')).toBeNull();
+    expect(parseSendCommand('--workspace MANAGED:ws look')).toEqual({
+      ok: true,
+      workspace: 'MANAGED:ws',
+      message: 'look',
+    });
+  });
+
+  it('keeps a malformed Managed or linked target out of the model', () => {
+    expect(getSendWorkspace('--workspace --daemon managed:ws look')).toBeNull();
+    expect(getSendWorkspace('--workspace "" managed:ws look')).toBeNull();
+    expect(getSendWorkspace('--workspace --daemon peer look')).toBeNull();
+    expect(getSendWorkspace('--workspace "" look')).toBeNull();
+    expect(
+      getSendWorkspace('--workspace "" tell me about managed:sessions'),
+    ).toBeNull();
+    expect(getSendWorkspace('tell me about managed:sessions')).toBeUndefined();
   });
 
   it('takes everything after the options as the message', () => {

@@ -110,7 +110,10 @@ function hasManagedWorkspaceToken(args: string): boolean {
     } else {
       while (pos < args.length && /[^\S\n]/.test(args[pos]!)) pos += 1;
     }
-    if (option === '--workspace' && /^['"]?\s*managed:/.test(args.slice(pos))) {
+    if (
+      option === '--workspace' &&
+      /^['"]?\s*managed:/i.test(args.slice(pos))
+    ) {
       return true;
     }
     if (optionAt(args, pos)) continue;
@@ -123,7 +126,7 @@ function hasManagedWorkspaceToken(args: string): boolean {
     const read = readValue(args, pos);
     if (!read) {
       return args[pos] === '"' || args[pos] === "'"
-        ? /managed:/.test(args.slice(pos))
+        ? /managed:/i.test(args.slice(pos))
         : false;
     }
     pos = read.end;
@@ -198,7 +201,7 @@ export function resolveSendWorkspace(
   workspaces: readonly DaemonWorkspaceCapability[],
   value: string,
 ): string {
-  if (value.trim().startsWith('managed:')) return value;
+  if (/^managed:/i.test(value.trim())) return value;
   const exact = workspaces.find(
     (workspace) => workspace.cwd === value || workspace.id === value,
   );
