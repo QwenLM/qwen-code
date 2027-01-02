@@ -192,6 +192,40 @@ export const LEGACY_TOOL_ENTRIES: ReadonlyArray<
 > = [...LEGACY_TOOL_NAMES];
 
 /**
+ * Splits a comma- or whitespace-separated list of tool rules without breaking
+ * on commas or spaces inside parenthesized specifiers such as `Bash(git add a,b)`.
+ */
+export function splitToolRules(value: string): string[] {
+  const rules: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const char of value) {
+    if (char === '(') depth++;
+    else if (char === ')') depth = Math.max(0, depth - 1);
+    if (depth === 0 && (char === ',' || /\s/.test(char))) {
+      if (current) rules.push(current);
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  if (current) rules.push(current);
+  return rules;
+}
+
+/**
+ * Strips any `(specifier)` qualifier from a `tools.core` / `--tools` rule so
+ * Harness startup rule inversion keeps the base built-in tool instead of
+ * matching the qualified string against bare tool names (#23692).
+ */
+export function stripCoreToolSpecifier(rule: string): string {
+  const trimmed = rule.trim();
+  const parenIndex = trimmed.indexOf('(');
+  if (parenIndex <= 0) return trimmed;
+  return trimmed.slice(0, parenIndex).trim();
+}
+
+/**
  * Explains why a tool rule names a 0.28 tool, or returns undefined when it
  * does not. A rule is `Name` or `Name(specifier)`.
  */
