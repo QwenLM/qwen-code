@@ -6,6 +6,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -17,6 +18,7 @@ import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import type { LegacyChatRecord } from '../src/legacy-transcript/types.js';
 import { reply, startFakeModel, toolCall } from './helpers/fake-model.js';
 import {
   fakeProviderSettings,
@@ -442,5 +444,323 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
     });
     expect(followup.status).toBe(200);
     expect(serve.output()).not.toContain('ndjson_invalid_message');
+  });
+});
+
+describe('qwen serve with a session that 0.x recorded', () => {
+  const load = (url: string, id: string) =>
+    until('POST /session/:id/load', async () => {
+      const res = await request(`${url}/session/${id}/load`, 'POST', {});
+      return res.status === 503 ? undefined : res;
+    });
+
+  function legacyRecords(sandbox: Sandbox, id: string) {
+    const file = path.join(legacyChatsDir(sandbox), `${id}.jsonl`);
+    const records = readFileSync(file, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as LegacyChatRecord);
+    return { file, records };
+  }
+
+  it('continues it with its context and model, and deletes both copies', async () => {
+    const sandbox = await newSandbox();
+    const fake = await startFakeModel([
+      reply('second answer'),
+      reply('third answer'),
+    ]);
+    onTestFinished(() => fake.close());
+    const entry = (id: string) => ({
+      id,
+      baseUrl: fake.baseUrl,
+      envKey: 'FAKE_KEY',
+    });
+    await sandbox.writeUserSettings({
+      env: { FAKE_KEY: 'test' },
+      modelProviders: { openai: [entry('other-model'), entry('fake-model')] },
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'other-model' },
+    });
+    mkdirSync(path.join(sandbox.project, '.qwen'));
+    writeFileSync(
+      path.join(sandbox.project, '.qwen', 'settings.local.json'),
+      '{ "privacy": { "usageStatisticsEnabled": false, }, }',
+    );
+    const id = await sandbox.seedLegacySession('text');
+    const legacyFile = path.join(legacyChatsDir(sandbox), `${id}.jsonl`);
+    const last = readFileSync(legacyFile, 'utf8').trim().split('\n').at(-1)!;
+    appendFileSync(
+      legacyFile,
+      `${JSON.stringify({
+        uuid: 'set-model',
+        parentUuid: (JSON.parse(last) as { uuid: string }).uuid,
+        sessionId: id,
+        cwd: sandbox.project,
+        type: 'system',
+        subtype: 'session_model',
+        systemPayload: {
+          modelId: 'fake-model',
+          authType: 'openai',
+          baseUrl: fake.baseUrl,
+        },
+      })}\n`,
+    );
+    const recorded = readFileSync(legacyFile, 'utf8');
+
+    const prompt = async (url: string, text: string, answered: number) => {
+      const res = await request(`${url}/session/${id}/prompt`, 'POST', {
+        prompt: [{ type: 'text', text }],
+      });
+      expect(res.status).toBe(202);
+      await until(`the answer to ${text}`, async () => {
+        const status = await request(`${url}/session/${id}/status`, 'GET');
+        const body = (await status.json()) as { hasActivePrompt?: boolean };
+        return (
+          (body.hasActivePrompt === false &&
+            fake.requests.length >= answered) ||
+          undefined
+        );
+      });
+      return fake.requests[answered - 1]!;
+    };
+
+    const first = await startServe(sandbox);
+    const loaded = await load(first.url, id);
+    expect(loaded.status).toBe(200);
+    expect(await loaded.json()).toMatchObject({
+      state: { models: { currentModelId: 'openai/fake-model' } },
+    });
+    const second = await prompt(first.url, 'second question', 1);
+    expect(second.model).toBe('fake-model');
+    expect(second.messages.map(({ role }) => role)).toContain('assistant');
+    expect(readFileSync(legacyFile, 'utf8')).toBe(recorded);
+
+    const exited = new Promise((resolve) => first.child.once('exit', resolve));
+    first.child.kill('SIGTERM');
+    await exited;
+
+    const restarted = await startServe(sandbox);
+    expect((await load(restarted.url, id)).status).toBe(200);
+    const third = await prompt(restarted.url, 'third question', 2);
+    expect(third.model).toBe('fake-model');
+    expect(JSON.stringify(third.messages)).toContain('second answer');
+
+    const deleted = await request(`${restarted.url}/sessions/delete`, 'POST', {
+      sessionIds: [id],
+    });
+    expect(await deleted.json()).toMatchObject({ removed: [id] });
+    expect(
+      findFilesBySuffix(path.join(sandbox.home, '.qwen'), `${id}.jsonl`),
+    ).toEqual([]);
+    expect((await load(restarted.url, id)).status).toBe(404);
+  });
+
+  it('refuses to move a restored child alone or with its parent', async () => {
+    const sandbox = await newSandbox();
+    const fake = await startFakeModel([]);
+    onTestFinished(() => fake.close());
+    await sandbox.writeUserSettings(fakeProviderSettings(fake.baseUrl));
+    const parentSessionId = await sandbox.seedLegacySession('text');
+    const id = await sandbox.seedLegacySession('multi-turn');
+    const { file, records } = legacyRecords(sandbox, id);
+    const parentRecord: LegacyChatRecord = {
+      uuid: 'legacy-parent',
+      parentUuid: null,
+      sessionId: id,
+      cwd: sandbox.project,
+      timestamp: records[0]!.timestamp,
+      type: 'system',
+      subtype: 'parent_session',
+      systemPayload: { parentSessionId },
+    };
+    records[0]!.parentUuid = parentRecord.uuid;
+    writeFileSync(
+      file,
+      [parentRecord, ...records]
+        .map((record) => `${JSON.stringify(record)}\n`)
+        .join(''),
+    );
+
+    const first = await startServe(sandbox);
+    expect((await load(first.url, id)).status).toBe(200);
+    const projectsDir = path.join(sandbox.home, '.qwen', 'projects');
+    const childFiles = () => findFilesBySuffix(projectsDir, `${id}.jsonl`);
+    expect(childFiles()).toHaveLength(2);
+
+    const exited = new Promise((resolve) => first.child.once('exit', resolve));
+    first.child.kill('SIGTERM');
+    await exited;
+
+    const restarted = await startServe(sandbox);
+    const targetCwd = path.join(sandbox.root, 'target');
+    mkdirSync(targetCwd);
+    const registered = await until('workspace registration', async () => {
+      const response = await request(`${restarted.url}/workspaces`, 'POST', {
+        cwd: targetCwd,
+      });
+      return response.status === 503 ? undefined : response;
+    });
+    expect(registered.status).toBe(201);
+
+    const groupFiles = () =>
+      [
+        ...findFilesBySuffix(projectsDir, `${parentSessionId}.jsonl`),
+        ...childFiles(),
+      ]
+        .sort()
+        .map((file) => [file, readFileSync(file)]);
+    const beforeMove = groupFiles();
+    for (const sessionId of [parentSessionId, id]) {
+      const moved = await request(
+        `${restarted.url}/session/${sessionId}/move`,
+        'POST',
+        { targetCwd },
+      );
+      expect(moved.status, `moving ${sessionId}`).toBe(409);
+      expect(await moved.json()).toMatchObject({
+        code: 'session_move_unsupported',
+        reason: 'converted_legacy',
+        sessionId: id,
+      });
+      expect(groupFiles()).toEqual(beforeMove);
+    }
+
+    const deleted = await request(`${restarted.url}/sessions/delete`, 'POST', {
+      sessionIds: [parentSessionId],
+      includeChildren: true,
+    });
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toMatchObject({
+      removed: expect.arrayContaining([parentSessionId, id]),
+      errors: [],
+    });
+    expect(childFiles()).toEqual([]);
+  });
+
+  it.each([
+    [
+      'the old reply names a model under another provider',
+      'openai/gpt-4o',
+      'reply',
+    ],
+    ['a full provider setting overrides the old endpoint', 'gpt-4o', 'user'],
+    [
+      'an expanded workspace key does not activate a provider',
+      'gpt-4o',
+      'workspace',
+    ],
+    ['the old record has no endpoint', 'gpt-4o', 'missing-endpoint'],
+  ])('keeps the startup model when %s', async (_, modelId, scope) => {
+    const sandbox = await newSandbox();
+    const fake = await startFakeModel([]);
+    onTestFinished(() => fake.close());
+    const oldEndpoint = 'http://127.0.0.1:1/v1';
+    const provider = (model: string) => ({
+      protocol: 'openai',
+      baseUrl: fake.baseUrl,
+      apiKey: 'test',
+      model,
+    });
+    await sandbox.writeUserSettings({
+      model: { name: 'fake/fake-model' },
+      providers: {
+        fake: provider('fake-model'),
+        openai: provider('gpt-4o'),
+      },
+      ...(scope === 'user'
+        ? {
+            modelProviders: { openai: [{ id: modelId, baseUrl: oldEndpoint }] },
+          }
+        : {}),
+    });
+    if (scope === 'workspace') {
+      sandbox.env['WORKSPACE_PROVIDER_KEY'] = 'test';
+      mkdirSync(path.join(sandbox.project, '.qwen'));
+      writeFileSync(
+        path.join(sandbox.project, '.qwen', 'settings.json'),
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              {
+                id: modelId,
+                baseUrl: oldEndpoint,
+                envKey: 'WORKSPACE_PROVIDER_KEY',
+              },
+            ],
+          },
+        }),
+      );
+    }
+    const id = await sandbox.seedLegacySession('text');
+    const { file, records } = legacyRecords(sandbox, id);
+    for (const record of records) {
+      if (record.type === 'assistant') record.model = modelId;
+    }
+    records.push({
+      uuid: 'recorded-model',
+      parentUuid: records.at(-1)!.uuid,
+      sessionId: id,
+      cwd: sandbox.project,
+      type: 'system',
+      subtype: 'session_model',
+      systemPayload: {
+        modelId,
+        authType: 'openai',
+        ...(scope !== 'missing-endpoint' ? { baseUrl: oldEndpoint } : {}),
+      },
+    });
+    writeFileSync(
+      file,
+      records.map((record) => `${JSON.stringify(record)}\n`).join(''),
+    );
+
+    const { url } = await startServe(sandbox);
+    const loaded = await load(url, id);
+    expect(loaded.status).toBe(200);
+    expect(await loaded.json()).toMatchObject({
+      state: { models: { currentModelId: 'fake/fake-model' } },
+    });
+  });
+
+  it('includes retained tool results from a compressed legacy conversation in the next prompt', async () => {
+    const sandbox = await newSandbox();
+    const fake = await startFakeModel([reply('continued')]);
+    onTestFinished(() => fake.close());
+    await sandbox.writeUserSettings(fakeProviderSettings(fake.baseUrl));
+    const id = await sandbox.seedLegacySession('tool-call');
+    const { file, records } = legacyRecords(sandbox, id);
+    appendFileSync(
+      file,
+      `${JSON.stringify({
+        uuid: 'legacy-compaction',
+        parentUuid: records.at(-1)!.uuid,
+        sessionId: id,
+        cwd: sandbox.project,
+        type: 'system',
+        subtype: 'chat_compression',
+        systemPayload: {
+          compressedHistory: records
+            .filter(({ type }) =>
+              ['user', 'assistant', 'tool_result'].includes(type),
+            )
+            .map(({ message }) => message),
+        },
+      })}\n`,
+    );
+
+    const { url } = await startServe(sandbox);
+    expect((await load(url, id)).status).toBe(200);
+    const res = await request(`${url}/session/${id}/prompt`, 'POST', {
+      prompt: [{ type: 'text', text: 'What was the tool output?' }],
+    });
+    expect(res.status).toBe(202);
+    const { messages } = await until(
+      'the model request',
+      () => fake.requests[0],
+    );
+    const result = messages.find(({ role }) => role === 'tool');
+    expect(JSON.stringify(result?.content ?? null)).toContain(
+      'Output (stdout and stderr combined): TOOL-OUTPUT',
+    );
   });
 });

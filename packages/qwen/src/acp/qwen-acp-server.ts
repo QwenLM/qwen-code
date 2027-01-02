@@ -92,6 +92,7 @@ import {
   isInForkChild,
   isSafeSessionFileStem,
   mergeModelConfig,
+  runLogger,
   runSideQuestion,
   runWithShellSession,
   sessionIdContext,
@@ -106,6 +107,7 @@ import {
   type SendMcpMessageCallback,
 } from '@qwen-code/core';
 import { isLegacyFolderTrusted } from '../legacy-folder-trust.js';
+import { materializeLegacySessionById } from '../legacy-transcript/index.js';
 import {
   ActiveWorkReporter,
   evaluateSessionActiveWork,
@@ -163,6 +165,7 @@ import {
   buildSessionConfigOptions,
   buildSessionModelsData,
   createQwenAcpModelAdapter,
+  findRecordedModel,
   handleSessionContext,
   hasSavedReasoningPreference,
   normalizeModeConfigOptions,
@@ -1828,7 +1831,9 @@ export class QwenAcpServer extends AcpServer {
       if (bulkReplay) {
         const wasLiveBefore =
           this.resolveLiveSessionId(params.sessionId) !== undefined;
-        const response = await super.resumeSession(effectiveParams);
+        const response = await this.restoreSession(effectiveParams, () =>
+          super.resumeSession(effectiveParams),
+        );
         try {
           const canonicalEffective =
             initialCwd !== undefined
@@ -1921,7 +1926,9 @@ export class QwenAcpServer extends AcpServer {
           throw replayError;
         }
       }
-      const response = await super.loadSession(effectiveParams);
+      const response = await this.restoreSession(effectiveParams, () =>
+        super.loadSession(effectiveParams),
+      );
       const canonicalEffective =
         initialCwd !== undefined
           ? await realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd))
@@ -1975,7 +1982,9 @@ export class QwenAcpServer extends AcpServer {
       effectiveCwd !== params.cwd ? { ...params, cwd: effectiveCwd } : params;
     let normalized: ResumeSessionResponse;
     try {
-      const response = await super.resumeSession(effectiveParams);
+      const response = await this.restoreSession(effectiveParams, () =>
+        super.resumeSession(effectiveParams),
+      );
       const canonicalEffective =
         initialCwd !== undefined
           ? await realpath(effectiveCwd).catch(() => path.resolve(effectiveCwd))
@@ -2005,6 +2014,55 @@ export class QwenAcpServer extends AcpServer {
       // Best-effort notice delivery; never fail an already-opened restore.
     }
     return normalized;
+  }
+
+  /**
+   * The kernel reads only its own transcripts, so the daemon's child converts a
+   * session that 0.x recorded before its first restore. The 0.x file is kept.
+   */
+  private async restoreSession<T extends ResumeSessionResponse>(
+    { sessionId, cwd }: { sessionId: string; cwd: string },
+    restore: () => Promise<T>,
+  ): Promise<T> {
+    if (!this.isDaemonChild()) return restore();
+    const { status, recordedModel } = materializeLegacySessionById(sessionId, {
+      cwd,
+    });
+    if (status === 'managed') {
+      throw RequestError.invalidRequest(
+        { code: 'MANAGED_SESSION_NOT_SUPPORTED', sessionId },
+        'This session was created with the managed engine of Qwen Code 0.x, which this version cannot continue.',
+      );
+    }
+    const response = await restore();
+    const config = this.getLiveSessionConfig(sessionId);
+    // An explicit `--model` or `QWEN_MODEL` wins in every session.
+    if (!recordedModel || !config || config.getCliModel()) return response;
+    let reason: unknown = 'not exactly one configured model matches it';
+    try {
+      const { availableModels } = await buildSessionModelsData(config);
+      const modelId = await findRecordedModel(
+        availableModels,
+        recordedModel,
+        config,
+      );
+      if (modelId) {
+        await this.unstable_setSessionModel({
+          sessionId,
+          modelId,
+          _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false },
+        });
+        const { models, configOptions } = this.getSessionState(sessionId) ?? {};
+        return { ...response, models, configOptions };
+      }
+    } catch (error) {
+      reason = error;
+    }
+    runLogger.warn(
+      `[legacy-session] ${sessionId} continues on ${config.getModel()}, not on ${recordedModel.modelId}:`,
+      reason,
+    );
+    return response;
   }
 
   override async unstable_forkSession(

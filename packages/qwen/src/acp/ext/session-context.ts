@@ -20,13 +20,16 @@ import {
   type AcpModelAdapter,
 } from '@qwen-code/cli/acp';
 import {
+  parseCustomProviderSettings,
   QWEN_SUBSCRIPTION_BASE_URL,
   QWEN_SUBSCRIPTION_PROVIDER_ID,
   type Config,
   type Model,
 } from '@qwen-code/core';
+import stripJsonComments from 'strip-json-comments';
 import { deriveProviders } from '../../legacy-providers.js';
 import { normalizeProtocol } from '../../legacy-settings-keys.js';
+import type { RecordedModel } from '../../legacy-transcript/types.js';
 import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 import { buildSessionModesData } from './session-approval-mode.js';
@@ -58,6 +61,8 @@ export type SessionContextConfig = Pick<
       | 'getEffectiveContextWindow'
       | 'getModelProviderManager'
       | 'getCustomProviderManager'
+      | 'getSettingsService'
+      | 'storage'
       | 'getLoadedSettings'
       | 'getSettings'
       | 'getWorkingDir'
@@ -691,6 +696,91 @@ export async function buildSessionModelsData(
     currentModelId,
     availableModels,
   };
+}
+
+/**
+ * The model of a live session's catalog that a 0.x session was set to.
+ * Undefined unless exactly one fits what 0.x recorded: with a guess, the
+ * conversation could be sent to another service.
+ */
+export async function findRecordedModel(
+  models: readonly SessionModelEntry[],
+  recorded: RecordedModel,
+  config: SessionContextConfig,
+): Promise<string | undefined> {
+  const baseUrl =
+    recorded.baseUrl?.trim() ||
+    (recorded.authType === QWEN_SUBSCRIPTION_PROVIDER_ID
+      ? QWEN_SUBSCRIPTION_BASE_URL
+      : '');
+  const endpoint = computeChannelEndpointDigest(baseUrl);
+  if (endpoint === undefined) return undefined;
+
+  const modelId = recorded.modelId.replace(/^(?:\$runtime\|[^|]*\|)+/, '');
+  const sanitized = sanitizeProviderBaseUrl(baseUrl);
+  const url = URL.canParse(sanitized) ? new URL(sanitized) : undefined;
+  if (url) url.pathname = url.pathname.replace(/\/+$/, '');
+  const customEndpoint = url?.href.replace(/\/$/, '');
+  const userProviders = await config.getCustomProviderManager?.().list?.();
+  const providersById = new Map<string, CustomProviderInfoLike>(
+    (userProviders ?? []).map((provider) => [provider.providerId, provider]),
+  );
+  const storage = config.storage;
+  const settingsService = config.getSettingsService?.();
+  if (storage && settingsService && !storage.isWorkspaceHomeDir()) {
+    // The inference manager parses project and local provider settings
+    // without expanding environment keys. Merged settings may differ.
+    try {
+      const { project, local } = settingsService.getProjectSettingsSources(
+        storage.getWorkspaceSettingsPath(),
+        storage.getWorkspaceLocalSettingsPath(),
+      );
+      const { providers } = parseCustomProviderSettings({
+        ...readProviderSettings(project.read()),
+        ...readProviderSettings(local.read()),
+      });
+      for (const { providerId, adapter, baseUrl } of providers) {
+        const protocol =
+          adapter === 'alibaba'
+            ? 'openai'
+            : adapter.replace(/-compatible$/, '');
+        providersById.set(providerId, { providerId, protocol, baseUrl });
+      }
+    } catch {
+      // Inference keeps user providers when either project file fails to load.
+    }
+  }
+  const matches = models.filter(({ modelId: key, _meta: meta = {} }) => {
+    if (meta['baseModelId'] !== modelId) return false;
+    const separator = key.indexOf('/');
+    const providerId = key.slice(0, separator);
+    const provider =
+      separator > 0 && providerId !== QWEN_SUBSCRIPTION_PROVIDER_ID
+        ? providersById.get(providerId)
+        : undefined;
+    return (
+      sameOrCompatibleAuthType(
+        recorded.authType,
+        provider?.protocol ?? String(meta['authType']),
+      ) &&
+      (provider
+        ? provider.baseUrl === customEndpoint
+        : meta['channelBaseUrlDigest'] === endpoint)
+    );
+  });
+  return matches.length === 1 ? matches[0]!.modelId : undefined;
+}
+
+function readProviderSettings(
+  text: string | undefined,
+): Record<string, unknown> {
+  if (!text) return {};
+  const settings: unknown = JSON.parse(
+    stripJsonComments(text.replace(/^\uFEFF/, '')),
+  );
+  return isRecord(settings) && isRecord(settings['providers'])
+    ? settings['providers']
+    : {};
 }
 
 export async function buildSessionReasoningEffortOption(

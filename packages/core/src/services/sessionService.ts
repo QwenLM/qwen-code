@@ -1809,12 +1809,16 @@ export class SessionService {
     sessionId: string,
     states: readonly SessionArchiveState[],
     requireCompleteLines: boolean,
+    format?: 'legacy',
   ): Promise<SessionCreationMetadata | undefined> {
     for (const state of states) {
-      const { filePath, isHarnessLocation } = this.resolveReadSessionFilePath(
-        sessionId,
-        state,
-      );
+      const { filePath, isHarnessLocation } =
+        format === 'legacy'
+          ? {
+              filePath: this.getSessionFilePath(sessionId, state),
+              isHarnessLocation: false,
+            }
+          : this.resolveReadSessionFilePath(sessionId, state);
       if (isHarnessLocation) {
         if (
           await harnessSvc.isReadableCreationMeta(
@@ -3505,6 +3509,21 @@ export class SessionService {
         archiveState === 'archived',
       );
       if (!harnessItem) return harnessItem;
+      // A converted transcript takes precedence, but the original file
+      // still holds its parent session record for the descendant scan.
+      const legacyPath = this.getSessionFilePath(sessionId, archiveState);
+      if (harnessSvc.isRegularTranscriptFileSync(legacyPath)) {
+        const metadata = await this.readCreationMetadataInternal(
+          sessionId,
+          [archiveState],
+          true,
+          'legacy',
+        );
+        signal?.throwIfAborted();
+        if (metadata?.parentSessionId) {
+          harnessItem.parentSessionId = metadata.parentSessionId;
+        }
+      }
       return this.archiveMeta.one(
         harnessItem,
         archiveState,
@@ -5716,12 +5735,16 @@ export class SessionService {
     ) {
       throw new SessionMoveError(sessionId, 'worktree');
     }
-    if (
-      isManagedExecutionTranscriptSync(
-        this.getSessionFilePath(sessionId, 'active'),
-      )
-    ) {
+    const legacyPath = this.getSessionFilePath(sessionId, 'active');
+    if (isManagedExecutionTranscriptSync(legacyPath)) {
       throw new SessionMoveError(sessionId, 'managed');
+    }
+    if (
+      target.projectRoot !== this.projectRoot &&
+      harnessSvc.isRegularTranscriptFileSync(legacyPath) &&
+      (await this.hasActiveHarnessTranscript(sessionId))
+    ) {
+      throw new SessionMoveError(sessionId, 'converted_legacy');
     }
     if (
       (await this.readCreationMetadataInternal(sessionId, ['active'], false))

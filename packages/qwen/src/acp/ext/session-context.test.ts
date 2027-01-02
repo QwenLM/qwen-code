@@ -11,6 +11,7 @@ import { buildSessionModesData } from './session-approval-mode.js';
 import {
   buildSessionModelsData,
   buildSessionReasoningEffortOption,
+  findRecordedModel,
   handleSessionContext,
   type SessionContextConfig,
 } from './session-context.js';
@@ -517,6 +518,127 @@ describe('buildSessionModelsData', () => {
     expect(unlistedResult['canAcceptBackgroundNotifications']).toBe(false);
     expect(unlistedListModels).toHaveBeenCalledTimes(1);
     expect(unlistedGetModel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('findRecordedModel', () => {
+  // Every recorded model goes through a real catalog of these providers.
+  const providers = {
+    openai: ['openai', 'https://api.openai.com/v1', ['gpt', 'only-openai']],
+    gateway: ['openai', 'https://gateway.test/v1', ['gpt', 'vendor/gpt']],
+    claude: ['anthropic', 'https://claude.test', ['gpt', 'sonnet']],
+    responses: ['openai-responses', 'https://resp.test/v1', ['r1']],
+    'qwen-subscription': [undefined, undefined, ['coder', 'member']],
+    bailian: ['openai', 'https://bailian.test/v1', ['coder']],
+  } as const;
+
+  async function find(recorded: Parameters<typeof findRecordedModel>[1]) {
+    const config = makeConfig({
+      getModelProviderManager: () =>
+        ({
+          listModels: async () =>
+            Object.entries(providers).flatMap(([source, [, , models]]) =>
+              models.map((id) => makeModel({ source, key: `${source}/${id}` })),
+            ),
+        }) as unknown as ReturnType<
+          NonNullable<SessionContextConfig['getModelProviderManager']>
+        >,
+      getCustomProviderManager: () =>
+        ({
+          list: async () =>
+            Object.entries(providers).map(
+              ([providerId, [protocol, baseUrl]]) => ({
+                providerId,
+                protocol,
+                baseUrl,
+              }),
+            ),
+        }) as unknown as ReturnType<
+          NonNullable<SessionContextConfig['getCustomProviderManager']>
+        >,
+    });
+    const { availableModels } = await buildSessionModelsData(config);
+    return findRecordedModel(availableModels, recorded, config);
+  }
+
+  it.each([
+    [
+      'the recorded endpoint',
+      {
+        modelId: 'gpt',
+        authType: 'openai',
+        baseUrl: 'https://gateway.test/v1',
+      },
+      'gateway/gpt',
+    ],
+    [
+      'the recorded type',
+      { modelId: 'gpt', authType: 'anthropic', baseUrl: 'https://claude.test' },
+      'claude/gpt',
+    ],
+    [
+      'a recorded endpoint without an auth type',
+      { modelId: 'sonnet', baseUrl: 'https://claude.test' },
+      'claude/sonnet',
+    ],
+    [
+      'an id that looks like the key of another provider',
+      {
+        modelId: 'vendor/gpt',
+        authType: 'openai',
+        baseUrl: 'https://gateway.test/v1',
+      },
+      'gateway/vendor/gpt',
+    ],
+    [
+      'a model on the Responses API, which 0.x records as openai',
+      { modelId: 'r1', authType: 'openai', baseUrl: 'https://resp.test/v1' },
+      'responses/r1',
+    ],
+    [
+      'the membership, not the same model of a service with a key',
+      { modelId: 'coder', authType: 'qwen-subscription' },
+      'qwen-subscription/coder',
+    ],
+    [
+      'a runtime model id',
+      {
+        modelId: '$runtime|openai|only-openai',
+        authType: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+      },
+      'openai/only-openai',
+    ],
+  ])('finds %s', async (_, recorded, expected) => {
+    expect(await find(recorded)).toBe(expected);
+  });
+
+  it.each([
+    ['several providers fit', { modelId: 'gpt', authType: 'openai' }],
+    [
+      'only one provider fits the id and type but the endpoint is missing',
+      { modelId: 'sonnet', authType: 'anthropic' },
+    ],
+    ['the id alone fits several', { modelId: 'coder' }],
+    [
+      'the endpoint is gone',
+      { modelId: 'gpt', authType: 'openai', baseUrl: 'https://gone.test/v1' },
+    ],
+    [
+      'only another service has the model',
+      {
+        modelId: 'sonnet',
+        authType: 'vertex-ai',
+        baseUrl: 'https://claude.test',
+      },
+    ],
+    [
+      'the free login no longer exists',
+      { modelId: 'member', authType: 'qwen-oauth' },
+    ],
+    ['the model is unknown', { modelId: 'nope' }],
+  ])('does not guess when %s', async (_, recorded) => {
+    expect(await find(recorded)).toBeUndefined();
   });
 });
 

@@ -77,6 +77,22 @@ A child the daemon started therefore decides trust by the 0.x rules: every folde
 
 In an untrusted folder the kernel refuses to run every hook of an interactive session, and the daemon's tool guard is a hook. The child installs its own hook runner, through the factory the kernel offers products, that still runs the kernel's and the product's own hooks, such as the goal loop and the guard, and the hooks of the user and their plugins, as 0.x does. The origin comes from the hook registry, not from the hook, whose author could claim another. `agent` hooks stay off, since the exemption would reach the tools they run. Unlike in 0.x, hooks that agents and skills define stay off too, including the user's: the kernel does not record whether they come from the project.
 
+### Sessions recorded by 0.x
+
+The daemon lists 0.x sessions and shows their history, but the kernel reads only its own transcripts, so restoring one answered 404. A child the daemon started now converts the session when `session/load` or `session/resume` asks for it, with the converter that `qwen --resume` uses.
+
+- Only the requested session is converted, once. The 0.x file is not changed, and from then on the daemon reads the converted copy. Deleting or archiving the session covers both files.
+- A cross-workspace move is refused if the selected session or any of its active descendants has both a 0.x file and a converted copy. The move returns `409 session_move_unsupported` with reason `converted_legacy`, and all transcripts stay in the source workspace.
+- A session of the 0.x managed engine cannot be converted. Restoring it fails with `MANAGED_SESSION_NOT_SUPPORTED` instead of 404.
+- `foo-bar` and `foo_bar` share a transcript directory. A session that belongs to the other project is not converted.
+
+**Model.** 0.x records a model id, usually with an auth type and sometimes with an endpoint, while the kernel names a model `<provider>/<model>`. The child looks the model up after the restore, in the catalog of the live session, which already describes each model in the 0.x terms. Deciding before the restore would mean predicting which providers the kernel registers from the settings layers, environment variables and folder trust.
+
+- The model the session was set to counts, then the one its last prompt was sent with. The one that served the last reply, which can be a fallback, counts only when neither is recorded.
+- The session switches when exactly one model of the catalog matches the model ID, the recorded auth type when present, and the endpoint. Qwen subscription records use the service's fixed endpoint when the address is absent. The switch is for this session only and is kept in its transcript.
+- Otherwise the session continues on the startup model, as the kernel's own sessions do when their model is gone, and the child logs it. It never picks one of several candidates, since that could send the conversation to another service.
+- An explicit `--model` or `QWEN_MODEL` wins, as it does in every session the kernel restores.
+
 ### Uncaught errors
 
 `node-pty` reports a terminal that closed during a read or resize as an uncaught exception. As in the 0.x entry, `serve` ignores those, so closing a Web Shell terminal does not end the daemon. Any other uncaught exception prints and exits with status 1.
@@ -86,6 +102,8 @@ In an untrusted folder the kernel refuses to run every hook of an interactive se
 - `qwen --version` and the daemon show different versions until the kernel version follows the release.
 - Daemon features built on private methods the child does not implement answer `-32601`.
 - `--managed` recognizes a source checkout only under `packages/cli`, so its development mode does not apply when running the new CLI from source.
+- The kernel does not record the approval mode, so a session, converted or not, returns to the default mode when it is restored after a restart.
+- 0.x sessions are converted only when the daemon's runtime directory is also the kernel's configuration directory. With `QWEN_RUNTIME_DIR` or `advanced.runtimeOutputDir` pointing elsewhere, restoring one still answers 404: the daemon would neither read nor delete the converted copy.
 - The kernel does not read the 0.x system settings files. The child takes only the folder trust switch from them.
 - The new CLI's CI runs for changes in `packages/serve` and `packages/settings`, but not for changes only in the other packages `packages/serve` builds on.
 
@@ -103,4 +121,5 @@ Acceptance:
 - With folder trust on, a folder without a decision or marked `DO_NOT_TRUST` refuses `yolo` with `trust_gate` and does not run project hooks, while the daemon's tool guard and the user's hooks still run; a trusted one allows both.
 - Channels in settings are reported and everything else works.
 - `qwen -p` and `qwen --acp` load no daemon code beyond the worker role table and the command names.
+- A session recorded by 0.x continues with its earlier messages and its model, also after a restart. Deleting it removes both copies.
 - No process is left after the server stops.
