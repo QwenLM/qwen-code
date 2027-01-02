@@ -573,18 +573,26 @@ describe('findRecordedModel', () => {
     ],
     [
       'the recorded type',
-      { modelId: 'gpt', authType: 'anthropic' },
+      { modelId: 'gpt', authType: 'anthropic', baseUrl: 'https://claude.test' },
       'claude/gpt',
     ],
-    ['an id only one provider has', { modelId: 'sonnet' }, 'claude/sonnet'],
+    [
+      'a recorded endpoint without an auth type',
+      { modelId: 'sonnet', baseUrl: 'https://claude.test' },
+      'claude/sonnet',
+    ],
     [
       'an id that looks like the key of another provider',
-      { modelId: 'vendor/gpt', authType: 'openai' },
+      {
+        modelId: 'vendor/gpt',
+        authType: 'openai',
+        baseUrl: 'https://gateway.test/v1',
+      },
       'gateway/vendor/gpt',
     ],
     [
       'a model on the Responses API, which 0.x records as openai',
-      { modelId: 'r1', authType: 'openai' },
+      { modelId: 'r1', authType: 'openai', baseUrl: 'https://resp.test/v1' },
       'responses/r1',
     ],
     [
@@ -594,7 +602,11 @@ describe('findRecordedModel', () => {
     ],
     [
       'a runtime model id',
-      { modelId: '$runtime|openai|only-openai', authType: 'openai' },
+      {
+        modelId: '$runtime|openai|only-openai',
+        authType: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+      },
       'openai/only-openai',
     ],
   ])('finds %s', async (_, recorded, expected) => {
@@ -603,6 +615,10 @@ describe('findRecordedModel', () => {
 
   it.each([
     ['several providers fit', { modelId: 'gpt', authType: 'openai' }],
+    [
+      'only one provider fits the id and type but the endpoint is missing',
+      { modelId: 'sonnet', authType: 'anthropic' },
+    ],
     ['the id alone fits several', { modelId: 'coder' }],
     [
       'the endpoint is gone',
@@ -610,7 +626,11 @@ describe('findRecordedModel', () => {
     ],
     [
       'only another service has the model',
-      { modelId: 'sonnet', authType: 'vertex-ai' },
+      {
+        modelId: 'sonnet',
+        authType: 'vertex-ai',
+        baseUrl: 'https://claude.test',
+      },
     ],
     [
       'the free login no longer exists',

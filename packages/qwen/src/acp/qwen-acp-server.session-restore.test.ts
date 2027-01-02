@@ -154,6 +154,7 @@ describe('session/load and session/resume error normalization', () => {
 });
 
 describe('restoring a session that 0.x recorded', () => {
+  const baseUrl = 'https://models.test/v1';
   let root: string;
   let cwd: string;
   let dirs: ReturnType<typeof resolveProjectTranscriptDirs>;
@@ -182,7 +183,7 @@ describe('restoring a session that 0.x recorded', () => {
         parentUuid: null,
         type: 'system',
         subtype: 'session_model',
-        systemPayload: { modelId, authType: 'openai' },
+        systemPayload: { modelId, authType: 'openai', baseUrl },
         ...first,
       },
       {
@@ -208,6 +209,11 @@ describe('restoring a session that 0.x recorded', () => {
       getCliModel: () => cliModel || undefined,
       getPermissionMode: () => 'default',
       isPlanMode: () => false,
+      getCustomProviderManager: () => ({
+        list: async () => [
+          { providerId: 'openai', protocol: 'openai', baseUrl },
+        ],
+      }),
       getModelProviderManager: () => ({
         listModels: async () =>
           ['openai/startup', 'openai/recorded'].map((key) => ({
@@ -289,6 +295,7 @@ describe('restoring a session that 0.x recorded', () => {
     const { server, setModel, params } = setup();
     setModel.mockRejectedValue(new Error('not allowed'));
     const { models } = await server.loadSession(params);
+    expect(setModel).toHaveBeenCalledOnce();
     expect(models?.currentModelId).toBe('openai/startup');
   });
 

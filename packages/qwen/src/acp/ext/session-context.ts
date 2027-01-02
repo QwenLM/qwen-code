@@ -708,10 +708,16 @@ export async function findRecordedModel(
   recorded: RecordedModel,
   config: SessionContextConfig,
 ): Promise<string | undefined> {
-  const modelId = recorded.modelId.replace(/^(?:\$runtime\|[^|]*\|)+/, '');
-  const baseUrl = recorded.baseUrl?.trim();
+  const baseUrl =
+    recorded.baseUrl?.trim() ||
+    (recorded.authType === QWEN_SUBSCRIPTION_PROVIDER_ID
+      ? QWEN_SUBSCRIPTION_BASE_URL
+      : '');
   const endpoint = computeChannelEndpointDigest(baseUrl);
-  const sanitized = baseUrl ? sanitizeProviderBaseUrl(baseUrl) : '';
+  if (endpoint === undefined) return undefined;
+
+  const modelId = recorded.modelId.replace(/^(?:\$runtime\|[^|]*\|)+/, '');
+  const sanitized = sanitizeProviderBaseUrl(baseUrl);
   const url = URL.canParse(sanitized) ? new URL(sanitized) : undefined;
   if (url) url.pathname = url.pathname.replace(/\/+$/, '');
   const customEndpoint = url?.href.replace(/\/$/, '');
@@ -757,10 +763,9 @@ export async function findRecordedModel(
         recorded.authType,
         provider?.protocol ?? String(meta['authType']),
       ) &&
-      (endpoint === undefined ||
-        (provider
-          ? provider.baseUrl === customEndpoint
-          : meta['channelBaseUrlDigest'] === endpoint))
+      (provider
+        ? provider.baseUrl === customEndpoint
+        : meta['channelBaseUrlDigest'] === endpoint)
     );
   });
   return matches.length === 1 ? matches[0]!.modelId : undefined;

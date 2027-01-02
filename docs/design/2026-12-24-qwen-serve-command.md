@@ -88,7 +88,7 @@ The daemon lists 0.x sessions and shows their history, but the kernel reads only
 **Model.** 0.x records a model id, usually with an auth type and sometimes with an endpoint, while the kernel names a model `<provider>/<model>`. The child looks the model up after the restore, in the catalog of the live session, which already describes each model in the 0.x terms. Deciding before the restore would mean predicting which providers the kernel registers from the settings layers, environment variables and folder trust.
 
 - The model the session was set to counts, then the one its last prompt was sent with. The one that served the last reply, which can be a fallback, counts only when neither is recorded.
-- The session switches to it when exactly one model of the catalog fits everything that was recorded. The switch is for this session only and is kept in its transcript.
+- The session switches when exactly one model of the catalog matches the model ID, the recorded auth type when present, and the endpoint. Qwen subscription records use the service's fixed endpoint when the address is absent. The switch is for this session only and is kept in its transcript.
 - Otherwise the session continues on the startup model, as the kernel's own sessions do when their model is gone, and the child logs it. It never picks one of several candidates, since that could send the conversation to another service.
 - An explicit `--model` or `QWEN_MODEL` wins, as it does in every session the kernel restores.
 

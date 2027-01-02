@@ -555,6 +555,55 @@ describe('qwen serve with a session that 0.x recorded', () => {
     expect((await load(restarted.url, id)).status).toBe(404);
   });
 
+  it('deletes both copies of a restored legacy child when deleting its parent', async () => {
+    const sandbox = await newSandbox();
+    const fake = await startFakeModel([]);
+    onTestFinished(() => fake.close());
+    await sandbox.writeUserSettings(fakeProviderSettings(fake.baseUrl));
+    const parentSessionId = await sandbox.seedLegacySession('text');
+    const id = await sandbox.seedLegacySession('multi-turn');
+    const { file, records } = legacyRecords(sandbox, id);
+    const parentRecord: LegacyChatRecord = {
+      uuid: 'legacy-parent',
+      parentUuid: null,
+      sessionId: id,
+      cwd: sandbox.project,
+      timestamp: records[0]!.timestamp,
+      type: 'system',
+      subtype: 'parent_session',
+      systemPayload: { parentSessionId },
+    };
+    records[0]!.parentUuid = parentRecord.uuid;
+    writeFileSync(
+      file,
+      [parentRecord, ...records]
+        .map((record) => `${JSON.stringify(record)}\n`)
+        .join(''),
+    );
+
+    const first = await startServe(sandbox);
+    expect((await load(first.url, id)).status).toBe(200);
+    const childFiles = () =>
+      findFilesBySuffix(path.join(sandbox.home, '.qwen'), `${id}.jsonl`);
+    expect(childFiles()).toHaveLength(2);
+
+    const exited = new Promise((resolve) => first.child.once('exit', resolve));
+    first.child.kill('SIGTERM');
+    await exited;
+
+    const restarted = await startServe(sandbox);
+    const deleted = await request(`${restarted.url}/sessions/delete`, 'POST', {
+      sessionIds: [parentSessionId],
+      includeChildren: true,
+    });
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toMatchObject({
+      removed: expect.arrayContaining([parentSessionId, id]),
+      errors: [],
+    });
+    expect(childFiles()).toEqual([]);
+  });
+
   it.each([
     [
       'the old reply names a model under another provider',
@@ -567,6 +616,7 @@ describe('qwen serve with a session that 0.x recorded', () => {
       'gpt-4o',
       'workspace',
     ],
+    ['the old record has no endpoint', 'gpt-4o', 'missing-endpoint'],
   ])('keeps the startup model when %s', async (_, modelId, scope) => {
     const sandbox = await newSandbox();
     const fake = await startFakeModel([]);
@@ -620,7 +670,11 @@ describe('qwen serve with a session that 0.x recorded', () => {
       cwd: sandbox.project,
       type: 'system',
       subtype: 'session_model',
-      systemPayload: { modelId, authType: 'openai', baseUrl: oldEndpoint },
+      systemPayload: {
+        modelId,
+        authType: 'openai',
+        ...(scope !== 'missing-endpoint' ? { baseUrl: oldEndpoint } : {}),
+      },
     });
     writeFileSync(
       file,
