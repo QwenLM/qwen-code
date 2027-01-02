@@ -1645,6 +1645,21 @@ function throwProtocolTagLeak(requestContext: RequestContext): never {
   );
 }
 
+function reportedTokenCounts(usage: OpenAI.CompletionUsage) {
+  const {
+    prompt_tokens: input,
+    completion_tokens: output,
+    total_tokens: total,
+  } = usage;
+  // Some gateways send two placeholder zeros alongside a nonzero total.
+  if (total && input === 0 && output === 0) return { totalTokenCount: total };
+  return {
+    ...(typeof input === 'number' && { promptTokenCount: input }),
+    ...(typeof output === 'number' && { candidatesTokenCount: output }),
+    ...(typeof total === 'number' && { totalTokenCount: total }),
+  };
+}
+
 const TOOL_CALL_ARGS_PARSE_FAILED = Symbol('toolCallArgsParseFailed');
 
 /**
@@ -1789,9 +1804,7 @@ export function convertOpenAIResponseToLlm(
   if (openaiResponse.usage) {
     const usage = openaiResponse.usage;
 
-    const promptTokens = usage.prompt_tokens || 0;
     const completionTokens = usage.completion_tokens || 0;
-    const totalTokens = usage.total_tokens || 0;
     // Support both formats: prompt_tokens_details.cached_tokens (OpenAI standard)
     // and cached_tokens (some models return it at top level)
     const extendedUsage = usage as ExtendedCompletionUsage;
@@ -1820,17 +1833,8 @@ export function convertOpenAIResponseToLlm(
       }
     }
 
-    const hasTokenBreakdown =
-      totalTokens === 0 || promptTokens !== 0 || completionTokens !== 0;
-
     response.usageMetadata = {
-      ...(hasTokenBreakdown
-        ? {
-            promptTokenCount: promptTokens,
-            candidatesTokenCount: completionTokens,
-          }
-        : {}),
-      totalTokenCount: totalTokens,
+      ...reportedTokenCounts(usage),
       cachedContentTokenCount: cachedTokens,
       thoughtsTokenCount: thinkingTokens,
     };
@@ -2414,9 +2418,7 @@ export function convertOpenAIChunkToLlm(
   if (chunk.usage) {
     const usage = chunk.usage;
 
-    const promptTokens = usage.prompt_tokens || 0;
     const completionTokens = usage.completion_tokens || 0;
-    const totalTokens = usage.total_tokens || 0;
     const providerReasoningTokens =
       usage.completion_tokens_details?.reasoning_tokens;
     const estimatedThinkingTokens = Math.ceil(
@@ -2446,18 +2448,9 @@ export function convertOpenAIChunkToLlm(
     const cacheWriteTokens =
       extendedUsage.prompt_tokens_details?.cache_write_tokens;
 
-    const hasTokenBreakdown =
-      totalTokens === 0 || promptTokens !== 0 || completionTokens !== 0;
-
     response.usageMetadata = {
-      ...(hasTokenBreakdown
-        ? {
-            promptTokenCount: promptTokens,
-            candidatesTokenCount: completionTokens,
-          }
-        : {}),
+      ...reportedTokenCounts(usage),
       thoughtsTokenCount: thinkingTokens,
-      totalTokenCount: totalTokens,
       cachedContentTokenCount: cachedTokens,
     };
     setGenAiUsageProvenance(response.usageMetadata, {

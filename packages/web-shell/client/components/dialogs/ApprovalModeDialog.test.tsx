@@ -78,17 +78,28 @@ describe('ApprovalModeDialog', () => {
       .mockResolvedValueOnce(data)
       .mockRejectedValueOnce(new Error('private-error'))
       .mockResolvedValueOnce(undefined);
-    const panel = (sessionId: string) => (
+    const client = { sessionAutoDiagnostics: read };
+    const panel = (sessionId: string, overrides = {}) => (
       <AutoDiagnostics
-        client={{ sessionAutoDiagnostics: read }}
-        connection={{ sessionId, status: 'connected' }}
+        client={client}
+        connection={{ sessionId, status: 'connected', ...overrides }}
       />
     );
     const click = () =>
       act(async () => {
         container!.querySelector('button')!.click();
       });
-    mount(panel('a'));
+    mount(panel(''));
+    expect(container!.querySelector('button')).toBeNull();
+    for (const state of [
+      { catchingUp: true },
+      { loadingTranscript: true },
+      { status: 'disconnected' },
+    ]) {
+      rerender(panel('a', state));
+      expect(container!.querySelector('button')).toBeNull();
+    }
+    rerender(panel('a'));
     expect(read).not.toHaveBeenCalled();
     await click();
     await click();
@@ -103,6 +114,9 @@ describe('ApprovalModeDialog', () => {
     expect(container!.textContent).toContain('second (fastModel)');
     expect(container!.textContent).toContain('Next attempt possible');
     expect(container!.textContent).toContain('Correct the model ID');
+    rerender(panel('b', { currentMode: 'plan' }));
+    expect(container!.textContent).not.toContain('second (fastModel)');
+    expect(read).toHaveBeenCalledTimes(2);
     for (let i = 0; i < 2; i++) {
       await click();
       expect(container!.textContent).toContain('Diagnostics unavailable');

@@ -932,6 +932,7 @@ export const ZH: Messages = {
   'toolName.run_shell_command': '运行命令',
   'toolName.todo_write': '任务清单',
   'toolName.get_goal': '目标',
+  'toolName.get_worker_info': 'Worker 信息',
   'toolName.update_goal': '更新目标',
   'toolName.propose_goal': '提议目标',
   'toolName.save_memory': '保存记忆',
@@ -2404,7 +2405,24 @@ export const ZH: Messages = {
   'workflowRuns.run': '运行',
   'workflowRuns.starting': '正在启动…',
   'workflowRuns.runNamed': (v) => `运行 ${v?.['name'] ?? ''}`,
-  'workflowRuns.startFailed': '工作流未能启动，请刷新后重试。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'workflowRuns.startFailed':
+          '未确认启动。请刷新已保存列表，检查工作区信任状态，并确认是否已有运行记录。',
+        'workflowRuns.startInvalid':
+          '工作流校验失败。请检查工作流定义和输入参数。',
+        'workflowRuns.startBusy': '会话或服务正忙。请等待当前任务结束后刷新。',
+        'workflowRuns.startAccess': '访问被拒绝。请检查登录状态和工作区权限。',
+        'workflowRuns.startSession':
+          '会话不可用。请重新连接或在此项目中打开会话。',
+        'workflowRuns.startTimeout':
+          '启动请求超时，工作流可能已启动。请先刷新并核对「运行中」和「历史」，避免重复启动。',
+        'workflowRuns.startUnknown':
+          '无法确认是否已启动。请检查连接，刷新并核对「运行中」和「历史」，避免重复启动。',
+        'workflowRuns.startUnsupported':
+          '当前会话不支持工作流参数。请重新连接后再试。',
+      }),
   'scheduledTasks.reference.extension': '扩展',
   'scheduledTasks.reference.skill': '技能',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -4409,11 +4427,8 @@ export const ZH: Messages = {
   'memory.status': 'Workspace 和用户记忆文件',
   'memory.unknown': '未知',
   'memory.write': '写入记忆内容',
-  'mode.auto': '智能审批',
-  'mode.auto.desc':
-    '使用分类器评估工具调用，安全操作自动批准，风险操作阻止或请求确认',
   'mode.auto.notice':
-    '已启用 Auto。安全的工具调用会自动批准，危险调用会被阻止或请求确认。退出方式：Shift+Tab 或 /approval-mode default。',
+    '已启用 Auto。安全的工具调用会自动批准，危险调用会被阻止或请求确认。如需退出 Auto，请在审批模式菜单中选择其他可用模式（如有）。',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
@@ -4428,6 +4443,7 @@ export const ZH: Messages = {
         'autoApproval.source.allow-rule': '允许规则',
         'autoApproval.source.classifier': '自动评估',
         'autoApproval.source.fallback': '人工回退',
+        'autoApproval.source.fast-path:shell': 'Shell 快速路径',
         'autoApproval.source.fast-path:non-shell': '工作区快速路径',
         'autoApproval.source.blocked:destructive-command': '破坏性命令守卫',
         'autoApproval.reasonLabel': '原因',
@@ -4463,7 +4479,6 @@ export const ZH: Messages = {
   'mode.name.plan': 'plan',
   'mode.name.default': 'default',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'Auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': '执行前先制定计划',
   'plan.toggle.off': (v) => `规划中，批准后按${v?.mode}执行。点击退出规划。`,
@@ -4503,7 +4518,7 @@ export const ZH: Messages = {
   'mode.desc.plan': '仅分析，不修改文件或执行命令',
   'mode.desc.default': '执行命令、编辑文件或访问外部资源前请求确认',
   'mode.desc.auto-edit': '自动批准文件编辑，命令执行等敏感操作仍会询问',
-  'mode.desc.auto': '仅在检测到潜在风险时询问',
+  'mode.desc.auto': '自动批准安全的工具调用，对有风险的调用予以阻止或请求确认',
   'mode.desc.yolo': '自动批准所有工具调用，适合可信任务环境',
   'mode.select': '审批模式',
   'mode.changePending': '模式切换或计划确认尚未完成，请稍后重试。',
@@ -5234,7 +5249,7 @@ export const ZH: Messages = {
   'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一个 Agent 调度…',
-  'workflow.graph.notRecorded': '这次运行没有保存执行图。',
+  'workflow.graph.notRecorded': '暂无 Agent 调度明细。',
   'workflow.inline.loading': '正在加载 Workflow 实时执行状态…',
   'workflow.inline.unavailable': '当前会话中已无法读取这次 Workflow 运行。',
   'workflow.graph.omitted': (v) =>

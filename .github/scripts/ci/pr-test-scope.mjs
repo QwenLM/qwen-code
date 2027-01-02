@@ -108,6 +108,15 @@ const CROSS_WORKSPACE_SCAN_TESTS = [
   },
 ];
 
+// Audited single-file cross-package drift tests whose owning workspace is
+// outside the edited file's manifest dependency closure (for example a
+// web-shell drift test reading a serve source file by relative path).
+const CROSS_WORKSPACE_FILE_TESTS = {
+  'packages/serve/src/agent-host-client.ts': [
+    'packages/web-shell:client/components/workspace-agents/add-runtime-dialog.drift.test.ts',
+  ],
+};
+
 // Non-`src/` test, E2E, and conformance directories owned by specific
 // workspaces.
 const EXTRA_WORKSPACE_SOURCE_PREFIXES = {
@@ -474,6 +483,9 @@ export function classifyPrTestScope(files, root) {
         extraCandidates.push(spec);
       }
       continue;
+    }
+    if (Object.hasOwn(CROSS_WORKSPACE_FILE_TESTS, path)) {
+      extraCandidates.push(...CROSS_WORKSPACE_FILE_TESTS[path]);
     }
     workspacePaths.push(path);
   }

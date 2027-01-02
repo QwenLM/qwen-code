@@ -1014,17 +1014,17 @@ async function persistSettingWithCompanions(params: {
           (fresh.workspaceSettingsActive === false ||
             fresh.isTrusted === false);
         if (
-          AUTO_SETTINGS.has(key) &&
-          (unavailable || autoSettingLocked(fresh, key))
+          unavailable ||
+          (AUTO_SETTINGS.has(key) && fresh.isTrusted === false)
         ) {
-          throw new AutoSettingLocked('Auto approval setting is read-only');
-        }
-        if (unavailable) {
           throw new WorkspaceVoiceError(
             403,
             'workspace_settings_unavailable',
             'Workspace settings cannot be edited',
           );
+        }
+        if (AUTO_SETTINGS.has(key) && autoSettingLocked(fresh, key)) {
+          throw new AutoSettingLocked('Auto approval setting is read-only');
         }
         if (key === 'general.voice.enabled' && value === true) {
           // A workspace-only provider must not authorize global dictation.
@@ -1585,7 +1585,10 @@ export function registerWorkspaceSettingsRoutes(
               .json({ error: cause.message, code: 'setting_locked' });
             return 'unchanged_failure';
           }
-          if (DICTATION_SETTINGS.has(key) && sendVoiceError(res, cause)) {
+          if (
+            (DICTATION_SETTINGS.has(key) || AUTO_SETTINGS.has(key)) &&
+            sendVoiceError(res, cause)
+          ) {
             return 'unchanged_failure';
           }
           writeStderrLine(
@@ -2069,7 +2072,10 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               .json({ error: cause.message, code: 'setting_locked' });
             return 'unchanged_failure';
           }
-          if (DICTATION_SETTINGS.has(key) && sendVoiceError(res, cause)) {
+          if (
+            (DICTATION_SETTINGS.has(key) || AUTO_SETTINGS.has(key)) &&
+            sendVoiceError(res, cause)
+          ) {
             return 'unchanged_failure';
           }
           writeStderrLine(

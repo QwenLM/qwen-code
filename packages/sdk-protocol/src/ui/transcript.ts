@@ -8,6 +8,7 @@ import {
   parseQwenAgentMessageMeta,
   QWEN_AGENT_MESSAGE_META_KEY,
 } from '../session-agents.js';
+import type { AutoApprovalSnapshot } from './normalizer.js';
 import type {
   DaemonPromptCancelledTranscriptBlock,
   DaemonResourceLink,
@@ -113,6 +114,7 @@ export function createDaemonTranscriptState(
     blockIndexById: createIndex(),
     toolBlockByCallId: createIndex(),
     pendingToolNameByCallId: createIndex(),
+    pendingAutoApprovalByCallId: createIndex(),
     trimmedToolNotificationByCallId: createIndex(),
     permissionBlockByRequestId: createIndex(),
     activeAssistantBlockByParent: createIndex(),
@@ -280,6 +282,7 @@ export function reduceDaemonTranscriptEvents(
     Object.freeze(result.blockIndexById);
     Object.freeze(result.toolBlockByCallId);
     Object.freeze(result.pendingToolNameByCallId);
+    Object.freeze(result.pendingAutoApprovalByCallId);
     Object.freeze(result.activeAssistantBlockByParent);
     Object.freeze(result.activeThoughtBlockByParent);
     Object.freeze(result.trimmedToolNotificationByCallId);
@@ -1299,47 +1302,60 @@ function upsertToolBlock(
     const index =
       namedId !== undefined ? state.blockIndexById[namedId] : undefined;
     const named = index !== undefined ? state.blocks[index] : undefined;
-    // A lifecycle frame can arrive before the block it names (mid-run attach:
-    // the client never saw the create frame). Hold the name until the create
-    // path can seed it, otherwise the card keeps the "unknown Tool" label.
-    // #16301
+    // A metadata-only frame can arrive before the block it names (mid-run
+    // attach: the client never saw the create frame). Hold its name and AUTO
+    // approval snapshot until the create path can seed them, otherwise the
+    // card keeps the "unknown Tool" label or loses its review. #16301
     if (named?.kind !== 'tool') {
       const pendingKey = pendingToolNameKeyForEvent(event);
-      if (cappedName && pendingKey !== undefined) {
-        rememberPendingToolName(state, pendingKey, cappedName);
+      if (pendingKey !== undefined) {
+        if (cappedName) rememberPendingToolName(state, pendingKey, cappedName);
+        if (event.autoApproval) {
+          rememberPendingAutoApproval(state, pendingKey, event.autoApproval);
+        }
       }
       return;
     }
+    const nextToolName = named.toolName === undefined ? cappedName : undefined;
+    const nextAutoApproval = event.autoApproval;
     // Every named block's `ended` frame is a no-op; returning before the
     // copy-on-write path keeps it from swapping identities and bumping the
     // store revision for nothing.
-    if (named.toolName !== undefined || !cappedName) {
+    if (nextToolName === undefined && nextAutoApproval === undefined) {
       return;
     }
     const bytesBefore = estimateBlockBytes(named);
     const writable = getWritableBlockById(state, namedId);
     if (writable?.kind === 'tool') {
-      writable.toolName = cappedName;
       if (event.subagentId && !writable.subagentId) {
         writable.subagentId = event.subagentId;
       }
-      if (writable.rawInput !== undefined) {
-        writable.preview = createDaemonToolPreview(writable.rawInput, {
-          title: writable.title === 'Tool' ? undefined : writable.title,
-          toolName: cappedName,
-          toolKind: writable.toolKind,
-        });
-      }
-      if (writable.rawOutput !== undefined || writable.content !== undefined) {
-        const resultPreview = createDaemonToolResultPreview(
-          writable.rawOutput,
-          writable.content,
-          {
-            toolName: cappedName,
+      if (nextToolName !== undefined) {
+        writable.toolName = nextToolName;
+        if (writable.rawInput !== undefined) {
+          writable.preview = createDaemonToolPreview(writable.rawInput, {
+            title: writable.title === 'Tool' ? undefined : writable.title,
+            toolName: nextToolName,
             toolKind: writable.toolKind,
-          },
-        );
-        if (resultPreview) writable.resultPreview = resultPreview;
+          });
+        }
+        if (
+          writable.rawOutput !== undefined ||
+          writable.content !== undefined
+        ) {
+          const resultPreview = createDaemonToolResultPreview(
+            writable.rawOutput,
+            writable.content,
+            {
+              toolName: nextToolName,
+              toolKind: writable.toolKind,
+            },
+          );
+          if (resultPreview) writable.resultPreview = resultPreview;
+        }
+      }
+      if (nextAutoApproval !== undefined) {
+        writable.autoApproval = nextAutoApproval;
       }
       writable.updatedAt = state.now;
       state.retainedBytes += estimateBlockBytes(writable) - bytesBefore;
@@ -1561,11 +1577,21 @@ function upsertToolBlock(
     pendingKey !== undefined
       ? state.pendingToolNameByCallId[pendingKey]
       : undefined;
-  if (pendingKey !== undefined && pendingToolName !== undefined) {
-    delete state.pendingToolNameByCallId[pendingKey];
+  const pendingAutoApproval =
+    pendingKey !== undefined
+      ? state.pendingAutoApprovalByCallId[pendingKey]
+      : undefined;
+  if (pendingKey !== undefined) {
+    if (pendingToolName !== undefined) {
+      delete state.pendingToolNameByCallId[pendingKey];
+    }
+    if (pendingAutoApproval !== undefined) {
+      delete state.pendingAutoApprovalByCallId[pendingKey];
+    }
   }
   const explicitToolName = capToolName(event.toolName);
   const toolName = explicitToolName ?? pendingToolName;
+  const autoApproval = event.autoApproval ?? pendingAutoApproval;
   const resultPreview =
     event.resultPreview ??
     createDaemonToolResultPreview(rawOutput, event.content, {
@@ -1576,7 +1602,7 @@ function upsertToolBlock(
     id: allocateBlockId(state, 'tool'),
     kind: 'tool',
     toolCallId: event.toolCallId,
-    ...(event.autoApproval && { autoApproval: event.autoApproval }),
+    ...(autoApproval && { autoApproval }),
     ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
     ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
     ...(completedAt !== undefined ? { completedAt } : {}),
@@ -1685,6 +1711,22 @@ function rememberPendingToolName(
     }
   }
   pending[key] = capped;
+}
+
+function rememberPendingAutoApproval(
+  state: DaemonTranscriptState,
+  key: string,
+  autoApproval: AutoApprovalSnapshot,
+): void {
+  const pending = state.pendingAutoApprovalByCallId;
+  if (pending[key] === undefined) {
+    const parked = Object.keys(pending);
+    if (parked.length >= MAX_PENDING_TOOL_NAMES) {
+      const oldest = parked[0];
+      if (oldest !== undefined) delete pending[oldest];
+    }
+  }
+  pending[key] = autoApproval;
 }
 
 function discardToolBlock(
@@ -2422,6 +2464,9 @@ function cloneTranscriptState(
     pendingToolNameByCallId: shareSideIndexes
       ? state.pendingToolNameByCallId
       : createIndex(state.pendingToolNameByCallId),
+    pendingAutoApprovalByCallId: shareSideIndexes
+      ? state.pendingAutoApprovalByCallId
+      : createIndex(state.pendingAutoApprovalByCallId),
     activeAssistantBlockByParent: shareSideIndexes
       ? state.activeAssistantBlockByParent
       : createIndex(state.activeAssistantBlockByParent),
@@ -2944,6 +2989,7 @@ function rebuildTranscriptIndexes(state: DaemonTranscriptState): void {
   state.blockIndexById = rebuildDaemonTranscriptBlockIndex(state.blocks);
   state.toolBlockByCallId = createIndex();
   state.pendingToolNameByCallId = createIndex();
+  state.pendingAutoApprovalByCallId = createIndex();
   state.permissionBlockByRequestId = createIndex();
   state.trimmedToolNotificationByCallId = createIndex();
   state.activeUserBlockId = undefined;

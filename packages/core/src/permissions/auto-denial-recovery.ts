@@ -113,7 +113,9 @@ export function buildAutoDenialRecovery(
   input: BuildAutoDenialRecoveryInput,
 ): AutoDenialRecovery {
   const sanitized = sanitizeClassifierReason(input.reason);
-  const reason = sanitized || DEFAULT_REASONS[input.category];
+  const reason = (sanitized || DEFAULT_REASONS[input.category])
+    .replace(/[:：]\s*/g, ' - ')
+    .trimEnd();
   const repeatedBlock = isRepeatedDenial(input.denialState);
 
   let nextAction: AutoDenialRecoveryAction;

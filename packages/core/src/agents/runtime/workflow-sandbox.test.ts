@@ -401,6 +401,16 @@ describe('extractAndStripMeta', () => {
     expect(meta).toBeNull();
   });
 
+  it('keeps literal form inputs separate from runtime metadata', () => {
+    const source = `export const meta = {name:'demo', description:'Test', inputs:[{name:'n',type:'number', default:0}]}\nthrow Error()`;
+    const { inputs, meta } = extractAndStripMeta(source);
+    expect(inputs).toEqual([{ name: 'n', type: 'number', default: 0 }]);
+    expect(meta).toEqual({ name: 'demo', description: 'Test' });
+    expect(() =>
+      extractAndStripMeta(source.replace('default:0', 'default:agent()')),
+    ).toThrow(/literal/);
+  });
+
   it('extracts the required name + description fields', () => {
     const src = `export const meta = { name: 'demo', description: 'a demo workflow' }\nreturn 1`;
     const { stripped, meta } = extractAndStripMeta(src);

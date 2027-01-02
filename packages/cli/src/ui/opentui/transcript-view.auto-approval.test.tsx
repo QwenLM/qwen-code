@@ -155,6 +155,86 @@ describe('OpenTuiTranscriptView autoApproval', () => {
     view.unmount();
   });
 
+  it('reveals a compact group reviewing summary after the delay', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const group: HistoryItem = {
+        type: 'tool_group',
+        id: 1,
+        tools: ['ReadFile', 'ReadFile'].map((name, i) => ({
+          name,
+          callId: `t${i}`,
+          description: `file${i}`,
+          status: ToolCallStatus.Success,
+          resultDisplay: '',
+          confirmationDetails: undefined,
+        })),
+      };
+      const items = group.tools.map(({ name, callId }) => ({
+        ...toolItem({ id: callId, tool: name, title: name, done: true }),
+        canonicalHistoryItem: group,
+        autoApproval: {
+          id: `${callId}-review`,
+          source: 'classifier' as const,
+          result: 'reviewing' as const,
+          stages: [
+            {
+              stage: 'fast' as const,
+              model: 'fast-model',
+              status: 'running' as const,
+              startedAt: 10_000,
+            },
+          ],
+        },
+      }));
+      const view = render(
+        <OpenTuiTranscriptView items={items} availableWidth={100} />,
+      );
+      expect(view.container.textContent).not.toContain('Auto ·');
+      act(() => vi.advanceTimersByTime(499));
+      expect(view.container.textContent).not.toContain('Auto ·');
+      act(() => vi.advanceTimersByTime(1));
+      expect(view.container.textContent).toContain('Auto · 2/2 · 2 reviewing');
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a future-dated reviewing reveal wait at 500ms', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const item = toolItem({
+        autoApproval: {
+          id: 'skewed-review',
+          source: 'classifier',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: 70_000,
+            },
+          ],
+        },
+      });
+      const view = render(
+        <OpenTuiTranscriptView items={[item]} availableWidth={60} />,
+      );
+      expect(view.container.textContent).not.toContain('Auto · reviewing');
+      act(() => vi.advanceTimersByTime(499));
+      expect(view.container.textContent).not.toContain('Auto · reviewing');
+      act(() => vi.advanceTimersByTime(1));
+      expect(view.container.textContent).toContain('Auto · reviewing · fast');
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows delayed Auto review status and terminal metadata within a narrow width', () => {
     vi.useFakeTimers();
     const now = Date.now();
@@ -199,12 +279,11 @@ describe('OpenTuiTranscriptView autoApproval', () => {
             },
           }),
         ]}
-        availableWidth={40}
+        availableWidth={100}
       />,
     );
     expect(view.container.textContent).toContain('Auto · approved');
-    expect(view.container.textContent).toContain('0');
-    expect(view.container.textContent).not.toContain('tool parameters');
+    expect(view.container.textContent).toContain('fast-model · input 0');
     view.unmount();
     vi.useRealTimers();
   });

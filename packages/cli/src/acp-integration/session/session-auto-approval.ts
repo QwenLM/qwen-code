@@ -17,8 +17,7 @@ import {
   type PermissionFlowResult,
 } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import type { AutoApprovalReview } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
-import type { HookExecutionOwner } from '@qwen-code/qwen-code-core/hooks/hook-execution-context.js';
-import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
 
 type CancellationResponse<T> = T | undefined;
 
@@ -30,12 +29,12 @@ export async function classifySessionAutoMode<TResponse>(input: {
   forceReview?: boolean;
   abortSignal: AbortSignal;
   toolName: string;
-  callId: string;
-  hookOwner: HookExecutionOwner | undefined;
   isPlanShellCall: boolean;
   createReview: () => AutoApprovalReview;
   wrapAutoReview: <T>(fn: () => Promise<T>) => Promise<T>;
-  cancelBeforeExecution: () => Promise<TResponse> | undefined;
+  cancelBeforeExecution: () =>
+    | CancellationResponse<TResponse>
+    | Promise<CancellationResponse<TResponse>>;
   validatePlanShellContext: () => Promise<CancellationResponse<TResponse>>;
   earlyErrorResponse: (
     error: Error,
@@ -49,6 +48,7 @@ export async function classifySessionAutoMode<TResponse>(input: {
   firePermissionDenied: (
     decision: AutoModeDecision,
     outcome: AutoModeOutcome,
+    denialState: ReturnType<Config['getAutoModeDenialState']>,
   ) => Promise<AutoModeOutcome>;
 }): Promise<
   | { response: TResponse }
@@ -74,8 +74,8 @@ export async function classifySessionAutoMode<TResponse>(input: {
         skipClassifierReason: fallback.fallback ? fallback.reason : undefined,
       }),
     );
-    const cancellation = input.cancelBeforeExecution();
-    if (cancellation) return { response: await cancellation };
+    const cancellation = await input.cancelBeforeExecution();
+    if (cancellation) return { response: cancellation };
 
     if (isStalePlanRead(input.config, input.flow)) {
       return {
@@ -104,9 +104,10 @@ export async function classifySessionAutoMode<TResponse>(input: {
         denialState,
         actionFingerprint,
       ),
+      denialState,
     );
-    const hookCancellation = input.cancelBeforeExecution();
-    if (hookCancellation) return { response: await hookCancellation };
+    const hookCancellation = await input.cancelBeforeExecution();
+    if (hookCancellation) return { response: hookCancellation };
     review.finish(decision, outcome);
     return { outcome, denialState };
   } finally {

@@ -5,7 +5,20 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
 import { shouldShowAutoApprovalNotice } from './auto-approval-notice';
+
+it.each(WEB_SHELL_LANGUAGES)(
+  'does not recommend cycling modes or a fixed exit command in the Auto notice in %s',
+  (language) => {
+    const notice = getTranslator(language)('mode.auto.notice');
+    expect(notice).toContain('Auto');
+    if (language !== 'en') {
+      expect(notice).not.toBe(getTranslator('en')('mode.auto.notice'));
+    }
+    expect(notice).not.toMatch(/Shift\+Tab|\/approval-mode/i);
+  },
+);
 
 describe('shouldShowAutoApprovalNotice', () => {
   it.each([

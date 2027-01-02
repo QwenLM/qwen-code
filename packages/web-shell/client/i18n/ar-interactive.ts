@@ -1847,7 +1847,20 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'workflowRuns.starting': 'جارٍ البدء…',
   'workflowRuns.runNamed': (v) => `تشغيل ${v?.['name'] ?? ''}`,
   'workflowRuns.startFailed':
-    'تعذر بدء سير العمل المحفوظ. حدّث وحاول مرة أخرى.',
+    'لم يتأكد بدء التشغيل. حدّث قائمة العناصر المحفوظة وتحقق من الثقة بمساحة العمل ومن وجود تشغيل سابق.',
+  'workflowRuns.startInvalid': 'فشل التحقق من سير العمل. راجع تعريفه ومدخلاته.',
+  'workflowRuns.startBusy':
+    'الجلسة أو الخدمة مشغولة. انتظر انتهاء العمل الحالي ثم حدّث القائمة.',
+  'workflowRuns.startAccess':
+    'رُفض الوصول. تحقق من تسجيل الدخول وأذونات مساحة العمل.',
+  'workflowRuns.startSession':
+    'الجلسة غير متاحة. أعد الاتصال أو افتح جلسة في هذا المشروع.',
+  'workflowRuns.startTimeout':
+    'انتهت مهلة الطلب. ربما بدأ سير العمل. حدّث البيانات وتحقق من «قيد التشغيل» و«السجل» قبل بدء التشغيل مجددًا.',
+  'workflowRuns.startUnknown':
+    'تعذر تأكيد بدء التشغيل. تحقق من الاتصال ثم حدّث البيانات وراجع «قيد التشغيل» و«السجل» قبل بدء التشغيل مجددًا.',
+  'workflowRuns.startUnsupported':
+    'لا تدعم هذه الجلسة وسائط سير العمل. أعد الاتصال ثم حاول مرة أخرى.',
   'scheduledTasks.reference.extension': 'الامتدادات',
   'scheduledTasks.reference.skill': 'المهارات',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -3907,11 +3920,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'memory.status': 'ملفات ذاكرة مساحة العمل والمستخدم',
   'memory.unknown': 'غير معروف',
   'memory.write': 'كتابة محتوى الذاكرة',
-  'mode.auto': 'Auto',
-  'mode.auto.desc':
-    'يوافق تلقائيًا على استدعاءات الأدوات الآمنة ويحظر الخطرة أو يطلب تأكيدها',
   'mode.auto.notice':
-    'تم تفعيل Auto. تتم الموافقة تلقائيًا على الاستدعاءات الآمنة، بينما تُحظر الخطرة أو تُرسل للتأكيد. للخروج: Shift+Tab أو /approval-mode default.',
+    'تم تفعيل Auto. تتم الموافقة تلقائيًا على الاستدعاءات الآمنة، بينما تُحظر الخطرة أو تُرسل للتأكيد. للخروج من Auto، اختر وضعًا آخر من قائمة أوضاع الموافقة إن وُجد.',
   'autoApproval.title': 'موافقة Auto',
   'autoApproval.result.reviewing': 'قيد المراجعة',
   'autoApproval.result.approved': 'تمت الموافقة',
@@ -3923,6 +3933,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'autoApproval.source.allow-rule': 'قاعدة السماح',
   'autoApproval.source.classifier': 'التقييم التلقائي',
   'autoApproval.source.fallback': 'تحويل يدوي',
+  'autoApproval.source.fast-path:shell': 'المسار السريع لأوامر الصدفة',
   'autoApproval.source.fast-path:non-shell': 'المسار السريع لمساحة العمل',
   'autoApproval.source.blocked:destructive-command': 'حماية الأوامر التدميرية',
   'autoApproval.reasonLabel': 'السبب',
@@ -3958,7 +3969,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'mode.name.plan': 'plan',
   'mode.name.default': 'default',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'Auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': 'التخطيط قبل التنفيذ',
   'plan.toggle.off': (v) =>
@@ -4005,7 +4015,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'mode.desc.auto-edit':
     'الموافقة التلقائية على تعديلات الملفات والسؤال قبل تنفيذ الأوامر أو الإجراءات الحساسة الأخرى',
   'mode.desc.auto':
-    'تقييم مخاطر الأداة تلقائيًا، وتشغيل الإجراءات الآمنة، وتأكيد الخطرة',
+    'يوافق تلقائيًا على استدعاءات الأدوات الآمنة ويحظر الخطرة أو يطلب تأكيدها',
   'mode.desc.yolo':
     'الموافقة التلقائية على جميع استدعاءات الأدوات في السياقات الموثوقة',
   'mode.select': 'وضع الموافقة',

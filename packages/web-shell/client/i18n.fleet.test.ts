@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { getTranslator } from './i18n';
+import { WEB_SHELL_LANGUAGES } from './i18n-language';
 
 describe('managed fleet plural forms', () => {
   it('uses all six Arabic CLDR forms around the established task-kind vocabulary', () => {
@@ -68,5 +69,25 @@ describe('managed fleet plural forms', () => {
     expect(
       t('sessionsOverview.fleet.pendingQueueTitle', { count: 2 }),
     ).not.toContain('запросы');
+  });
+});
+
+describe('managed task kind labels', () => {
+  it('names a delegation to another Workspace in every language', () => {
+    expect(
+      Object.fromEntries(
+        WEB_SHELL_LANGUAGES.map((language) => [
+          language,
+          getTranslator(language)('managed.tasks.kind.session_delegation'),
+        ]),
+      ),
+    ).toEqual({
+      en: 'Workspace delegation',
+      'zh-CN': '跨工作区委派',
+      'zh-TW': '跨工作區委派',
+      ja: 'ワークスペースへの委任',
+      ru: 'Делегирование в Workspace',
+      ar: 'تفويض إلى مساحة عمل',
+    });
   });
 });

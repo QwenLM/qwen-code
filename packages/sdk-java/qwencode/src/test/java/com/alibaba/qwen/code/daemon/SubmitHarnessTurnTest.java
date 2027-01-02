@@ -61,6 +61,14 @@ class SubmitHarnessTurnTest {
     }
 
     @Test
+    void carriesTheHostInstructionsReferenceAndOmitsItWithoutOne() {
+        assertEquals(false, turn().build().toJson().containsKey("hostInstructionsRef"));
+        assertEquals(false, turn().hostInstructionsRef(null).build().toJson().containsKey("hostInstructionsRef"));
+        Map<String, Object> ref = Map.of("resourceId", "host-instructions-a", "byteLength", 5L);
+        assertEquals(ref, turn().hostInstructionsRef(ref).build().toJson().get("hostInstructionsRef"));
+    }
+
+    @Test
     void requestsEventIngestOnlyWhenAsked() {
         assertEquals(false, turn().build().toJson().containsKey("eventDelivery"));
         assertEquals(Map.of("mode", "ingest", "turnId", "turn-1"),

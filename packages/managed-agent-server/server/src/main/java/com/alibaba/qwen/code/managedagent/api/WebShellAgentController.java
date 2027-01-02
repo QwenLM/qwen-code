@@ -309,7 +309,7 @@ public class WebShellAgentController {
                         request.approvalMode(), request.planMode(), request.skills(), request.modelId(), request.extensionPins(), worktree,
                         SessionModelConfig.parse(request.modelConfig()),
                         request.memoryStoreId(), request.toolProfile(), null, request.reasoningEffort(),
-                        request.askUserQuestionEnabled(), null));
+                        request.askUserQuestionEnabled(), null, null));
         return ResponseEntity.accepted().body(admission);
     }
 

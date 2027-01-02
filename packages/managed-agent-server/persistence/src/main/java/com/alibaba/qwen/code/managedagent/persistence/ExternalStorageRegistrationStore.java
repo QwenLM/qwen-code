@@ -38,6 +38,7 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
     private static final ReceiptNamespace NAMESPACE = ReceiptNamespace.EXTERNAL_STORAGE;
     private static final int LOOKUP_BATCH = 500;
     private static final int CAPABILITY_UPDATE_MAX_ATTEMPTS = 4;
+    static final int MAX_REGISTRATION_JSON_BYTES = 65_535;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     // Receipts can include optional alias keys written by newer builds.
@@ -79,6 +80,9 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
         }
         WorkspaceStorageKindGuard.requireFreshTransaction();
         String encoded = encode(registration);
+        if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_REGISTRATION_JSON_BYTES) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
         String digest = ManagedSchemaKeys.key(encoded);
         String workspace = registration.alias().tenantWorkspaceId();
         String physical = registration.identity().ownerKey();
@@ -180,13 +184,17 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                     throw WorkspaceExecutionStore.unavailable();
                 }
                 ((ObjectNode) updated.get("alias")).put("foregroundShellSupported", foregroundShellSupported);
+                String updatedJson = encode(updated);
+                if (updatedJson.getBytes(StandardCharsets.UTF_8).length > MAX_REGISTRATION_JSON_BYTES) {
+                    throw WorkspaceExecutionStore.unavailable();
+                }
                 long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
                 int updatedRows = jdbc.update(
                         "UPDATE ma_storage SET registration_json = ?, gmt_modified = ?"
                                 + " WHERE tenant_id = ? AND storage_id = ?"
                                 + " AND storage_kind = 'EXTERNAL' AND registration_state = 'REGISTERED'"
                                 + " AND registration_json = ?",
-                        encode(updated), now, tenant, storageId, encoded);
+                        updatedJson, now, tenant, storageId, encoded);
                 if (updatedRows == 1) {
                     return new CapabilityUpdateReceipt(storageId, providerId, foregroundShellSupported, true);
                 }

@@ -32,6 +32,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -2297,10 +2298,23 @@ describe('GitHub helper tests', () => {
     }
   });
 
-  it('keeps the quota suite imported by the ephemeral runner test entry', () => {
-    expect(
-      readFileSync('scripts/ci/ephemeral-runner/manager.test.mjs', 'utf8'),
-    ).toContain("import './manager.quota.test.mjs';");
+  it('keeps every split ephemeral-runner suite imported by its test entry', () => {
+    const dir = 'scripts/ci/ephemeral-runner';
+    for (const [entryName, prefix] of [
+      ['manager.test.mjs', 'manager.'],
+      ['fleet.test.mjs', 'fleet.'],
+    ]) {
+      const entry = readFileSync(`${dir}/${entryName}`, 'utf8');
+      const suites = readdirSync(dir).filter(
+        (name) =>
+          name !== entryName &&
+          name.startsWith(prefix) &&
+          name.endsWith('.test.mjs'),
+      );
+      expect(suites.length).toBeGreaterThan(0);
+      for (const suite of suites)
+        expect(entry).toContain(`import './${suite}';`);
+    }
   });
 
   it('includes the disk-pressure contract suite', () => {

@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
@@ -145,6 +146,38 @@ class RuntimeBrokerHttpProtocolErrorMappingTest {
             assertThat(body.getString("code")).isEqualTo("runtime_broker_internal_error");
             assertThat(body.getBoolean("retryable")).isFalse();
             assertThat(response.body()).doesNotContain("secret-detail");
+        }
+    }
+
+    @Test
+    void warmProjectsOnlyTheReturnedBindingAndOmitsMissingEvidence() throws Exception {
+        var service = mock(RuntimeBrokerService.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "3", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        when(binding.getRequest()).thenReturn(
+                new RuntimeProvisionRequest(scope, "child", RuntimeProviderKinds.LOCAL_PROCESS, "storage-fixture"));
+        when(binding.getBindingId()).thenReturn("binding");
+        when(binding.getGeneration()).thenReturn(7L);
+        when(service.warm("child", null)).thenReturn(CompletableFuture.completedFuture(binding));
+        var environments = mock(WorkerEnvironmentRouting.class);
+        var labels = Map.of("platform", "linux", "arch", "arm64");
+        when(environments.warmed("child", binding)).thenReturn(labels).thenReturn(Map.of())
+                .thenThrow(new IllegalStateException("observation unavailable"));
+        try (var protocol = new RuntimeBrokerHttpProtocol(TOKEN, service, null, ManagedTracer.NOOP, environments)) {
+            String path = "/internal/runtime-broker/v1/runtimes:warm";
+            String request = JSON.toJSONString(Map.of("protocolVersion", 1, "requestId", "req", "harnessSessionId", "child"));
+            var response = send(protocol, path, request);
+            assertThat(response.status()).isEqualTo(200);
+            var body = JSON.parseObject(response.body());
+            assertThat(body.get("workerEnvironment")).isEqualTo(labels);
+            assertThat(body.getJSONObject("runtime").getString("generation")).isEqualTo("7");
+            var offline = send(protocol, path, request);
+            assertThat(offline.status()).isEqualTo(200);
+            assertThat(JSON.parseObject(offline.body())).doesNotContainKey("workerEnvironment");
+            var unavailable = send(protocol, path, request);
+            assertThat(unavailable.status()).isEqualTo(200);
+            assertThat(JSON.parseObject(unavailable.body())).isEqualTo(JSON.parseObject(offline.body()));
         }
     }
 

@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRightIcon } from 'lucide-react';
 import type { ACPToolCall, PermissionRequest } from '../../../adapters/types';
-import { hasActiveAgents } from '../../../adapters/toolClassification';
+import {
+  hasActiveAgents,
+  isBackgroundSubAgentToolCall,
+} from '../../../adapters/toolClassification';
 import { useWebShellCustomization } from '../../../customization';
 import { useI18n } from '../../../i18n';
 import { useSubagentDetails } from '../../../subagentDetailsContext';
@@ -21,12 +24,11 @@ import {
   localizeAgentTypeName,
   toolContainsCallId,
 } from '../toolFormatting';
+import { SubAgentPanel } from './SubAgentPanel';
 import {
   AutoApprovalBadge,
-  AutoApprovalDetails,
-  LaunchReview,
+  AutoApprovalDisclosure,
 } from '../AutoApprovalDetails';
-import { SubAgentPanel } from './SubAgentPanel';
 import styles from './ParallelAgentsGroup.module.css';
 
 interface ParallelAgentsGroupProps {
@@ -166,6 +168,12 @@ export function ParallelAgentsGroup({
       )
     : undefined;
   const hasApprovalAgent = !!approvalAgent;
+  const foregroundActiveAgents = agents.filter(
+    (agent) =>
+      isActiveToolStatus(agent.status) && !isBackgroundSubAgentToolCall(agent),
+  );
+  const summaryAgent =
+    foregroundActiveAgents.length === 1 ? foregroundActiveAgents[0] : undefined;
   const approvalAgentRef = useRef(approvalAgent);
   approvalAgentRef.current = approvalAgent;
   const deferAutomaticCollapseRef = useRef(deferAutomaticCollapse);
@@ -430,6 +438,14 @@ export function ParallelAgentsGroup({
           <span className={styles.summaryDot}>·</span>
           {t('parallelAgents.done', { done: doneCount, total })}
         </span>
+        {import.meta.env.MODE !== 'transcript' &&
+          !hasApprovalAgent &&
+          summaryAgent?.autoApproval && (
+            <AutoApprovalBadge
+              key={summaryAgent.autoApproval.id}
+              snapshot={summaryAgent.autoApproval}
+            />
+          )}
         <span
           className={showGroup ? styles.chevronDown : styles.chevronRight}
           aria-hidden="true"
@@ -526,8 +542,12 @@ export function ParallelAgentsGroup({
                         )}
                       </span>
                       {import.meta.env.MODE !== 'transcript' &&
+                        approvalPending &&
                         agent.autoApproval && (
-                          <AutoApprovalBadge snapshot={agent.autoApproval} />
+                          <AutoApprovalBadge
+                            key={agent.autoApproval.id}
+                            snapshot={agent.autoApproval}
+                          />
                         )}
                       {(stats.duration || stats.tokens) && (
                         <span className={styles.rowStats}>
@@ -593,28 +613,15 @@ export function ParallelAgentsGroup({
                       )}
                       {import.meta.env.MODE !== 'transcript' &&
                         !approvalPending &&
-                        agent.autoApproval &&
-                        (unavailableReason ||
-                          (subagentDetails && !documentMode) ||
-                          !isExpanded) && (
-                          <LaunchReview
-                            key={agent.autoApproval.id}
+                        agent.autoApproval && (
+                          <AutoApprovalDisclosure
                             snapshot={agent.autoApproval}
-                            className={styles.detail}
-                            available={!!unavailableReason}
                           />
                         )}
                       {!approvalPending &&
                         (!subagentDetails || documentMode) &&
                         isExpanded && (
                           <div className={styles.detail}>
-                            {import.meta.env.MODE !== 'transcript' &&
-                              !unavailableReason &&
-                              agent.autoApproval && (
-                                <AutoApprovalDetails
-                                  snapshot={agent.autoApproval}
-                                />
-                              )}
                             <SubAgentPanel
                               tool={agent}
                               approval={

@@ -77,7 +77,10 @@ import {
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
-import { isToolOutputTruncated } from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
+import {
+  isToolOutputTruncated,
+  recordShellFailure,
+} from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
 import type { ToolInvocation } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import {
@@ -2244,7 +2247,7 @@ export class Session implements SessionContext {
   private readonly channelTaskCaptures = new Set<ChannelTaskResponseCapture>();
   private readonly channelDeliveries = new SessionChannelDeliveries({
     submit: (params) =>
-      this.client.extMethod(SERVE_CONTROL_EXT_METHODS.channelDelivery, {
+      requestDaemon(this.client, SERVE_CONTROL_EXT_METHODS.channelDelivery, {
         sessionId: this.sessionId,
         ...params,
       }),
@@ -3795,14 +3798,12 @@ export class Session implements SessionContext {
     }
     if (!this.liveScreenContextTool) {
       const tool = new CaptureScreenContextTool(async () => {
-        const response = await this.client.extMethod(
-          SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext,
-          { callerSessionId: this.sessionId },
-        );
-        const appName = response['appName'];
-        const windowTitle = response['windowTitle'];
-        const accessibilityText = response['accessibilityText'];
-        const screenshotPath = response['screenshotPath'];
+        const { appName, windowTitle, accessibilityText, screenshotPath } =
+          await requestDaemon(
+            this.client,
+            SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext,
+            { callerSessionId: this.sessionId },
+          );
         if (
           typeof appName !== 'string' ||
           !appName ||
@@ -3831,7 +3832,7 @@ export class Session implements SessionContext {
 
     if (this.liveTaskTools.length === 0) {
       const tools = createLiveTaskTools(async (name, args) =>
-        this.client.extMethod(SERVE_CONTROL_EXT_METHODS.liveTaskTool, {
+        requestDaemon(this.client, SERVE_CONTROL_EXT_METHODS.liveTaskTool, {
           callerSessionId: this.sessionId,
           name,
           arguments: args,
@@ -3867,14 +3868,15 @@ export class Session implements SessionContext {
     if (!this.liveSpeakToUserTool) {
       const tool = new SpeakToUserTool(async (message) => {
         if (!this.liveConversationActive) return false;
-        const result = await this.client.extMethod(
+        const result = await requestDaemon(
+          this.client,
           SERVE_CONTROL_EXT_METHODS.liveSpeakToUser,
           {
             callerSessionId: this.sessionId,
             message,
           },
         );
-        return result['accepted'] !== false;
+        return result.accepted !== false;
       });
       registry.registerTool(tool);
       if (registry.getTool(SPEAK_TO_USER_TOOL_NAME) !== tool) {
@@ -11220,17 +11222,15 @@ export class Session implements SessionContext {
     this.config
       .getSessionService()
       .setSessionPrBoundCallback((sessionId, pr) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.prBinding, {
-            v: 1,
-            sessionId,
-            pr: { number: pr.number, url: pr.url },
-            ...(pr.action === 'unbind' ? { action: 'unbind' } : {}),
-          })
-          .catch(() => {
-            // Best-effort: a dropped notification only delays the badge
-            // until the client's next catalog refresh.
-          });
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.prBinding, {
+          v: 1,
+          sessionId,
+          pr: { number: pr.number, url: pr.url },
+          ...(pr.action === 'unbind' ? { action: 'unbind' } : {}),
+        }).catch(() => {
+          // Best-effort: a dropped notification only delays the badge
+          // until the client's next catalog refresh.
+        });
       });
 
     // Goal transitions persist the goal sidecar in the child's journal
@@ -15515,23 +15515,24 @@ export class Session implements SessionContext {
             (policyToolName === ToolNames.SHELL ||
               policyToolName === ToolNames.MONITOR);
 
-          const newAutoReview = () =>
-            new AutoApprovalReview((autoApproval) => {
-              if (policyToolName === ToolNames.TODO_WRITE) return;
-              const sessionId = this.config.getSessionId?.();
+          const newAutoReview = () => {
+            const sessionId = this.config.getSessionId?.();
+            return new AutoApprovalReview((autoApproval) => {
               if (sessionId) {
-                uiTelemetryService?.recordAutoApproval?.(
+                uiTelemetryService.recordAutoApproval(
                   sessionId,
                   callId,
                   autoApproval,
                 );
               }
+              if (policyToolName === ToolNames.TODO_WRITE) return;
               void this.sendUpdate({
                 sessionUpdate: 'tool_call_update',
                 toolCallId: callId,
                 _meta: { toolName, autoApproval },
               }).catch(() => debugLogger.debug('AUTO update delivery failed'));
             });
+          };
           if (finalPermission === 'deny') {
             if (approvalMode === ApprovalMode.AUTO)
               newAutoReview().policy('blocked');
@@ -15665,8 +15666,6 @@ export class Session implements SessionContext {
               forceReview,
               abortSignal,
               toolName,
-              callId,
-              hookOwner,
               isPlanShellCall,
               createReview: newAutoReview,
               wrapAutoReview: (fn) => tt.wrapAutoReview(fn),
@@ -15674,16 +15673,8 @@ export class Session implements SessionContext {
                 cancelBeforeExecutionIfAborted(toolName),
               validatePlanShellContext,
               earlyErrorResponse,
-              firePermissionDenied: (decision, outcome) => {
-                if (outcome.kind === 'blocked') {
-                  debugLogger.warn(
-                    `Auto mode blocked (${outcome.reason}): tool=${policyToolName}, ` +
-                      formatDenialStateLog(
-                        this.config.getAutoModeDenialState(),
-                      ),
-                  );
-                }
-                return fireSessionPermissionDeniedForAutoMode(
+              firePermissionDenied: async (decision, outcome, denialState) => {
+                const result = await fireSessionPermissionDeniedForAutoMode(
                   this.config,
                   decision,
                   outcome,
@@ -15693,6 +15684,13 @@ export class Session implements SessionContext {
                   abortSignal,
                   hookOwner,
                 );
+                if (outcome.kind === 'blocked') {
+                  debugLogger.warn(
+                    `Auto mode blocked (${outcome.reason}): tool=${policyToolName}, ` +
+                      formatDenialStateLog(denialState),
+                  );
+                }
+                return result;
               },
             });
 
@@ -17775,6 +17773,16 @@ export class Session implements SessionContext {
             mcpServerName,
           });
 
+          if (
+            status === 'error' &&
+            executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
+          ) {
+            recordShellFailure(
+              responseParts,
+              invocation.params,
+              toolResult.returnDisplay,
+            );
+          }
           const modelResponseParts = withHookContext(responseParts, status);
           queueToolResultRecord?.(fc, {
             callId,

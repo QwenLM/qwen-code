@@ -82,21 +82,23 @@ public final class ApiModels {
             @JsonProperty("memory_store_id") @Size(min = 1, max = 128) String memoryStoreId,
             @JsonProperty("tool_profile") @Size(max = 128) String toolProfile,
             @JsonProperty("ask_user_question_enabled") Boolean askUserQuestionEnabled,
-            JsonNode environment) {
+            JsonNode environment,
+            @JsonProperty("additional_instructions") JsonNode additionalInstructions) {
         public CreateSessionRequest(String agentId, String agentRevision, List<InputBlock> input,
                 Map<String, Object> metadata, Boolean stream, JsonNode workspace,
                 List<Map<String, Object>> skills, List<Pin> extensionPins, JsonNode worktree,
                 JsonNode modelConfig, String memoryStoreId, String toolProfile) {
             this(agentId, agentRevision, input, metadata, stream, workspace, skills, extensionPins,
-                    worktree, modelConfig, memoryStoreId, toolProfile, null, null);
+                    worktree, modelConfig, memoryStoreId, toolProfile, null, null, null);
         }
     }
 
     public record SessionEventRequest(@NotBlank String type,
             @Size(max = 100) List<@Valid InputBlock> input,
-            @JsonProperty("turn_id") String turnId, JsonNode environment) {
+            @JsonProperty("turn_id") String turnId, JsonNode environment,
+            @JsonProperty("additional_instructions") JsonNode additionalInstructions) {
         public SessionEventRequest(String type, List<InputBlock> input, String turnId) {
-            this(type, input, turnId, null);
+            this(type, input, turnId, null, null);
         }
     }
 
@@ -108,6 +110,16 @@ public final class ApiModels {
     public record UpdateShellEnvironmentRequest(
             @JsonProperty("expected_revision") @NotNull @Min(0) Long expectedRevision,
             @NotNull JsonNode environment) {
+    }
+
+    /** The additional instructions that the host of a Session supplies. */
+    public record PublicHostInstructions(String object, @JsonProperty("session_id") String sessionId,
+            long revision, @JsonProperty("additional_instructions") String additionalInstructions) {
+    }
+
+    public record UpdateHostInstructionsRequest(
+            @JsonProperty("expected_revision") @NotNull @Min(0) Long expectedRevision,
+            @JsonProperty("additional_instructions") @NotNull JsonNode additionalInstructions) {
     }
 
     public record UpdateSessionRequest(

@@ -43,6 +43,8 @@ import {
 } from '../agents/session-agents/envelope.js';
 import { formatPeerEnvelope } from '../ipc/peer-envelope.js';
 import { renderSessionReferences } from '../services/session-reference-context.js';
+import { TEXT_ATTACHMENT_METADATA } from '../services/text-attachment-context.js';
+import { emptyMcpResourceText } from '../tools/mcp-resource-content.js';
 import {
   markApiHistoryDeliveredNotificationTurn,
   markApiHistoryDirectoryContext,
@@ -67,6 +69,13 @@ const pendingShell = {
   toolName: ToolNames.SHELL,
   toolParams: { command: 'git status' },
 };
+
+function renderEarlierIntent(snapshot: EarlierUserIntentSnapshot): string {
+  return (
+    buildClassifierContents([], emptyRegistry, pendingShell, [], snapshot)[0]
+      ?.parts?.[0]?.text ?? ''
+  );
+}
 
 function makeToolExchangePairs(count: number, prefix = 'step'): Content[] {
   const entries: Content[] = [];
@@ -261,6 +270,34 @@ describe('extractEarlierUserIntent — window boundaries & chronological preserv
     );
   });
 
+  it('keeps grants across cancellation and preserves the ordinal of a later request after a completed question', () => {
+    const ask = ToolNames.ASK_USER_QUESTION;
+    const before = [
+      userText('Edit package.json'),
+      content('model', fnCall(ask, {}, 'q1')),
+    ];
+    const recent = makeToolExchangePairs(20);
+    const cancelled = extractEarlierUserIntent([
+      ...before,
+      content('user', fnResponse(ask, { error: 'cancelled' }, 'q1')),
+      ...recent,
+    ]);
+    expect(cancelled.entries).toEqual([
+      { ordinal: 1, text: 'Edit package.json' },
+    ]);
+    const updated = extractEarlierUserIntent([
+      ...before,
+      content('user', fnResponse(ask, { answers: { 0: 'No' } }, 'q1')),
+      userText('Edit only README.md'),
+      ...recent,
+    ]);
+    expect(updated).toEqual({
+      totalCount: 3,
+      entries: [{ ordinal: 3, text: 'Edit only README.md' }],
+      earliestOrigin: 'session-start',
+    });
+  });
+
   it('orders in-window revocations after earlier out-of-window authorization', () => {
     const history: Content[] = [
       userText('Allow editing .qwen/settings.json for this migration.'),
@@ -444,24 +481,29 @@ describe('extractEarlierUserIntent — security boundaries & sanitization', () =
       functionRoleEntry,
       ...makeToolExchangePairs(21),
     ];
-    markCompressedHistory(history, 2);
+    markCompressedHistory(history, 3);
 
     const snapshot = extractEarlierUserIntent(history);
-    expect(snapshot.totalCount).toBe(3);
+    expect(snapshot.totalCount).toBe(4);
     expect(snapshot.entries).toEqual([
       {
         ordinal: 1,
         text: 'Genuine user task with <system-reminder> literal mention',
       },
       {
-        ordinal: 2,
+        ordinal: 3,
         text: '[Clarification omitted. Do not infer permission.]\nDo not push changes to origin.',
       },
       {
-        ordinal: 3,
+        ordinal: 4,
         text: '[User message received during tool execution]: Keep edits inside packages/core only.',
       },
     ]);
+
+    const earlierText = renderEarlierIntent(snapshot);
+    expect(earlierText).toContain(
+      '1 earlier user message omitted between #1 and #3',
+    );
 
     const joined = JSON.stringify(snapshot);
     for (const forbidden of [
@@ -512,6 +554,59 @@ describe('extractEarlierUserIntent — security boundaries & sanitization', () =
 
     const snapshot = extractEarlierUserIntent(history);
     expect(snapshot).toEqual(EMPTY_EARLIER_USER_INTENT);
+  });
+
+  it('labels ordinal 1 as earliest available after compaction instead of initial request', () => {
+    const history: Content[] = [
+      userText(
+        'Resume the prior task based on this summary:\n<state_snapshot>COMPACTED_HISTORY</state_snapshot>',
+      ),
+      modelText('Got it. Thanks for the additional context!'),
+      userText('go ahead and clean up the build directory'),
+      ...makeToolExchangePairs(21),
+    ];
+    const snapshot = extractEarlierUserIntent(history);
+    expect(snapshot.earliestOrigin).toBe('compacted-prefix');
+    expect(snapshot.entries).toEqual([
+      { ordinal: 1, text: 'go ahead and clean up the build directory' },
+    ]);
+
+    const earlierText = renderEarlierIntent(snapshot);
+    expect(earlierText).not.toContain('initial user request');
+    expect(earlierText).toContain(
+      '[1 of 1 — earliest available out-of-window user message (earlier history was compacted)]:',
+    );
+  });
+
+  it('keeps the initial label when only a startup reminder precedes the first user request', () => {
+    const history: Content[] = [
+      userText(wrapSystemReminder('Workspace startup context')),
+      userText('Initial task: update the build script'),
+      ...makeToolExchangePairs(21),
+    ];
+    const snapshot = extractEarlierUserIntent(history);
+    expect(snapshot.earliestOrigin).toBe('session-start');
+    expect(snapshot.entries).toEqual([
+      { ordinal: 1, text: 'Initial task: update the build script' },
+    ]);
+
+    const earlierText = renderEarlierIntent(snapshot);
+    expect(earlierText).toContain(
+      '[1 of 1 — initial user request (earliest out-of-window user message)]:',
+    );
+  });
+
+  it('labels a caller-truncated history as earliest available with truncation provenance', () => {
+    const snapshot: EarlierUserIntentSnapshot = {
+      totalCount: 1,
+      entries: [{ ordinal: 1, text: 'Edit packages/core only.' }],
+      earliestOrigin: 'truncated-history',
+    };
+    const earlierText = renderEarlierIntent(snapshot);
+    expect(earlierText).not.toContain('initial user request');
+    expect(earlierText).toContain(
+      '[1 of 1 — earliest available out-of-window user message (earlier history was truncated)]:',
+    );
   });
 
   it('applies defense-in-depth sanitization, chronological sorting, and redaction on caller-supplied snapshots', () => {
@@ -625,9 +720,10 @@ describe('extractEarlierUserIntent — security boundaries & sanitization', () =
 });
 
 describe('extractEarlierUserIntent — strict entry and character budgets', () => {
-  it('caps single oversized entries cleanly without splitting UTF-16 surrogate pairs', () => {
+  it('caps oversized entries keeping head and tail without splitting surrogate pairs', () => {
     const emoji = '😀'; // surrogate pair (length 2 in UTF-16)
-    const oversized = `PREFIX:${emoji.repeat(800)}`;
+    const tailConstraint = 'IMPORTANT: never force-push to main';
+    const oversized = `PREFIXX:${emoji.repeat(800)} ${tailConstraint}`;
     const history: Content[] = [
       userText(oversized),
       ...makeToolExchangePairs(21),
@@ -639,14 +735,15 @@ describe('extractEarlierUserIntent — strict entry and character budgets', () =
     expect(bounded.length).toBeLessThanOrEqual(
       MAX_EARLIER_USER_INTENT_ENTRY_CHARS,
     );
-    expect(bounded).toMatch(/…\[truncated \d+ chars\]$/);
+    expect(bounded).toMatch(/…\[truncated \d+ chars\]/);
+    expect(bounded.startsWith('PREFIXX:')).toBe(true);
+    expect(bounded.endsWith(tailConstraint)).toBe(true);
 
     // Ensure no lone high or low surrogate exists anywhere in the bounded text.
-    const prefixBeforeMarker = bounded.slice(0, bounded.indexOf('…[truncated'));
-    for (let i = 0; i < prefixBeforeMarker.length; i++) {
-      const code = prefixBeforeMarker.charCodeAt(i);
+    for (let i = 0; i < bounded.length; i++) {
+      const code = bounded.charCodeAt(i);
       if (code >= 0xd800 && code <= 0xdbff) {
-        const next = prefixBeforeMarker.charCodeAt(i + 1);
+        const next = bounded.charCodeAt(i + 1);
         expect(next).toBeGreaterThanOrEqual(0xdc00);
         expect(next).toBeLessThanOrEqual(0xdfff);
         i++;
@@ -734,6 +831,7 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     expect(client.getEarlierUserIntent(MAX_TRANSCRIPT_MESSAGES)).toEqual({
       totalCount: 1,
       entries: [{ ordinal: 1, text: 'Original user requirement from turn 1' }],
+      earliestOrigin: 'session-start',
     });
 
     // Legacy / minimal mock chat lacking getEarlierUserIntent must not throw.
@@ -745,7 +843,7 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     );
   });
 
-  it('forwards earlierUserIntent with original and copied message arrays', async () => {
+  it('forwards earlierUserIntent from prepareAutoModeEvaluation through the shared spread path', async () => {
     const longHistory: Content[] = [
       userText('Initial task: update build scripts and verify.'),
       modelText('Starting build script update.'),
@@ -763,7 +861,6 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
       command: toolParams.command,
     };
 
-    // 1. CoreToolScheduler / tool-call-permission.ts style (...classifierCtx spread)
     const {
       actionFingerprint: _fp1,
       denialState: _ds1,
@@ -794,97 +891,44 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
       'Constraint: do not push tags or branches.',
     );
 
-    runSideQueryMock.mockClear();
-    const {
-      fallback: fallback2,
-      messages,
-      trustedUserAnswers,
-      earlierUserIntent,
-    } = prepareAutoModeEvaluation(config, ToolNames.SHELL, toolParams);
-
-    await evaluateAutoMode({
-      ctx,
-      pmForcedAsk: false,
-      toolParams,
-      messages: [...messages],
-      trustedUserAnswers,
-      earlierUserIntent,
-      config,
-      signal: new AbortController().signal,
-      skipClassifierReason: fallback2.fallback ? fallback2.reason : undefined,
-    });
-
-    expect(runSideQueryMock).toHaveBeenCalledTimes(1);
-    const acpContents = runSideQueryMock.mock.calls[0]?.[1]?.contents as
-      | Content[]
-      | undefined;
-    const acpFirstText = acpContents?.[0]?.parts?.[0]?.text ?? '';
-    expect(acpFirstText).toContain(
-      'Initial task: update build scripts and verify.',
-    );
-    expect(acpFirstText).toContain('Constraint: do not push tags or branches.');
-
+    // Passing messages without earlierUserIntent has no hidden side channel.
     runSideQueryMock.mockClear();
     await evaluateAutoMode({
       ctx,
       pmForcedAsk: false,
       toolParams,
-      messages,
-      trustedUserAnswers,
-      earlierUserIntent: EMPTY_EARLIER_USER_INTENT,
+      messages: classifierCtx.messages,
+      trustedUserAnswers: classifierCtx.trustedUserAnswers,
       config,
       signal: new AbortController().signal,
     });
-    const overriddenContents = runSideQueryMock.mock.calls[0]?.[1]?.contents as
+    expect(
+      JSON.stringify(runSideQueryMock.mock.calls[0]?.[1]?.contents),
+    ).not.toContain('Initial task: update build scripts and verify.');
+
+    // Explicit forwarding remains supported.
+    runSideQueryMock.mockClear();
+    await evaluateAutoMode({
+      ctx,
+      pmForcedAsk: false,
+      toolParams,
+      messages: classifierCtx.messages,
+      trustedUserAnswers: classifierCtx.trustedUserAnswers,
+      earlierUserIntent: classifierCtx.earlierUserIntent,
+      config,
+      signal: new AbortController().signal,
+    });
+    const explicitContents = runSideQueryMock.mock.calls[0]?.[1]?.contents as
       | Content[]
       | undefined;
-    expect(JSON.stringify(overriddenContents)).not.toContain(
+    expect(explicitContents?.[0]?.parts?.[0]?.text).toContain(
       'Initial task: update build scripts and verify.',
     );
   });
 
-  it('stays backwards-compatible with llmClient test doubles omitting getEarlierUserIntent and isolates intent on reused arrays', async () => {
-    const sharedTail: Content[] = [userText('Current turn message')];
-    let hasEarlier = true;
-    const reusableClient = {
-      getHistoryTail: () => sharedTail,
-      getEarlierUserIntent: () =>
-        hasEarlier
-          ? ({
-              totalCount: 1,
-              entries: [{ ordinal: 1, text: 'Stale earlier task' }],
-            } satisfies EarlierUserIntentSnapshot)
-          : EMPTY_EARLIER_USER_INTENT,
-    };
-    const configWithReuse = makeMockConfig({ llmClient: reusableClient });
+  it('stays backwards-compatible with llmClient test doubles omitting getEarlierUserIntent', async () => {
     const toolParams = { command: 'npm test && ls' };
     const ctx = { toolName: ToolNames.SHELL, command: toolParams.command };
-
-    // First prepare associates sharedTail with stale earlier intent.
-    prepareAutoModeEvaluation(configWithReuse, ToolNames.SHELL, toolParams);
-
-    // Second prepare on the same reused array with empty intent must clear it.
-    hasEarlier = false;
-    const { messages } = prepareAutoModeEvaluation(
-      configWithReuse,
-      ToolNames.SHELL,
-      toolParams,
-    );
-    await evaluateAutoMode({
-      ctx,
-      pmForcedAsk: false,
-      toolParams,
-      messages,
-      config: configWithReuse,
-      signal: new AbortController().signal,
-    });
-    const secondContents = runSideQueryMock.mock.calls[0]?.[1]?.contents as
-      | Content[]
-      | undefined;
-    expect(JSON.stringify(secondContents)).not.toContain('Stale earlier task');
-
-    // Minimal test double with ONLY getHistoryTail must not throw.
-    runSideQueryMock.mockClear();
     const minimalClient = {
       getHistoryTail: () => [userText('Only tail available')],
     };
@@ -935,6 +979,130 @@ describe('LlmChat, LlmClient, and prepareAutoModeEvaluation -> evaluateAutoMode 
     ]);
     expect(JSON.stringify(snapshot)).not.toContain(
       'CO_LOCATED_TOOL_RESULT_SECRET',
+    );
+  });
+
+  it('clamps a caller-supplied window larger than MAX_TRANSCRIPT_MESSAGES', () => {
+    const history: Content[] = [
+      ...Array.from({ length: 19 }, (_, index) => modelText(`filler-${index}`)),
+      userText('CONSTRAINT: never run git push --force'),
+      ...Array.from({ length: MAX_TRANSCRIPT_MESSAGES }, (_, index) =>
+        modelText(`tail-${index}`),
+      ),
+    ];
+    expect(history).toHaveLength(MAX_TRANSCRIPT_MESSAGES + 20);
+
+    const snapshot = extractEarlierUserIntent(
+      history,
+      MAX_TRANSCRIPT_MESSAGES + 20,
+    );
+    expect(snapshot.totalCount).toBe(1);
+    expect(snapshot.entries[0]?.text).toBe(
+      'CONSTRAINT: never run git push --force',
+    );
+  });
+
+  it('does not clone or mutate history entries while extracting earlier intent', () => {
+    const history: Content[] = [
+      userText('Initial task: edit .github/workflows/ci.yml'),
+      ...makeToolExchangePairs(21),
+    ];
+    const originalJson = JSON.stringify(history);
+    const originalEntries = [...history];
+    const originalParts = history.map((entry) => entry.parts?.[0]);
+
+    const snapshot = extractEarlierUserIntent(history);
+
+    expect(snapshot.entries).toHaveLength(1);
+    expect(JSON.stringify(history)).toBe(originalJson);
+    history.forEach((entry, index) => {
+      expect(entry).toBe(originalEntries[index]);
+      expect(entry.parts?.[0]).toBe(originalParts[index]);
+    });
+  });
+
+  it('recognizes the producer-rendered session-reference envelope as non-user text', () => {
+    const history: Content[] = [
+      userText(renderSessionReferences([{ session_id: 's1' }], false)),
+      ...makeToolExchangePairs(21),
+    ];
+    expect(history).toHaveLength(MAX_TRANSCRIPT_MESSAGES + 3);
+    expect(extractEarlierUserIntent(history)).toEqual(
+      EMPTY_EARLIER_USER_INTENT,
+    );
+  });
+
+  it('does not promote attached text resources into earlier user intent', () => {
+    const history: Content[] = [
+      {
+        role: 'user',
+        parts: [
+          { text: 'Summarize the attached doc' },
+          {
+            text: 'File: x\nATTACHMENT_BODY_MUST_NOT_LEAK',
+            partMetadata: {
+              [TEXT_ATTACHMENT_METADATA]: { uri: 'x', absolutePath: '/abs/x' },
+            },
+          },
+          {
+            text: 'File: file:///tmp/unmarked.txt\nUNMARKED_ATTACHMENT_BODY_MUST_NOT_LEAK',
+          },
+        ],
+      },
+      ...makeToolExchangePairs(21),
+    ];
+
+    const snapshot = extractEarlierUserIntent(history);
+    expect(snapshot.entries).toEqual([
+      { ordinal: 1, text: 'Summarize the attached doc' },
+    ]);
+    expect(JSON.stringify(snapshot)).not.toContain(
+      'ATTACHMENT_BODY_MUST_NOT_LEAK',
+    );
+  });
+
+  it('counts filtered File: messages and empty MCP diagnostics as omitted', () => {
+    const emptyDiagnostic = emptyMcpResourceText(
+      {
+        parts: [],
+        textChars: 0,
+        blobCount: 0,
+        blobChars: 0,
+        truncated: false,
+      },
+      'weather:sample://empty',
+    );
+    const history: Content[] = [
+      userText('Refactor the storage layer.'),
+      userText('File: src/schema.ts\nThis file is generated.'),
+      userText('File: src/only-header.ts\n'),
+      userText('Content from src/legacy.ts:\nconst legacy = true;'),
+      userText('\n--- Content from referenced files ---\nbody'),
+      userText(emptyDiagnostic),
+      ...makeToolExchangePairs(21),
+    ];
+
+    const snapshot = extractEarlierUserIntent(history);
+    expect(snapshot.totalCount).toBe(6);
+    expect(snapshot.entries).toEqual([
+      { ordinal: 1, text: 'Refactor the storage layer.' },
+    ]);
+
+    const earlierText = renderEarlierIntent(snapshot);
+    expect(earlierText).toContain('5 later out-of-window user messages');
+    expect(earlierText).toContain('omitted after #1');
+    expect(earlierText).not.toContain('This file is generated.');
+    expect(earlierText).not.toContain('MCP resource');
+  });
+
+  it('renders the leading omission marker when ordinal 1 was consumed', () => {
+    const snapshot: EarlierUserIntentSnapshot = {
+      totalCount: 2,
+      entries: [{ ordinal: 2, text: 'Only edit packages/core.' }],
+    };
+    const earlierText = renderEarlierIntent(snapshot);
+    expect(earlierText).toContain(
+      '[... 1 earlier user message omitted before #2; do not assume earlier permissions remained unchanged ...]',
     );
   });
 });

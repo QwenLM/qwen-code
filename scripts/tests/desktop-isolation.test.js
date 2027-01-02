@@ -432,9 +432,17 @@ describe('desktop rpm clean-container installation', () => {
   });
 
   it('installs each delivered RPM in a clean target-distro container before publishing', () => {
-    expect(verify.needs).toEqual(['prepare', 'build']);
-    expect(verify.if).toBe(
-      "${{ !inputs.verify_only && github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}",
+    expect(verify.needs).toEqual(['prepare', 'build_dry_run', 'build']);
+    expect(verify.if).toContain('!inputs.verify_only');
+    expect(verify.if).toContain("github.repository == 'QwenLM/qwen-code'");
+    expect(verify.if).toContain(
+      "needs.prepare.outputs.already_published != 'true'",
+    );
+    expect(verify.if).toContain(
+      "needs.build_dry_run.result == 'success' && needs.build.result == 'skipped'",
+    );
+    expect(verify.if).toContain(
+      "needs.build.result == 'success' && needs.build_dry_run.result == 'skipped'",
     );
     expect(verify['runs-on']).toBe('ubuntu-latest');
     expect(release.jobs.publish.needs).toContain('verify_rpm_install');
@@ -591,19 +599,31 @@ describe('desktop_shell CI job — the crate path agrees with itself', () => {
     expect(desktopJob.strategy.matrix.os).toEqual([
       'ubuntu-22.04',
       'windows-2022',
+      'macos-latest',
     ]);
     expect(desktopJob['continue-on-error']).toBeUndefined();
-    // The shell lane runs in parallel with build; publish joins on both, so
-    // a failed shell check blocks publication without serializing ahead of
-    // the 120-minute build that runs the same tests on every matrix entry.
-    expect(release.jobs.build.needs).toBe('prepare');
+    expect(release.jobs.build_runtime.needs).toBe('prepare');
+    expect(release.jobs.build_dry_run.needs).toEqual([
+      'prepare',
+      'build_runtime',
+    ]);
+    expect(release.jobs.build.needs).toEqual([
+      'prepare',
+      'desktop_shell',
+      'build_runtime',
+    ]);
     expect(release.jobs.publish.needs).toEqual([
       'prepare',
       'desktop_shell',
       'build',
       'verify_rpm_install',
     ]);
-    for (const name of ['desktop_shell', 'build', 'publish']) {
+    for (const name of [
+      'desktop_shell',
+      'build_runtime',
+      'build_dry_run',
+      'build',
+    ]) {
       const checkout = release.jobs[name].steps.find((step) =>
         step.uses?.startsWith('actions/checkout@'),
       );
@@ -611,6 +631,14 @@ describe('desktop_shell CI job — the crate path agrees with itself', () => {
         '${{ needs.prepare.outputs.qwen_code_sha }}',
       );
     }
+    const publishCheckout = release.jobs.publish.steps.find((step) =>
+      step.uses?.startsWith('actions/checkout@'),
+    );
+    expect(publishCheckout.with.ref).toBe('${{ github.workflow_sha }}');
+    expect(publishCheckout.with['sparse-checkout']).toBe('/.github/scripts');
+    expect(release.jobs.build_runtime.env.QWEN_CODE_COMMIT).toBe(
+      '${{ needs.prepare.outputs.qwen_code_sha }}',
+    );
     expect(release.jobs.build.env.QWEN_CODE_COMMIT).toBe(
       '${{ needs.prepare.outputs.qwen_code_sha }}',
     );

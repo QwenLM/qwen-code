@@ -142,12 +142,24 @@ describe('createQwenAcpAdapter', () => {
       title: 'Shell',
       status: 'in_progress',
     });
-    for (const toolCallId of ['known', 'orphan'])
-      push({
-        sessionUpdate: 'tool_call_update',
-        toolCallId,
-        _meta: { toolLifecycle: { v: 1, phase: 'ended' } },
-      });
+    for (const meta of [
+      { toolLifecycle: { v: 1, phase: 'ended' } },
+      {
+        toolName: 'Shell',
+        autoApproval: {
+          id: '2f000000-0000-4000-8000-000000000007',
+          source: 'classifier',
+          result: 'approved',
+          stages: [],
+        },
+      },
+    ])
+      for (const toolCallId of ['known', 'orphan'])
+        push({
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          _meta: meta,
+        });
     push({
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text: 'done' },

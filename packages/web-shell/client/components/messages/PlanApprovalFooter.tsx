@@ -50,6 +50,7 @@ import styles from './PlanApprovalFooter.module.css';
 
 export interface PlanApprovalConfig {
   readonly planExecutionMode: string;
+  readonly autoDiagnostics?: React.ReactNode;
   readonly availableModes: readonly string[];
   readonly currentModel: string;
   readonly availableModels: readonly ComposerModelHint[];
@@ -321,6 +322,7 @@ export function PlanApprovalFooter({
           <ToolbarPopover
             compact={config.compactOverlays}
             modePopover
+            autoDiagnostics={config.autoDiagnostics}
             open={modeMenuOpen && !executeDisabled}
             items={modeItems}
             activeId={selectedMode}

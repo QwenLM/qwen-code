@@ -13,7 +13,7 @@ import java.util.concurrent.CompletionStage;
  *
  * <p>The external worker keeps its own capture store and exposes it read-only
  * over {@code publication:begin} / {@code publication:read} /
- * {@code publication:stop-drained}; it holds no control-plane credential. The
+ * {@code publication:discard} / {@code publication:stop-drained}; it holds no control-plane credential. The
  * Broker therefore acts as the control plane's producer for that worker: it
  * opens the worker channel, moves the bytes across and acknowledges every
  * sequence, including each stream's empty EOF sequence, before the guarded
@@ -52,4 +52,15 @@ public interface ExternalShellPublication {
             RuntimeBindingRecord binding, ToolExecutionRecord execution,
             RuntimePublicationGrant grant, String channelId,
             Map<String, Object> result);
+
+    /**
+     * Retires a channel whose execution never started, freeing its worker slot
+     * and drained-stop state. A started, prepared or finalized channel is left
+     * intact.
+     * The grant may be null when cancellation cleanup happens before a grant
+     * is available; discard addresses the execution by identity.
+     */
+    CompletionStage<Void> discard(RuntimeLease lease,
+            RuntimeBindingRecord binding, ToolExecutionRecord execution,
+            RuntimePublicationGrant grant);
 }

@@ -6,11 +6,11 @@
 
 import type { Config } from '../config/config.js';
 import { tryResolveModelProtocol } from '../models/modelRegistry.js';
-import type { AvailableModel, ResolvedModelConfig } from '../models/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { AuthType } from '../utils/auth-type.js';
 import { buildModelIdContext, resolveModelId } from '../utils/modelId.js';
 import {
+  classifierStageFallsBackToMainModel,
   isClassifierModelSameAsMain,
   MIN_CLASSIFIER_TIMEOUT_MS,
   resolveClassifierStageModel,
@@ -24,6 +24,10 @@ import {
   MAX_USER_HINT_LENGTH,
   MAX_USER_HINTS_PER_SECTION,
 } from './classifier-prompts/system-prompt.js';
+import {
+  lookupConfiguredModel,
+  type MatchedRegistryModel,
+} from './classifier-registry.js';
 import { parseRule } from './rule-parser.js';
 
 export type { ClassifierModelSource };
@@ -71,7 +75,7 @@ export interface ClassifierModelRouteSummary {
 
 export interface ClassifierMainFallbackSummary {
   enabled: boolean;
-  disabledReason?: 'same_as_stage1' | 'no_main_model';
+  disabledReason?: 'same_as_stage1' | 'falls_back_to_main' | 'no_main_model';
   route: ClassifierModelRouteSummary;
   timeoutMs: number;
 }
@@ -118,24 +122,8 @@ export interface AutoModeConfigDiagnostics {
   findings: readonly AutoModeDiagnosticFinding[];
 }
 
-type MatchedRegistryModel = Pick<
-  ResolvedModelConfig | AvailableModel,
-  | 'id'
-  | 'authType'
-  | 'baseUrl'
-  | 'registryBaseUrl'
-  | 'voiceOnly'
-  | 'imageOnly'
-  | 'visionOnly'
-> & {
-  realtimeOnly?: boolean;
-};
-
-const KNOWN_AUTH_TYPES = new Set<string>(Object.values(AuthType));
-const ALL_AUTH_TYPES: readonly AuthType[] = Object.values(AuthType);
-
 const BROAD_SHELL_ALLOW_HINT_PATTERN =
-  /\b(all\s+shell(\s+commands?)?|every\s+shell(\s+command)?|any\s+shell(\s+command)?|read[- ]?only\s+(shell|commands?))\b/i;
+  /\b(?:(?:all|any|every)\s+(?:the\s+)?(?:(?:shell|bash|terminal|sh)\s+)?commands?\b|read[- ]?only\s+(?:shell\s+)?commands?\b)/i;
 
 const SHELL_LIKE_CANONICAL_TOOLS: ReadonlySet<string> = new Set<string>([
   ToolNames.SHELL,
@@ -174,20 +162,19 @@ export function diagnoseAutoModeConfig(
   const stage2Route = resolveRouteSummary(stage2Selection, config);
   const mainRoute = resolveRouteSummary(mainSelection, config);
 
-  const stage1MatchesMain =
-    mainModel !== undefined && stage1Route.summary.usesMainRoute;
-
   // Stage model findings
   collectStageModelFindings(
     'stage1Model',
     stage1Selection,
     stage1Route,
+    config,
     findings,
   );
   collectStageModelFindings(
     'stage2Model',
     stage2Selection,
     stage2Route,
+    config,
     findings,
   );
 
@@ -233,10 +220,12 @@ export function diagnoseAutoModeConfig(
         route: mainRoute.summary,
         timeoutMs: timeouts.stage2Ms,
       }
-    : stage1MatchesMain
+    : stage1Route.summary.usesMainRoute
       ? {
           enabled: false,
-          disabledReason: 'same_as_stage1',
+          disabledReason: stage1Route.fallsBackToMainGenerator
+            ? 'falls_back_to_main'
+            : 'same_as_stage1',
           route: mainRoute.summary,
           timeoutMs: timeouts.stage2Ms,
         }
@@ -263,7 +252,7 @@ export function diagnoseAutoModeConfig(
       severity: 'warning',
       path,
       message:
-        `Stage 1 resolves to the same model route as the main session (${stage1Route.summary.effectiveModel}), ` +
+        `Stage 1 resolves to the same model route as the main session (${safeModelLabel(stage1Route.summary.effectiveModel)}), ` +
         'so Stage 1 timeouts will fall back directly to manual approval without a distinct main-model review.',
       suggestion:
         'Configure a distinct fast model via /model --fast or permissions.autoMode.classifier.stage1Model ' +
@@ -296,15 +285,50 @@ export function diagnoseAutoModeConfig(
     stage1Route,
     stage2Route,
     mainFallback,
-    mainRoute.summary,
+    mainRoute,
     forwardsMcpArguments,
     classifyAllShell,
   );
 
   if (dataFlow.usesDistinctClassifierEndpoint) {
-    const distinctEndpoints = dataFlow.endpoints
-      .filter((endpoint) => !endpointMatchesMain(endpoint, mainRoute.summary))
-      .map(formatEndpointLabel);
+    const distinctEndpointEntries = new Map<
+      string,
+      { summary: ClassifierModelRouteSummary; stages: string[] }
+    >();
+    for (const [stage, route] of [
+      ['stage1', stage1Route],
+      ['stage2', stage2Route],
+    ] as const) {
+      if (
+        route.summary.usesMainRoute ||
+        endpointMatchesMain(
+          route.summary,
+          route.endpointIdentity,
+          mainRoute.summary,
+          mainRoute.endpointIdentity,
+        )
+      ) {
+        continue;
+      }
+      const key = JSON.stringify([
+        route.endpointIdentity ?? `unknown:${stage}`,
+        route.summary.authType ?? null,
+        route.summary.provider ?? null,
+      ]);
+      const existing = distinctEndpointEntries.get(key);
+      if (existing) {
+        existing.stages.push(stage);
+      } else {
+        distinctEndpointEntries.set(key, {
+          summary: route.summary,
+          stages: [stage],
+        });
+      }
+    }
+    const distinctEndpoints = Array.from(distinctEndpointEntries.values()).map(
+      ({ summary, stages }) =>
+        formatEndpointIdentityLabel(summary, stages.join(', ')),
+    );
     findings.push({
       code: 'cross_provider_data_flow',
       severity: 'info',
@@ -332,17 +356,18 @@ export function diagnoseAutoModeConfig(
 
 export function sessionAutoDiagnostics(config: Config) {
   const { stages, findings } = diagnoseAutoModeConfig(config);
+  const apiKey = config.getContentGeneratorConfig?.()?.apiKey;
   const stage = ({ modelId, source }: ClassifierModelRouteSummary) => ({
     source,
     model:
       modelId &&
-      /^[a-z0-9][a-z0-9._-]{0,95}(?:\/[a-z0-9][a-z0-9._-]{0,95})?$/i.test(
+      /^[a-z0-9][a-z0-9._-]{0,95}(?:\/[a-z0-9][a-z0-9._-]{0,95})?(?::[a-z0-9][a-z0-9._-]{0,95})?$/i.test(
         modelId,
       ) &&
-      !/(?:^|\/)(?:sk-|ak-|AIza|AKIA|gh[pousr]_|github_pat_|https?\b)|secret|token|api[-_]?key|password/i.test(
+      !/(?:^|[/:])(?:sk-|ak-|AIza|AKIA|gh[pousr]_|github_pat_|https?\b)|secret|token|api[-_]?key|password/i.test(
         modelId,
       ) &&
-      modelId !== config.getContentGeneratorConfig?.()?.apiKey
+      !(apiKey && modelId.includes(apiKey))
         ? modelId
         : null,
   });
@@ -357,9 +382,10 @@ export function sessionAutoDiagnostics(config: Config) {
       code,
       severity,
       stage:
-        path.endsWith('stage1Model') || path.endsWith('stage1Ms')
+        code === 'stage1_same_as_main_no_fallback' ||
+        /\.stage1(Model|Ms)$/.test(path)
           ? 'stage1'
-          : path.endsWith('stage2Model') || path.endsWith('stage2Ms')
+          : /\.stage2(Model|Ms|Enabled)$/.test(path)
             ? 'stage2'
             : null,
     })),
@@ -372,8 +398,9 @@ function resolveRouteSummary(
 ): {
   summary: ClassifierModelRouteSummary;
   matchedModel?: MatchedRegistryModel;
-  spelledAuthType?: AuthType;
+  requestedAuthType?: AuthType;
   fallsBackToMainGenerator: boolean;
+  endpointIdentity?: string;
 } {
   const mainConfig = config.getContentGeneratorConfig?.();
   const mainAuthType = mainConfig?.authType;
@@ -383,9 +410,9 @@ function resolveRouteSummary(
     return {
       summary: {
         ...(selection.configuredModel !== undefined && {
-          configuredModel: selection.configuredModel,
+          configuredModel: sanitizeConfiguredModel(selection.configuredModel),
         }),
-        effectiveModel: selection.effectiveModel,
+        effectiveModel: sanitizeModelPart(selection.effectiveModel),
         source: selection.source,
         usesMainRoute: false,
       },
@@ -396,7 +423,6 @@ function resolveRouteSummary(
   const { model: modelPart, baseUrl: pin } = splitModelEndpointPin(
     selection.selector,
   );
-  const spelledAuthType = getSpelledAuthType(modelPart);
   let resolved;
   try {
     resolved = resolveModelId(modelPart, buildModelIdContext(config));
@@ -404,13 +430,12 @@ function resolveRouteSummary(
     resolved = undefined;
   }
 
-  const modelId = resolved?.modelId ?? modelPart;
-  const usesMainRoute = isClassifierModelSameAsMain(selection, config);
+  const requestedId = resolved?.modelId ?? modelPart;
+  const direct = isClassifierModelSameAsMain(selection, config);
   const matchedModel = lookupConfiguredModel(
     config,
-    modelId,
-    spelledAuthType ?? resolved?.authType,
-    spelledAuthType !== undefined,
+    requestedId,
+    resolved?.authType,
     pin,
   );
 
@@ -418,24 +443,36 @@ function resolveRouteSummary(
   const hasRegistry = Array.isArray(allConfigured) && allConfigured.length > 0;
   const registered = matchedModel ? true : hasRegistry ? false : undefined;
 
+  const fallsBackToMainGenerator =
+    !direct &&
+    !matchedModel &&
+    classifierStageFallsBackToMainModel(selection, config);
+  const usesMainRoute = direct || fallsBackToMainGenerator;
+  const effectiveModel = fallsBackToMainGenerator
+    ? splitModelEndpointPin(config.getModel()).model
+    : selection.effectiveModel;
+  const modelId = fallsBackToMainGenerator ? effectiveModel : requestedId;
+
   let authType: AuthType | undefined;
   let baseUrl: string | undefined;
   let provider: string | undefined;
-  let fallsBackToMainGenerator = false;
+  let rawEndpointUrl: string | undefined;
 
   if (usesMainRoute) {
     authType = mainAuthType ?? matchedModel?.authType ?? resolved?.authType;
-    baseUrl = mainBaseUrl ?? sanitizeBaseUrl(matchedModel?.baseUrl ?? pin);
+    baseUrl = mainBaseUrl ?? sanitizeBaseUrl(matchedModel?.baseUrl);
+    rawEndpointUrl = mainConfig?.baseUrl ?? matchedModel?.baseUrl;
     provider =
       resolveProviderId(
         config,
         authType,
         modelId,
-        mainConfig?.baseUrl ?? matchedModel?.registryBaseUrl ?? pin,
+        mainConfig?.baseUrl ?? matchedModel?.registryBaseUrl,
       ) ?? authType;
   } else if (matchedModel) {
     authType = matchedModel.authType;
     baseUrl = sanitizeBaseUrl(matchedModel.baseUrl ?? pin);
+    rawEndpointUrl = matchedModel.baseUrl ?? pin;
     provider =
       resolveProviderId(
         config,
@@ -444,26 +481,19 @@ function resolveRouteSummary(
         matchedModel.registryBaseUrl ?? pin ?? matchedModel.baseUrl,
       ) ?? authType;
   } else {
-    authType = spelledAuthType ?? resolved?.authType ?? mainAuthType;
-    const isForeignUnregistered =
-      registered === false &&
-      spelledAuthType !== undefined &&
-      mainAuthType !== undefined &&
-      spelledAuthType !== mainAuthType;
-    fallsBackToMainGenerator = isForeignUnregistered;
-    baseUrl = isForeignUnregistered
-      ? sanitizeBaseUrl(pin)
-      : (sanitizeBaseUrl(pin) ?? mainBaseUrl);
+    authType = resolved?.authType ?? mainAuthType;
+    baseUrl = sanitizeBaseUrl(pin) ?? mainBaseUrl;
+    rawEndpointUrl = pin !== undefined ? pin : mainConfig?.baseUrl;
     provider = authType;
   }
 
   return {
     summary: {
       ...(selection.configuredModel !== undefined && {
-        configuredModel: selection.configuredModel,
+        configuredModel: sanitizeConfiguredModel(selection.configuredModel),
       }),
-      effectiveModel: selection.effectiveModel,
-      modelId,
+      effectiveModel: sanitizeModelPart(effectiveModel),
+      modelId: sanitizeModelPart(modelId),
       source: selection.source,
       ...(authType !== undefined && { authType }),
       ...(provider !== undefined && { provider }),
@@ -472,8 +502,9 @@ function resolveRouteSummary(
       ...(registered !== undefined && { registered }),
     },
     matchedModel,
-    spelledAuthType,
+    requestedAuthType: resolved?.authType,
     fallsBackToMainGenerator,
+    endpointIdentity: endpointIdentityForBaseUrl(rawEndpointUrl),
   };
 }
 
@@ -481,6 +512,7 @@ function collectStageModelFindings(
   stageKey: 'stage1Model' | 'stage2Model',
   selection: ResolvedClassifierStageModel,
   resolved: ReturnType<typeof resolveRouteSummary>,
+  config: Config,
   findings: AutoModeDiagnosticFinding[],
 ): void {
   const path = `permissions.autoMode.classifier.${stageKey}`;
@@ -493,7 +525,7 @@ function collectStageModelFindings(
       path,
       message:
         `${stageLabel} model override is blank or non-string; runtime ignores it and falls back to ` +
-        `${selection.effectiveModel} (${selection.source}).`,
+        `${safeModelLabel(selection.effectiveModel)} (${selection.source}).`,
       suggestion: `Remove ${path} to inherit fastModel/mainModel cleanly, or set a valid model ID or authType:modelId.`,
     });
     return;
@@ -506,56 +538,64 @@ function collectStageModelFindings(
       path,
       message:
         `${stageLabel} model override has an invalid selector format; runtime ignores it and falls back to ` +
-        `${selection.effectiveModel} (${selection.source}).`,
+        `${safeModelLabel(selection.effectiveModel)} (${selection.source}).`,
       suggestion: `Update ${path} to a valid model ID (e.g. "qwen-turbo") or "authType:modelId" selector.`,
-    });
-    return;
-  }
-
-  const matched = resolved.matchedModel;
-  if (
-    matched &&
-    (matched.voiceOnly ||
-      matched.imageOnly ||
-      matched.visionOnly ||
-      matched.realtimeOnly)
-  ) {
-    const capabilityFlag = matched.voiceOnly
-      ? 'voiceOnly'
-      : matched.imageOnly
-        ? 'imageOnly'
-        : matched.visionOnly
-          ? 'visionOnly'
-          : 'realtimeOnly';
-    findings.push({
-      code: 'incompatible_model_override',
-      severity: 'error',
-      path,
-      message:
-        `${stageLabel} model "${resolved.summary.effectiveModel}" is marked ${capabilityFlag} ` +
-        'and cannot run structured text classification.',
-      suggestion: `Select a text/chat-capable model for ${path} (or remove the override to inherit fastModel/mainModel).`,
     });
     return;
   }
 
   if (selection.source !== stageKey) return;
 
+  const matched = resolved.matchedModel;
+  if (
+    matched &&
+    (matched.voiceOnly ||
+      matched.imageOnly ||
+      matched.realtimeOnly ||
+      matched.videoOnly)
+  ) {
+    const capabilityFlag = matched.videoOnly
+      ? 'videoOnly'
+      : matched.voiceOnly
+        ? 'voiceOnly'
+        : matched.imageOnly
+          ? 'imageOnly'
+          : 'realtimeOnly';
+    findings.push({
+      code: 'incompatible_model_override',
+      severity: 'error',
+      path,
+      message:
+        `${stageLabel} model "${safeModelLabel(resolved.summary.effectiveModel)}" is marked ${capabilityFlag} ` +
+        'and cannot run structured text classification.',
+      suggestion: `Select a text/chat-capable model for ${path} (or remove the override to inherit fastModel/mainModel).`,
+    });
+    return;
+  }
+
   const trimmedConfigured = selection.configuredModel?.trim();
   if (trimmedConfigured === 'inherit' || trimmedConfigured === 'fast') return;
-  if (resolved.summary.usesMainRoute) return;
+  if (resolved.summary.usesMainRoute && !resolved.fallsBackToMainGenerator)
+    return;
 
   if (resolved.summary.registered === false) {
-    const isCrossAuth = resolved.fallsBackToMainGenerator;
+    const requestedModel = safeModelLabel(selection.effectiveModel);
+    const mainAuthType = config.getContentGeneratorConfig?.()?.authType;
+    const isCrossAuth =
+      resolved.requestedAuthType !== undefined &&
+      mainAuthType !== undefined &&
+      resolved.requestedAuthType !== mainAuthType;
     findings.push({
       code: 'unregistered_model_override',
       severity: 'warning',
       path,
       message: isCrossAuth
-        ? `${stageLabel} model "${resolved.summary.effectiveModel}" is not registered under ` +
-          `authType "${resolved.spelledAuthType}"; runtime cannot build a separate client and will fall back to the main session route.`
-        : `${stageLabel} model "${resolved.summary.effectiveModel}" was not found in configured modelProviders; ` +
-          'runtime will reuse the active session endpoint, which may fail if the endpoint does not serve this model ID.',
+        ? `${stageLabel} model "${requestedModel}" is not registered under ` +
+          `authType "${resolved.requestedAuthType}"; runtime cannot build a separate client and will fall back to the main session route.`
+        : resolved.fallsBackToMainGenerator
+          ? `${stageLabel} model "${requestedModel}" is not registered at the pinned endpoint; runtime will fall back to the main session route.`
+          : `${stageLabel} model "${requestedModel}" was not found in configured modelProviders; ` +
+            'runtime will reuse the active session endpoint, which may fail if the endpoint does not serve this model ID.',
       suggestion: `Verify the model ID spelling or register it under modelProviders before setting ${path}.`,
     });
   }
@@ -612,12 +652,14 @@ function evaluateStageTimeout(
     !Number.isFinite(raw) ||
     raw < MIN_CLASSIFIER_TIMEOUT_MS
   ) {
+    const rawDisplay =
+      typeof raw === 'number' ? String(raw) : safeModelLabel(String(raw));
     findings.push({
       code: 'timeout_below_floor',
       severity: 'warning',
       path,
       message:
-        `${label} timeout (${String(raw)}) is invalid or below the ${MIN_CLASSIFIER_TIMEOUT_MS}ms floor; ` +
+        `${label} timeout (${rawDisplay}) is invalid or below the ${MIN_CLASSIFIER_TIMEOUT_MS}ms floor; ` +
         `runtime ignores it and uses the default ${fallbackMs}ms.`,
       suggestion: `Set ${path} to a finite number >= ${MIN_CLASSIFIER_TIMEOUT_MS}ms, or remove it to use the default.`,
     });
@@ -660,7 +702,7 @@ function collectShellAndHintFindings(
       SHELL_LIKE_CANONICAL_TOOLS.has(parseRule(rule).toolName),
     );
     const broadShellAllowHints = allowHints.filter(
-      (entry) =>
+      (entry): entry is string =>
         typeof entry === 'string' && BROAD_SHELL_ALLOW_HINT_PATTERN.test(entry),
     );
     if (shellAllowRules.length > 0 || broadShellAllowHints.length > 0) {
@@ -672,12 +714,12 @@ function collectShellAndHintFindings(
       }
       if (broadShellAllowHints.length > 0) {
         reasons.push(
-          `${broadShellAllowHints.length} permissions.autoMode.hints.allow entry(ies) broadly allow shell/read-only commands`,
+          `${broadShellAllowHints.length} permissions.autoMode.hints.allow entry(ies) match broad shell/read-only phrasing (ignore if this hint is meant to narrow)`,
         );
       }
       findings.push({
         code: 'classify_all_shell_allow_conflict',
-        severity: 'warning',
+        severity: shellAllowRules.length > 0 ? 'warning' : 'info',
         path: 'permissions.autoMode.classifyAllShell',
         message:
           `classifyAllShell is enabled while ${reasons.join(' and ')}; ` +
@@ -816,63 +858,31 @@ function buildDataFlowSummary(
   stage1: ReturnType<typeof resolveRouteSummary>,
   stage2: ReturnType<typeof resolveRouteSummary>,
   mainFallback: ClassifierMainFallbackSummary,
-  mainRoute: ClassifierModelRouteSummary,
+  mainRoute: ReturnType<typeof resolveRouteSummary>,
   forwardsMcpArguments: boolean,
   classifyAllShell: boolean,
 ): ClassifierDataFlowSummary {
-  const effectiveFlowRoute = (
-    resolved: ReturnType<typeof resolveRouteSummary>,
-  ): {
-    authType?: AuthType;
-    provider?: string;
-    baseUrl?: string;
-    model: string;
-    distinctFromMain: boolean;
-  } => {
-    if (resolved.fallsBackToMainGenerator) {
-      return {
-        authType: mainRoute.authType,
-        provider: mainRoute.provider,
-        baseUrl: mainRoute.baseUrl,
-        model: mainRoute.effectiveModel,
-        distinctFromMain: false,
-      };
-    }
-    return {
-      authType: resolved.summary.authType,
-      provider: resolved.summary.provider,
-      baseUrl: resolved.summary.baseUrl,
-      model: resolved.summary.effectiveModel,
-      distinctFromMain:
-        !resolved.summary.usesMainRoute &&
-        !endpointMatchesMain(resolved.summary, mainRoute),
-    };
-  };
-
-  const stage1Flow = effectiveFlowRoute(stage1);
-  const stage2Flow = effectiveFlowRoute(stage2);
-
   const activeStages: Array<{
     stage: ClassifierStageName;
-    flow: {
-      authType?: AuthType;
-      provider?: string;
-      baseUrl?: string;
-      model: string;
-    };
+    flow: ClassifierModelRouteSummary;
+    endpointIdentity?: string;
   }> = [
-    { stage: 'stage1', flow: stage1Flow },
-    { stage: 'stage2', flow: stage2Flow },
+    {
+      stage: 'stage1',
+      flow: stage1.summary,
+      endpointIdentity: stage1.endpointIdentity,
+    },
+    {
+      stage: 'stage2',
+      flow: stage2.summary,
+      endpointIdentity: stage2.endpointIdentity,
+    },
   ];
   if (mainFallback.enabled) {
     activeStages.push({
       stage: 'mainFallback',
-      flow: {
-        authType: mainFallback.route.authType,
-        provider: mainFallback.route.provider,
-        baseUrl: mainFallback.route.baseUrl,
-        model: mainFallback.route.effectiveModel,
-      },
+      flow: mainFallback.route,
+      endpointIdentity: mainRoute.endpointIdentity,
     });
   }
 
@@ -887,11 +897,10 @@ function buildDataFlowSummary(
     }
   >();
 
-  for (const { stage, flow } of activeStages) {
+  for (const { stage, flow, endpointIdentity } of activeStages) {
     const key = JSON.stringify([
       flow.authType ?? null,
-      flow.provider ?? null,
-      flow.baseUrl ?? null,
+      endpointIdentity ?? `unknown:${stage}`,
     ]);
     let entry = endpointMap.get(key);
     if (!entry) {
@@ -905,8 +914,8 @@ function buildDataFlowSummary(
       endpointMap.set(key, entry);
     }
     entry.stages.push(stage);
-    if (!entry.models.includes(flow.model)) {
-      entry.models.push(flow.model);
+    if (!entry.models.includes(flow.effectiveModel)) {
+      entry.models.push(flow.effectiveModel);
     }
   }
 
@@ -914,8 +923,16 @@ function buildDataFlowSummary(
     endpointMap.values(),
   );
 
-  const usesDistinctClassifierEndpoint =
-    stage1Flow.distinctFromMain || stage2Flow.distinctFromMain;
+  const usesDistinctClassifierEndpoint = [stage1, stage2].some(
+    (route) =>
+      !route.summary.usesMainRoute &&
+      !endpointMatchesMain(
+        route.summary,
+        route.endpointIdentity,
+        mainRoute.summary,
+        mainRoute.endpointIdentity,
+      ),
+  );
 
   return {
     endpoints,
@@ -931,33 +948,26 @@ function endpointMatchesMain(
     provider?: string;
     baseUrl?: string;
   },
+  candidateIdentity: string | undefined,
   mainRoute: ClassifierModelRouteSummary,
+  mainIdentity: string | undefined,
 ): boolean {
   if (
     candidate.authType !== undefined &&
-    mainRoute.authType !== undefined &&
     candidate.authType !== mainRoute.authType
   ) {
     return false;
   }
-  if (
-    candidate.baseUrl !== undefined &&
-    mainRoute.baseUrl !== undefined &&
-    candidate.baseUrl !== mainRoute.baseUrl
-  ) {
-    return false;
-  }
-  if (
-    candidate.provider !== undefined &&
-    mainRoute.provider !== undefined &&
-    candidate.provider !== mainRoute.provider
-  ) {
+  if (mainIdentity === undefined || candidateIdentity !== mainIdentity) {
     return false;
   }
   return true;
 }
 
-function formatEndpointLabel(endpoint: ClassifierEndpointSummary): string {
+function formatEndpointIdentityLabel(
+  endpoint: ClassifierModelRouteSummary,
+  stage: string,
+): string {
   const parts: string[] = [];
   if (endpoint.provider) {
     parts.push(
@@ -971,64 +981,8 @@ function formatEndpointLabel(endpoint: ClassifierEndpointSummary): string {
   if (endpoint.baseUrl) {
     parts.push(endpoint.baseUrl);
   }
-  return parts.length > 0 ? parts.join(' @ ') : 'unknown endpoint';
-}
-
-function lookupConfiguredModel(
-  config: Config,
-  modelId: string,
-  preferredAuthType: AuthType | undefined,
-  strictAuthType: boolean,
-  pinBaseUrl: string | undefined,
-): MatchedRegistryModel | undefined {
-  const modelsConfig = config.getModelsConfig?.();
-  const mainAuthType = config.getContentGeneratorConfig?.()?.authType;
-
-  const candidateAuthTypes: AuthType[] = [];
-  if (strictAuthType) {
-    if (preferredAuthType) candidateAuthTypes.push(preferredAuthType);
-  } else {
-    for (const auth of [preferredAuthType, mainAuthType, ...ALL_AUTH_TYPES]) {
-      if (auth && !candidateAuthTypes.includes(auth)) {
-        candidateAuthTypes.push(auth);
-      }
-    }
-  }
-
-  if (modelsConfig?.getResolvedModel) {
-    for (const authType of candidateAuthTypes) {
-      const resolved =
-        pinBaseUrl !== undefined
-          ? modelsConfig.getResolvedModel(authType, modelId, pinBaseUrl)
-          : modelsConfig.getResolvedModel(authType, modelId);
-      if (resolved) return resolved;
-    }
-  }
-
-  const allConfigured = config.getAllConfiguredModels?.(
-    strictAuthType && preferredAuthType ? [preferredAuthType] : undefined,
-  );
-  if (!Array.isArray(allConfigured) || allConfigured.length === 0) {
-    return undefined;
-  }
-
-  const matchesModel = (model: AvailableModel): boolean => {
-    if (model.id !== modelId) return false;
-    if (pinBaseUrl !== undefined) {
-      return (
-        model.registryBaseUrl === pinBaseUrl || model.baseUrl === pinBaseUrl
-      );
-    }
-    return true;
-  };
-
-  for (const authType of candidateAuthTypes) {
-    const found = allConfigured.find(
-      (model) => model.authType === authType && matchesModel(model),
-    );
-    if (found) return found;
-  }
-  return strictAuthType ? undefined : allConfigured.find(matchesModel);
+  const rendered = parts.length > 0 ? parts.join(' @ ') : 'unknown endpoint';
+  return `${rendered} (${stage})`;
 }
 
 function resolveProviderId(
@@ -1054,11 +1008,7 @@ function resolveProviderId(
         providerProtocol,
       );
       if (protocol !== authType) continue;
-      if (
-        targetBaseUrl !== undefined &&
-        entry.baseUrl !== undefined &&
-        sanitizeBaseUrl(entry.baseUrl) === sanitizeBaseUrl(targetBaseUrl)
-      ) {
+      if (targetBaseUrl !== undefined && entry.baseUrl === targetBaseUrl) {
         return providerId;
       }
       firstMatch ??= providerId;
@@ -1067,14 +1017,23 @@ function resolveProviderId(
   return firstMatch;
 }
 
-function getSpelledAuthType(modelPart: string): AuthType | undefined {
-  const colonIndex = modelPart.indexOf(':');
-  if (colonIndex === -1) return undefined;
-  const candidate = modelPart.slice(0, colonIndex).trim();
-  return KNOWN_AUTH_TYPES.has(candidate) ? (candidate as AuthType) : undefined;
+function sanitizeModelDisplayPart(model: string): string {
+  let safe = '';
+  for (const char of model) {
+    const code = char.charCodeAt(0);
+    if (code > 0x1f && code !== 0x7f) safe += char;
+  }
+  return safe.slice(0, 80);
 }
 
-function sanitizeBaseUrl(raw: string | undefined): string | undefined {
+function safeModelLabel(value: string | undefined): string {
+  const safe = value ? sanitizeModelPart(value) : '';
+  return safe || 'unknown';
+}
+
+function endpointIdentityForBaseUrl(
+  raw: string | undefined,
+): string | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) return undefined;
   try {
@@ -1084,12 +1043,106 @@ function sanitizeBaseUrl(raw: string | undefined): string | undefined {
     parsed.search = '';
     parsed.hash = '';
     const pathname = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.origin}${pathname}`;
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return `${parsed.origin}${pathname}`;
+    }
+    if (parsed.host) {
+      return `${parsed.protocol}//${parsed.host}${pathname}`;
+    }
+    if (pathname.includes('@')) {
+      const atIndex = pathname.lastIndexOf('@');
+      return `${parsed.protocol}${pathname.slice(atIndex + 1)}`;
+    }
+    return `${parsed.protocol}${pathname}`;
   } catch {
-    return trimmed
-      .replace(/[?#].*$/, '')
-      .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, '$1')
-      .replace(/\/+$/, '');
+    return undefined;
+  }
+}
+
+const SAFE_MODEL_PART_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._:/+-]*$/;
+const SAFE_BASE_URL_PATH_PATTERN =
+  /^\/(?:v\d+(?:alpha|beta)?\d*|api\/v\d+(?:alpha|beta)?\d*)$/i;
+const KNOWN_AUTH_TYPES = new Set<string>(Object.values(AuthType));
+
+function sanitizeModelPart(model: string): string {
+  const trimmed = model.trim();
+  if (!trimmed) return sanitizeModelDisplayPart(model);
+  if (trimmed.includes('://') || trimmed.startsWith('//')) {
+    const redacted = sanitizeBaseUrl(trimmed);
+    return sanitizeModelDisplayPart(redacted ?? '');
+  }
+  const firstSlash = trimmed.indexOf('/');
+  if (firstSlash > 0) {
+    const firstSegment = trimmed.slice(0, firstSlash);
+    const colonIndex = firstSegment.indexOf(':');
+    const hostPart =
+      colonIndex > 0 ? firstSegment.slice(0, colonIndex) : firstSegment;
+    const hasKnownAuthPrefix =
+      colonIndex > 0 && KNOWN_AUTH_TYPES.has(firstSegment.slice(0, colonIndex));
+    const alphaTld = /\.[A-Za-z]{2,}/.test(hostPart);
+    const numericHost = /^\d+(?:\.\d+)+$/.test(hostPart);
+    const hostnameShaped =
+      alphaTld ||
+      numericHost ||
+      firstSegment === 'localhost' ||
+      (colonIndex > 0 && !hasKnownAuthPrefix);
+    if (hostnameShaped) {
+      const redacted = sanitizeBaseUrl(trimmed);
+      return sanitizeModelDisplayPart(redacted ?? '');
+    }
+  }
+  if (!SAFE_MODEL_PART_PATTERN.test(trimmed)) return '';
+  return sanitizeModelDisplayPart(model);
+}
+
+function sanitizeConfiguredModel(raw: string): string {
+  const { model, baseUrl } = splitModelEndpointPin(raw);
+  const safeModel = sanitizeModelPart(model);
+  if (baseUrl !== undefined) {
+    const sanitizedBaseUrl = sanitizeBaseUrl(baseUrl);
+    return sanitizedBaseUrl ? `${safeModel}\0${sanitizedBaseUrl}` : safeModel;
+  }
+  return raw.includes('\0') ? safeModel : sanitizeModelPart(raw);
+}
+
+function sanitizeSafeBaseUrlPath(pathname: string): string | undefined {
+  const trimmed = pathname.replace(/\/+$/, '');
+  if (!trimmed) return '';
+  return SAFE_BASE_URL_PATH_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
+function sanitizeBaseUrl(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    const hasQueryOrHash = parsed.search !== '' || parsed.hash !== '';
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    if (pathname.includes('@')) return undefined;
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const safePath = sanitizeSafeBaseUrlPath(pathname);
+      return `${parsed.origin}${safePath ?? ''}`;
+    }
+    if (parsed.host) {
+      const safePath = sanitizeSafeBaseUrlPath(pathname);
+      return `${parsed.protocol}//${parsed.host}${safePath ?? ''}`;
+    }
+    // No trustworthy authority for opaque URLs; fail closed on query/hash,
+    // userinfo lookalikes, or non-port hosts.
+    if (hasQueryOrHash) return undefined;
+    const firstSlash = pathname.indexOf('/');
+    const firstSegment =
+      firstSlash === -1 ? pathname : pathname.slice(0, firstSlash);
+    if (!/^\d+$/.test(firstSegment)) return undefined;
+    const remainder = firstSlash === -1 ? '' : pathname.slice(firstSlash);
+    const safeRemainder = sanitizeSafeBaseUrlPath(remainder);
+    return `${parsed.protocol}${firstSegment}${safeRemainder ?? ''}`;
+  } catch {
+    return undefined;
   }
 }
 

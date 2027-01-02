@@ -589,6 +589,42 @@ class HttpRuntimeTransportTest {
     }
 
     @Test
+    void observesLiveLabelsBeforeInstallWithoutReadingOrWritingTheProofCache() throws Exception {
+        var request = ManagedContextProtocolTest.request();
+        var seed = ManagedContextProtocolTest.seed();
+        var lease = contextLease(seed);
+        var runtime = ready(request, seed, lease);
+        var boot = ManagedContextProtocol.boot(request, seed).toWire();
+        var proof = ManagedContextProtocol.attestationResponse(boot);
+        var response = new LinkedHashMap<String, Object>(proof);
+        var labels = Map.of("platform", "linux", "arch", "arm64", "osVersion", "Linux 6.8.1");
+        response.put("workerEnvironment", labels);
+        transport.withAttestationCacheTtl(Duration.ofMinutes(1));
+        reply.set(json(200, JsonCodec.encode(response)));
+        assertEquals(labels, transport.observeWorkerEnvironment(runtime).toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertEquals(ManagedContextProtocol.ATTEST_PATH, capturedPath.get());
+        assertEquals("1", capturedHeaders.get().getFirst("X-Qwen-Managed-Worker-Environment"));
+        assertEquals("Bearer " + lease.getToken(), capturedHeaders.get().getFirst("Authorization"));
+        assertEquals(JSON.valueToTree(ManagedContextProtocol.attestationRequest(boot)), JSON.readTree(captured.get()));
+        assertThrows(ExecutionException.class, () -> transport.attest(lease, request, seed)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertNull(capturedHeaders.get().getFirst("X-Qwen-Managed-Worker-Environment"));
+        reply.set(json(200, JsonCodec.encode(proof)));
+        transport.attest(lease, request, seed).toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertEquals(Map.of(), transport.observeWorkerEnvironment(runtime).toCompletableFuture().get(3, TimeUnit.SECONDS));
+        response.put("workerEnvironment", Map.of("platform", "linux", "arch", "arm64", "token", "private"));
+        reply.set(json(200, JsonCodec.encode(response)));
+        assertThrows(ExecutionException.class, () -> transport.observeWorkerEnvironment(runtime)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS));
+        response.put("workerEnvironment", labels);
+        response.put("leaseId", "different");
+        reply.set(json(200, JsonCodec.encode(response)));
+        assertThrows(ExecutionException.class, () -> transport.observeWorkerEnvironment(runtime)
+                .toCompletableFuture().get(3, TimeUnit.SECONDS));
+        assertEquals(6, requestCount.get());
+    }
+
+    @Test
     void admitsOnlyTheExactV3AttestationAndInstallationReceipt() throws Exception {
         RuntimeProvisionRequest request = ManagedContextProtocolTest.request();
         RuntimeProvisionSeed seed = ManagedContextProtocolTest.seed();
@@ -616,7 +652,14 @@ class HttpRuntimeTransportTest {
         assertTrue(BrokerValues.sameJsonMap(receipt, transport.installContext(runtime, session,
                 "op-1", binding).toCompletableFuture().get(2, TimeUnit.SECONDS)));
         assertEquals(ManagedContextProtocol.CONTEXT_PATH, capturedPath.get());
+        assertEquals("1", capturedHeaders.get().getFirst("X-Qwen-Managed-Worker-Environment"));
         assertEquals("会话-𝄞", JSON.readTree(captured.get()).required("sessionId").asText());
+        var extended = new LinkedHashMap<>(receipt);
+        var environment = Map.of("platform", "linux", "arch", "arm64", "executionEnvironment", "external");
+        extended.put("workerEnvironment", environment);
+        reply.set(json(200, JsonCodec.encode(extended)));
+        assertEquals(environment, transport.installContext(runtime, session, "op-1", binding)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS).get("workerEnvironment"));
         for (String field : receipt.keySet()) {
             Map<String, Object> wrong = new LinkedHashMap<>(receipt);
             wrong.put(field, receipt.get(field) instanceof Number

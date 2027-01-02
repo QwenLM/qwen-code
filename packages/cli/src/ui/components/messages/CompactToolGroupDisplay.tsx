@@ -7,8 +7,8 @@
 import React from 'react';
 import {
   autoApprovalGroupDisplay,
-  autoApprovalToneColor,
   autoApprovalReviewDelayMs,
+  useClampedAutoApproval,
 } from '../../opentui/auto-approval-ui.js';
 import {
   buildToolSummary,
@@ -29,7 +29,7 @@ import {
 } from '../shared/ToolStatusIndicator.js';
 import { ToolElapsedTime } from '../shared/ToolElapsedTime.js';
 import { formatDuration } from '../../utils/formatters.js';
-import { theme } from '../../semantic-colors.js';
+import { autoApprovalColor, theme } from '../../semantic-colors.js';
 
 interface CompactToolGroupDisplayProps {
   toolCalls: IndividualToolCallDisplay[];
@@ -112,18 +112,23 @@ export function estimateCompactToolGroupHeight(
   _contentWidth: number,
 ): number {
   if (!toolCalls.length) return 0;
-  // The delayed reveal refreshes only the child, not the parent height budget.
-  return autoApprovalGroupDisplay(toolCalls, Infinity) ? 2 : 1;
+  // The child's 500 ms timer can reveal the row without re-rendering the parent.
+  return toolCalls.some(({ autoApproval }) => autoApproval) ? 2 : 1;
 }
 
-function CompactApproval({
+export function CompactApproval({
   toolCalls,
   contentWidth,
 }: CompactToolGroupDisplayProps) {
-  const [, refresh] = React.useReducer((n: number) => n + 1, 0);
+  const clampAutoApproval = useClampedAutoApproval();
+  const clampedCalls = toolCalls.map((tool) => ({
+    ...tool,
+    autoApproval: clampAutoApproval(tool.autoApproval),
+  }));
+  const [tick, refresh] = React.useReducer((n: number) => n + 1, 0);
   const now = Date.now();
   let next = Infinity;
-  for (const { autoApproval } of toolCalls) {
+  for (const { autoApproval } of clampedCalls) {
     if (autoApproval?.result !== 'reviewing') continue;
     const started = autoApproval.stages[0]?.startedAt;
     if (started === undefined) continue;
@@ -134,15 +139,12 @@ function CompactApproval({
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(refresh, Math.max(0, next - Date.now()));
     return () => clearTimeout(timer);
-  }, [next]);
-  const approval = autoApprovalGroupDisplay(toolCalls, now);
+  }, [next, tick]);
+  const approval = autoApprovalGroupDisplay(clampedCalls, now);
   if (!approval) return null;
   return (
     <Box width={contentWidth} paddingLeft={STATUS_INDICATOR_WIDTH} height={1}>
-      <Text
-        wrap="truncate-end"
-        color={autoApprovalToneColor(approval.tone, theme)}
-      >
+      <Text wrap="truncate-end" color={autoApprovalColor(approval.tone)}>
         {approval.label}
         {approval.detail && ` · ${approval.detail}`}
       </Text>

@@ -707,6 +707,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       '/internal/managed-runtime/v2/publication:read',
       '/internal/managed-runtime/v2/publication:renew',
       '/internal/managed-runtime/v2/publication:ack',
+      '/internal/managed-runtime/v2/publication:discard',
       '/internal/managed-runtime/v2/publication:stop-drained',
     ];
     expect(ready.publication?.paths).toEqual(expectedPublicationPaths);

@@ -257,6 +257,8 @@ export interface HostedSession {
   workspaceContext?: string;
   /** The user instructions the Session pinned at creation, if any. */
   userInstructions?: string;
+  /** The last host instructions a Turn read; each Turn names its own text. */
+  hostInstructions?: { readonly digest: string; readonly text: string };
   monitorWake?: HostedMonitorWakeScheduler;
   /** The shared aftermath of a wake turn that died inside its attempt:
    * settles its run, its parked Runtime executions and the consume write,

@@ -31,9 +31,8 @@ AUTO 审批决策已经以显式快照发布，但 OpenTUI CLI 工具 transcript
 
 ### 范围内
 
-- `packages/cli/src/ui/**` 生产代码，包括 OpenTUI 事件投影、live history 折叠、工具卡渲染、本地 CLI 类型和现有 Auto 模式本地化（如有必要）。
-- 投影、状态映射、渲染、本地化和兼容性的 CLI collocated 测试。
-- 本设计文档与 `.qwen/e2e-tests/auto-approval-cli-ui.md` 测试计划。
+- OpenTUI 事件投影与实时历史折叠、Ink 调度器投影、共享显示映射，以及两套渲染器的工具卡和测试。
+- 通过共享 i18n 词典本地化标签。CLI 不持久化快照，也不在恢复会话时重建审查。
 
 ### 范围外
 
@@ -48,7 +47,7 @@ AUTO 审批决策已经以显式快照发布，但 OpenTUI CLI 工具 transcript
 
 使用已有 core `AutoApprovalSnapshot` 类型增加可选的 UI-only `autoApproval` 字段。live scheduler 回调在调用带有快照时发出 `auto-approval` 中性事件。事件只包含已有的安全快照字段，不附带请求参数、用户 prompt、推理或原始错误。
 
-本地 `IndividualToolCallDisplay` 和 `tool_group` 路径也携带可选快照，使已生成的工具 history item 能一致地投影。旧 history item 缺少该字段时保持不变。canonical history 投影仅在可选字段存在时发出事件。
+Ink 的 `useReactToolScheduler` 将可选快照传给 `IndividualToolCallDisplay`。OpenTUI 从实时调度器更新接收快照，而非通过 canonical history 投影。旧历史和非 Auto 调用保持不变。
 
 ### 增量折叠
 
@@ -61,11 +60,17 @@ AUTO 审批决策已经以显式快照发布，但 OpenTUI CLI 工具 transcript
 - `reviewing` 只有在审查持续约 500ms 后才有资格显示；标签包含 `Auto · reviewing` 和当前阶段。
 - 终态使用显式结果：`approved`、`blocked`、`fallback` 或 `cancelled`。
 - 来源使用紧凑的安全标签，例如 `classifier`、`fast path`、`destructive guard`、`policy` 或 `allow rule`；未知未来来源使用中性的 `source` 标签，不泄露内部值。
-- 阶段行只显示 `fast`、`thinking` 和 `main`。阶段没有 model 或 token 字段时省略该字段。未知或缺失 token 省略；真实零值保留为 `0`。
+- 阶段行只显示 `fast`、`thinking` 和 `main`。阶段没有 model 或 token 字段时省略该字段。未知或缺失 token 省略；真实零值保留为 `0`。模型标识在显示前会去除终端控制序列并压平为单行。
 - 仅在存在时显示耗时，并使用现有 CLI duration 约定格式化。
 - 映射不读取 `tool-end.success`、`tool-end.summary`、确认结果、工具输出、args 或错误文本来创建 Auto 状态。
 
-### 工具卡布局
+### OpenTUI 与 Ink 布局
+
+OpenTUI `transcript-view` 与 Ink `ToolMessage` 按相同规则逐调用展示：从首个阶段的 `startedAt` 起计 500 ms，而非从分组创建时起计。即使 props 不变，到期也要重新判断。若 `startedAt` 超前（例如远端 daemon 时钟快于本地），将其钳制到首次本地观测时间，使等待不超过 500 ms。OpenTUI 紧凑组同样基于成员快照和该计时器计算摘要，而非在投影时冻结。终态立即显示。`approved` 用绿色，`reviewing` 和 `fallback` 用黄色，`blocked` 和 `cancelled` 用红色。
+
+Ink `CompactToolGroupDisplay` 对单个调用保留单卡行。多个调用则逐项判断是否达到展示阈值，再用一行汇总可见结果的计数。含阻止或取消结果时保留错误色。子组件可在父组件不重渲染时自行显示审批行，因此 Ink 在计时器触发前就预留高度。紧凑组只要包含快照就预留一行。对于展开的调用，`ToolGroupMessage` 通常为每个终态快照或已有阶段的进行中审查预留一行。
+
+在较矮的终端中，先为工具标题、参数行以及 `MaxSizedBox` 显示截断结果所需的两行预留空间。逐条显示审批状态会超出高度时，将展开调用的审批状态合并为一行摘要。如果连一行摘要也放不下，则优先保留工具输出。按 Ctrl+O 仍可逐条查看审批详情。
 
 Auto 详情在可用时作为工具标题下、工具输出前的一行紧凑状态文本。它复用现有卡片缩进和宽度预算，在窄终端安全截断。现有工具 glyph、描述、args 设置、结果正文和确认箭头保持不变。没有 `autoApproval` 的调用不显示 Auto 行。
 
@@ -95,26 +100,36 @@ Auto 详情在可用时作为工具标题下、工具输出前的一行紧凑状
 
 ## 受影响文件
 
-预期生产文件：
+生产文件及共享词典依赖：
 
 - `packages/cli/src/ui/types.ts`
 - `packages/cli/src/ui/hooks/useReactToolScheduler.ts`
 - `packages/cli/src/ui/opentui/event-adapter.ts`
 - `packages/cli/src/ui/opentui/live-session.ts`
 - `packages/cli/src/ui/opentui/live-session-model.ts`
-- `packages/cli/src/ui/opentui/item-projection.ts`
-- `packages/cli/src/ui/opentui/messages.tsx`
+- `packages/cli/src/ui/components/messages/ToolGroupMessage.tsx` — Ink 高度预算。
+- `packages/cli/src/ui/semantic-colors.ts` — Ink 主题颜色。
+- `packages/serve/src/support/i18n/locales/*.js` — CLI 共享标签词典。
+- `packages/cli/src/ui/opentui/auto-approval-ui.ts` — 共享延迟、标签与分组计数。
 - `packages/cli/src/ui/opentui/transcript-view.tsx`
-- 仅在需要调整既有 Auto 进入文案时修改 `packages/cli/src/i18n/**`。
+- `packages/cli/src/ui/components/messages/ToolMessage.tsx`
+- `packages/cli/src/ui/components/messages/CompactToolGroupDisplay.tsx`
 
-预期测试文件是上述文件的 collocated 测试，主要包括 `live-session.test.ts`、`live-session-model.test.ts`、`messages.test.tsx`、`transcript-view.test.tsx`、`item-projection.test.ts`、`useReactToolScheduler.test.tsx`，以及必要的本地化测试。
+受影响的测试（在 `packages/cli` 运行）：
+
+```bash
+npx vitest run src/ui/hooks/useReactToolScheduler.test.tsx \
+  src/ui/opentui/{auto-approval-ui,live-session,live-session-model}.test.ts \
+  src/ui/opentui/transcript-view.auto-approval.test.tsx \
+  src/ui/components/messages/{ToolMessage.auto-approval,CompactToolGroupDisplay,ToolGroupMessage.heightBudget}.test.tsx
+```
 
 ## 验证计划
 
-1. 使用全局安装的 `qwen` CLI，在隔离 HOME/runtime 中运行已有 Auto 审批 E2E harness（如环境支持），记录当前工具卡不会展示 S1 快照生命周期。
-2. 运行事件投影、折叠、纯显示映射、工具卡渲染、本地化、旧数据兼容、替换、取消和窄宽度的 CLI 聚焦单测。
-3. 运行 `npm run build`、`npm run typecheck` 和仓库要求的受影响包格式化/lint 检查。
-4. 在本地构建 CLI 上运行完成后的 E2E 计划（环境支持 Auto model fixture 时）。
+1. 在仓库根目录运行 `npm run build && npm run typecheck && npm run bundle`。
+2. 运行上述 CLI 测试。
+3. 确认长审查无需新帧也能到期显示，终态原位替换，旧调用不增加行或预留高度。
+4. 在已配置模型的临时工作区对比全局 `qwen` 和本地构建 `node <repo>/dist/cli.js`。进入 Auto 模式，请模型通过 shell 列出文件，再在默认模式重复。将审批行与 shell 输出分开核对；模型未触发的时间边界与结果用上述测试验证。
 5. 对完整 diff 做两轮开放式自审；任何修复后重跑受影响检查，并在提交前做聚焦 code review。
 
 ## 验收标准

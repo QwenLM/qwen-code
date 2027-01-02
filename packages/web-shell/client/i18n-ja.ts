@@ -2406,7 +2406,21 @@ ${v.url}`
   'workflowRuns.starting': '開始しています…',
   'workflowRuns.runNamed': (v) => `実行 ${v?.['name'] ?? ''}`,
   'workflowRuns.startFailed':
-    '保存されたワークフローを開始できませんでした。更新して再試行してください。',
+    '開始を確認できません。保存済み一覧を更新し、ワークスペースの信頼設定と実行記録を確認してください。',
+  'workflowRuns.startInvalid':
+    '検証に失敗しました。ワークフローの定義と入力を確認してください。',
+  'workflowRuns.startBusy':
+    'セッションまたはサービスがビジーです。処理が終わってから更新してください。',
+  'workflowRuns.startAccess':
+    'アクセスが拒否されました。ログイン状態とワークスペースの権限を確認してください。',
+  'workflowRuns.startSession':
+    'セッションを利用できません。再接続するか、このプロジェクトでセッションを開いてください。',
+  'workflowRuns.startTimeout':
+    '開始要求がタイムアウトしました。すでに開始された可能性があります。再度開始する前に更新し、「実行中」と「履歴」を確認してください。',
+  'workflowRuns.startUnknown':
+    '開始を確認できません。接続を確認し、再度開始する前に更新して「実行中」と「履歴」を確認してください。',
+  'workflowRuns.startUnsupported':
+    'このセッションはワークフローの引数に対応していません。再接続してから再試行してください。',
   'scheduledTasks.reference.extension': '拡張機能',
   'scheduledTasks.reference.skill': 'スキル',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -4573,11 +4587,8 @@ ${v.url}`
   'memory.status': 'ワークスペースとユーザーのメモリファイル',
   'memory.unknown': '不明',
   'memory.write': 'メモリの内容を書き込む',
-  'mode.auto': 'Auto',
-  'mode.auto.desc':
-    '安全なツール呼び出しを自動承認し、危険な操作はブロックまたは確認します',
   'mode.auto.notice':
-    'Auto が有効になりました。安全なツール呼び出しは自動承認され、危険な操作はブロックまたは確認されます。終了するには: Shift+Tab または /approval-mode default。',
+    'Auto が有効になりました。安全なツール呼び出しは自動承認され、危険な操作はブロックまたは確認されます。Auto を終了するには、承認モードのメニューに他のモードがあれば、その中から選択してください。',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
@@ -4592,6 +4603,7 @@ ${v.url}`
         'autoApproval.source.allow-rule': '許可ルール',
         'autoApproval.source.classifier': '自動評価',
         'autoApproval.source.fallback': '手動フォールバック',
+        'autoApproval.source.fast-path:shell': 'シェル高速パス',
         'autoApproval.source.fast-path:non-shell': 'ワークスペース高速パス',
         'autoApproval.source.blocked:destructive-command': '破壊的コマンド保護',
         'autoApproval.reasonLabel': '理由',
@@ -4611,8 +4623,8 @@ ${v.url}`
         'autoApproval.reason.consecutive_block': '連続ブロック上限',
         'autoApproval.reason.consecutive_unavailable': '連続利用不可上限',
         'autoApproval.reason.total_denial': 'セッション拒否上限',
-        'autoApproval.stage.fast': 'Fast',
-        'autoApproval.stage.thinking': 'Thinking',
+        'autoApproval.stage.fast': '高速',
+        'autoApproval.stage.thinking': '思考',
         'autoApproval.stage.main': 'メインモデル',
         'autoApproval.stageStatus.running': '実行中',
         'autoApproval.stageStatus.completed': '完了',
@@ -4629,7 +4641,6 @@ ${v.url}`
   'mode.name.plan': 'プラン',
   'mode.name.default': 'デフォルト',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'Auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': '実行前に計画を立てる',
   'plan.toggle.off': (v) =>
@@ -4674,7 +4685,7 @@ ${v.url}`
   'mode.desc.auto-edit':
     'ファイル編集は自動承認し、コマンド実行やその他の重要な操作の前に確認します',
   'mode.desc.auto':
-    'ツールのリスクを自動評価し、安全な操作は実行、危険な操作は確認します',
+    '安全なツール呼び出しは自動承認し、危険な操作はブロックするか確認を求めます',
   'mode.desc.yolo':
     '信頼されたコンテキストではすべてのツール呼び出しを自動承認',
   'mode.select': '承認モード',
@@ -5446,7 +5457,8 @@ ${v.url}`
   'tasks.kind.mcpEvents': 'MCP イベント',
   'tasks.kind.workflow': 'ワークフロー',
   'workflow.graph.waiting': '最初のエージェントのディスパッチを待っています…',
-  'workflow.graph.notRecorded': 'この実行の実行グラフは保存されていません。',
+  'workflow.graph.notRecorded':
+    'エージェントのディスパッチの詳細はありません。',
   'workflow.inline.loading': 'ワークフローのライブ実行を読み込み中…',
   'workflow.inline.unavailable':
     'このワークフロー実行は現在のセッションでは利用できなくなりました。',

@@ -33,12 +33,14 @@ import {
 } from '../tools/tool-output-recovery.js';
 
 import { logToolResultSize } from '../telemetry/loggers.js';
+import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import {
   attachToolOutputProvenance,
   getToolOutputProvenance,
   isToolOutputTruncated,
   measureToolOutput,
+  recordShellFailure,
   type ToolOutputBudgetSource,
 } from '../tools/tool-output-size.js';
 import {
@@ -239,8 +241,10 @@ import {
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
 import { runPermissionDeniedHooks } from '../permissions/permission-denied-hooks.js';
-import { createAutoApprovalReviews } from './auto-approval-scheduler.js';
-import type { AutoApprovalReview } from '../permissions/auto-approval.js';
+import {
+  AutoApprovalReviews,
+  type AutoApprovalReview,
+} from '../permissions/auto-approval.js';
 import type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
 export type { CompletedToolCall, ToolCall } from './auto-approval-tool-call.js';
 import {
@@ -1528,12 +1532,9 @@ function withPostToolBatchStop(
       ? { ...baseResponse, executionStatus }
       : baseResponse;
   calls[calls.length - 1] = {
+    ...lastCall,
     status: 'error',
-    request: lastCall.request,
-    tool: lastCall.tool,
     response,
-    startTime: lastCall.startTime,
-    durationMs: lastCall.durationMs,
     outcome: undefined,
   } as ErroredToolCall;
   return calls;
@@ -3354,6 +3355,10 @@ export class CoreToolScheduler {
     )
       .then(next.resolve)
       .catch(next.reject);
+  }
+
+  resetValidationRetryCounts(): void {
+    this.validationRetryCounts.clear();
   }
 
   /**
@@ -6567,8 +6572,17 @@ export class CoreToolScheduler {
     );
   }
 
-  private readonly autoReviews = createAutoApprovalReviews(
+  private readonly autoReviews = new AutoApprovalReviews(
     () => this.notifyToolCallsUpdate(),
+    (request, snapshot, sessionId) => {
+      if (sessionId) {
+        uiTelemetryService.recordAutoApproval(
+          sessionId,
+          request.callId,
+          snapshot,
+        );
+      }
+    },
     () => this.activeSessionId ?? this.config.getSessionId?.(),
   );
 
@@ -8530,6 +8544,13 @@ export class CoreToolScheduler {
           errorResponse.projectCodeModeResult = toolResult.projectCodeModeShell;
         }
         observeProducerOutput(errorResponse);
+        if (executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR) {
+          recordShellFailure(
+            errorResponse.responseParts,
+            invocation.params,
+            toolResult.returnDisplay,
+          );
+        }
         this.setStatusInternal(callId, 'error', errorResponse);
         setToolSpanFailure(
           span,
@@ -9520,13 +9541,15 @@ export class CoreToolScheduler {
 
         // Preserve this contract for future invocation implementations.
         // Named-workspace confirmations are excluded by hideAlwaysAllow above.
-        const forceAutoReviewForAllow =
+        const autoAllow =
           finalPermission === 'allow' &&
           getToolApprovalMode(
             this.config,
             pendingTool.request.name,
             flowResult,
-          ) === ApprovalMode.AUTO &&
+          ) === ApprovalMode.AUTO;
+        const forceAutoReviewForAllow =
+          autoAllow &&
           (await shouldRequireAutoModeReviewForAllow(
             pendingTool.invocation,
             pmCtx,
@@ -9542,19 +9565,20 @@ export class CoreToolScheduler {
           continue;
         }
 
-        if (finalPermission === 'allow' && forceAutoReviewForAllow) {
+        if (forceAutoReviewForAllow) {
           debugLogger.info(
             `Auto mode: pending L4 allow requires AUTO review for ${pendingTool.request.name}`,
           );
           const { actionFingerprint, denialState, decision, review } =
             await this.evaluateCallInAutoMode(pendingTool, flowResult, signal);
-          if (isStalePlanRead(this.config, flowResult)) {
-            review?.cancel();
-            continue;
-          }
           pendingReview = review;
+          // Concurrent sibling approvals can replace the review without replacing the waiting call.
+          const isCurrentReview = () =>
+            this.toolCalls.includes(pendingTool) &&
+            this.autoReviews.isCurrent(pendingTool.request, review) &&
+            !isStalePlanRead(this.config, flowResult);
           if (!isActive()) return;
-          if (!this.toolCalls.includes(pendingTool)) continue;
+          if (!isCurrentReview()) continue;
           if (
             this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
           ) {
@@ -9592,11 +9616,7 @@ export class CoreToolScheduler {
               ),
           );
           if (!isActive()) return;
-          if (
-            !this.toolCalls.includes(pendingTool) ||
-            isStalePlanRead(this.config, flowResult)
-          )
-            continue;
+          if (!isCurrentReview()) continue;
           if (
             this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
           ) {
@@ -9701,7 +9721,7 @@ export class CoreToolScheduler {
         }
 
         if (finalPermission === 'allow') {
-          if (this.config.getApprovalMode() === ApprovalMode.AUTO)
+          if (autoAllow)
             this.autoReviews.allow(pendingTool.request, pmExplicitAllow);
           this.setToolCallOutcome(
             pendingTool.request.callId,

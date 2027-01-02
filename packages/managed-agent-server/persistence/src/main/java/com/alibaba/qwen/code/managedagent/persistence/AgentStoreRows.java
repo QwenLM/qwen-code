@@ -164,7 +164,8 @@ final class AgentStoreRows {
                     + " ma_session.approval_mode, ma_session.tool_profile, ma_session.agent_definition_digest,"
                     + " ma_session.public_child_agents_version, ma_session.model_config_digest,"
                     + " ma_session.is_model_config_reasoning, ma_session.is_ask_user_question_enabled,"
-                    + " ma_session.shell_environment_revision, ma_session.memory_store_id,"
+                    + " ma_session.shell_environment_revision, ma_session.host_instructions_revision,"
+                    + " ma_session.memory_store_id,"
                     + " ma_session.owner_only, ma_session.preview, ma_session.workspace_id, ma_session.workspace_generation,"
                     + " ma_session.workspace_storage_id, ma_session.workspace_config_ref, ma_session.workspace_policy_ref,"
                     + " ma_session.context_config_ref, ma_session.context_revision, ma_session.cwd_relative,"
@@ -234,7 +235,7 @@ final class AgentStoreRows {
                 result.getString("preview"), counters.lastActivity(),
                 result.getBoolean("is_model_config_reasoning"),
                 result.getBoolean("is_ask_user_question_enabled"), confirmedNonPlanRoot,
-                result.getLong("shell_environment_revision") > 0);
+                result.getLong("shell_environment_revision") > 0, result.getLong("host_instructions_revision") > 0);
     }
 
     private static Long optionalLong(ResultSet result, String column)

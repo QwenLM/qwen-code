@@ -183,7 +183,13 @@ describe('PlanApprovalFooter interactions', () => {
     ['Run in this session', 'restore_previous'],
     ['Run in new sub-session', 'execute_in_sub_session'],
   ])('stages the shared mode picker selection for %s', (label, optionId) => {
-    const { onConfirm } = renderFooter();
+    const { onConfirm } = renderFooter({
+      config: {
+        ...baseConfig,
+        autoDiagnostics: <button>Auto diagnostics</button>,
+      },
+    });
+    expect(screen.queryByText('Auto diagnostics')).toBeNull();
     if (optionId === 'execute_in_sub_session') {
       openRadixMenu(
         screen.getByRole('button', { name: 'Choose execution target' }),
@@ -195,6 +201,7 @@ describe('PlanApprovalFooter interactions', () => {
     fireEvent.click(
       screen.getByRole('button', { name: 'Execution approval mode' }),
     );
+    expect(screen.getByText('Auto diagnostics')).toBeTruthy();
     const fullAccess = screen.getByRole('button', {
       name: /Full Access \(yolo\)/,
     });

@@ -157,11 +157,8 @@ export const RU_PART5: Record<
   'memory.status': 'Файлы памяти рабочей области и пользователя',
   'memory.unknown': 'неизвестно',
   'memory.write': 'Введите содержимое памяти',
-  'mode.auto': 'Auto',
-  'mode.auto.desc':
-    'Безопасные вызовы инструментов одобряются автоматически, а рискованные блокируются или требуют подтверждения',
   'mode.auto.notice':
-    'Режим Auto включён. Безопасные вызовы инструментов одобряются автоматически, а рискованные блокируются или отправляются на подтверждение. Выход: Shift+Tab или /approval-mode default.',
+    'Режим Auto включён. Безопасные вызовы инструментов одобряются автоматически, а рискованные блокируются или отправляются на подтверждение. Чтобы выйти из Auto, выберите другой режим в меню режимов одобрения, если он доступен.',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
@@ -176,6 +173,7 @@ export const RU_PART5: Record<
         'autoApproval.source.allow-rule': 'Правило разрешения',
         'autoApproval.source.classifier': 'Автоматическая проверка',
         'autoApproval.source.fallback': 'Ручное подтверждение',
+        'autoApproval.source.fast-path:shell': 'Быстрый путь для команд',
         'autoApproval.source.fast-path:non-shell':
           'Быстрый путь в рабочей области',
         'autoApproval.source.blocked:destructive-command':
@@ -216,7 +214,6 @@ export const RU_PART5: Record<
   'mode.name.plan': 'plan',
   'mode.name.default': 'default',
   'mode.name.auto-edit': 'auto-edit',
-  'mode.name.auto': 'Auto',
   'mode.name.yolo': 'yolo',
   'plan.toggle.on': 'Сначала составить план',
   'plan.toggle.off': (v) =>
@@ -261,7 +258,7 @@ export const RU_PART5: Record<
   'mode.desc.auto-edit':
     'Автоматически одобрять правки файлов и спрашивать перед командами и другими чувствительными действиями',
   'mode.desc.auto':
-    'Автоматически оценивать риск инструмента, выполнять безопасные действия и подтверждать рискованные',
+    'Безопасные вызовы инструментов одобряются автоматически, а рискованные блокируются или требуют подтверждения',
   'mode.desc.yolo':
     'Автоматически одобрять все вызовы инструментов в доверенных контекстах',
   'mode.select': 'Режим одобрения',

@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.HostedCleanupRetryCoordinator;
 import com.alibaba.qwen.code.managedagent.session.SessionLifecycleCoordinator;
 import com.alibaba.qwen.code.managedagent.session.WakeRecovery;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.ChildResultRelay;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -201,6 +202,12 @@ public class ManagedAgentPropertiesTest {
         assertThatThrownBy(properties::validateWorkspaceFiles)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("max-payload-bytes");
+        properties.getClientFiles().setMaxPayloadBytes(ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES + 1);
+        assertThatThrownBy(properties::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("max-payload-bytes");
+        properties.getClientFiles().setMaxPayloadBytes(ManagedAgentSettings.ClientFiles.MAX_PAYLOAD_BYTES);
+        assertThatCode(properties::validateWorkspaceFiles).doesNotThrowAnyException();
         properties.getClientFiles().setMaxPayloadBytes(61440);
         properties.getClientFiles().setRequestTtl(java.time.Duration.ZERO);
         assertThatThrownBy(properties::validateWorkspaceFiles)

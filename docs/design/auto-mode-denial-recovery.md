@@ -25,13 +25,13 @@ Included:
 
 - New core module `packages/core/src/permissions/auto-denial-recovery.ts` defining the structured denial taxonomy, recovery builder, and message formatter.
 - Focused unit tests in `packages/core/src/permissions/auto-denial-recovery.test.ts`.
-- Scoped updates in `packages/core/src/permissions/autoMode.ts` limited to `AutoModeOutcome` (optional `denialRecovery`), `applyAutoModeDecision`, denial guidance constants, and `formatClassifierBlockMessage`. `prepareAutoModeEvaluation`, `evaluateAutoMode`, shell review, and protected-path checks are untouched.
+- Scoped updates in `packages/core/src/permissions/autoMode.ts` for the denial-recovery slice: `AutoModeOutcome` (optional `denialRecovery`), `applyAutoModeDecision`, denial guidance constants, and `formatClassifierBlockMessage`. The same stack slice also removes the earlier-intent `WeakMap` association from `prepareAutoModeEvaluation` and `evaluateAutoMode` in favor of explicit `earlierUserIntent` forwarding (see `auto-mode-long-session-intent.md`); shell review and protected-path checks are untouched by the denial-recovery change.
 - Public re-exports from `packages/core/src/permissions/index.ts`.
 - This bilingual design document pair.
 
 Excluded:
 
-- Changes to `prepareAutoModeEvaluation`, `denialTracking.ts` counters/limits, `destructive-commands.ts`, `permissionFlow.ts` L4 deny strings, `prompts.ts`, `coreToolScheduler.ts`, ACP `Session.ts`, hooks, UI, or telemetry schemas.
+- Changes to `denialTracking.ts` counters/limits, `destructive-commands.ts`, `permissionFlow.ts` L4 deny strings, `prompts.ts`, `coreToolScheduler.ts`, ACP `Session.ts`, hooks, UI, or telemetry schemas (the explicit earlier-intent forwarding update in this stack is documented in `auto-mode-long-session-intent.md`).
 - Inferring denial categories from free-form LLM classifier text.
 - Introducing automatic retries, bypasses, or extra classifier/model requests.
 
@@ -61,7 +61,7 @@ Key invariants:
 
 - `AUTO_DENIAL_REPEATED_BLOCK_THRESHOLD = 2`. When `denialState.consecutiveBlock >= 2` or `denialState.totalBlock + denialState.totalUnavailable >= AUTO_MODE_DENIAL_LIMITS.maxTotalDenials`, `repeatedBlock` is `true`, `allowExactRetry` is forced to `false`, and `nextAction` transitions to `stop_and_wait_for_user` for both `scope_or_authorization_block` and `destructive_guard`.
 - `destructive_guard` and `explicit_policy_deny` always enforce `allowExactRetry: false`, even if a caller passes `canRetryExactForManualApproval: true`.
-- `reason` is always sanitized through `sanitizeClassifierReason` (stripping pseudo-tags, collapsing newlines/whitespace, and capping length at 200 characters) with a non-empty category default when blank, so untrusted model text cannot forge structured `Denial category:` or `Next action:` lines.
+- `reason` is always sanitized through `sanitizeClassifierReason` (stripping pseudo-tags, collapsing newlines/whitespace, and capping length at 200 characters) with a non-empty category default when blank, and all `:` / `：` separators in the reason are replaced with `-`, so untrusted model text cannot forge structured `Denial category:` or `Next action:` lines.
 
 ### Formatted message contract
 

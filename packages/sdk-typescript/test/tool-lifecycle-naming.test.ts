@@ -114,8 +114,127 @@ it('retains only bounded AUTO fields through ordinary tool updates', () => {
   expect(JSON.stringify(events)).not.toContain('outputTokens');
 });
 
+it('retains shell fast-path AUTO approval snapshots', () => {
+  const events = normalizeDaemonEvent({
+    v: 1,
+    id: 1,
+    type: 'session_update',
+    data: {
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'shell-fast-path',
+        _meta: {
+          autoApproval: {
+            id: '2f000000-0000-4000-8000-000000000002',
+            source: 'fast-path:shell',
+            result: 'approved',
+            stages: [],
+          },
+        },
+      },
+    },
+  });
+  expect(events).toMatchObject([
+    {
+      type: 'tool.update',
+      toolCallId: 'shell-fast-path',
+      autoApproval: {
+        source: 'fast-path:shell',
+        result: 'approved',
+        stages: [],
+      },
+    },
+  ]);
+});
+
 describe('tool lifecycle naming follow-ups (#16442)', () => {
   describe('subagentId isolation and colliding call ids', () => {
+    const autoApproval = {
+      id: '2f000000-0000-4000-8000-000000000003',
+      source: 'classifier',
+      result: 'blocked',
+      stages: [],
+    };
+
+    function sharedCallEvents(...updates: Array<Record<string, unknown>>) {
+      return updates.flatMap((data, i) =>
+        normalizeDaemonEvent({
+          v: 1,
+          id: i + 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: i === 0 ? 'tool_call' : 'tool_call_update',
+              toolCallId: 'shared',
+              ...data,
+            },
+          },
+        }),
+      );
+    }
+
+    it.each([true, false])(
+      'isolates approval-only frames with a shared call id (retainSubagentBlocks=%s)',
+      (retainSubagentBlocks) => {
+        const events = sharedCallEvents(
+          { status: 'in_progress', _meta: { toolName: 'read_file' } },
+          {
+            _meta: {
+              subagentId: 'child',
+              toolName: 'write_file',
+              autoApproval,
+            },
+          },
+          { subagentId: 'other', _meta: { autoApproval } },
+        );
+        const state = reduceDaemonTranscriptEvents(
+          createDaemonTranscriptState({ now: 1, retainSubagentBlocks }),
+          events,
+          { now: 2 },
+        );
+        expect(state.blocks).toHaveLength(1);
+        expect(state.blocks[0]).toMatchObject({ toolName: 'read_file' });
+        expect(state.blocks[0]).not.toHaveProperty('autoApproval');
+        expect(state.pendingAutoApprovalByCallId).toEqual(
+          retainSubagentBlocks
+            ? {
+                [JSON.stringify(['child', 'shared'])]: autoApproval,
+                [JSON.stringify(['other', 'shared'])]: autoApproval,
+              }
+            : {},
+        );
+      },
+    );
+
+    it('keeps the owner learned from an approval even when the child tool is already named', () => {
+      const parentToolCallId = 'parent';
+      const approved = { ...autoApproval, result: 'approved' };
+      const events = sharedCallEvents(
+        {
+          status: 'in_progress',
+          _meta: { parentToolCallId, toolName: 'read_file' },
+        },
+        {
+          _meta: {
+            parentToolCallId,
+            subagentId: 'child',
+            autoApproval: approved,
+          },
+        },
+        { _meta: { subagentId: 'other', autoApproval } },
+      );
+      const state = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState(),
+        events,
+      );
+      expect(state.blocks).toMatchObject([
+        { subagentId: 'child', toolName: 'read_file', autoApproval: approved },
+      ]);
+      expect(
+        state.pendingAutoApprovalByCallId[JSON.stringify(['other', 'shared'])],
+      ).toEqual(autoApproval);
+    });
+
     it('prevents a subagent lifecycle frame from renaming a main-session block with the same call id', () => {
       const created = reduceDaemonTranscriptEvents(
         createDaemonTranscriptState({ now: 1 }),
@@ -749,5 +868,40 @@ describe('tool lifecycle naming conformance fixture', () => {
     const rendered = events.map((event) => toTerminalText(event)).join('\n');
     expect(rendered).not.toContain('ghost_tool');
     expect(rendered).not.toContain('undefined');
+  });
+
+  it('conformance fixture keeps metadata-only autoApproval frames out of cards and terminal output', async () => {
+    const {
+      DAEMON_UI_CONFORMANCE_FIXTURES,
+      normalizeDaemonEvent: normalize,
+      daemonUiEventToTerminalText: toTerminalText,
+    } = await import('../src/daemon/ui/index.js');
+
+    const fixture = DAEMON_UI_CONFORMANCE_FIXTURES.find(
+      (fx) => fx.name === 'auto-approval-name-only',
+    );
+    expect(fixture).toBeDefined();
+
+    const events = fixture!.envelopes.flatMap((env) =>
+      normalize(env as never, fixture!.normalizeOptions ?? {}),
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'tool.update',
+      toolCallId: 'approval-orphan',
+      toolName: 'Bash',
+      nameOnly: true,
+      autoApproval: { source: 'classifier', result: 'approved' },
+    });
+    expect(toTerminalText(events[0])).toBe('');
+    const rendered = events.map(toTerminalText).join('\n');
+    for (const phrase of [
+      'approval-orphan',
+      'Bash',
+      'approved',
+      'classifier',
+    ]) {
+      expect(rendered).not.toContain(phrase);
+    }
   });
 });

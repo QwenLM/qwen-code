@@ -319,6 +319,11 @@ export class UpdateMetaTracker {
         update.content === undefined &&
         update.title === undefined &&
         update.kind === undefined) ||
+        (Object.hasOwn(meta, 'autoApproval') &&
+          update.status === undefined &&
+          update.content === undefined &&
+          update.title === undefined &&
+          update.kind === undefined) ||
         (update.status === 'in_progress' &&
           update.kind === undefined &&
           (meta['shellProgress'] !== undefined ||

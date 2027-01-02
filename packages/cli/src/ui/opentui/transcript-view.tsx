@@ -21,6 +21,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type ErrorInfo,
@@ -91,9 +92,9 @@ import { ICON } from '../constants.js';
 import { formatClockTime, formatDuration } from '../utils/formatters.js';
 import { getArenaStatusLabel } from '../utils/displayUtils.js';
 import {
-  autoApprovalDisplay,
   autoApprovalGroupDisplay,
   autoApprovalReviewDelayMs,
+  useClampedAutoApproval,
 } from './auto-approval-ui.js';
 import { ToolCallStatus, type ArenaAgentCardData } from '../types.js';
 import { isHistoryItemVisibleAfterRestore } from '../types.js';
@@ -584,7 +585,9 @@ type ToolPresentationRow = Extract<LiveHistoryItem, { kind: 'tool' }>;
 
 type CompactToolPresentation = ToolPresentationRow & {
   compactToolSummary?: string;
-  compactApproval?: ReturnType<typeof autoApprovalGroupDisplay>;
+  compactApprovalCalls?: ReadonlyArray<{
+    autoApproval?: ToolPresentationRow['autoApproval'];
+  }>;
 };
 
 function projectCompactToolGroups(
@@ -653,9 +656,9 @@ function projectCompactToolGroups(
       ...summaryRow,
       autoApproval:
         compactRows.length === 1 ? summaryRow.autoApproval : undefined,
-      compactApproval:
+      compactApprovalCalls:
         compactRows.length > 1
-          ? autoApprovalGroupDisplay(compactRows)
+          ? compactRows.map(({ autoApproval }) => ({ autoApproval }))
           : undefined,
       renderId: `${summaryRow.renderId ?? summaryRow.id}:compact-${group.id}`,
       compactToolSummary: buildToolSummary(compact, false),
@@ -1156,22 +1159,34 @@ function ToolCard({
   shellFocus?: 'available' | 'focused';
 }) {
   const [clickedOpen, setClickedOpen] = useState(false);
-  const [autoApprovalNow, setAutoApprovalNow] = useState(() => Date.now());
-  const autoApprovalResult = item.autoApproval?.result;
-  const autoApprovalStartedAt = item.autoApproval?.stages[0]?.startedAt;
+  const [tick, refresh] = useReducer((n: number) => n + 1, 0);
+  const clampAutoApproval = useClampedAutoApproval();
+  const autoApprovalCalls = useMemo(
+    () =>
+      item.compactApprovalCalls
+        ? item.compactApprovalCalls.map(({ autoApproval }) => ({
+            autoApproval: clampAutoApproval(autoApproval),
+          }))
+        : item.autoApproval
+          ? [{ autoApproval: clampAutoApproval(item.autoApproval) }]
+          : [],
+    [item.autoApproval, item.compactApprovalCalls, clampAutoApproval],
+  );
+  const now = Date.now();
+  let next = Infinity;
+  for (const { autoApproval } of autoApprovalCalls) {
+    if (autoApproval?.result !== 'reviewing') continue;
+    const started = autoApproval.stages[0]?.startedAt;
+    if (started === undefined) continue;
+    const due = started + autoApprovalReviewDelayMs;
+    if (due > now) next = Math.min(next, due);
+  }
   useEffect(() => {
-    if (autoApprovalResult !== 'reviewing') return;
-    const startedAt = autoApprovalStartedAt ?? Date.now();
-    const delay = Math.max(
-      0,
-      autoApprovalReviewDelayMs - (Date.now() - startedAt),
-    );
-    const timer = setTimeout(() => setAutoApprovalNow(Date.now()), delay);
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(refresh, Math.max(0, next - Date.now()));
     return () => clearTimeout(timer);
-  }, [autoApprovalResult, autoApprovalStartedAt]);
-  const autoApproval = item.autoApproval
-    ? autoApprovalDisplay(item.autoApproval, autoApprovalNow)
-    : item.compactApproval;
+  }, [next, tick]);
+  const autoApproval = autoApprovalGroupDisplay(autoApprovalCalls, now);
   const status = toolStatusMeta(item);
   if (item.compactToolSummary !== undefined) {
     return (

@@ -7056,6 +7056,35 @@ describe('CoreToolScheduler', () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  it('records Auto reviews under the session captured at scheduling', async () => {
+    const { uiTelemetryService } = await import('../telemetry/uiTelemetry.js');
+    const harness = hookedAutoScheduler(askingTool());
+    const owner = 'auto-schedule-owner';
+    const getSessionId = vi
+      .spyOn(harness.scheduler['config'], 'getSessionId')
+      .mockReturnValue(owner);
+    runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
+    try {
+      const done = scheduleAndSettle(
+        harness,
+        shellRequest('owned', 'npm test'),
+      );
+      getSessionId.mockReturnValue('auto-after-switch');
+      await done;
+      expect(
+        uiTelemetryService.getAutoApprovalStatsForSession(owner),
+      ).toMatchObject({ reviewCount: 1, approvedCount: 1 });
+      expect(
+        uiTelemetryService.getAutoApprovalStatsForSession('auto-after-switch')
+          .reviewCount,
+      ).toBe(0);
+    } finally {
+      getSessionId.mockRestore();
+      uiTelemetryService.removeSession(owner);
+      uiTelemetryService.removeSession('auto-after-switch');
+    }
+  });
+
   it('reviews a project test command before execution in AUTO mode', async () => {
     runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
     const execute = vi.fn().mockResolvedValue(textResult('executed'));

@@ -765,9 +765,14 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
         const update = data?.update;
         const meta = update?.['_meta'] as Record<string, unknown> | undefined;
         if (
-          meta?.['toolLifecycle'] !== undefined &&
-          update?.['status'] === undefined &&
-          update?.['content'] === undefined
+          (meta?.['toolLifecycle'] !== undefined &&
+            update?.['status'] === undefined &&
+            update?.['content'] === undefined) ||
+          (meta?.['autoApproval'] !== undefined &&
+            update?.['status'] === undefined &&
+            update?.['content'] === undefined &&
+            update?.['title'] === undefined &&
+            update?.['kind'] === undefined)
         ) {
           this.slots.push({ kind: 'misc', event });
           break;

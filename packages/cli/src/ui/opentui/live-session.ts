@@ -382,15 +382,6 @@ function atMentionCardEvents(
       tool: display.name,
       title: display.description,
     },
-    ...(display.autoApproval
-      ? [
-          {
-            type: 'auto-approval' as const,
-            id: display.callId,
-            snapshot: display.autoApproval,
-          },
-        ]
-      : []),
   ];
   const result = toolResultEvent(display.callId, display.resultDisplay);
   if (result) events.push(result);

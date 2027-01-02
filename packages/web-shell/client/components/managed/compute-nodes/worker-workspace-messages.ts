@@ -54,6 +54,10 @@ export interface WorkerWorkspaceMessages {
   readonly standaloneRemoteHostLabel: string;
   readonly standaloneRemotePathLabel: string;
   readonly standaloneLocalHostLabel: string;
+  readonly workerEnvironment: string;
+  readonly executionEnvironment: string;
+  readonly modelShell: string;
+  readonly approvalRequired: string;
 }
 
 const EN_MESSAGES: WorkerWorkspaceMessages = {
@@ -110,6 +114,10 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: 'Remote worker',
   standaloneRemotePathLabel: 'Remote path',
   standaloneLocalHostLabel: 'This machine',
+  workerEnvironment: 'Worker environment',
+  executionEnvironment: 'Execution environment',
+  modelShell: 'Model Shell',
+  approvalRequired: 'Approval required',
 };
 
 const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
@@ -164,6 +172,10 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: '远程节点',
   standaloneRemotePathLabel: '远程路径',
   standaloneLocalHostLabel: '本机',
+  workerEnvironment: 'Worker 环境',
+  executionEnvironment: '执行环境',
+  modelShell: '模型 Shell',
+  approvalRequired: '需要审批',
 };
 
 const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
@@ -218,6 +230,10 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: '遠端節點',
   standaloneRemotePathLabel: '遠端路徑',
   standaloneLocalHostLabel: '本機',
+  workerEnvironment: 'Worker 環境',
+  executionEnvironment: '執行環境',
+  modelShell: '模型 Shell',
+  approvalRequired: '需要核准',
 };
 
 const JA_MESSAGES: WorkerWorkspaceMessages = {
@@ -274,6 +290,10 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: 'リモート Worker',
   standaloneRemotePathLabel: 'リモートパス',
   standaloneLocalHostLabel: 'このマシン',
+  workerEnvironment: 'Worker 環境',
+  executionEnvironment: '実行環境',
+  modelShell: 'モデルの Shell',
+  approvalRequired: '承認が必要',
 };
 
 const RU_MESSAGES: WorkerWorkspaceMessages = {
@@ -331,6 +351,10 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: 'Удалённый Worker',
   standaloneRemotePathLabel: 'Удалённый путь',
   standaloneLocalHostLabel: 'Этот компьютер',
+  workerEnvironment: 'Среда Worker',
+  executionEnvironment: 'Среда выполнения',
+  modelShell: 'Shell модели',
+  approvalRequired: 'Требуется одобрение',
 };
 
 const AR_MESSAGES: WorkerWorkspaceMessages = {
@@ -387,6 +411,10 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: 'Worker بعيد',
   standaloneRemotePathLabel: 'المسار البعيد',
   standaloneLocalHostLabel: 'هذا الجهاز',
+  workerEnvironment: 'بيئة Worker',
+  executionEnvironment: 'بيئة التنفيذ',
+  modelShell: 'Shell النموذج',
+  approvalRequired: 'تتطلب موافقة',
 };
 
 export function getWorkerWorkspaceMessages(

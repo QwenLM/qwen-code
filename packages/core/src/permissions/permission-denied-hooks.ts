@@ -23,8 +23,9 @@ export const PERMISSION_DENIED_RETRY_NOTE =
 /**
  * Runs PermissionDenied hooks for an AUTO-mode classifier denial. When a hook
  * returns `retry: true` for a blocked call, the returned outcome tells the
- * model it may retry; the denial itself stands. A threshold fallback goes to
- * a manual dialog instead, so `retry` has nothing to add there.
+ * model it may retry; the denial itself stands. Stop-and-wait repeated blocks
+ * and threshold fallbacks get no retry note, so the hook cannot invite another
+ * attempt against the denial guidance.
  */
 export async function runPermissionDeniedHooks(
   config: Config,
@@ -52,7 +53,8 @@ export async function runPermissionDeniedHooks(
   }
   if (
     outcome.kind !== 'blocked' ||
-    output?.hookSpecificOutput?.['retry'] !== true
+    output?.hookSpecificOutput?.['retry'] !== true ||
+    outcome.denialRecovery?.nextAction === 'stop_and_wait_for_user'
   ) {
     return outcome;
   }

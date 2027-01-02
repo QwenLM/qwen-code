@@ -1,6 +1,12 @@
 // Load resets before any component can import CSS modules.
 import './styles/globals.css';
 import React from 'react';
+import { ServerIcon } from 'lucide-react';
+import {
+  LocalWorkersContext,
+  LocalWorkersPage,
+  workerLabels,
+} from './components/managed/LocalWorkersPage';
 import { isDesktopShell } from './utils/externalOpen';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
 import { PromptLinkContext, StandaloneContext } from './config/standalone';
@@ -275,6 +281,23 @@ export function StandaloneApp({
   const [documentLanguage, setDocumentLanguage] = useState<WebShellLanguage>(
     () => language ?? browserLanguage(),
   );
+  const workersAvailable = Boolean(React.useContext(LocalWorkersContext));
+  const workerItems = useMemo(
+    () =>
+      workersAvailable
+        ? [
+            {
+              id: 'local-workers',
+              label: workerLabels(documentLanguage)[0],
+              icon: <ServerIcon aria-hidden="true" />,
+              renderContent: ({ close }: { close: () => void }) => (
+                <LocalWorkersPage close={close} />
+              ),
+            },
+          ]
+        : undefined,
+    [documentLanguage, workersAvailable],
+  );
   const [navigationBasePath] = useState(() =>
     inferStandaloneBasePath(window.location.pathname),
   );
@@ -407,6 +430,7 @@ export function StandaloneApp({
                       // shell.
                       primaryNav: {
                         items: DEFAULT_PRIMARY_NAV_ITEMS,
+                        customItems: workerItems,
                       },
                       footer: {
                         items: defaultFooterItems,

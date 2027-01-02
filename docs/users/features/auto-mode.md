@@ -95,8 +95,10 @@ can override either stage independently with
 mainModel` and `stage2Model ?? fastModel ?? mainModel`). If Stage 1 reaches
 its deadline and its resolved model route differs from the main session
 model, Auto Mode asks the session model for one complete independent review
-before falling back to manual approval. The pending action and session stay
-in Auto Mode.
+before falling back to manual approval. If Stage 1 already used the session
+model because its configured provider or endpoint was unavailable, a timeout
+goes directly to manual approval. The pending action and session stay in Auto
+Mode.
 
 This review receives the same filtered context and policy, with a fresh
 deadline using `permissions.autoMode.classifier.timeouts.stage2Ms` (30 seconds
@@ -173,8 +175,9 @@ specific provider — configure `permissions.autoMode.classifier` in
   `stage1Model ?? fastModel ?? mainModel`.
 - **`stage2Model`** — Optional model override for Stage 2 (same selector
   formats). Resolves as `stage2Model ?? fastModel ?? mainModel`.
-- Blank or syntactically invalid overrides are ignored with a warning and
-  fall back to `fastModel ?? mainModel`.
+- Blank or syntactically invalid overrides are ignored (they emit a
+  debug-level warning when debug logging is enabled) and fall back to
+  `fastModel ?? mainModel`.
 - Cross-provider selectors (for example `"anthropic:claude-haiku-4-5"`)
   must be registered under `modelProviders` so Qwen Code can build an
   independent client for that provider; otherwise the request falls back to
@@ -326,15 +329,30 @@ Auto Mode protects you from getting stuck:
 - After **two consecutive classifier service failures**, actions that need the
   classifier go straight to manual approval for **30 seconds**, even if you
   choose **Allow once** each time. Cancellation, oversized conversations and
-  local prompt errors don't count as service failures.
-- After the pause, the next eligible action uses the normal classifier. Other
-  actions needing classification still ask while that review runs. A valid
-  decision (including a block) restores normal reviews. Another service failure
-  doubles the pause up to five minutes. There are no background checks.
+  local prompt errors don't count as service failures. If reviews overlap,
+  opening the pause freezes its state: any review still in flight no longer
+  affects the pause; while no pause is open, a success only clears failures
+  that started before it.
+- After the pause, the next eligible action uses the normal classifier unless
+  an existing denial limit is active, including the 2-consecutive-unavailable
+  guard below. Other actions needing classification still ask while that review
+  runs. A valid decision (including a block) restores normal reviews. Another
+  service failure doubles the pause up to five minutes. There are no background
+  checks.
+- Separately, after **2 consecutive unavailable** results (classifier API
+  failures, an oversized transcript, or a failed prompt build), later calls skip
+  the known-broken classifier and go directly to manual approval, even after the
+  30-second pause. The first unavailable result already asks; the threshold
+  avoids repeatedly waiting for classifier retries. Rejecting the prompt leaves
+  this guard active; approving a fallback, allowing an action, or switching
+  modes clears the consecutive counters.
 
-The pause applies only to the current session and model configuration. Switching
-approval modes resets it. Existing manual approval rules and denial limits still
-apply; the pause never authorizes an action.
+The pause applies to Auto Mode classifier reviews in the CLI and ACP scheduler
+paths, for the current session and model configuration; hosted `qwen serve`
+AUTO classification calls the classifier directly and is not covered yet. An
+unchanged model route keeps the pause across authentication refreshes.
+Switching approval modes resets it. Existing manual approval rules and denial
+limits still apply; the pause never authorizes an action.
 
 If you find yourself constantly hitting fallback, the most likely causes
 are an outage on the classifier API or hints that need tuning. Switch to
@@ -378,8 +396,10 @@ While diagnosing, switch back to Default Mode: `/approval-mode default`.
 
 **"Falling back to manual approval"**
 
-Approve or reject the prompt as you normally would. Approving a fallback
-resets the consecutive denial counters, but doesn't end a service pause.
+Common causes are the **3-consecutive-block** or **2-consecutive-unavailable**
+guard, or the 30-second classifier service pause. Approve or reject the prompt
+as you normally would. Approving a fallback resets the consecutive denial
+counters, but doesn't end a service pause.
 
 **The classifier sees sensitive data in my prompts**
 

@@ -87,6 +87,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { TranscriptTooLargeInfo } from './transcript-too-large.js';
 import type { DaemonConnectionRetryStatus } from './retry-status.js';
+import type { WorkflowStartError } from './workflow-start-error.js';
 
 export type DaemonConnectionStatus =
   | 'idle'
@@ -506,6 +507,7 @@ export interface DaemonSessionNotice {
   message: string;
   debugMessage?: string;
   recoverable?: boolean;
+  workflowStartError?: WorkflowStartError;
   gitLock?: {
     stale: boolean;
     lockPath: string;
@@ -1036,7 +1038,10 @@ export interface DaemonSessionActions {
     options?: DaemonSessionTaskRuntimeOptions,
   ): Promise<DaemonSessionTaskRuntimeStatus>;
   getWorkflowTasks(
-    opts?: GetTasksActionOptions,
+    opts?: GetTasksActionOptions & {
+      forceRefresh?: boolean;
+      isCurrent?: () => boolean;
+    },
   ): Promise<DaemonSessionWorkflowTasksStatus>;
   cancelTask(
     taskId: string,
@@ -1055,7 +1060,10 @@ export interface DaemonSessionActions {
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
   }>;
-  runSavedWorkflow(name: string): Promise<{
+  runSavedWorkflow(
+    name: string,
+    args?: unknown,
+  ): Promise<{
     started: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;

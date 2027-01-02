@@ -87,14 +87,23 @@ async function openShell(
 async function expectChoices(page: Page, modes: string[]) {
   await page.locator(modeButton).click();
   await expect(page.locator(menuOptions)).toHaveCount(modes.length);
+  const diagnostics = page.locator('[data-web-shell-auto-diagnostics]');
+  const count = modes.includes('auto') ? 1 : 0;
+  await expect(
+    page.locator('[data-web-shell-mode-popover]').locator(diagnostics),
+  ).toHaveCount(count);
   for (const [index, mode] of modes.entries()) {
-    await expect(page.locator(menuOptions).nth(index)).toContainText(
-      `(${mode})`,
+    const option = page.locator(menuOptions).nth(index);
+    await expect(option).toHaveAttribute('data-model-id', mode);
+    await expect(option).toContainText(
+      mode === 'auto' ? 'Auto (automatic approval)' : `(${mode})`,
     );
   }
   await page.keyboard.press('Escape');
   await submitLocalCommand(page, '/approval-mode');
   await expect(page.locator(dialogOptions)).toHaveCount(modes.length);
+  await expect(diagnostics).toHaveCount(count);
+  await expect(page.getByRole('listbox').locator(diagnostics)).toHaveCount(0);
   expect(
     await page
       .locator(dialogOptions)
@@ -382,7 +391,9 @@ test('both split panes respect host mode choices and hide only built-ins @smoke'
     await pane.locator(modeButton).click();
     await expect(page.locator(menuOptions)).toHaveCount(2);
     await expect(page.locator(menuOptions).nth(0)).toContainText('(default)');
-    await expect(page.locator(menuOptions).nth(1)).toContainText('(auto)');
+    await expect(page.locator(menuOptions).nth(1)).toContainText(
+      'Auto (automatic approval)',
+    );
     await page.keyboard.press('Escape');
   }
 });
@@ -416,7 +427,9 @@ test('host allowlist applies to an actual side-task panel', async ({
   await sideTask.locator(modeButton).click();
   await expect(page.locator(menuOptions)).toHaveCount(2);
   await expect(page.locator(menuOptions).nth(0)).toContainText('(default)');
-  await expect(page.locator(menuOptions).nth(1)).toContainText('(auto)');
+  await expect(page.locator(menuOptions).nth(1)).toContainText(
+    'Auto (automatic approval)',
+  );
 });
 
 for (const split of [false, true]) {
@@ -480,7 +493,9 @@ for (const split of [false, true]) {
       const pane = page.getByTestId('chat-pane').first();
       await pane.locator(modeButton).click();
       await expect(page.locator(menuOptions)).toHaveCount(1);
-      await expect(page.locator(menuOptions)).toContainText('(auto)');
+      await expect(page.locator(menuOptions)).toContainText(
+        'Auto (automatic approval)',
+      );
     } else {
       await expectChoices(page, ['auto']);
       await expectCycle(page, daemon, ['auto']);

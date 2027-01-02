@@ -736,12 +736,11 @@ export async function startManagedRuntimeAttestationWorker(
         boot.managedExtensions ? publication : undefined,
         confinementQualified,
         preloadedContextDeps,
-        passthroughEnv || disableShell
-          ? {
-              ...(passthroughEnv ? { passthroughEnv } : {}),
-              ...(disableShell ? { disableShell } : {}),
-            }
-          : undefined,
+        {
+          passthroughEnv,
+          disableShell,
+          executionEnvironment: csiBoot ? 'container' : 'local',
+        },
       );
       sshRuntime?.register(app, boot, executor);
       // The main listener mounts the same publication channels as the

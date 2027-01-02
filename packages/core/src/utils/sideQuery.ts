@@ -19,6 +19,7 @@ import {
 } from './side-query-output-language.js';
 
 export interface SideQueryJsonOptions<TResponse> {
+  onRouteResolved?: (model: string, usesMainRoute: boolean) => void;
   onResponse?: (
     model: string,
     usage?: GenerateContentResponseUsageMetadata,
@@ -229,6 +230,9 @@ export async function runSideQuery<TResponse>(
     const response = (await config.getBaseLlmClient().generateJson({
       contents: options.contents,
       schema: options.schema,
+      ...(options.onRouteResolved && {
+        onRouteResolved: options.onRouteResolved,
+      }),
       ...(options.onResponse && { onResponse: options.onResponse }),
       abortSignal: options.abortSignal,
       model,

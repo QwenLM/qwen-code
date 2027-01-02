@@ -397,7 +397,14 @@ describe('confined Shell Worker', () => {
       privateRoot: boot.privateRoot,
     });
     const install = workspaceInstallation('confined', '.');
-    expect((await post(origin, CONTEXT, install)).status).toBe(200);
+    const receipt = await post(origin, CONTEXT, install, {
+      ...HEADERS,
+      'X-Qwen-Managed-Worker-Environment': '1',
+    });
+    expect(receipt.status).toBe(200);
+    expect(await receipt.json()).toMatchObject({
+      workerEnvironment: { shell: 'sh' },
+    });
     expect(
       (await post(origin, ACTIVATION, workspaceActivation(install))).status,
     ).toBe(200);
