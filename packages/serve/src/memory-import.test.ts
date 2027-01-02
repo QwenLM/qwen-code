@@ -17,6 +17,7 @@ import {
   type WorkspaceRuntime,
 } from './workspace-registry.js';
 import { mountMemoryImportRoutes } from './memory-import.js';
+import { resetServeHost, setServeHost } from './host.js';
 import { mountLazyRoutes } from './server/lazy-route.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getAutoMemoryRoot } from '@qwen-code/qwen-code-core/memory/paths.js';
@@ -45,6 +46,7 @@ beforeEach(async () => {
     vi.stubEnv(key, undefined);
 });
 afterEach(async () => {
+  resetServeHost();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
@@ -905,5 +907,74 @@ describe('selected-workspace memory import HTTP', () => {
     expect(stopResolved).toBe(true);
     expect(submitSpy).toHaveBeenCalledTimes(1);
     expect(httpRes.status).toBe(503);
+  });
+
+  it('threads runtime.env.effectiveEnv into resolveMemoryImportTarget so harness imports stay inside the workspace config home', async () => {
+    const h = await setup();
+    const workspaceConfigHome = path.join(root, 'workspace-config-home');
+    const secondary =
+      h.registry.getEntryByWorkspaceId('secondary')!.current!.runtime;
+    Object.assign(secondary.env.effectiveEnv!, {
+      QWEN_CONFIG_DIR: workspaceConfigHome,
+    });
+
+    const resolveMemoryImportTarget = vi.fn(
+      (_projectRoot: string, env?: NodeJS.ProcessEnv) => {
+        const anchor =
+          env?.['QWEN_CONFIG_DIR'] ?? path.join(root, 'daemon-home');
+        return {
+          layout: 'harness' as const,
+          userDir: path.join(anchor, 'memory'),
+          projectDir: path.join(anchor, 'projects', 'secondary', 'memory'),
+          anchorDir: anchor,
+        };
+      },
+    );
+    setServeHost({
+      getVersion: async () => '0.0.0-test',
+      resolveMemoryImportTarget,
+    });
+
+    const app = express();
+    app.use(express.json());
+    const stop = mountMemoryImportRoutes(app, {
+      workspaceRegistry: h.registry,
+      mutate: () => (_req, _res, next) => next(),
+    });
+    try {
+      const base = '/workspaces/secondary/memory/import';
+      const submitted = await request(app).post(`${base}/batches`).send({
+        source,
+        selection: selection(),
+        idempotencyKey: 'runtime-env-overlay',
+      });
+      expect(submitted.status).toBe(202);
+      const taskId = submitted.body.id as string;
+
+      let status = submitted.body.status as string;
+      for (let i = 0; i < 40 && status !== 'completed'; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+        const poll = await request(app).get(`${base}/batches/${taskId}`);
+        status = poll.body.status as string;
+      }
+      expect(status).toBe('completed');
+      expect(resolveMemoryImportTarget).toHaveBeenCalledWith(
+        secondary.workspaceCwd,
+        expect.objectContaining({ QWEN_CONFIG_DIR: workspaceConfigHome }),
+      );
+      const index = await fs.readFile(
+        path.join(
+          workspaceConfigHome,
+          'projects',
+          'secondary',
+          'memory',
+          'MEMORY.md',
+        ),
+        'utf8',
+      );
+      expect(index).toContain('Rollback checks');
+    } finally {
+      await stop();
+    }
   });
 });

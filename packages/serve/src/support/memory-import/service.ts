@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
+import { isMap, parseDocument } from 'yaml';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getImportedProjectMemoryRoot } from '@qwen-code/qwen-code-core/memory/import-paths.js';
 import {
@@ -36,6 +37,7 @@ import {
   packMemoryImportSections,
 } from '@qwen-code/qwen-code-core/memory/import-budget.js';
 import { resolveTrustedMemoryFile } from '@qwen-code/qwen-code-core/memory/trusted-memory-filesystem.js';
+import type { ServeMemoryImportTarget } from '../../host.js';
 import {
   digest,
   previewSource,
@@ -103,6 +105,7 @@ type Ledger = Record<string, LedgerRecord>;
 const heldLocks = new AsyncLocalStorage<AbortSignal>();
 export interface ImportServiceOptions {
   projectRoot: string;
+  target?: ServeMemoryImportTarget;
   assertActive: () => void;
   propose: (
     input: MemoryImportModelInput,
@@ -157,6 +160,24 @@ async function readJson<T>(file: string): Promise<T> {
     await handle.close();
   }
 }
+async function moveFileAcrossFs(src: string, dst: string): Promise<void> {
+  try {
+    await fs.rename(src, dst);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+    const content = await fs.readFile(src);
+    const tmp = `${dst}.${randomUUID()}.tmp`;
+    await fs.writeFile(tmp, content, { mode: 0o600, flag: 'wx' });
+    try {
+      heldLocks.getStore()?.throwIfAborted();
+      await fs.rename(tmp, dst);
+    } finally {
+      await fs.rm(tmp, { force: true });
+    }
+    await fs.rm(src, { force: true });
+  }
+}
+
 async function writeJson(file: string, value: unknown): Promise<void> {
   heldLocks.getStore()?.throwIfAborted();
   const tmp = `${file}.${randomUUID()}.tmp`;
@@ -205,16 +226,211 @@ function publicTask(task: StoredTask): ImportTask {
     },
   });
 }
+const HARNESS_INDEX_LOCK_NAME = '.memory-index.lock';
+const HARNESS_INDEX_LOCK_STALE_MS = 5_000;
+const HARNESS_INDEX_LOCK_TIMEOUT_MS = 10_000;
+const HARNESS_INDEX_CAS_MAX_ATTEMPTS = 5;
+
+export async function withHarnessMemoryIndexLock<T>(
+  dirReal: string,
+  work: () => Promise<T>,
+  options?: { staleMs?: number; timeoutMs?: number },
+): Promise<T> {
+  const lockDir = path.join(dirReal, HARNESS_INDEX_LOCK_NAME);
+  const ownerToken = randomUUID();
+  const ownerFile = path.join(lockDir, `owner-${ownerToken}`);
+  const staleMs = options?.staleMs ?? HARNESS_INDEX_LOCK_STALE_MS;
+  const timeoutMs = options?.timeoutMs ?? HARNESS_INDEX_LOCK_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    heldLocks.getStore()?.throwIfAborted();
+    try {
+      await fs.mkdir(lockDir, { mode: 0o700 });
+      try {
+        await fs.writeFile(ownerFile, ownerToken, {
+          encoding: 'utf8',
+          mode: 0o600,
+          flag: 'wx',
+        });
+      } catch (writeError) {
+        await fs.rmdir(lockDir).catch(() => {});
+        throw writeError;
+      }
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const stat = await fs.lstat(lockDir).catch(() => undefined);
+      if (stat?.isDirectory() && Date.now() - stat.mtimeMs > staleMs) {
+        const staleDir = path.join(
+          dirReal,
+          `${HARNESS_INDEX_LOCK_NAME}.stale.${randomUUID()}`,
+        );
+        const reclaimed = await fs.rename(lockDir, staleDir).then(
+          () => true,
+          () => false,
+        );
+        if (reclaimed) {
+          await fs
+            .rm(staleDir, { recursive: true, force: true })
+            .catch(() => {});
+          continue;
+        }
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('Timed out waiting for MEMORY.md index lock.');
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, 10 + Math.floor(Math.random() * 20)),
+      );
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    const owned = await fs.unlink(ownerFile).then(
+      () => true,
+      () => false,
+    );
+    if (owned) {
+      await fs.rmdir(lockDir).catch(() => {});
+    }
+  }
+}
+
+const HARNESS_FRONTMATTER_RE =
+  /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/;
+const HARNESS_VALID_TYPES = new Set([
+  'user',
+  'feedback',
+  'project',
+  'reference',
+]);
+
+interface ParsedExistingMemory {
+  title: string;
+  description: string;
+  type: string;
+  category: string;
+  keywords: string[];
+  usageScenarios: string[];
+  body: string;
+}
+
+function parseExistingMemoryDocument(
+  content: string,
+  allowHarnessFormat: boolean,
+  refName = 'existing.md',
+): ParsedExistingMemory | null {
+  const legacy = parseAutoMemoryTopicDocument('existing.md', content);
+  if (legacy) {
+    return {
+      title: legacy.title,
+      description: legacy.description,
+      type: legacy.type,
+      category: legacy.category,
+      keywords: legacy.keywords,
+      usageScenarios: legacy.usageScenarios,
+      body: legacy.body,
+    };
+  }
+  if (!allowHarnessFormat) return null;
+  const fallbackTitle = path.basename(refName, '.md') || 'memory';
+  const match = content.match(HARNESS_FRONTMATTER_RE);
+  if (!match) {
+    return {
+      title: fallbackTitle,
+      description: '',
+      type: 'project',
+      category: 'uncategorized',
+      keywords: [],
+      usageScenarios: [],
+      body: content.trim(),
+    };
+  }
+  const frontmatterBlock = match[1] ?? '';
+  let parsedTitle = '';
+  let parsedDescription = '';
+  let parsedType: string | undefined;
+
+  const yamlDoc = parseDocument(frontmatterBlock, { schema: 'core' });
+  if (yamlDoc.errors.length === 0 && isMap(yamlDoc.contents)) {
+    try {
+      const obj = yamlDoc.toJS({ schema: 'core' }) as Record<string, unknown>;
+      if (typeof obj['name'] === 'string') parsedTitle = obj['name'];
+      else if (typeof obj['title'] === 'string') parsedTitle = obj['title'];
+      if (typeof obj['description'] === 'string') {
+        parsedDescription = obj['description'];
+      }
+      const meta = obj['metadata'];
+      if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+        const metaType = (meta as Record<string, unknown>)['type'];
+        if (typeof metaType === 'string') parsedType = metaType.trim();
+      }
+      if (!parsedType && typeof obj['type'] === 'string') {
+        parsedType = obj['type'].trim();
+      }
+    } catch {
+      // Fall back to line-wise frontmatter scan below.
+    }
+  }
+  if (!parsedTitle && !parsedDescription && !parsedType) {
+    const fm: Record<string, string> = {};
+    for (const line of frontmatterBlock.split('\n')) {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx > 0) {
+        const key = line.slice(0, colonIdx).trim();
+        const value = line.slice(colonIdx + 1).trim();
+        if (value) fm[key] = value.replace(/^["']|["']$/g, '');
+      }
+    }
+    parsedTitle = fm['name'] || fm['title'] || '';
+    parsedDescription = fm['description'] || '';
+    parsedType = fm['type'];
+  }
+  const type =
+    parsedType && HARNESS_VALID_TYPES.has(parsedType) ? parsedType : 'project';
+  const title = parsedTitle.replace(/\s+/g, ' ').trim() || fallbackTitle;
+  const description = parsedDescription.replace(/\s+/g, ' ').trim();
+  return {
+    title,
+    description,
+    type,
+    category: 'uncategorized',
+    keywords: [],
+    usageScenarios: description ? [description] : [],
+    body: (match[2] ?? '').trim(),
+  };
+}
+
+function sanitizeHarnessIndexText(value: string): string {
+  return (
+    value
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+      .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+      .replace(/\]\(/g, '] (')
+      .replace(/`/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200)
+  );
+}
+
 function selectImportContext(
   existing: MemoryImportModelInput['existing'],
   sources: readonly string[],
+  allowHarnessFormat = false,
 ): MemoryImportModelInput['existing'] {
   const queries = sources.map((source) => ({
     text: source.normalize('NFKC').toLowerCase(),
     terms: tokenizeMemoryRecallTerms(source),
   }));
   const index = existing.map((item) => {
-    const parsed = parseAutoMemoryTopicDocument('existing.md', item.content);
+    const parsed = parseExistingMemoryDocument(
+      item.content,
+      allowHarnessFormat,
+      item.ref.split(':').at(-1),
+    );
     if (!parsed)
       throw new ImportContextError(
         'Existing memory has no bounded metadata index. Repair its native metadata before importing.',
@@ -234,7 +450,7 @@ function selectImportContext(
       .map((text) => text.normalize('NFKC').toLowerCase().trim())
       .filter((text) => tokenizeMemoryRecallText(text).length >= 2);
     const body = parsed.body.normalize('NFKC').toLowerCase().trim();
-    const relevant = queries.some(({ text, terms }) => {
+    const strongRelevant = queries.some(({ text, terms }) => {
       if (
         anchors.some((anchor) => text.includes(anchor)) ||
         (body.length > 0 && text.includes(body))
@@ -243,32 +459,84 @@ function selectImportContext(
       const shared = words.filter((word) => terms.has(word));
       return shared.length >= 2 && shared.length >= words.length / 2;
     });
+    const fallbackWords =
+      !strongRelevant && parsed.keywords.length === 0 && parsed.description
+        ? tokenizeMemoryRecallText([parsed.title, parsed.description].join(' '))
+        : [];
+    const softRelevant =
+      fallbackWords.length >= 2 &&
+      queries.some(({ terms }) => {
+        const shared = fallbackWords.filter((word) => terms.has(word));
+        return shared.length >= 2 && shared.length >= fallbackWords.length / 2;
+      });
     return {
       ref: item.ref,
-      content: relevant ? item.content : metadata,
-      indexOnly: !relevant,
+      fullContent: item.content,
+      metadata,
+      tier: strongRelevant ? 'strong' : softRelevant ? 'soft' : 'index',
     };
   });
-  // Relevant full documents are evidence; index-only metadata is an index.
-  // Keep the evidence first, then admit index entries while the serialized
-  // context fits. Relevant evidence that cannot fit still fails closed.
+  // Strong matches are required full evidence (fail closed above 32 KiB).
+  // Reserve indexOnly metadata slots for all non-strong entries first so soft
+  // full-body upgrades never evict other existing memories from the context,
+  // then upgrade soft matches in order using any remaining budget.
   const context: MemoryImportModelInput['existing'] = [];
   let bytes = 2;
-  for (const entry of [
-    ...index.filter((item) => !item.indexOnly),
-    ...index.filter((item) => item.indexOnly),
-  ]) {
+  const tryAdmit = (entry: {
+    ref: string;
+    content: string;
+    indexOnly: boolean;
+  }): boolean => {
     const size =
       Buffer.byteLength(JSON.stringify(entry)) + (context.length ? 1 : 0);
-    if (bytes + size > MEMORY_IMPORT_BUDGET.contextBytes) {
-      if (!entry.indexOnly)
-        throw new ImportContextError(
-          'Relevant existing evidence exceeds the 32 KiB import context budget. Select a narrower source group or consolidate existing memory before retrying. No model call was made.',
-        );
-      continue;
-    }
+    if (bytes + size > MEMORY_IMPORT_BUDGET.contextBytes) return false;
     bytes += size;
     context.push(entry);
+    return true;
+  };
+  for (const item of index.filter((entry) => entry.tier === 'strong')) {
+    if (
+      !tryAdmit({ ref: item.ref, content: item.fullContent, indexOnly: false })
+    )
+      throw new ImportContextError(
+        'Relevant existing evidence exceeds the 32 KiB import context budget. Select a narrower source group or consolidate existing memory before retrying. No model call was made.',
+      );
+  }
+  const softSlots: Array<{
+    contextIndex: number;
+    fullEntry: { ref: string; content: string; indexOnly: false };
+    metaSize: number;
+  }> = [];
+  for (const item of [
+    ...index.filter((entry) => entry.tier === 'soft'),
+    ...index.filter((entry) => entry.tier === 'index'),
+  ]) {
+    const metaEntry = {
+      ref: item.ref,
+      content: item.metadata,
+      indexOnly: true,
+    };
+    const metaSize = Buffer.byteLength(JSON.stringify(metaEntry));
+    if (!tryAdmit(metaEntry)) continue;
+    if (item.tier === 'soft') {
+      softSlots.push({
+        contextIndex: context.length - 1,
+        fullEntry: {
+          ref: item.ref,
+          content: item.fullContent,
+          indexOnly: false,
+        },
+        metaSize,
+      });
+    }
+  }
+  for (const slot of softSlots) {
+    const extraBytes =
+      Buffer.byteLength(JSON.stringify(slot.fullEntry)) - slot.metaSize;
+    if (bytes + extraBytes <= MEMORY_IMPORT_BUDGET.contextBytes) {
+      context[slot.contextIndex] = slot.fullEntry;
+      bytes += extraBytes;
+    }
   }
   return context;
 }
@@ -276,14 +544,16 @@ function selectImportContext(
 function respectsImportScope(
   proposal: MemoryImportProposal,
   scope: Scope,
+  harnessMode = false,
 ): boolean {
-  return (
-    scope !== 'user' ||
-    proposal.documents.every((content) => {
-      const type = parseAutoMemoryTopicDocument('import.md', content)?.type;
-      return type === 'user' || type === 'feedback';
-    })
-  );
+  if (scope !== 'user' && !harnessMode) return true;
+  return proposal.documents.every((content) => {
+    const type = parseAutoMemoryTopicDocument('import.md', content)?.type;
+    if (!type) return false;
+    return scope === 'user'
+      ? type === 'user' || type === 'feedback'
+      : type === 'project' || type === 'feedback' || type === 'reference';
+  });
 }
 
 export class MemoryImportService {
@@ -736,6 +1006,7 @@ export class MemoryImportService {
       !respectsImportScope(
         journal.proposal.items.find((item) => item.id === section.id)!,
         section.scope,
+        this.isHarnessTarget(),
       )
     ) {
       // Older tasks could retain a response before enforcing its scope. Keep
@@ -774,6 +1045,7 @@ export class MemoryImportService {
         existing: selectImportContext(
           before.existing,
           batch.map((item) => item.content),
+          this.options.target?.layout === 'harness',
         ),
       };
       const reserved = memoryImportReservation(input);
@@ -801,11 +1073,14 @@ export class MemoryImportService {
         );
         if (
           proposal.items.some(
-            (item) => !respectsImportScope(item, section.scope),
+            (item) =>
+              !respectsImportScope(item, section.scope, this.isHarnessTarget()),
           )
         )
           throw new ImportContextError(
-            'Model returned project knowledge for user memory. Retry to request a scope-valid response; consumed budget is retained.',
+            section.scope === 'user'
+              ? 'Model returned project knowledge for user memory. Retry to request a scope-valid response; consumed budget is retained.'
+              : 'Model returned user-only knowledge for project memory. Retry to request a scope-valid response; consumed budget is retained.',
           );
       } catch (error) {
         if (!signal.aborted)
@@ -836,12 +1111,27 @@ export class MemoryImportService {
     const expected = new Map(
       journal.baseline.map((item) => [item.ref, item.digest]),
     );
+    const root = this.targetRoot(section.scope);
+    const scopeState = path.join(this.state, 'scopes', digest(root));
     for (const record of Object.values(ledger)) {
-      if (record.phase === 'committed')
+      if (record.phase === 'committed') {
         for (const output of record.outputs) {
           const ref = `${section.scope}:${output.relativePath}`;
           if (!expected.has(ref)) expected.set(ref, output.digest);
         }
+      } else if (this.isHarnessTarget()) {
+        const landed = await this.landedIntentOutputs(
+          scopeState,
+          root,
+          record,
+          section.scope,
+        );
+        for (const output of record.outputs) {
+          if (!landed.has(output.relativePath)) continue;
+          const ref = `${section.scope}:${output.relativePath}`;
+          if (!expected.has(ref)) expected.set(ref, output.digest);
+        }
+      }
     }
     if (
       expected.size !== before.existing.length ||
@@ -857,10 +1147,349 @@ export class MemoryImportService {
       };
     return journal.proposal.items.find((item) => item.id === section.id)!;
   }
+  private isHarnessTarget(): boolean {
+    return this.options.target?.layout === 'harness';
+  }
+  private targetRoot(scope: Scope): string {
+    if (this.options.target) {
+      return scope === 'user'
+        ? this.options.target.userDir
+        : this.options.target.projectDir;
+    }
+    return scope === 'user'
+      ? getUserAutoMemoryRoot()
+      : getImportedProjectMemoryRoot(this.options.projectRoot, true);
+  }
+  private async resolveOutputFile(
+    root: string,
+    relativePath: string,
+    scope: Scope = 'project',
+  ): Promise<string | undefined> {
+    if (!this.isHarnessTarget()) {
+      return resolveTrustedMemoryFile(
+        root,
+        getMemoryRootTrustedAnchor(root),
+        relativePath,
+      );
+    }
+    if (
+      path.isAbsolute(relativePath) ||
+      relativePath.includes('..') ||
+      relativePath.includes('/') ||
+      relativePath.includes('\\')
+    ) {
+      return undefined;
+    }
+    try {
+      const rootStat = await fs.lstat(root);
+      if (rootStat.isSymbolicLink()) {
+        if (scope !== 'user') return undefined;
+        const targetStat = await fs.stat(root);
+        if (!targetStat.isDirectory()) return undefined;
+      } else if (!rootStat.isDirectory()) {
+        return undefined;
+      }
+      const rootReal = await fs.realpath(root);
+      const filePath = path.join(rootReal, relativePath);
+      const fileStat = await fs.lstat(filePath);
+      if (fileStat.isSymbolicLink() || !fileStat.isFile()) return undefined;
+      const fileReal = await fs.realpath(filePath);
+      const rel = path.relative(rootReal, fileReal);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+        return undefined;
+      }
+      return fileReal;
+    } catch {
+      return undefined;
+    }
+  }
+  private async prepareHarnessPublishDir(
+    root: string,
+    scope: Scope,
+    anchor: string,
+  ): Promise<string> {
+    if (scope === 'user') {
+      const stat = await fs.lstat(root).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+          return undefined;
+        throw error;
+      });
+      if (stat) {
+        if (stat.isSymbolicLink()) {
+          const targetStat = await fs.stat(root).catch(() => undefined);
+          if (!targetStat?.isDirectory()) {
+            throw new ImportContextError(
+              'User memory root symlink must point to a directory.',
+            );
+          }
+          return fs.realpath(root);
+        }
+        if (!stat.isDirectory()) {
+          throw new ImportContextError('Memory root must be a directory.');
+        }
+        return fs.realpath(root);
+      }
+    }
+    const anchorStat = await fs.lstat(anchor).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    });
+    let anchorReal: string;
+    if (anchorStat) {
+      if (anchorStat.isSymbolicLink()) {
+        const targetStat = await fs.stat(anchor).catch(() => undefined);
+        if (!targetStat?.isDirectory()) {
+          throw new ImportContextError(
+            'Memory config home symlink must point to a directory.',
+          );
+        }
+        anchorReal = await fs.realpath(anchor);
+      } else if (anchorStat.isDirectory()) {
+        anchorReal = await fs.realpath(anchor);
+      } else {
+        throw new ImportContextError('Memory config home must be a directory.');
+      }
+    } else {
+      await fs.mkdir(anchor, { mode: 0o700, recursive: true });
+      anchorReal = await fs.realpath(anchor);
+    }
+    const rel = path.relative(anchor, root);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error('Import path escapes runtime.');
+    }
+    const targetDir = rel ? path.join(anchorReal, rel) : anchorReal;
+    await privateDirectory(targetDir, anchorReal);
+    return fs.realpath(targetDir);
+  }
+  private async assertHarnessIndexSafe(rootReal: string): Promise<boolean> {
+    const indexPath = path.join(rootReal, 'MEMORY.md');
+    const stat = await fs.lstat(indexPath).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (stat && (stat.isSymbolicLink() || !stat.isFile())) {
+      throw new ImportContextError(
+        'Memory import does not support a symlinked MEMORY.md index.',
+      );
+    }
+    return Boolean(stat);
+  }
+  private async landedIntentOutputs(
+    scopeState: string,
+    root: string,
+    record: LedgerRecord,
+    scope: Scope,
+  ): Promise<Set<string>> {
+    const landed = new Set<string>();
+    if (record.outputs.length === 0) return landed;
+    const stage = record.stage ? path.join(scopeState, record.stage) : '';
+    if (!stage || !(await exists(stage))) {
+      for (const output of record.outputs) {
+        landed.add(output.relativePath);
+      }
+      return landed;
+    }
+    for (const output of record.outputs) {
+      const stagedFile = path.join(stage, path.basename(output.relativePath));
+      if (!(await exists(stagedFile))) {
+        // moveFileAcrossFs removes the staged copy upon landing, so its
+        // absence proves this output landed even if later edited or deleted.
+        landed.add(output.relativePath);
+        continue;
+      }
+      const file = await this.resolveOutputFile(
+        root,
+        output.relativePath,
+        scope,
+      );
+      if (file && digest(await fs.readFile(file, 'utf8')) === output.digest) {
+        landed.add(output.relativePath);
+      }
+    }
+    return landed;
+  }
+  private async hasPublishedRecord(
+    scopeState: string,
+    root: string,
+    sourceId: string,
+    record: LedgerRecord,
+    scope: Scope = 'project',
+  ): Promise<boolean> {
+    if (!this.isHarnessTarget()) {
+      return exists(path.join(root, 'imported', sourceId));
+    }
+    return (
+      (await this.landedIntentOutputs(scopeState, root, record, scope)).size > 0
+    );
+  }
+  private async updateIndexForOutputs(
+    root: string,
+    scope: Scope,
+    outputs: LedgerRecord['outputs'],
+  ): Promise<void> {
+    if (!this.isHarnessTarget()) {
+      await rebuildAutoMemoryIndexAtRoot(root, scope);
+      return;
+    }
+    if (outputs.length === 0) return;
+    const rootReal = await fs.realpath(root);
+    const indexPath = path.join(rootReal, 'MEMORY.md');
+    const resolvedEntries: Array<{
+      relativePath: string;
+      entry: string;
+      matcher: RegExp;
+    }> = [];
+    for (const output of outputs) {
+      const file = await this.resolveOutputFile(
+        root,
+        output.relativePath,
+        scope,
+      );
+      if (!file) continue;
+      const raw = await fs.readFile(file, 'utf8');
+      const parsed = parseExistingMemoryDocument(
+        raw,
+        true,
+        output.relativePath,
+      );
+      const title = sanitizeHarnessIndexText(
+        parsed?.title || path.basename(output.relativePath, '.md'),
+      );
+      const description = sanitizeHarnessIndexText(
+        parsed?.description || title,
+      );
+      const entry = `- [${title}](${output.relativePath}) — ${description}`;
+      const escaped = output.relativePath.replace(
+        /[.*+?^${}()|[\]\\]/g,
+        '\\$&',
+      );
+      resolvedEntries.push({
+        relativePath: output.relativePath,
+        entry,
+        matcher: new RegExp(`\\]\\(${escaped}\\)`),
+      });
+    }
+    if (resolvedEntries.length === 0) return;
+
+    await withHarnessMemoryIndexLock(rootReal, async () => {
+      for (
+        let attempt = 0;
+        attempt < HARNESS_INDEX_CAS_MAX_ATTEMPTS;
+        attempt++
+      ) {
+        const hasIndex = await this.assertHarnessIndexSafe(rootReal);
+        const current = hasIndex ? await fs.readFile(indexPath, 'utf8') : '';
+        const beforeHash = digest(current);
+        const lines = current.split(/\r?\n/);
+        while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
+          lines.pop();
+        }
+        const newEntries: string[] = [];
+        for (const { entry, matcher } of resolvedEntries) {
+          const idx = lines.findIndex((line) => matcher.test(line));
+          if (idx >= 0) {
+            lines[idx] = entry;
+          } else {
+            newEntries.push(entry);
+          }
+        }
+        if (newEntries.length > 0) {
+          const candidate = [...lines, ...newEntries];
+          const fitsInLoadedWindow =
+            candidate.length <= 200 &&
+            Buffer.byteLength(candidate.join('\n'), 'utf8') <= 25_000;
+          if (fitsInLoadedWindow) {
+            lines.push(...newEntries);
+          } else {
+            lines.unshift(...newEntries);
+          }
+        }
+        const next = lines.length > 0 ? `${lines.join('\n')}\n` : '';
+        heldLocks.getStore()?.throwIfAborted();
+        const tmp = path.join(rootReal, `.MEMORY.md.${randomUUID()}.tmp`);
+        await fs.writeFile(tmp, next, { mode: 0o600, flag: 'wx' });
+        try {
+          heldLocks.getStore()?.throwIfAborted();
+          const latestHasIndex = await this.assertHarnessIndexSafe(rootReal);
+          const latest = latestHasIndex
+            ? await fs.readFile(indexPath, 'utf8')
+            : '';
+          if (digest(latest) !== beforeHash) {
+            await fs.rm(tmp, { force: true }).catch(() => {});
+            if (attempt === HARNESS_INDEX_CAS_MAX_ATTEMPTS - 1) {
+              throw new Error('MEMORY.md changed concurrently during update.');
+            }
+            continue;
+          }
+          await fs.rename(tmp, indexPath);
+          return;
+        } finally {
+          await fs.rm(tmp, { force: true }).catch(() => {});
+        }
+      }
+    });
+  }
   private async snapshot(scope: Scope): Promise<{
     version: string;
     existing: MemoryImportModelInput['existing'];
   }> {
+    if (this.isHarnessTarget()) {
+      const dir = this.targetRoot(scope);
+      if (!(await exists(dir))) {
+        return { version: digest('[]'), existing: [] };
+      }
+      const stat = await fs.lstat(dir);
+      if (stat.isSymbolicLink()) {
+        if (scope !== 'user') {
+          throw new ImportContextError(
+            'Memory import does not support a symlinked memory root. Use a non-symlink memory root before retrying; existing memories were not changed.',
+          );
+        }
+        const targetStat = await fs.stat(dir).catch(() => undefined);
+        if (!targetStat?.isDirectory()) {
+          throw new ImportContextError(
+            'User memory root symlink must point to a directory.',
+          );
+        }
+      } else if (!stat.isDirectory()) {
+        throw new ImportContextError(
+          'Memory import does not support a symlinked memory root. Use a non-symlink memory root before retrying; existing memories were not changed.',
+        );
+      }
+      const dirReal = await fs.realpath(dir);
+      const entries = (await fs.readdir(dirReal)).filter(
+        (name) =>
+          name.endsWith('.md') && name !== 'MEMORY.md' && !name.startsWith('.'),
+      );
+      const existing: MemoryImportModelInput['existing'] = [];
+      for (const name of entries) {
+        const filePath = path.join(dirReal, name);
+        const fileStat = await fs.lstat(filePath).catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return undefined;
+          }
+          throw error;
+        });
+        if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile()) {
+          continue;
+        }
+        const content = await fs
+          .readFile(filePath, 'utf8')
+          .catch((error: unknown) => {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return undefined;
+            }
+            throw error;
+          });
+        if (content === undefined) continue;
+        existing.push({
+          ref: `${scope}:${name}`,
+          content,
+        });
+      }
+      existing.sort((a, b) => a.ref.localeCompare(b.ref));
+      return { version: digest(JSON.stringify(existing)), existing };
+    }
     const snapshot = await scanAutoMemorySnapshot(this.options.projectRoot, {
       scopes: [scope],
       trustedProject: true,
@@ -888,17 +1517,20 @@ export class MemoryImportService {
     ) => Promise<MemoryImportProposal>,
     assertCommit: () => Promise<void>,
   ): Promise<ImportItemResult> {
-    const root =
-      section.scope === 'user'
-        ? getUserAutoMemoryRoot()
-        : getImportedProjectMemoryRoot(this.options.projectRoot, true);
+    const root = this.targetRoot(section.scope);
+    const harnessMode = this.isHarnessTarget();
+    const publishAnchor = this.options.target?.anchorDir ?? this.base;
     const scopeState = path.join(this.state, 'scopes', digest(root));
     return this.locked(
       scopeState,
       async (signal) => {
         signal.throwIfAborted();
         this.options.assertActive();
-        if ((await exists(root)) && (await fs.lstat(root)).isSymbolicLink())
+        if (
+          (!harnessMode || section.scope !== 'user') &&
+          (await exists(root)) &&
+          (await fs.lstat(root)).isSymbolicLink()
+        )
           throw new ImportContextError(
             'Memory import does not support a symlinked memory root. Use a non-symlink memory root before retrying; existing memories were not changed.',
           );
@@ -929,7 +1561,13 @@ export class MemoryImportService {
           const stage = path.join(scopeState, previous.stage);
           if (
             (await exists(stage)) &&
-            !(await exists(path.join(root, 'imported', key))) &&
+            !(await this.hasPublishedRecord(
+              scopeState,
+              root,
+              key,
+              previous,
+              section.scope,
+            )) &&
             (await this.snapshot(section.scope)).version !==
               previous.memoryVersion
           ) {
@@ -939,31 +1577,105 @@ export class MemoryImportService {
         }
         if (previous) {
           const stage = path.join(scopeState, previous.stage);
-          const destination = path.join(root, 'imported', key);
-          if (
-            previous.phase === 'intent' &&
-            (await exists(stage)) &&
-            !(await exists(destination))
-          ) {
-            for (const output of previous.outputs) {
-              const file = path.join(stage, path.basename(output.relativePath));
-              if (digest(await fs.readFile(file, 'utf8')) !== output.digest)
-                throw new Error('Invalid staged import.');
+          if (harnessMode) {
+            if (previous.phase === 'intent' && (await exists(stage))) {
+              for (const output of previous.outputs) {
+                const stagedFile = path.join(
+                  stage,
+                  path.basename(output.relativePath),
+                );
+                if (
+                  (await exists(stagedFile)) &&
+                  digest(await fs.readFile(stagedFile, 'utf8')) !==
+                    output.digest
+                )
+                  throw new Error('Invalid staged import.');
+              }
+              signal.throwIfAborted();
+              this.options.assertActive();
+              const rootReal = await this.prepareHarnessPublishDir(
+                root,
+                section.scope,
+                publishAnchor,
+              );
+              await this.assertHarnessIndexSafe(rootReal);
+              signal.throwIfAborted();
+              this.options.assertActive();
+              await assertCommit();
+              heldLocks.getStore()?.throwIfAborted();
+              let destinationConflict = false;
+              for (const output of previous.outputs) {
+                const stagedFile = path.join(
+                  stage,
+                  path.basename(output.relativePath),
+                );
+                const destination = path.join(rootReal, output.relativePath);
+                if (await exists(destination)) {
+                  const resolved = await this.resolveOutputFile(
+                    root,
+                    output.relativePath,
+                    section.scope,
+                  );
+                  if (
+                    !resolved ||
+                    digest(await fs.readFile(resolved, 'utf8')) !==
+                      output.digest
+                  ) {
+                    destinationConflict = true;
+                    break;
+                  }
+                } else if (!(await exists(stagedFile))) {
+                  destinationConflict = true;
+                  break;
+                }
+              }
+              if (!destinationConflict) {
+                for (const output of previous.outputs) {
+                  const stagedFile = path.join(
+                    stage,
+                    path.basename(output.relativePath),
+                  );
+                  const destination = path.join(rootReal, output.relativePath);
+                  if (
+                    (await exists(stagedFile)) &&
+                    !(await exists(destination))
+                  ) {
+                    await moveFileAcrossFs(stagedFile, destination);
+                  }
+                }
+                await fs.rm(stage, { recursive: true, force: true });
+              }
             }
-            signal.throwIfAborted();
-            this.options.assertActive();
-            await privateDirectory(path.join(root, 'imported'), this.base);
-            signal.throwIfAborted();
-            this.options.assertActive();
-            await assertCommit();
-            heldLocks.getStore()?.throwIfAborted();
-            await fs.rename(stage, destination);
+          } else {
+            const destination = path.join(root, 'imported', key);
+            if (
+              previous.phase === 'intent' &&
+              (await exists(stage)) &&
+              !(await exists(destination))
+            ) {
+              for (const output of previous.outputs) {
+                const file = path.join(
+                  stage,
+                  path.basename(output.relativePath),
+                );
+                if (digest(await fs.readFile(file, 'utf8')) !== output.digest)
+                  throw new Error('Invalid staged import.');
+              }
+              signal.throwIfAborted();
+              this.options.assertActive();
+              await privateDirectory(path.join(root, 'imported'), this.base);
+              signal.throwIfAborted();
+              this.options.assertActive();
+              await assertCommit();
+              heldLocks.getStore()?.throwIfAborted();
+              await fs.rename(stage, destination);
+            }
           }
           for (const output of previous.outputs) {
-            const file = await resolveTrustedMemoryFile(
+            const file = await this.resolveOutputFile(
               root,
-              getMemoryRootTrustedAnchor(root),
               output.relativePath,
+              section.scope,
             );
             if (
               !file ||
@@ -976,7 +1688,11 @@ export class MemoryImportService {
           }
           previous.phase = 'committed';
           await writeJson(ledgerPath, ledger);
-          await rebuildAutoMemoryIndexAtRoot(root, section.scope);
+          await this.updateIndexForOutputs(
+            root,
+            section.scope,
+            previous.outputs,
+          );
           if (previous.batchId === batchId)
             return {
               ...previous.outcome,
@@ -1029,23 +1745,56 @@ export class MemoryImportService {
             throw new Error(
               'Project knowledge cannot be imported into user memory.',
             );
+          if (
+            harnessMode &&
+            section.scope === 'project' &&
+            parsed.type === 'user'
+          )
+            throw new Error(
+              'User-only knowledge cannot be imported into project memory.',
+            );
           const bodyDigest = digest(parsed.body.trim());
           for (const [sourceId, record] of Object.entries(ledger)) {
-            if (
-              record.outputs.some((output) => output.bodyDigest === bodyDigest)
-            ) {
-              // Publication renames the stage into this directory, so an
-              // intent that never created it imported nothing.
-              if (
-                record.phase === 'intent' &&
-                !(await exists(path.join(root, 'imported', sourceId)))
-              )
-                continue;
-              for (const output of record.outputs) {
-                const file = await resolveTrustedMemoryFile(
+            const matchingOutputs = record.outputs.filter(
+              (output) => output.bodyDigest === bodyDigest,
+            );
+            if (matchingOutputs.length > 0) {
+              let outputsToCheck = record.outputs;
+              if (record.phase === 'intent') {
+                if (harnessMode) {
+                  // In harness mode, a partially published intent may have
+                  // landed output 0 (removing its stage copy) while output 1
+                  // remained staged. Check only matching outputs that actually
+                  // landed, so edited/deleted landed outputs still conflict
+                  // while unpublished outputs do not block unrelated imports.
+                  const landed = await this.landedIntentOutputs(
+                    scopeState,
+                    root,
+                    record,
+                    section.scope,
+                  );
+                  if (landed.size === 0) continue;
+                  outputsToCheck = matchingOutputs.filter((output) =>
+                    landed.has(output.relativePath),
+                  );
+                  if (outputsToCheck.length === 0) continue;
+                } else if (
+                  !(await this.hasPublishedRecord(
+                    scopeState,
+                    root,
+                    sourceId,
+                    record,
+                    section.scope,
+                  ))
+                ) {
+                  continue;
+                }
+              }
+              for (const output of outputsToCheck) {
+                const file = await this.resolveOutputFile(
                   root,
-                  getMemoryRootTrustedAnchor(root),
                   output.relativePath,
+                  section.scope,
                 );
                 if (
                   !file ||
@@ -1061,9 +1810,9 @@ export class MemoryImportService {
           if (
             before.existing.some(
               (existing) =>
-                parseAutoMemoryTopicDocument(
-                  'existing.md',
+                parseExistingMemoryDocument(
                   existing.content,
+                  harnessMode,
                 )?.body.trim() === parsed.body.trim(),
             )
           )
@@ -1103,13 +1852,17 @@ export class MemoryImportService {
         await privateDirectory(stage, this.base);
         const outputs: LedgerRecord['outputs'] = [];
         for (const [index, content] of documents.entries()) {
-          const filename = `${index}.md`;
+          const filename = harnessMode
+            ? `imported-${key}-${index}.md`
+            : `${index}.md`;
           await fs.writeFile(path.join(stage, filename), content, {
             flag: 'wx',
             mode: 0o600,
           });
           outputs.push({
-            relativePath: `imported/${key}/${filename}`,
+            relativePath: harnessMode
+              ? filename
+              : `imported/${key}/${filename}`,
             digest: digest(content),
             bodyDigest: digest(
               parseAutoMemoryTopicDocument('import.md', content)!.body.trim(),
@@ -1133,7 +1886,18 @@ export class MemoryImportService {
         await writeJson(ledgerPath, ledger);
         signal.throwIfAborted();
         this.options.assertActive();
-        await privateDirectory(path.join(root, 'imported'), this.base);
+        const harnessRootReal = harnessMode
+          ? await this.prepareHarnessPublishDir(
+              root,
+              section.scope,
+              publishAnchor,
+            )
+          : undefined;
+        if (harnessRootReal) {
+          await this.assertHarnessIndexSafe(harnessRootReal);
+        } else {
+          await privateDirectory(path.join(root, 'imported'), publishAnchor);
+        }
         signal.throwIfAborted();
         this.options.assertActive();
         if ((await this.snapshot(section.scope)).version !== before.version) {
@@ -1145,10 +1909,46 @@ export class MemoryImportService {
         }
         await assertCommit();
         heldLocks.getStore()?.throwIfAborted();
-        await fs.rename(stage, path.join(root, 'imported', key));
+        if (harnessRootReal) {
+          const alreadyMatching = new Set<string>();
+          for (const output of outputs) {
+            const destination = path.join(harnessRootReal, output.relativePath);
+            if (await exists(destination)) {
+              const resolved = await this.resolveOutputFile(
+                root,
+                output.relativePath,
+                section.scope,
+              );
+              if (
+                resolved &&
+                digest(await fs.readFile(resolved, 'utf8')) === output.digest
+              ) {
+                alreadyMatching.add(output.relativePath);
+                continue;
+              }
+              throw new Error(
+                `Imported memory destination already exists: ${output.relativePath}`,
+              );
+            }
+          }
+          // Partial publication is resumable through the intent recovery path;
+          // do not unlink already-moved destinations on mid-loop failure because
+          // moveFileAcrossFs already removed their staged copy.
+          for (const output of outputs) {
+            if (alreadyMatching.has(output.relativePath)) continue;
+            const destination = path.join(harnessRootReal, output.relativePath);
+            await moveFileAcrossFs(
+              path.join(stage, path.basename(output.relativePath)),
+              destination,
+            );
+          }
+          await fs.rm(stage, { recursive: true, force: true });
+        } else {
+          await fs.rename(stage, path.join(root, 'imported', key));
+        }
         ledger[key].phase = 'committed';
         await writeJson(ledgerPath, ledger);
-        await rebuildAutoMemoryIndexAtRoot(root, section.scope);
+        await this.updateIndexForOutputs(root, section.scope, outputs);
         return result;
       },
       signal,

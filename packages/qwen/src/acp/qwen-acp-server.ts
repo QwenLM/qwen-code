@@ -253,6 +253,7 @@ import {
   createVscodeDirectHandlers,
   type VscodeDirectExtHandler,
 } from './ext/vscode-direct.js';
+import { createWorkspaceMemoryHandlers } from './ext/workspace-memory.js';
 import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceReload } from './ext/workspace-reload.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
@@ -295,6 +296,10 @@ export interface QwenAcpServerOptions {
   readonly skillHookTrust?: DaemonSkillHookTrustPlugin;
   readonly updateMeta?: UpdateMetaTracker;
   readonly primaryDirectory?: string;
+  readonly createDetachedConfig?: (
+    cwd: string,
+    options?: { readonly skipRuntimeInit?: boolean },
+  ) => Promise<Config>;
   readonly flagSettings?: Readonly<Record<string, unknown>>;
 }
 
@@ -373,6 +378,7 @@ export class QwenAcpServer extends AcpServer {
     sessionId?: string;
     failed?: boolean;
   }) => void;
+  private readonly disposeAbort = new AbortController();
   private disposed = false;
 
   constructor(
@@ -1554,6 +1560,16 @@ export class QwenAcpServer extends AcpServer {
           emitSessionMcpChanged: (sessionId) =>
             this.emitSessionMcpChanged(sessionId),
           discovery: this.mcpDiscovery,
+        }),
+      ),
+      ...protocolHandlersFromEntries(
+        createWorkspaceMemoryHandlers({
+          getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+          getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
+          getPrimaryDirectory,
+          isWorkspaceTrusted,
+          createDetachedConfig: this.options.createDetachedConfig,
+          signal: this.disposeAbort.signal,
         }),
       ),
       [SERVE_CONTROL_EXT_METHODS.sessionFeedback]: (request) =>
@@ -3861,6 +3877,7 @@ export class QwenAcpServer extends AcpServer {
   private cleanupListeners(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.disposeAbort.abort();
     this.activeWorkReporter?.dispose();
     this.activeWorkReporter = undefined;
     this.unsubscribeCommandQueue?.();

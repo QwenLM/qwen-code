@@ -10,6 +10,7 @@ import {
   previewSource,
   MemoryImportRequestError,
 } from './support/memory-import/source.js';
+import { getServeHost } from './host.js';
 import {
   MemoryImportService,
   MemoryImportNotFoundError,
@@ -38,7 +39,10 @@ export function mountMemoryImportRoutes(
     stopSignal?: AbortSignal;
   },
 ): () => Promise<void> {
-  const services = new WeakMap<WorkspaceRuntime, MemoryImportService>();
+  const services = new WeakMap<
+    WorkspaceRuntime,
+    Promise<MemoryImportService>
+  >();
   const recoveries = new WeakMap<WorkspaceRuntime, Promise<void>>();
   const shutdown = new AbortController();
   const shutdownSignal = deps.stopSignal
@@ -88,28 +92,39 @@ export function mountMemoryImportRoutes(
     runtime: WorkspaceRuntime,
   ): Promise<MemoryImportService> {
     active(runtime);
-    let value = services.get(runtime);
-    if (!value) {
-      value = new MemoryImportService({
-        projectRoot: runtime.workspaceCwd,
-        assertActive: () => active(runtime),
-        shutdownSignal,
-        onWorkerStart: track,
-        propose: async (input, signal) => {
-          signal.throwIfAborted();
-          active(runtime);
-          const response = await runtime.bridge.invokeWorkspaceCommand(
-            SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
-            { ...input },
-            { timeoutMs: 130_000 },
-          );
-          signal.throwIfAborted();
-          active(runtime);
-          return response;
-        },
+    let pending = services.get(runtime);
+    if (!pending) {
+      pending = (async () => {
+        const target = await getServeHost().resolveMemoryImportTarget?.(
+          runtime.workspaceCwd,
+          runtime.env.effectiveEnv,
+        );
+        return new MemoryImportService({
+          projectRoot: runtime.workspaceCwd,
+          ...(target ? { target } : {}),
+          assertActive: () => active(runtime),
+          shutdownSignal,
+          onWorkerStart: track,
+          propose: async (input, signal) => {
+            signal.throwIfAborted();
+            active(runtime);
+            const response = await runtime.bridge.invokeWorkspaceCommand(
+              SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
+              { ...input },
+              { timeoutMs: 130_000 },
+            );
+            signal.throwIfAborted();
+            active(runtime);
+            return response;
+          },
+        });
+      })().catch((error: unknown) => {
+        services.delete(runtime);
+        throw error;
       });
-      services.set(runtime, value);
+      services.set(runtime, pending);
     }
+    const value = await pending;
     let recovery = recoveries.get(runtime);
     if (!recovery) {
       recovery = value.recover().catch((cause: unknown) => {

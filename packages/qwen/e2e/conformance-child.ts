@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   CHANNEL_STARTUP_PROFILE_META_KEY,
@@ -44,6 +44,8 @@ const child: ChildUnderTest = {
       JSON.stringify({
         ...settings,
         providers: { fake, other: { ...fake, model: 'other-fake-model' } },
+        autoMemoryEnabled: true,
+        autoMemoryUserScopeEnabled: true,
       }),
     );
     return {
@@ -127,11 +129,7 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.sessionExternalRecord]: NOT_YET,
       [SERVE_STATUS_EXT_METHODS.sessionResources]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.compiledIndexReload]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryRememberAvailability]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryRemember]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryForget]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceMemoryDream]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionModRow]: NOT_YET,
       [GENERATED_UI_STATE_GET_METHOD]: NOT_YET,
       [GENERATED_UI_STATE_SET_METHOD]: NOT_YET,
@@ -163,6 +161,31 @@ const child: ChildUnderTest = {
       [CHILD_NOTIFICATIONS.prBinding]: NOT_YET,
       [MOD_LOG_NOTIFICATION]: NOT_YET,
     },
+  },
+  memory: {
+    userDir: ({ home }) => path.join(home, '.qwen', 'memory'),
+    projectDir: async ({ home }) => {
+      const projectsRoot = path.join(home, '.qwen', 'projects');
+      const entries = await readdir(projectsRoot, { recursive: true });
+      const dirs = entries.filter((entry) => path.basename(entry) === 'memory');
+      if (dirs.length !== 1) {
+        throw new Error(
+          `Expected 1 project memory dir under ${projectsRoot}, found ${dirs.length}`,
+        );
+      }
+      return path.join(projectsRoot, dirs[0]!);
+    },
+    rememberProposal: (input) =>
+      JSON.stringify({
+        action: 'create',
+        scope: input.scope,
+        name: input.name,
+        description: input.description,
+        type: input.type,
+        content: input.content,
+      }),
+    forgetReply: (ids) => JSON.stringify({ ids }),
+    forgetCandidateId: (scope, fileName) => `${scope}/${fileName}`,
   },
 };
 

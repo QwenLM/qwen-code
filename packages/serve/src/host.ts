@@ -107,9 +107,24 @@ export interface ServeSelfUpdateHost {
   ): Promise<ServeManagedNpmPruneResult>;
 }
 
+export interface ServeMemoryImportTarget {
+  readonly layout: 'harness';
+  readonly userDir: string;
+  readonly projectDir: string;
+  readonly anchorDir: string;
+}
+
 export interface ServeHost {
   /** The host's ACP child can materialize deferred files before using them. */
   readonly supportsLazyWorktree?: boolean;
+  /**
+   * Resolves non-legacy auto-memory target directories for memory import when
+   * the host's ACP child uses the harness memory layout.
+   */
+  resolveMemoryImportTarget?(
+    projectRoot: string,
+    env?: NodeJS.ProcessEnv,
+  ): Promise<ServeMemoryImportTarget> | ServeMemoryImportTarget;
   getVersion(): Promise<string>;
   getDefaultSandboxImage?(): Promise<string | undefined>;
   /**

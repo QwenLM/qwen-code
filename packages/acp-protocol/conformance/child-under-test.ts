@@ -126,4 +126,26 @@ export interface ChildUnderTest {
   };
   /** How long to wait for a message from the child; 10 seconds by default. */
   waitMs?: number;
+  /**
+   * Optional overrides for children whose auto-memory storage layout or model
+   * reply format differs from the legacy 0.x CLI (e.g. JSON-only forks storing
+   * under `<home>/.qwen/memory`).
+   */
+  memory?: {
+    userDir(sandbox: { home: string; runtimeDir: string }): string;
+    projectDir(sandbox: {
+      home: string;
+      runtimeDir: string;
+      project: string;
+    }): Promise<string> | string;
+    rememberProposal?(input: {
+      scope: 'user' | 'project';
+      name: string;
+      description: string;
+      type: 'user' | 'project';
+      content: string;
+    }): string;
+    forgetReply?(ids: readonly string[]): string;
+    forgetCandidateId?(scope: 'user' | 'project', fileName: string): string;
+  };
 }

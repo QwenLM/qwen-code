@@ -25,11 +25,11 @@ const {
 const INVALID_PARAMS = { code: -32602 };
 
 /** Where the memories of the user are, for the daemon too. */
-const userMemory = (runtimeDir: string): string =>
+const defaultUserMemory = (runtimeDir: string): string =>
   path.join(runtimeDir, 'memories');
 
 /** Those of the project. The child makes the directory for the first request. */
-async function projectMemory(runtimeDir: string): Promise<string> {
+async function defaultProjectMemory(runtimeDir: string): Promise<string> {
   const entries = await readdir(runtimeDir, { recursive: true });
   const dirs = entries.filter((entry) => path.basename(entry) === 'memory');
   expect(dirs).toHaveLength(1);
@@ -65,7 +65,7 @@ conformance.daemonToChildRequest(
 
 conformance.daemonToChildRequest(
   workspaceMemoryRemember,
-  async ({ daemon, model, act, project, runtimeDir }) => {
+  async ({ daemon, model, act, child, home, project, runtimeDir }) => {
     const remember = (params: Params) =>
       daemon.request(workspaceMemoryRemember, {
         cwd: project,
@@ -73,12 +73,27 @@ conformance.daemonToChildRequest(
         ...params,
       });
 
-    const forUser = path.join(userMemory(runtimeDir), 'tea.md');
+    const userDir =
+      child.memory?.userDir({ home, runtimeDir }) ??
+      defaultUserMemory(runtimeDir);
+    const forUser = path.join(userDir, 'tea.md');
     const tea = memory('user', 'The user drinks tea');
-    const teaMarker = model.scriptQuoted(
-      act('createFile', { path: forUser, content: tea }),
-      reply('done'),
-    );
+    const teaMarker = child.memory?.rememberProposal
+      ? model.scriptPlain(() =>
+          reply(
+            child.memory!.rememberProposal!({
+              scope: 'user',
+              name: 'tea',
+              description: 'User beverage preference',
+              type: 'user',
+              content: 'The user drinks tea',
+            }),
+          ),
+        )
+      : model.scriptQuoted(
+          act('createFile', { path: forUser, content: tea }),
+          reply('done'),
+        );
     expect(
       await remember({
         content: `I drink tea ${teaMarker}`,
@@ -86,7 +101,15 @@ conformance.daemonToChildRequest(
         scope: 'user',
       }),
     ).toMatchObject({ filesTouched: [forUser], touchedScopes: ['user'] });
-    expect(await readFile(forUser, 'utf8')).toBe(tea);
+    if (child.memory?.rememberProposal) {
+      const saved = await readFile(forUser, 'utf8');
+      expect(saved).toContain('name: tea');
+      expect(saved).toContain('description: User beverage preference');
+      expect(saved).toContain('type: user');
+      expect(saved).toContain('\n\nThe user drinks tea\n');
+    } else {
+      expect(await readFile(forUser, 'utf8')).toBe(tea);
+    }
 
     // The model writes nothing.
     await expect(remember({ content: 'Nothing' })).rejects.toMatchObject({
@@ -94,16 +117,39 @@ conformance.daemonToChildRequest(
       data: { errorKind: 'remember_no_update' },
     });
 
-    const forProject = path.join(await projectMemory(runtimeDir), 'cups.md');
+    const projectDir = child.memory?.projectDir
+      ? await child.memory.projectDir({ home, runtimeDir, project })
+      : await defaultProjectMemory(runtimeDir);
+    const forProject = path.join(projectDir, 'cups.md');
     const cups = memory('project', 'The project counts cups');
-    const cupsMarker = model.scriptQuoted(
-      act('createFile', { path: forProject, content: cups }),
-      reply('done'),
-    );
+    const cupsMarker = child.memory?.rememberProposal
+      ? model.scriptPlain(() =>
+          reply(
+            child.memory!.rememberProposal!({
+              scope: 'project',
+              name: 'cups',
+              description: 'Project cup counter',
+              type: 'project',
+              content: 'The project counts cups',
+            }),
+          ),
+        )
+      : model.scriptQuoted(
+          act('createFile', { path: forProject, content: cups }),
+          reply('done'),
+        );
     expect(
       await remember({ content: `We count cups ${cupsMarker}` }),
     ).toMatchObject({ filesTouched: [forProject], touchedScopes: ['project'] });
-    expect(await readFile(forProject, 'utf8')).toBe(cups);
+    if (child.memory?.rememberProposal) {
+      const saved = await readFile(forProject, 'utf8');
+      expect(saved).toContain('name: cups');
+      expect(saved).toContain('description: Project cup counter');
+      expect(saved).toContain('type: project');
+      expect(saved).toContain('\n\nThe project counts cups\n');
+    } else {
+      expect(await readFile(forProject, 'utf8')).toBe(cups);
+    }
 
     for (const refused of [
       { content: ' ' },
@@ -121,11 +167,14 @@ conformance.daemonToChildRequest(
 
 conformance.daemonToChildRequest(
   workspaceMemoryForget,
-  async ({ daemon, project, runtimeDir }) => {
+  async ({ daemon, model, child, home, project, runtimeDir }) => {
     const forget = (params: Params) =>
       daemon.request(workspaceMemoryForget, { cwd: project, ...params });
     const text = 'The user likes green chairs';
-    const filePath = path.join(userMemory(runtimeDir), 'chairs.md');
+    const userDir =
+      child.memory?.userDir({ home, runtimeDir }) ??
+      defaultUserMemory(runtimeDir);
+    const filePath = path.join(userDir, 'chairs.md');
     await mkdir(path.dirname(filePath), { recursive: true });
     await writeFile(filePath, memory('user', text));
 
@@ -135,18 +184,32 @@ conformance.daemonToChildRequest(
       touchedTopics: [],
       touchedScopes: [],
     };
-    expect(await forget({ query: text, scope: 'project' })).toMatchObject(
-      nothing,
-    );
+    const projectMarker = child.memory?.forgetReply
+      ? ` ${model.scriptPlain(() => reply(child.memory!.forgetReply!([])))}`
+      : '';
+    expect(
+      await forget({ query: `${text}${projectMarker}`, scope: 'project' }),
+    ).toMatchObject(nothing);
     await access(filePath);
-    // The model does not choose one, so the child has to go by the text.
-    expect(await forget({ query: text })).toMatchObject({
+    // Delete the matching user memory.
+    const candidateId =
+      child.memory?.forgetCandidateId?.('user', 'chairs.md') ??
+      'user:chairs.md';
+    const userMarker = child.memory?.forgetReply
+      ? ` ${model.scriptPlain(() => reply(child.memory!.forgetReply!([candidateId])))}`
+      : '';
+    expect(await forget({ query: `${text}${userMarker}` })).toMatchObject({
       removedEntries: [{ topic: 'user', summary: text, filePath }],
       touchedTopics: ['user'],
       touchedScopes: ['user'],
     });
     await expect(access(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await forget({ query: text })).toMatchObject(nothing);
+    const emptyMarker = child.memory?.forgetReply
+      ? ` ${model.scriptPlain(() => reply(child.memory!.forgetReply!([])))}`
+      : '';
+    expect(await forget({ query: `${text}${emptyMarker}` })).toMatchObject(
+      nothing,
+    );
 
     for (const refused of [
       { query: ' ' },
@@ -168,7 +231,7 @@ conformance.daemonToChildRequest(
     const nothing = { touchedTopics: [], dedupedEntries: 0 };
     expect(await dream()).toMatchObject(nothing);
 
-    const dir = await projectMemory(runtimeDir);
+    const dir = await defaultProjectMemory(runtimeDir);
     const tidied = path.join(dir, 'tidied.md');
     const marker = model.scriptQuoted(
       act('createFile', {
@@ -213,11 +276,9 @@ conformance.daemonToChildRequest(
       ],
     };
     const { giveImportPlan } = child.toolCalls;
-    const marker = model.scriptQuoted(
-      giveImportPlan
-        ? callTool(giveImportPlan(plan))
-        : reply(JSON.stringify(plan)),
-    );
+    const marker = giveImportPlan
+      ? model.scriptQuoted(callTool(giveImportPlan(plan)))
+      : model.scriptPlain(() => reply(JSON.stringify(plan)));
 
     expect(
       await daemon.request(workspaceMemoryImportPlan, {
