@@ -98,11 +98,11 @@ test('workflow running ring stays 9px and freezes in document mode @smoke', asyn
       .click();
   }
   await expect(runningNode).toBeVisible();
+  const completedNode = page.locator('[data-workflow-dispatch="completed"]');
+  await expect(completedNode).toBeVisible();
+  await expect(completedNode.locator('[data-running-ring]')).toHaveCount(0);
   const ring = runningNode.locator('[data-running-ring]');
   await expect(ring).toBeVisible();
-  await expect(
-    page.locator('[data-workflow-dispatch="completed"] [data-running-ring]'),
-  ).toHaveCount(0);
 
   const ringStyle = () =>
     ring.evaluate((el) => {
@@ -113,40 +113,67 @@ test('workflow running ring stays 9px and freezes in document mode @smoke', asyn
         height: style.height,
         animationName: style.animationName,
         animationDuration: style.animationDuration,
+        animationPlayState: style.animationPlayState,
+        animationIterationCount: style.animationIterationCount,
         boxWidth: Math.round(rect.width * 100) / 100,
         boxHeight: Math.round(rect.height * 100) / 100,
         clientWidth: (el as SVGSVGElement).clientWidth,
         clientHeight: (el as SVGSVGElement).clientHeight,
+        animations: el.getAnimations().map((animation) => ({
+          playState: animation.playState,
+          name: (animation as CSSAnimation).animationName ?? null,
+          duration:
+            (animation.effect?.getComputedTiming().duration as
+              | number
+              | undefined) ?? null,
+        })),
       };
     });
-  const running = await ringStyle();
-  expect(running).toMatchObject({
-    width: '9px',
-    height: '9px',
-    animationDuration: '1.15s',
-    clientWidth: 9,
-    clientHeight: 9,
-  });
-  expect(running.animationName).not.toBe('none');
+  const expectRunningAnimation = async () => {
+    const style = await ringStyle();
+    expect(style).toMatchObject({
+      width: '9px',
+      height: '9px',
+      animationName: 'spin',
+      animationDuration: '1.15s',
+      animationPlayState: 'running',
+      animationIterationCount: 'infinite',
+      clientWidth: 9,
+      clientHeight: 9,
+    });
+    expect(style.animations.length).toBeGreaterThan(0);
+    expect(style.animations.every((a) => a.playState === 'running')).toBe(true);
+    expect(
+      style.animations.some((a) => a.name === 'spin' && a.duration === 1150),
+    ).toBe(true);
+    return style;
+  };
+  await expectRunningAnimation();
+  const firstTransform = await ring.evaluate(
+    (el) => getComputedStyle(el).transform,
+  );
+  await expect
+    .poll(() => ring.evaluate((el) => getComputedStyle(el).transform))
+    .not.toBe(firstTransform);
 
   await runningNode.hover();
   await runningNode.focus();
-  const hovered = await ringStyle();
-  expect(hovered).toMatchObject({
-    width: '9px',
-    height: '9px',
-    clientWidth: 9,
-    clientHeight: 9,
-  });
-  expect(hovered.animationName).not.toBe('none');
+  await expectRunningAnimation();
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(async () => (await ringStyle()).animationName).toBe('none');
-  expect((await ringStyle()).width).toBe('9px');
+  const reduced = await ringStyle();
+  expect(reduced).toMatchObject({
+    width: '9px',
+    height: '9px',
+    boxWidth: 9,
+    boxHeight: 9,
+    clientWidth: 9,
+    clientHeight: 9,
+  });
+  expect(reduced.animations.some((a) => a.playState === 'running')).toBe(false);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await expect
-    .poll(async () => (await ringStyle()).animationName)
-    .not.toBe('none');
+  await expectRunningAnimation();
 
   const transcriptRoot = page.locator('[data-web-shell-root]').first();
   await expect(transcriptRoot).toHaveCount(1);
@@ -163,7 +190,10 @@ test('workflow running ring stays 9px and freezes in document mode @smoke', asyn
     height: '9px',
     boxWidth: 9,
     boxHeight: 9,
+    clientWidth: 9,
+    clientHeight: 9,
   });
+  expect(frozen.animations.some((a) => a.playState === 'running')).toBe(false);
   await runningNode.hover();
   expect((await ringStyle()).animationName).toBe('none');
   await transcriptRoot.evaluate((el, mode) => {

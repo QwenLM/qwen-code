@@ -39,6 +39,7 @@ describe('RunningRingIcon', () => {
     const ring = render();
     expect(ring.getAttribute('data-running-ring')).toBe('');
     expect(ring.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(ring.getAttribute('fill')).toBe('none');
     const track = ring.querySelector('circle');
     expect(track?.getAttribute('cx')).toBe('12');
     expect(track?.getAttribute('cy')).toBe('12');
