@@ -281,6 +281,54 @@ it('removes a stale archived row when unarchive reports it missing', async () =>
   expect(archivedTitles()).not.toContain('Beta');
 });
 
+it('removes an active optimistic row when unarchive reports it missing', async () => {
+  await setup({ archivedSessions: [second] });
+  const archivedTask = {
+    sessionId: second.sessionId,
+    title: second.displayName,
+    workspaceCwd: '/tmp/project',
+    archivable: true,
+  };
+  let calls = 0;
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+    unarchiveSessionsData: vi.fn(async () => {
+      calls += 1;
+      return calls === 1
+        ? {
+            unarchived: [archivedTask.sessionId],
+            alreadyActive: [],
+            resolvedConflicts: [],
+            notFound: [],
+            errors: [],
+          }
+        : {
+            unarchived: [],
+            alreadyActive: [],
+            resolvedConflicts: [],
+            notFound: [archivedTask.sessionId],
+            errors: [],
+          };
+    }),
+  });
+  const titles = () =>
+    testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title);
+  await act(async () => {
+    await testState.latestArtifactPanelProps!.onUnarchiveSideTasks!([
+      archivedTask,
+    ]);
+    await flush();
+  });
+  expect(titles()).toContain('Beta');
+  await act(async () => {
+    await testState.latestArtifactPanelProps!.onUnarchiveSideTasks!([
+      archivedTask,
+    ]);
+    await flush();
+  });
+  expect(titles()).not.toContain('Beta');
+});
+
 it('prunes an expired restored row when the refreshed first page fails', async () => {
   const now = vi.spyOn(Date, 'now');
   try {

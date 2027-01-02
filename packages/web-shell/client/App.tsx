@@ -14817,6 +14817,18 @@ export function App({
           });
           refreshSideTaskCatalog();
         }
+        if (notFound.size > 0) {
+          if (restored.size === 0) refreshSideTaskCatalog();
+          forgetOptimisticSideTasks(notFound);
+          setSideTaskCatalog((catalog) => ({
+            ...catalog,
+            items: catalog.items.filter(
+              (sideTask) => !notFound.has(sideTask.sessionId),
+            ),
+          }));
+          removeSideTaskTabs(notFound);
+          forgetDetailsChildren(notFound);
+        }
         if (restored.size > 0 || notFound.size > 0) {
           refreshSideTaskArchive(new Set([...restored, ...notFound]));
         }
@@ -14847,11 +14859,15 @@ export function App({
     },
     [
       connection.sessionId,
+      forgetDetailsChildren,
+      forgetOptimisticSideTasks,
       logicalSessionKey,
       rememberRestoredSideTasks,
       refreshSideTaskArchive,
       refreshSideTaskCatalog,
+      removeSideTaskTabs,
       reportError,
+      setSideTaskCatalog,
       sideTaskRestoreAvailable,
       t,
       workspace.client,
