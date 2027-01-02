@@ -28,6 +28,11 @@ public interface SessionImportStore {
 
     List<ClaimedImport> claimDueImports(String claimOwner, long leaseDurationMs, int limit);
 
+    /** Fast non-locking probe used by work-poll ticks to wake pollers with free import slots. */
+    default boolean hasDueImports() {
+        return false;
+    }
+
     HeartbeatResult heartbeat(String tenantId, String importId, long claimGeneration,
             HeartbeatCommand command, long leaseDurationMs);
 

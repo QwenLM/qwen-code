@@ -1,4 +1,4 @@
-import { expect, test } from './utils/test';
+import { expect, test, type Locator } from './utils/test';
 import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 import {
   createSessionListDensityScenario,
@@ -179,12 +179,10 @@ function createDetailedBackgroundScenario() {
   });
 }
 
-test('compact background row separates the PR and its signals only when space permits', async ({
-  page,
-}, testInfo) => {
+function createCompactBackgroundPrScenario() {
   const scenario = createDetailedBackgroundScenario();
-  scenario.sessions = [scenario.sessions[0]!];
   const session = scenario.sessions[0]!;
+  scenario.sessions = [session];
   session.displayName = LONG_SESSION_TITLE;
   session.prs = [
     {
@@ -199,6 +197,41 @@ test('compact background row separates the PR and its signals only when space pe
       },
     },
   ];
+  return scenario;
+}
+
+async function expectBackgroundPrSpacing(
+  container: Locator,
+  direction: 'ltr' | 'rtl',
+  extra: number,
+) {
+  const badge = container.locator(
+    '[data-web-shell-session-background-tag] + [data-web-shell-pr-badge]',
+  );
+  const signals = badge.locator('[data-web-shell-pr-attention]');
+  await expect(signals).toBeVisible();
+  await expect(signals).toHaveCSS('padding-inline-start', `${3 + extra}px`);
+  await expect
+    .poll(() =>
+      badge.evaluate((el, dir) => {
+        const tag = el.previousElementSibling!.getBoundingClientRect();
+        const pr = el.getBoundingClientRect();
+        return dir === 'ltr' ? pr.left - tag.right : tag.left - pr.right;
+      }, direction),
+    )
+    .toBeCloseTo((direction === 'ltr' ? 4 : 8) + extra);
+}
+
+test('compact background row separates the PR and its signals only when space permits', async ({
+  page,
+}, testInfo) => {
+  const scenario = createCompactBackgroundPrScenario();
+  scenario.sessions.push({
+    sessionId: 'pr-only',
+    workspaceCwd: scenario.workspaceCwd,
+    displayName: 'PR only',
+    prs: scenario.sessions[0]!.prs,
+  });
   const daemon = await installScenario(
     page,
     scenario,
@@ -208,38 +241,54 @@ test('compact background row separates the PR and its signals only when space pe
   const sidebar = page.getByRole('complementary', {
     name: 'Workspace sidebar',
   });
-  const tag = sidebar.locator('[data-web-shell-session-background-tag]');
-  const badge = sidebar.locator('[data-web-shell-pr-badge]');
-  const signals = badge.locator('[data-web-shell-pr-attention]');
-  await expect(signals).toBeVisible();
-  const expectSpacing = async (direction: 'ltr' | 'rtl', width: number) => {
-    await sidebar.evaluate((el, px) => {
-      el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
-    }, width);
-    await expect(sidebar).toHaveCSS('width', `${width}px`);
-    const tagBox = (await tag.boundingBox())!;
-    const badgeBox = (await badge.boundingBox())!;
-    const gap =
-      direction === 'ltr'
-        ? badgeBox.x - tagBox.x - tagBox.width
-        : tagBox.x - badgeBox.x - badgeBox.width;
-    const extra = Math.min(2, Math.max(0, width - 320));
-    expect(gap).toBeCloseTo((direction === 'ltr' ? 4 : 8) + extra);
-    await expect(signals).toHaveCSS('padding-inline-start', `${3 + extra}px`);
-  };
-  for (const width of [360, 321, 320, 260]) {
-    await expectSpacing('ltr', width);
+  const prOnly = sidebar
+    .locator('[role="button"]')
+    .filter({ hasText: 'PR only' })
+    .locator('[data-web-shell-pr-badge]');
+  for (const direction of ['ltr', 'rtl'] as const) {
+    await sidebar.evaluate((el, dir) => el.setAttribute('dir', dir), direction);
+    for (const [width, extra] of [
+      [360, 2],
+      [321, 1],
+      [320, 0],
+      [260, 0],
+    ] as const) {
+      await sidebar.evaluate((el, px) => {
+        el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
+      }, width);
+      await expect(sidebar).toHaveCSS('width', `${width}px`);
+      await expectBackgroundPrSpacing(sidebar, direction, extra);
+      await expect(prOnly).toHaveCSS(
+        'margin-inline-start',
+        direction === 'ltr' ? '2px' : '6px',
+      );
+      await expect(prOnly.locator('[data-web-shell-pr-attention]')).toHaveCSS(
+        'padding-inline-start',
+        '3px',
+      );
+    }
   }
-  await page.evaluate(() => {
-    document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'rtl');
-    document.documentElement.dir = 'rtl';
-  });
-  await expect(page.locator('[data-web-shell-root]').first()).toHaveAttribute(
-    'dir',
-    'rtl',
+});
+
+test('collapsed session switcher preserves compact background PR spacing', async ({
+  page,
+}, testInfo) => {
+  await installScenario(
+    page,
+    createCompactBackgroundPrScenario(),
+    resolveBaseURL(testInfo),
   );
-  for (const width of [360, 321, 320, 260]) {
-    await expectSpacing('rtl', width);
+  await page.goto('/e2e/navigation-rail-harness.html?single&light');
+  await page.getByRole('button', { name: 'Collapse', exact: true }).click();
+  await page.locator('[data-web-shell-collapsed-session-trigger]').hover();
+  const switcher = page.locator('[data-web-shell-collapsed-session-switcher]');
+  await expect(switcher).toHaveCSS('width', '300px');
+  for (const direction of ['ltr', 'rtl'] as const) {
+    await switcher.evaluate(
+      (el, dir) => el.setAttribute('dir', dir),
+      direction,
+    );
+    await expectBackgroundPrSpacing(switcher, direction, 0);
   }
 });
 

@@ -88,6 +88,10 @@ export function createMonitorWakeRunTurn(params: {
   readonly cancelled?: (
     turn: HostedMonitorWakeTurn,
   ) => boolean | Promise<boolean>;
+  /** Reads what the Store froze for the turn before the turn starts, so that
+   * a Store fault delays the turn instead of ending it. Rejects with
+   * MonitorWakeTransientReadError on such a fault, and with nothing else. */
+  readonly readSettings?: (turnId: string) => Promise<void>;
   /**
    * The recovery-required classification. It is injected because these
    * error classes must be matched by type — their
@@ -180,11 +184,15 @@ export function createMonitorWakeRunTurn(params: {
       try {
         resume = await params.resumeInterrupted?.(turn);
         cancelled = !!resume && (await params.cancelled?.(turn)) === true;
+        // A cancelled turn waits too: its resume still needs the Store, and
+        // a fault there would end it as a crash instead of cancelled.
+        if (resume) await params.readSettings?.(turn.turnId);
       } catch (cause) {
+        if (cause instanceof MonitorWakeTransientReadError) return 'busy';
         params.writeStderr(
           'qwen serve: Interrupted wake turn ' +
             turn.turnId +
-            ' could not read its approval continuation this pass; the next wake attempt reads it again: ' +
+            ' could not read its saved state this pass; the next wake attempt reads it again: ' +
             String(cause),
         );
         return 'busy';
@@ -263,6 +271,7 @@ export function createMonitorWakeRunTurn(params: {
     let cancelled: boolean | undefined;
     try {
       cancelled = await params.cancelled?.(turn);
+      if (!cancelled) await params.readSettings?.(turn.turnId);
     } catch (cause) {
       if (cause instanceof MonitorWakeTransientReadError) return 'busy';
       throw cause;

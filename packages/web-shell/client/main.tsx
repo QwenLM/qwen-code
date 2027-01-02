@@ -50,7 +50,10 @@ import {
 import {
   getDaemonBaseUrl,
   getDaemonToken,
+  getTeamSetupToken,
   hasReloadSurvivableDaemonToken,
+  persistTeamSetupToken,
+  readTokenFromLocation,
   removeDaemonTokenFromUrl,
   waitForDaemonTokenMessage,
 } from './config/daemon';
@@ -554,9 +557,14 @@ async function main() {
     managedApp: MANAGED_APP,
     requestedDaemonTarget: REQUESTED_DAEMON_TARGET,
   });
-  const storedToken = INVALID_DAEMON_TARGET
-    ? undefined
-    : getDaemonToken(baseUrl);
+  const team =
+    MANAGED_APP &&
+    Boolean(
+      document.querySelector('meta[name="qwen-local-team"][content="true"]'),
+    );
+  const setupToken = team ? readTokenFromLocation() : undefined;
+  const storedToken =
+    INVALID_DAEMON_TARGET || team ? undefined : getDaemonToken(baseUrl);
   if (INVALID_DAEMON_TARGET) {
     // Keep a fragment token for recovery, but never leave a server-visible
     // query token in the address bar or history.
@@ -575,6 +583,7 @@ async function main() {
     document.documentElement.hasAttribute('data-web-shell-unsupported-browser')
   )
     return;
+  if (team && setupToken) persistTeamSetupToken(setupToken);
   let explicitLanguage = getInitialLanguage();
   const bootLanguage = explicitLanguage ?? browserLanguage();
   const localeReady = loadLanguage(bootLanguage);
@@ -584,7 +593,7 @@ async function main() {
   const daemonToken =
     pairing?.token ??
     storedToken ??
-    (!INVALID_DAEMON_TARGET && baseUrl === window.location.origin
+    (!team && !INVALID_DAEMON_TARGET && baseUrl === window.location.origin
       ? await waitForDaemonTokenMessage()
       : undefined);
   if (localeReady) await localeReady;
@@ -598,6 +607,31 @@ async function main() {
   container?.querySelector('[data-boot-fallback]')?.remove();
 
   const root = ReactDOM.createRoot(container!);
+  function managedShell(token: string | undefined, language: WebShellLanguage) {
+    return (
+      <ManagedStandaloneApp daemonToken={token} language={language}>
+        {(managedAgentProvider, enableDeploymentUpgrade) => (
+          <StandaloneApp
+            enableDeploymentUpgrade={enableDeploymentUpgrade}
+            canForkLocalToManaged
+            daemonToken={token}
+            managedAgentProvider={managedAgentProvider}
+            initialLanguage={explicitLanguage}
+          />
+        )}
+      </ManagedStandaloneApp>
+    );
+  }
+  if (team) {
+    const bootstrapToken = setupToken ?? getTeamSetupToken();
+    const { TeamGate } = await import('./components/team/TeamGate');
+    root.render(
+      <TeamGate language={bootLanguage} bootstrapToken={bootstrapToken}>
+        {(token) => managedShell(token, bootLanguage)}
+      </TeamGate>,
+    );
+    return;
+  }
   function renderGate(language: WebShellLanguage) {
     root.render(
       <React.StrictMode>
@@ -627,17 +661,7 @@ async function main() {
         >
           {(token) =>
             MANAGED_APP ? (
-              <ManagedStandaloneApp daemonToken={token} language={language}>
-                {(managedAgentProvider, enableDeploymentUpgrade) => (
-                  <StandaloneApp
-                    enableDeploymentUpgrade={enableDeploymentUpgrade}
-                    canForkLocalToManaged
-                    daemonToken={token}
-                    managedAgentProvider={managedAgentProvider}
-                    initialLanguage={explicitLanguage}
-                  />
-                )}
-              </ManagedStandaloneApp>
+              managedShell(token, language)
             ) : (
               <LocalStandaloneApp
                 token={token}

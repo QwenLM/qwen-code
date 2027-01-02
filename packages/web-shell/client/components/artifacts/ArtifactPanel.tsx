@@ -92,6 +92,12 @@ import { DialogShell } from '../dialogs/DialogShell';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { PrPanelTabHost, PrPanelTabIcon } from '../pr-panel/PrPanelTabHost';
 import type { PrPanelTabData } from '../pr-panel/pr-tab-persistence';
+import {
+  SubSessionsOverviewTabIcon,
+  SubSessionsOverviewTabs,
+  type SubSessionsOverviewPanelTabData,
+  type SubSessionsOverviewTabContext,
+} from '../overview/SubSessionsOverviewTabHost';
 import { isSafeHref, Markdown } from '../messages/Markdown';
 import {
   MarkdownSelectionMenu,
@@ -498,6 +504,7 @@ export type ArtifactPanelTab =
     }
   | TeamPanelTabData
   | SwarmPanelTabData
+  | SubSessionsOverviewPanelTabData
   | {
       id: 'turn_calls';
       kind: 'turn_calls';
@@ -703,6 +710,7 @@ interface ArtifactPanelProps {
     workspaceCwd: string;
     label: string;
   }) => void;
+  subSessionsOverview?: SubSessionsOverviewTabContext;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
   liveSessionScheduledTasks?: ReadonlyMap<
     string,
@@ -935,6 +943,7 @@ export function ArtifactPanel({
   workflow,
   teamPanelMessages,
   onOpenTeamMemberSession,
+  subSessionsOverview,
   onImageIngestionNotice,
   liveSessionScheduledTasks,
   liveSessionScheduledTasksOwnerSessionId,
@@ -1187,6 +1196,8 @@ export function ArtifactPanel({
       <ListTreeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'pr' ? (
       <PrPanelTabIcon state={tab.prState} className={styles.tabIconSvg} />
+    ) : tab.kind === 'sub_sessions' ? (
+      <SubSessionsOverviewTabIcon className={styles.tabIconSvg} />
     ) : (
       <TabScheduledTaskIcon />
     );
@@ -1205,9 +1216,11 @@ export function ArtifactPanel({
       title:
         tab.kind === 'turn_calls'
           ? t('turnCalls.title')
-          : tab.kind === 'review' && !tab.title
-            ? t('turnOutputs.review')
-            : tab.title,
+          : tab.kind === 'sub_sessions'
+            ? t('environment.subSessions')
+            : tab.kind === 'review' && !tab.title
+              ? t('turnOutputs.review')
+              : tab.title,
       icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
       iconClassName:
         getArtifactPanelTabKind(tab) === 'artifact'
@@ -1583,7 +1596,9 @@ export function ArtifactPanel({
         ) : undefined
       }
       bodyClassName={
-        activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
+        activeTab?.kind === 'side_task' ||
+        activeTab?.kind === 'files' ||
+        activeTab?.kind === 'sub_sessions'
           ? styles.bodySideTask
           : undefined
       }
@@ -1659,6 +1674,12 @@ export function ArtifactPanel({
               </div>
             );
           })}
+        <SubSessionsOverviewTabs
+          tabs={tabs}
+          activeTabId={activeTab?.id}
+          context={subSessionsOverview}
+          onCloseTab={onCloseTab}
+        />
         {tabs
           .filter((tab) => tab.kind === 'terminal')
           .map((tab) => (
@@ -1716,7 +1737,8 @@ export function ArtifactPanel({
         {activeTab &&
         activeTab.kind !== 'terminal' &&
         activeTab.kind !== 'web_preview' &&
-        activeTab.kind !== 'files' ? (
+        activeTab.kind !== 'files' &&
+        activeTab.kind !== 'sub_sessions' ? (
           activeTab.kind === 'pending' ? (
             <div
               className={styles.empty}

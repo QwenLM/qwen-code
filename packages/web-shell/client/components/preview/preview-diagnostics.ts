@@ -71,8 +71,11 @@ const placeholderValues = new Set([
   'false',
 ]);
 
+// The bridge joins separate console arguments with a space. Recognize the
+// same field names there as in assignments and JSON.
 const secretKeySource =
-  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)[A-Za-z0-9_.-]{0,64}|api[._-]?key)';
+  `(?!(?:tokenizer|secretary|passwordless|tokenless)["' \\t:=])` +
+  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)|api[._-]?key)([A-Za-z0-9_.-]{0,64})';
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
 const quotedKeys = new RegExp(
   `(["']?\\b${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
@@ -87,33 +90,89 @@ const assignmentKeys = new RegExp(
   'gi',
 );
 const punctuationKeys = new RegExp(
-  `(\\b${secretKeySource}["']?[ \\t]*([:=])[ \\t]*)([^\\s;}]+)`,
+  `(\\b${secretKeySource}["']?[ \\t]*[:=][ \\t]*)([^\\s;}]+)`,
   'gi',
 );
 const whitespaceKeys = new RegExp(
-  `(\\b${secretKeySource}["']?([ \\t]+))([^\\s,;}]+)`,
+  `(\\b${secretKeySource}["']?[ \\t]+)([^\\s,;}]+)`,
   'gi',
 );
 
-function replacePunctuationKey(
-  match: string,
-  _prefix: string,
-  _separator: string,
+function replaceJoinedHeader(match: string, prefix: string, raw: string) {
+  // A status word can precede a cookie list. Otherwise the sentence may
+  // contain a date, response code or punctuation after its opening words.
+  if (!/[=;]/.test(raw)) {
+    const first = raw.split(/[ \t]/, 1)[0].toLowerCase();
+    if (proseWords.has(first) || first === 'settings') return match;
+    if (/^[a-z]+[ \t]+[a-z]+(?:[ \t:,.!?]|$)/.test(raw)) return match;
+  }
+  return `${prefix}[redacted]`;
+}
+
+function isDiagnosticText(
+  prefix: string,
+  suffix: string | undefined,
   raw: string,
 ) {
+  if (!suffix || !/^[a-z]+$/i.test(suffix)) return false;
+  if (/(?:id|key|value|hash|salt|name|count|data|cookie)s?$/i.test(suffix))
+    return false;
+  const value = raw.replace(/^["']|["']$/g, '').replace(/[.,;:!?]+$/, '');
+  // A plural can name a collection of credentials or a numeric counter.
+  if (/^s$/i.test(suffix))
+    return /^["']?(?:tokens|sessions)\b/i.test(prefix) && /^\d+$/.test(value);
+  if (
+    /^(?:storage|timeout|limit|budget)$/i.test(suffix) &&
+    /^\d+(?:\.\d+)?(?:ms|s|min|h|[kmgt]?i?b)?$/i.test(value)
+  )
+    return true;
+  if (/^(?:true|false|[A-Z][a-zA-Z]*(?:Error|Exception))$/.test(value))
+    return true;
+  // Ordinary words can introduce prose. Compound field names need a status.
+  if (
+    /^storage$/i.test(suffix) ||
+    (/^[a-z]+$/.test(suffix) && !/(?:reset|expiry|policy)$/.test(suffix))
+  )
+    return /^[a-z]+$/i.test(value);
+  return /^(?:ready|completed|cleared|initialized|enabled|disabled|retry|started|loaded|exceeded|weak|strong)$/i.test(
+    value,
+  );
+}
+
+function replaceAssignment(match: string, prefix: string, suffix?: string) {
+  return isDiagnosticText(prefix, suffix, match.slice(prefix.length))
+    ? match
+    : `${prefix}[redacted]`;
+}
+
+function replacePunctuationKey(
+  match: string,
+  prefix: string,
+  suffix: string,
+  raw: string,
+) {
+  // A filename followed by line and column can also look like a dotted key.
+  if (
+    prefix.endsWith(':') &&
+    suffix.includes('.') &&
+    /^\d+:\d+\)?,?$/.test(raw)
+  )
+    return match;
+  if (isDiagnosticText(prefix, suffix, raw)) return match;
   const candidate = raw.replace(/[.,;:!?]+$/, '');
   if (candidate.startsWith('[redacted]')) return match;
-  return proseWords.has(candidate.toLowerCase()) && !/[0-9]/.test(candidate)
-    ? match
-    : '[redacted]';
+  if (proseWords.has(candidate.toLowerCase())) return match;
+  // Keep distinct compound labels in separate groups even if the value is masked.
+  return suffix ? `${prefix}[redacted]` : '[redacted]';
 }
 
 function replaceWhitespaceKey(
   match: string,
   prefix: string,
-  _separator: string,
+  suffix: string,
   raw: string,
 ) {
+  if (isDiagnosticText(prefix, suffix, raw)) return match;
   if (!/[A-Za-z0-9]/.test(raw) || /[:=]$/.test(raw)) return match;
   const candidate = raw.replace(/[.,;:!?]+$/, '').toLowerCase();
   return proseWords.has(candidate) ? match : `${prefix}[redacted]`;
@@ -157,25 +216,41 @@ export function draftGroupId(key: string) {
 }
 
 function isStackFrame(line: string) {
+  const frame = line.trim();
   return (
-    /^\s*at\s+\S/.test(line) || /^[^@\s]*@[^@\s]+:\d+(?::\d+)?$/.test(line)
+    /^at (?:async )?(?:(?:new|get|set) )?(?:[^\s()]+(?: \[as \S+\])? \()?[^\s()]+:\d+\)?$/.test(
+      frame,
+    ) ||
+    /^at [^\s()]+ \(eval at [^\s()]+ \([^\s()]+:\d+:\d+\), <anonymous>:\d+:\d+\)$/.test(
+      frame,
+    ) ||
+    /^(?:[^@\s]*|(?:global|module) code)@[^@\s]+:\d+$/.test(frame)
   );
 }
 
 function draftFrame(stack?: string) {
-  if (!stack) return '';
-  const frame = stack.split('\n').find((line) => isStackFrame(line));
-  return frame ? frame.trim().slice(0, 120) : '';
+  // Only LF starts a bridge frame. Other separators can occur inside the message.
+  const frame = stack
+    ?.replace(/[\r\u2028\u2029][^\n]*/g, '')
+    .split('\n')
+    .find(isStackFrame);
+  return frame?.trim().slice(0, 120) ?? '';
 }
 
 function sanitize(value: string, proxyOrigin: string) {
+  // A numeric query suffix is only a source location in a stack frame.
   return value
-    .replaceAll(proxyOrigin, '[preview]')
+    .replace(/^.*[?#].*$/gm, (line) =>
+      isStackFrame(line)
+        ? line.replace(/[?#]\S*(:\d+:\d+\)?)(?=, |$)/, '[redacted]$1')
+        : line,
+    )
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, '$1[redacted]@')
     .replace(
       /\b((?:[a-z][a-z0-9+.-]*:\/\/)[^\s?#]*)[?#][^\s]*/gi,
       '$1[redacted]',
     )
+    .replaceAll(proxyOrigin, '[preview]')
     .replace(/(^|[\s("'=:,])(\/[^\s?#]*)[?#][^\s]*/g, '$1$2[redacted]')
     .replace(/[?#][^\s]*/g, (token) =>
       token.includes('=') ? '[redacted]' : token,
@@ -213,14 +288,37 @@ function sanitize(value: string, proxyOrigin: string) {
           : `${key}=[redacted]${suffix}`;
       },
     )
-    .replace(assignmentLineKeys, '$1[redacted]')
-    .replace(quotedKeys, '$1[redacted]')
+    .replace(assignmentLineKeys, replaceAssignment)
+    .replace(quotedKeys, replaceAssignment)
     .replace(/\b(?:cookie|authorization)[ \t]*[:=][^\r\n]*/gi, '[redacted]')
-    .replace(assignmentKeys, '$1[redacted]')
+    .replace(
+      /\b((?:cookie|authorization)["']?[ \t]+)(\S[^\r\n]*)/gi,
+      replaceJoinedHeader,
+    )
+    .replace(assignmentKeys, replaceAssignment)
     .replace(punctuationKeys, replacePunctuationKey)
     .replace(whitespaceKeys, replaceWhitespaceKey)
     .replace(/\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi, '[redacted]')
     .slice(0, 4000);
+}
+
+// Older bridges included the entire Error stack among the console arguments.
+function diagnosticSummary({ message, stack }: PreviewDiagnosticEvent) {
+  if (!stack || !message.includes('\n')) return message;
+  const lines = stack.split('\n');
+  const firstFrame = lines.findIndex(isStackFrame);
+  if (firstFrame <= 0) return message;
+  const marker = lines.slice(0, firstFrame).join('\n') + '\n';
+  const header = marker.replace(/\r?\n$/, '');
+  if (message.includes(stack)) return message.replace(stack, () => header);
+
+  // The bridge clips the message before it clips the stack.
+  const start = message.lastIndexOf(marker);
+  return start >= 0 &&
+    message.endsWith('…') &&
+    stack.startsWith(message.slice(start, -1))
+    ? message.slice(0, start + header.length)
+    : message;
 }
 
 export function recordDiagnostic(
@@ -229,39 +327,7 @@ export function recordDiagnostic(
   proxyOrigin: string,
 ): DiagnosticRounds {
   const { kind, stack } = event;
-  // The bridge serializes Error arguments inline as well as in stack.
-  const header = stack?.split('\n', 1)[0];
-  const frameHeader =
-    header !== undefined &&
-    !header.includes(': ') &&
-    header.includes('@') &&
-    /@[^@\s]+:\d+(?::\d+)?$/.test(header);
-  let summary = event.message;
-  if (stack && header && !frameHeader) {
-    const marker = header + '\n';
-    const body = stack.slice(marker.length);
-    for (
-      let inline = summary.indexOf(marker);
-      inline >= 0;
-      inline = summary.indexOf(marker, inline + 1)
-    ) {
-      const afterHeader = summary.slice(inline + marker.length);
-      let suffix: string | undefined;
-      if (body && afterHeader.startsWith(body)) {
-        suffix = afterHeader.slice(body.length);
-      } else {
-        const withoutClip = afterHeader.endsWith('…')
-          ? afterHeader.slice(0, -1)
-          : afterHeader;
-        if (body.startsWith(withoutClip)) suffix = '';
-      }
-      if (suffix !== undefined) {
-        summary = summary.slice(0, inline + header.length) + suffix;
-        break;
-      }
-    }
-  }
-  const message = sanitize(summary, proxyOrigin);
+  const message = sanitize(diagnosticSummary(event), proxyOrigin);
   const key = kind + ':' + message;
   const last = rounds.current.find((item) => item.key === key);
   const group = {

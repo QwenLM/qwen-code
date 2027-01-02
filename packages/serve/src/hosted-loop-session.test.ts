@@ -20,6 +20,7 @@ import {
   LOOP_INPUT_SOURCE,
   LoopWakeupError,
   type HostedLoopClassifier,
+  type HostedLoopSessionOptions,
 } from './hosted-loop-session.js';
 import {
   AUTONOMOUS_SENTINEL_DYNAMIC,
@@ -94,7 +95,7 @@ async function withLoop<T>(
     authority: LocalManagedSessionAuthority,
   ) => Promise<T>,
   classify: HostedLoopClassifier = allow,
-  classifyFire?: HostedLoopClassifier,
+  classifyFire?: HostedLoopSessionOptions['classifyFire'],
 ): Promise<T> {
   const lease = await SessionWriterLease.acquire({
     runtimeBaseDir: harness.runtimeBaseDir,
@@ -468,8 +469,13 @@ describe('HostedLoopSession fire-time sentinel expansion', () => {
   it('expands an autonomous sentinel and re-reviews the full delivery', async () => {
     const harness = await createHarness();
     const reviewed: string[] = [];
-    const classifyFire: HostedLoopClassifier = async ({ prompt }) => {
+    const turnIds: string[] = [];
+    const classifyFire: HostedLoopSessionOptions['classifyFire'] = async (
+      { prompt },
+      turnId,
+    ) => {
       reviewed.push(prompt);
+      turnIds.push(turnId);
       return { allowed: true, reason: null };
     };
     await withLoop(
@@ -487,6 +493,7 @@ describe('HostedLoopSession fire-time sentinel expansion', () => {
         );
         expect(reviewed).toHaveLength(1);
         expect(reviewed[0]).toBe(expanded!.text);
+        expect(turnIds).toEqual(['loop:x']);
       },
       allow,
       classifyFire,

@@ -597,6 +597,7 @@ export function WebPreviewPanel({
           }
           setDirectLoaded(false);
           setBridgeFailed(false);
+          setDiagnostics({ current: [] });
           setHistory(emptyHistory);
           setReplayHref(undefined);
           setBridgeSession(undefined);
@@ -749,7 +750,7 @@ export function WebPreviewPanel({
       {url ? (
         <div
           ref={layout.ref}
-          className="min-h-0 min-w-0 flex-1 overflow-auto rounded-lg border border-border bg-muted"
+          className="min-h-60 min-w-0 flex-1 overflow-auto rounded-lg border border-border bg-muted"
           dir="ltr"
         >
           <div

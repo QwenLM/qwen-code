@@ -401,6 +401,9 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
       marker.evaluate((element) => Number(getComputedStyle(element).opacity)),
     )
     .toBeGreaterThan(0);
+  const details = page.locator('[data-web-shell-session-details-scroll]');
+  await expect(details).toContainText('Main chat idle');
+  await expect(details).toContainText('Background tasks running');
   await page.screenshot({
     path: testInfo.outputPath('background-sidebar-hover.png'),
     fullPage: true,
@@ -430,6 +433,14 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
     activeRow.locator('[aria-label="Running · Background tasks running"]'),
   ).toBeVisible();
   await expect(activeRow.locator('[class*="sessionLoading"]')).toHaveCount(0);
+  await activeRow.locator('[data-web-shell-session-title]').hover();
+  await expect(details).toContainText(
+    'Main chat running · Background tasks running',
+  );
+  await expect(details).not.toContainText('+BG');
+  await details.screenshot({
+    path: testInfo.outputPath('concurrent-details.png'),
+  });
 
   hasActivePrompt = false;
   hasRunningBackgroundTasks = false;

@@ -119,6 +119,9 @@ describe('web preview services', () => {
           { ...publication, storage: 'external_url' },
           { ...publication, toolName: 'record_artifact' },
           { ...publication, status: 'missing' },
+          { ...publication, kind: 'image' },
+          { ...publication, source: 'hook' },
+          { ...publication, url: '' },
         ],
       ),
     ).toEqual([]);
@@ -135,5 +138,22 @@ describe('web preview services', () => {
       ]),
     ).toHaveLength(5);
     expect(collect([])).toEqual([]);
+  });
+  it('caps published targets and gives monitor matches priority', () => {
+    const publications = Array.from({ length: 7 }, (_, index) => ({
+      ...publication,
+      id: `site-${index}`,
+      url: `https://site${index}.test/app/`,
+    }));
+    expect(collect([], publications)).toHaveLength(5);
+    const mixed = collect(
+      [monitor('Local: http://localhost:3001', 'Local: http://localhost:3002')],
+      publications.slice(0, 6),
+    );
+    expect(mixed).toHaveLength(5);
+    expect(mixed.slice(0, 2)).toEqual([
+      ['monitor', 'http://localhost:3001/'],
+      ['monitor', 'http://localhost:3002/'],
+    ]);
   });
 });

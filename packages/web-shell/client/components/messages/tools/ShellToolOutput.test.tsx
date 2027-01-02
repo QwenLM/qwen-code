@@ -81,6 +81,18 @@ function result(overrides: Record<string, unknown> = {}) {
 }
 
 describe('shell result presentation', () => {
+  it('omits the live ring from HTML exports while keeping the running status', () => {
+    vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
+    try {
+      const view = render(tool('Compiling', { status: 'in_progress' }));
+      expect(view.textContent).toContain('Running');
+      expect(view.querySelector('.animate-spin')).toBeNull();
+      expect(view.querySelector('circle[stroke-opacity="0.22"]')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('renders a lightweight background-shell summary in document mode', () => {
     const container = render(
       tool('', {
@@ -572,7 +584,11 @@ describe('shell result presentation', () => {
     );
     expect(container.textContent).toContain('green');
     expect(container.textContent).toContain('30000 ms');
-    expect(container.querySelector('.lucide-loader-circle')).not.toBeNull();
+    const ring = container.querySelector(
+      'svg:has(circle[stroke-opacity="0.22"])',
+    );
+    expect(ring?.getAttribute('aria-hidden')).toBe('true');
+    expect(ring?.getAttribute('stroke-width')).toBe('1.7');
     const text = '{"ansiOutput":[],"message":"important diagnostic"}';
     act(() =>
       root.render(

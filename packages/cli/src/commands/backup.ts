@@ -309,7 +309,7 @@ type Options = {
       includeSessions?: boolean;
       managedDataDir?: string;
     }
-  | { action: 'list'; from: string }
+  | { action: 'list'; from: string; stats?: boolean }
   | { action: 'status'; from: string }
   | { action: 'doctor'; from: string; restoreParent?: string }
   | {
@@ -598,6 +598,11 @@ async function execute(options: Options) {
       case 'status':
         return backupStatus(service);
       case 'list':
+        if (options.stats === true) {
+          step = 'compute logical bytes from all listed manifests';
+          result = await service.listStats();
+          break;
+        }
         step = 'list snapshots';
         result = await service.list((id) => {
           process.stderr.write(`Skipping unreadable backup manifest: ${id}\n`);
@@ -717,7 +722,12 @@ export const backupCommand: CommandModule = {
       .command(
         'list',
         'List authenticated snapshots',
-        (y) => common(y).option('from', location),
+        (y) =>
+          common(y).option('from', location).option('stats', {
+            type: 'boolean',
+            describe:
+              'Report logical bytes, growth and total from all listed manifests; no block verification, physical usage or OSS billing estimate',
+          }),
         (argv) => run({ ...argv, action: 'list' }),
       )
       .command(

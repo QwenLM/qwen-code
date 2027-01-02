@@ -95,10 +95,18 @@ it('normalizes bare Firefox/WebKit error stacks before reporting diagnostics', (
   v8.stack = 'Error: C\n    at http://localhost:3000/app.js:6:3';
   const blank = new Error();
   blank.stack = 'Error\n    at http://localhost:3000/app.js:7:3';
+  const alpha = new Error('Build failed\nMissing module alpha');
+  alpha.stack =
+    'Error: Build failed\nMissing module alpha\n    at http://localhost:3000/app.js:8:4';
+  const beta = new Error('Build failed\nMissing module beta');
+  beta.stack =
+    'Error: Build failed\nMissing module beta\n    at http://localhost:3000/app.js:9:5';
   consoleObj.error(firefox);
   consoleObj.error(webkit);
   consoleObj.error(v8);
   consoleObj.error(blank);
+  consoleObj.error(alpha);
+  consoleObj.error(beta);
   handlers.get('error')!({ error: firefox, message: 'Uncaught Error: A' });
   handlers.get('unhandledrejection')!({ reason: webkit });
 
@@ -106,17 +114,28 @@ it('normalizes bare Firefox/WebKit error stacks before reporting diagnostics', (
     .map((call) => call[0] as { type: string; payload: unknown })
     .filter((message) => message.type === 'diagnostic-event')
     .map((message) => message.payload as { message: string; stack?: string });
-  expect(events).toHaveLength(6);
+  expect(events).toHaveLength(8);
   expect(events[0]!.message).toContain('Error: A');
   expect(events[0]!.stack).toContain('Error: A\n@moz-nullprincipal');
   expect(events[1]!.message).toContain('Error: B');
   expect(events[1]!.stack).toContain('Error: B\nrender@');
-  expect(events[2]!.message).toBe(v8.stack);
+  expect(events[2]!.message).toBe('Error: C');
+  expect(events[2]!.stack).toBe(v8.stack);
   expect(events[1]!.message).not.toBe(events[0]!.message);
+  expect(events[3]!.message).toBe('Error');
   expect(events[3]!.stack).toBe(blank.stack);
   expect(events[3]!.stack!.match(/^Error\b/gm)).toHaveLength(1);
-  expect(events[4]!.stack).toContain('Error: A\n@moz-nullprincipal');
-  expect(events[5]!.stack).toContain('Error: B\nrender@');
+  expect(events[4]!.message).toBe('Error: Build failed\nMissing module alpha');
+  expect(events[5]!.message).toBe('Error: Build failed\nMissing module beta');
+  expect(events[4]!.message).not.toBe(events[5]!.message);
+  expect(events[4]!.stack).toBe(
+    'Error: Build failed\n    at http://localhost:3000/app.js:8:4',
+  );
+  expect(events[5]!.stack).toBe(
+    'Error: Build failed\n    at http://localhost:3000/app.js:9:5',
+  );
+  expect(events[6]!.stack).toContain('Error: A\n@moz-nullprincipal');
+  expect(events[7]!.stack).toContain('Error: B\nrender@');
 });
 
 it('requires host opt-in and reports only masked direct HTTP failures', async () => {

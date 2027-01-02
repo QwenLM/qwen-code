@@ -539,4 +539,43 @@ class ManagedAgentSessionCapabilitiesTest {
         assertThat(deletedCaps.componentTimings()).isNull();
         assertThat(mapper.readTree(mapper.writeValueAsString(deletedCaps)).has("componentTimings")).isFalse();
     }
+
+    @Test
+    void externalShellForegroundCapabilityAlsoHonoursTheImmutablyCreatedMode() {
+        var store = mock(AgentStateStore.class);
+        var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
+        var harness = mock(HarnessConnector.class);
+        var service = new ManagedAgentService(store, new RequestDigests(),
+                mock(HarnessCoordinator.class), harness, workspaces,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        var workspace = new ContextBinding("tenant", "workspace", 1,
+                "storage", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+        // The Session was created with yolo; the owner has since selected default.
+        var session = new SessionRecord("tenant", "session", "qwen-code", "1", "title",
+                "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1, workspace, "yolo",
+                WorkspaceToolProfiles.EXTERNAL_SHELL, null, 0);
+        when(store.workspaceFilesEnabled()).thenReturn(true);
+        when(store.workspaceShellEnabled()).thenReturn(true);
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        when(harness.isAvailable()).thenReturn(true);
+        when(harness.supportsApprovalSelection()).thenReturn(true);
+        when(harness.supportsLifecycle(anyString())).thenReturn(true);
+        when(harness.supportsSavedLifecycle(WorkspaceToolProfiles.EXTERNAL_SHELL)).thenReturn(true);
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
+        when(workspaces.externalShellAllowed(workspace)).thenReturn(true);
+        when(workspaces.canRead("tenant", "actor", "workspace")).thenReturn(true);
+        when(store.sessionsWithExecutionRegistryFacts(eq("tenant"), any()))
+                .thenReturn(Set.of("session"));
+        when(store.findApprovalOwners("tenant", "actor", List.of("session")))
+                .thenReturn(Set.of("session"));
+        when(store.requireSession("tenant", "session")).thenReturn(session);
+        when(store.findApprovalSelections("tenant", List.of("session")))
+                .thenReturn(Map.of("session",
+                        new com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection("default", 1)));
+
+        // Dispatch rebuilds the Harness Session from the immutable initial yolo mode, so the
+        // capability must stay unavailable even though the effective selection is asking.
+        assertThat(service.getWebShellSession("tenant", "actor", "session")
+                .capabilities().foregroundShell()).isFalse();
+    }
 }

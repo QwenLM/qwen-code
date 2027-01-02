@@ -1851,8 +1851,18 @@ export async function runManagedLocalServe(
         };
       }
     }
+    let teamAuth;
+    if (options.team) {
+      const { createTeamUsers } = await import('./managed-team-users.js');
+      const { createTeamAuth } = await import('./managed-team-auth.js');
+      teamAuth = createTeamAuth(
+        createTeamUsers(directory, state),
+        frontDoorToken,
+      );
+    }
     frontDoor = !legacy
       ? await startManagedLocalGateway({
+          ...(teamAuth ? { teamAuth } : {}),
           managedOnlyWorkspaces: imports,
           team: state.schemaVersion === 2,
           port: options.port,
@@ -1966,10 +1976,10 @@ export async function runManagedLocalServe(
     );
     if (options.team) {
       writeStdoutLine(
-        'Team preview: single administrator only. Do not share the token.',
+        'Team preview: members have account access only. Do not share the setup token.',
       );
       writeStdoutLine(
-        `WebShell: ${frontDoor.url} (use --open-with-auth to sign in)`,
+        `WebShell: ${frontDoor.url} (use --open-with-auth for initial setup)`,
       );
     } else {
       writeStdoutLine(

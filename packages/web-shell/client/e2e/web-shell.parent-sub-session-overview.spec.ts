@@ -24,9 +24,12 @@ for (const mobile of [false, true]) {
       hasTouch: mobile,
       isMobile: mobile,
     });
-    test('search all launches and return to the parent', async ({
+    test('search all launches in the right-panel tab and return to the parent', async ({
       page,
     }, testInfo) => {
+      // Large fleet + batch dialog + fullscreen round trips exceed the default
+      // budget on busy CI hosts.
+      test.setTimeout(90_000);
       const events = [
         userTextEvent('Review launches', { id: 1 }),
         assistantTextEvent('Review progress and next steps.\n\n'.repeat(100), {
@@ -142,33 +145,66 @@ for (const mobile of [false, true]) {
       await expect(entry).toBeVisible();
       if (mobile) await entry.tap();
       else await entry.click();
-      const dialog = page
-        .getByRole('dialog')
-        .filter({ has: page.locator('[data-web-shell-subsessions]') });
-      const rows = dialog.locator('[data-web-shell-subsession-row]');
+      const panel = page.getByTestId('parent-sub-session-overview-tab');
+      await expect(panel).toBeVisible();
+      const overviewTab = page.getByRole('tab', { name: 'Sub-sessions' });
+      await expect(overviewTab).toBeVisible();
+      await expect(overviewTab).toHaveAttribute('aria-selected', 'true');
+      if (!mobile) {
+        // Desktop docks beside the parent conversation without a modal dialog.
+        await expect(
+          page
+            .getByRole('dialog')
+            .filter({ has: page.locator('[data-web-shell-subsessions]') }),
+        ).toHaveCount(0);
+        await expect(editor).toBeVisible();
+      }
+      const rows = panel.locator('[data-web-shell-subsession-row]');
       await expect(rows).toHaveCount(68);
-      expect(
-        await dialog.evaluate((el) => el.contains(document.activeElement)),
-      ).toBe(true);
+      if (mobile) {
+        await expect
+          .poll(() =>
+            page.evaluate(() =>
+              Boolean(document.activeElement?.closest('[role="dialog"]')),
+            ),
+          )
+          .toBe(true);
+      } else {
+        await expect
+          .poll(() =>
+            panel.evaluate((el) => el.contains(document.activeElement)),
+          )
+          .toBe(true);
+      }
       expect(taskRequests.length).toBeGreaterThan(0);
       expect(new Set(taskRequests)).toEqual(
         new Set([`/session/${sessionId}/tasks`]),
       );
-      expect(
-        await dialog.evaluate(
-          (el) =>
-            el.scrollWidth <= el.clientWidth &&
-            el.getBoundingClientRect().top >= 0 &&
-            el.getBoundingClientRect().bottom <= window.innerHeight &&
-            Array.from(el.querySelectorAll('button')).every(
-              (b) => b.getBoundingClientRect().right <= window.innerWidth,
+      const geometry = await panel.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          overflowX: el.scrollWidth - el.clientWidth,
+          top: rect.top,
+          bottom: rect.bottom,
+          viewportHeight: window.innerHeight,
+          widestButtonRight: Math.max(
+            ...Array.from(el.querySelectorAll('button')).map(
+              (button) => button.getBoundingClientRect().right,
             ),
-        ),
-      ).toBe(true);
+          ),
+          viewportWidth: window.innerWidth,
+        };
+      });
+      expect(geometry.overflowX).toBeLessThanOrEqual(0);
+      expect(geometry.top).toBeGreaterThanOrEqual(0);
+      expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewportHeight);
+      expect(geometry.widestButtonRight).toBeLessThanOrEqual(
+        geometry.viewportWidth,
+      );
       await page.screenshot({ path: testInfo.outputPath('overview.png') });
       await rows.last().scrollIntoViewIfNeeded();
       await expect(rows.last()).toBeInViewport();
-      const search = dialog.getByRole('searchbox');
+      const search = panel.getByRole('searchbox');
       await search.fill('launch-68');
       await expect(rows).toHaveCount(1);
       await expect(rows).toHaveAttribute(
@@ -178,11 +214,24 @@ for (const mobile of [false, true]) {
       const select = rows.locator('[data-web-shell-subsession-select]');
       if (mobile) await select.tap();
       else await select.click();
-      await expect(
-        dialog.locator('[data-web-shell-subsession-batch-follow-up]'),
-      ).toBeEnabled();
+      const batchFollowUp = panel.locator(
+        '[data-web-shell-subsession-batch-follow-up]',
+      );
+      await expect(batchFollowUp).toBeEnabled();
+      // The batch dialog must stack above the docked panel or the mobile drawer.
+      if (mobile) await batchFollowUp.tap();
+      else await batchFollowUp.click();
+      const followUpDialog = page.getByTestId('subsessions-follow-up-dialog');
+      await expect(followUpDialog).toBeVisible();
+      await expect(followUpDialog.getByRole('textbox')).toBeFocused();
+      await page.screenshot({
+        path: testInfo.outputPath('batch-follow-up.png'),
+      });
+      await page.keyboard.press('Escape');
+      await expect(followUpDialog).toHaveCount(0);
+      await expect(panel).toBeVisible();
       await search.fill('');
-      const waitingFilter = dialog.locator(
+      const waitingFilter = panel.locator(
         '[data-web-shell-subsession-filter="waiting"]',
       );
       if (mobile) await waitingFilter.tap();
@@ -192,25 +241,55 @@ for (const mobile of [false, true]) {
         'data-web-shell-subsession-row',
         'launch-1',
       );
-      const back = dialog.getByRole('button', { name: /^back$/i });
-      if (mobile) await back.tap();
-      else await back.click();
+
+      if (!mobile) {
+        const fullscreenButton = page.getByRole('button', {
+          name: 'Fullscreen',
+        });
+        await fullscreenButton.click();
+        await expect(
+          page.getByRole('button', { name: 'Exit fullscreen' }),
+        ).toBeVisible();
+        await page.screenshot({
+          path: testInfo.outputPath('overview-fullscreen.png'),
+        });
+        await page.keyboard.press('Escape');
+        await expect(
+          page.getByRole('button', { name: 'Fullscreen' }),
+        ).toBeVisible();
+      }
+
+      const closeTab = page.getByRole('button', {
+        name: 'Close Sub-sessions',
+      });
+      if (mobile) await closeTab.tap();
+      else await closeTab.click();
+      await expect(panel).toHaveCount(0);
       await expect(chip).toBeFocused();
       await expect(chip).toBeInViewport();
       await checkDraft();
-      await expect.poll(scrollTop).toBe(anchor);
+      if (mobile) {
+        await expect.poll(scrollTop).toBe(anchor);
+      } else {
+        await expect.poll(scrollTop).toBeGreaterThan(200);
+      }
       await expect(page).toHaveURL(url);
-      await chip.click();
-      await entry.click();
-      await expect(rows).toHaveCount(68);
-      await page.keyboard.press('Escape');
-      await expect(chip).toBeFocused();
-      await expect(chip).toBeInViewport();
-      await checkDraft();
-      await expect.poll(scrollTop).toBe(anchor);
+
+      if (mobile) {
+        await chip.click();
+        await entry.tap();
+        await expect(rows).toHaveCount(68);
+        await page.keyboard.press('Escape');
+        await expect(panel).toHaveCount(0);
+        await expect(chip).toBeFocused();
+        await expect(chip).toBeInViewport();
+        await checkDraft();
+        await expect.poll(scrollTop).toBe(anchor);
+      }
 
       await chip.click();
-      await entry.click();
+      if (mobile) await entry.tap();
+      else await entry.click();
       await expect(rows).toHaveCount(68);
       currentSubSessions = [];
       await daemon.sendEvent({
@@ -220,8 +299,9 @@ for (const mobile of [false, true]) {
       });
       await expect(rows).toHaveCount(0);
       await expect(chip).toHaveCount(0);
-      if (mobile) await back.tap();
-      else await back.click();
+      if (mobile) await closeTab.tap();
+      else await closeTab.click();
+      await expect(panel).toHaveCount(0);
       await expect
         .poll(() =>
           page.evaluate(() =>
@@ -235,7 +315,7 @@ for (const mobile of [false, true]) {
         .toBe(true);
     });
 
-    test('guards removed worktree child sessions in the parent overview', async ({
+    test('guards removed worktree child sessions and preserves overview state across child inspection', async ({
       page,
     }, testInfo) => {
       const events = [
@@ -366,19 +446,18 @@ for (const mobile of [false, true]) {
       const entry = page.getByTestId('composer-fleet-open-overview');
       if (mobile) await entry.tap();
       else await entry.click();
-      const dialog = page
-        .getByRole('dialog')
-        .filter({ has: page.locator('[data-web-shell-subsessions]') });
-      const removed = dialog.locator(
+      const panel = page.getByTestId('parent-sub-session-overview-tab');
+      await expect(panel).toBeVisible();
+      const removed = panel.locator(
         '[data-web-shell-subsession-open-title="launch-removed"]',
       );
       await expect(removed).toBeDisabled();
       await expect(
-        dialog.locator(
+        panel.locator(
           '[data-web-shell-subsession-open-panel="launch-removed"]',
         ),
       ).toHaveCount(0);
-      const restore = dialog.getByRole('button', {
+      const restore = panel.getByRole('button', {
         name: 'Restore snapshot and switch to this session',
       });
       await expect(restore).toBeInViewport({ ratio: 0.99 });
@@ -386,24 +465,229 @@ for (const mobile of [false, true]) {
       expect(restores).toEqual([]);
       if (mobile) await restore.tap();
       else await restore.click();
-      await expect(dialog.getByRole('alert')).toContainText(
+      await expect(panel.getByRole('alert')).toContainText(
         'Snapshot restore failed',
       );
       expect(restores).toEqual(['POST']);
       expect(unrelatedRequests).toEqual([]);
       await expect(page).toHaveURL(url);
-      await expect(dialog).toBeVisible();
+      await expect(panel).toBeVisible();
 
-      const openPanel = dialog.locator(
+      // Filter the overview before inspecting a child session so we can prove
+      // switching back preserves the triage state.
+      const search = panel.getByRole('searchbox');
+      await search.fill('Other');
+      await expect(
+        panel.locator('[data-web-shell-subsession-row]'),
+      ).toHaveCount(1);
+
+      const openPanel = panel.locator(
         '[data-web-shell-subsession-open-panel="launch-other"]',
       );
       if (mobile) await openPanel.tap();
       else await openPanel.click();
-      await expect(dialog).toHaveCount(0);
       await expect(page).toHaveURL(url);
+      const childTab = page.getByRole('tab', { name: /Other child/i });
+      const overviewTab = page.getByRole('tab', { name: 'Sub-sessions' });
+      await expect(childTab).toBeVisible();
+      await expect(childTab).toHaveAttribute('aria-selected', 'true');
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const el = document.activeElement as HTMLElement | null;
+            return (
+              el?.getAttribute('role') === 'tab' &&
+              el.getAttribute('aria-selected') === 'true'
+            );
+          }),
+        )
+        .toBe(true);
+      await expect(overviewTab).toBeVisible();
+      await expect(overviewTab).toHaveAttribute('aria-selected', 'false');
+
+      // Keep-alive must not poll the session list while the overview is hidden.
+      const hiddenListRequests: string[] = [];
+      const recordHiddenList = (request: { url(): string }) => {
+        const url = new URL(request.url());
+        if (url.pathname.endsWith('/sessions')) {
+          hiddenListRequests.push(url.pathname);
+        }
+      };
+      page.on('request', recordHiddenList);
+      await page.waitForTimeout(4000);
+      page.off('request', recordHiddenList);
+      expect(hiddenListRequests).toEqual([]);
+
+      // Re-entering from the composer chip must reactivate the kept-alive
+      // overview tab (mobile exercises the tab strip instead).
+      if (mobile) {
+        await overviewTab.tap();
+      } else {
+        await page
+          .getByTestId('composer-task-chips')
+          .locator('button[data-kind="session"][data-fleet="true"]')
+          .click();
+        await page.getByTestId('composer-fleet-open-overview').click();
+      }
+      await expect(panel).toBeVisible();
+      await expect(overviewTab).toHaveAttribute('aria-selected', 'true');
+      await expect(search).toHaveValue('Other');
       await expect(
-        page.getByRole('tab', { name: /Other child/i }),
-      ).toBeVisible();
+        panel.locator('[data-web-shell-subsession-row]'),
+      ).toHaveCount(1);
+
+      if (!mobile) {
+        await expect(search).toBeFocused();
+        const editor = page.locator(
+          '[data-web-shell-composer-editor] .cm-content',
+        );
+        await editor.click();
+        await page.keyboard.insertText('draft');
+        await page.setViewportSize({ width: 990, height: 820 });
+        await expect(
+          page.getByRole('dialog').filter({ has: panel }),
+        ).toBeVisible();
+        await expect(panel.getByRole('searchbox')).toBeVisible();
+        await page.keyboard.press('x');
+        await expect(editor).toHaveText('draftx');
+      }
+    });
+
+    test('restores the overview tab after a reload and prunes a foreign persisted tab', async ({
+      page,
+    }, testInfo) => {
+      const events = [
+        userTextEvent('Review launches', { id: 1 }),
+        turnCompleteEvent('done', { id: 2 }),
+      ];
+      const workspaceCwd = '/tmp/qwen-web-shell-e2e';
+      const scenario = createWebShellDaemonScenario({
+        events,
+        capabilities: {
+          features: [
+            ...DEFAULT_DAEMON_CAPABILITIES_FEATURES,
+            'session_sub_session_send',
+          ],
+        },
+      });
+      const daemon = await installMockDaemon(page, scenario, {
+        baseURL: String(testInfo.project.use.baseURL),
+      });
+      const { sessionId } = scenario;
+      await page.route(
+        (url) =>
+          url.pathname.endsWith(`/session/${sessionId}/tasks`) &&
+          url.searchParams.get('includeSubSessions') === 'true',
+        (route) =>
+          route.fulfill({
+            json: {
+              v: 1,
+              sessionId,
+              now: Date.now(),
+              tasks: [],
+              subSessions: [
+                {
+                  kind: 'session',
+                  id: 'task-1',
+                  sessionId: 'launch-1',
+                  label: 'Review module 1',
+                  workspaceCwd,
+                  status: 'running',
+                  startTime: 1,
+                  runtimeMs: 10,
+                  byPerson: false,
+                },
+                {
+                  kind: 'session',
+                  id: 'task-2',
+                  sessionId: 'launch-2',
+                  label: 'Review module 2',
+                  workspaceCwd,
+                  status: 'running',
+                  startTime: 2,
+                  runtimeMs: 10,
+                  byPerson: false,
+                },
+              ],
+            },
+          }),
+      );
+      await page.goto(
+        `/session/${sessionId}?theme=${mobile ? 'dark' : 'light'}`,
+      );
+      await daemon.sse.waitForConnection(sessionId);
+      await daemon.sendEvent(
+        replayCompleteEvent({ sessionId, replayedCount: events.length }),
+      );
+      await page
+        .getByTestId('composer-task-chips')
+        .locator('button[data-kind="session"][data-fleet="true"]')
+        .click();
+      const entry = page.getByTestId('composer-fleet-open-overview');
+      if (mobile) await entry.tap();
+      else await entry.click();
+      const panel = page.getByTestId('parent-sub-session-overview-tab');
+      await expect(panel).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              window.localStorage.getItem(
+                'qwen-code-web-shell-right-panel-state',
+              ) ?? '',
+          ),
+        )
+        .toContain('sub_sessions');
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              window.localStorage.getItem(
+                'qwen-code-web-shell-right-panel-state',
+              ) ?? '',
+          ),
+        )
+        .toContain('"open":true');
+
+      // A persisted overview tab from another session must be pruned on restore.
+      await page.evaluate(() => {
+        const key = 'qwen-code-web-shell-right-panel-state';
+        const states = JSON.parse(
+          window.localStorage.getItem(key) ?? '{}',
+        ) as Record<string, unknown>;
+        for (const [stateKey, value] of Object.entries(states)) {
+          if (stateKey === 'v' || !value || typeof value !== 'object') {
+            continue;
+          }
+          const state = value as { tabs?: unknown[] };
+          state.tabs ??= [];
+          state.tabs.push({
+            id: 'sub-sessions:foreign-session',
+            kind: 'sub_sessions',
+            title: 'Sub-sessions',
+            sessionId: 'foreign-session',
+            workspaceCwd: '/tmp/qwen-web-shell-e2e',
+          });
+        }
+        window.localStorage.setItem(key, JSON.stringify(states));
+      });
+      await page.reload();
+
+      // A cold bootstrap (session context + replay) can outlast the default
+      // expect budget on a loaded host; wait for the composer first.
+      await expect(
+        page.locator('[data-web-shell-composer-editor]').first(),
+      ).toBeVisible({ timeout: 45_000 });
+      await expect(panel).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole('tab', { name: 'Sub-sessions' })).toHaveCount(
+        1,
+      );
+      await expect(
+        page.getByRole('tab', { name: 'Sub-sessions' }),
+      ).toHaveAttribute('aria-selected', 'true');
+      await expect(
+        panel.locator('[data-web-shell-subsession-row]'),
+      ).toHaveCount(2);
     });
 
     test('keeps the overview reachable after acknowledging all issues', async ({
@@ -482,12 +766,28 @@ for (const mobile of [false, true]) {
       await expect(overviewChip).toBeVisible();
       if (mobile) await overviewChip.tap();
       else await overviewChip.click();
-      const dialog = page
-        .getByRole('dialog')
-        .filter({ has: page.locator('[data-web-shell-subsessions]') });
+      const panel = page.getByTestId('parent-sub-session-overview-tab');
+      await expect(panel).toBeVisible();
       await expect(
-        dialog.locator('[data-web-shell-subsession-row]'),
+        panel.locator('[data-web-shell-subsession-row]'),
       ).toHaveCount(2);
+
+      if (!mobile) {
+        await page.getByRole('button', { name: 'Close Sub-sessions' }).click();
+        await expect(panel).toHaveCount(0);
+        await page.locator('[data-web-shell-environment-toggle]').click();
+        const envPanel = page.getByTestId('environment-panel');
+        await expect(envPanel).toBeVisible();
+        const envOverview = envPanel.getByTestId(
+          'environment-sub-sessions-open-overview',
+        );
+        await expect(envOverview).toBeVisible();
+        await envOverview.click();
+        await expect(panel).toBeVisible();
+        await expect(
+          panel.locator('[data-web-shell-subsession-row]'),
+        ).toHaveCount(2);
+      }
     });
   });
 }

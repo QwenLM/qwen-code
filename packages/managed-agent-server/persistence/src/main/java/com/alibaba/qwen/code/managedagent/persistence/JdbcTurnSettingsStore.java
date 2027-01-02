@@ -19,12 +19,14 @@ public class JdbcTurnSettingsStore {
     private final JdbcShellEnvironmentStore environments;
     private final JdbcHostInstructionsStore instructions;
     private final JdbcDisabledSkillsStore disabledSkills;
+    private final JdbcWakeModelStore models;
 
     public JdbcTurnSettingsStore(JdbcShellEnvironmentStore environments, JdbcHostInstructionsStore instructions,
-            JdbcDisabledSkillsStore disabledSkills) {
+            JdbcDisabledSkillsStore disabledSkills, JdbcWakeModelStore models) {
         this.environments = environments;
         this.instructions = instructions;
         this.disabledSkills = disabledSkills;
+        this.models = models;
     }
 
     public boolean enabled() {
@@ -34,14 +36,20 @@ public class JdbcTurnSettingsStore {
     /**
      * The settings of a Turn that the Harness started itself. The first answer for an input is recorded, so a
      * recovered Turn keeps its settings. {@code authorize} checks the writer and runs in the same transaction.
+     * The model is included only for a Harness that asks for it, because the answer may refuse the Turn.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public TurnSettings bindWake(String tenantId, String sessionId, String inputId, Runnable authorize) {
+    public TurnSettings bindWake(String tenantId, String sessionId, String inputId, boolean modelSelection,
+            Runnable authorize) {
         authorize.run();
+        var model = modelSelection ? models.bindWake(tenantId, sessionId, inputId) : null;
         return new TurnSettings(
                 environments.enabled() ? environments.bindWake(tenantId, sessionId, inputId, () -> {}) : null,
                 instructions.enabled() ? instructions.bindWake(tenantId, sessionId, inputId) : null,
-                disabledSkills.enabled() ? disabledSkills.bindWake(tenantId, sessionId, inputId) : null);
+                disabledSkills.enabled() ? disabledSkills.bindWake(tenantId, sessionId, inputId) : null,
+                model == null || model.selection() == null ? null
+                        : ManagedSessionModelConfigs.selectionPayload(model.selection()),
+                model != null && model.unavailable() ? true : null);
     }
 
     Admission created(SessionCreationCommand command, Admission admission) {

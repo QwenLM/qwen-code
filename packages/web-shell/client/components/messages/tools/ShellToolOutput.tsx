@@ -5,8 +5,8 @@ import {
   CircleCheckIcon,
   CircleXIcon,
   CopyIcon,
-  LoaderCircleIcon,
 } from 'lucide-react';
+import { RunningRingIcon } from '../../ui/running-ring';
 import type { ACPToolCall } from '../../../adapters/types';
 import { backgroundShellTaskId } from '../../../adapters/toolClassification';
 import { useSharedNow } from '../../../hooks/useSharedNow';
@@ -123,16 +123,11 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   // A sticky cancellation marker can outlive an active status, and such a card
   // already labels itself Cancelled, so it keeps the settled spacing.
   const waiting = active && !cancelled && !output;
-  const StatusIcon =
-    active && !cancelled
-      ? LoaderCircleIcon
-      : !cancelled
-        ? failed
-          ? CircleXIcon
-          : result?.exitCode === 0
-            ? CircleCheckIcon
-            : null
-        : null;
+  const StatusIcon = failed
+    ? CircleXIcon
+    : result?.exitCode === 0
+      ? CircleCheckIcon
+      : null;
   const status = cancelled
     ? t('shell.result.cancelled')
     : result?.outcome === 'timed_out'
@@ -186,16 +181,14 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           <span
             className={`${styles.shellStatus} ${failed ? styles.shellFailure : ''}`}
           >
-            {StatusIcon && (
-              <StatusIcon
-                className={
-                  active ? 'animate-spin motion-reduce:animate-none' : undefined
-                }
-                size={14}
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-            )}
+            {!cancelled &&
+              (active ? (
+                typeof __QWEN_HTML_EXPORT__ === 'undefined' && (
+                  <RunningRingIcon />
+                )
+              ) : StatusIcon ? (
+                <StatusIcon size={14} strokeWidth={1.5} aria-hidden="true" />
+              ) : null)}
             {status}
             {elapsed && <span>{elapsed}</span>}
           </span>

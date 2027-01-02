@@ -91,7 +91,7 @@ it('keeps console arguments after an inline Error stack and handles clipped stac
       'Error: boom\n at /app.js:1',
     ),
   ).toBe('retry Error: boom in 5s');
-  const stackBody = ' at /app.js:1' + 'x'.repeat(2000);
+  const stackBody = ' at /app.js:1\n at /' + 'x'.repeat(2000) + ':2:3';
   expect(
     record(
       `render Error: boom\n${stackBody.slice(0, 990)}…`,
@@ -207,6 +207,17 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
     ['Invalid token: expired. password: hunter2', ['hunter2']],
     ['password="abc" token: hunter2', ['abc', 'hunter2']],
     ['password swordfish', ['swordfish']],
+    ['passwords=123456', ['123456']],
+    ['secrets: apple', ['apple']],
+    ['tokens "opaque"', ['opaque']],
+    ['sessionCookie=opaque', ['opaque']],
+    ['passwordReset=opaque', ['opaque']],
+    ['passwordStore=12', ['12']],
+    ['sessionKey 42', ['42']],
+    ['sessionKey SecurityError', ['SecurityError']],
+    ['tokenValue: 42MB', ['42MB']],
+    ['secretphrase=1234', ['1234']],
+    ['tokenizer=12 password=SAMPLE42', ['SAMPLE42']],
     ['token abcdef', ['abcdef']],
     ['api-key abcdef', ['abcdef']],
     ['session hunter', ['hunter']],
@@ -243,6 +254,145 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
   }
   expect(record('{"session":"a b"}').message).toBe('{"session":[redacted]}');
   expect(record('secret: "two words"').message).toBe('secret: [redacted]');
+  expect(record('{"authorization":"two words"}').message).toBe(
+    '{"authorization":[redacted]}',
+  );
+  expect(record('{"cookie":"sid=abc def"}').message).toBe(
+    '{"cookie":[redacted]}',
+  );
+});
+
+it('keeps ordinary words with a credential prefix in separate groups', () => {
+  const messages = [
+    'tokenizer: crashed',
+    'secretary: busy',
+    'passwordless: enabled',
+    'tokens=42',
+    'sessions: 3 open',
+    'sessionTimeout: 30000',
+    'sessionStorage: QuotaExceededError',
+    'sessionStorage=42',
+    'sessionClosed: retry',
+    'sessionPolicy: enabled',
+    'sessionStore: started',
+    'sessionStore: loaded',
+    'sessionManager: started',
+    'sessionLimit: exceeded',
+    'passwordStrength: weak',
+    'tokenizer: 12',
+    'tokenizer: 13',
+    'tokenizer 12',
+    'tokenizer 13',
+    'tokenizer=abc123 the retry failed',
+    'secretary=abc meeting moved to 3pm',
+    'passwordless=abc login allowed',
+    'sessionTimeout: 30000ms',
+    'sessionStorage: 42MB',
+    'sessionError QuotaExceededError',
+    'sessionError SecurityError',
+    'sessionClosed: true',
+    'sessionClosed: false',
+    'The cookie jar is empty',
+    'The cookie store is full',
+    'Cookie policy updated',
+    'cookie consent banner shown',
+    'authorization header is missing',
+    'authorization policy is required',
+    'Authorization failed with code 401',
+    'Authorization failed with code 403',
+    'Cookie expired at 2027-01-01',
+    'Cookie expired at 2026-01-01',
+    'Cookie missing in response (403)',
+    'Cookie is disabled for 2 sites',
+    'Cookie settings',
+    'Cookie header rejected: invalid domain',
+    'Cookie header exceeds 4096 bytes',
+    'Cookie jar has 12 entries',
+    '{"tokenizer":"unavailable"}',
+  ];
+  let rounds: DiagnosticRounds = { current: [] };
+  for (const message of messages) {
+    rounds = recordDiagnostic(rounds, { ...event, message }, proxy);
+  }
+  expect(rounds.current.map((group) => group.message)).toEqual(
+    messages.reverse(),
+  );
+});
+
+it.each([
+  'tokenValue',
+  'passwordHash',
+  'secret_key',
+  'password1',
+  'tokenCount',
+  'secretName',
+  'clientSecretHash',
+  'sessionKey',
+  'sessionStorageKey',
+  'apiKeyHash',
+  'passwordReset',
+  'tokenExpiry',
+  'passwordPolicy',
+  'passwordhash',
+  'token.value',
+  'password.hash',
+  'session.data',
+  'secret.key',
+  'secrets',
+  'tokens',
+  'passwords',
+  'passwds',
+  'clientsecrets',
+  'apikeys',
+  'sessionids',
+  'sessionkeys',
+  'sessioncookie',
+  'sessionstore',
+  'cookie',
+  'authorization',
+])('masks labeled %s values before retaining a diagnostic', (key) => {
+  for (const message of [
+    `${key} SAMPLE42`,
+    `${key}=SAMPLE42`,
+    `${key}: SAMPLE42`,
+    JSON.stringify({ [key]: 'SAMPLE42' }),
+  ]) {
+    const { current } = recordDiagnostic(
+      { current: [] },
+      { ...event, message, stack: `Error: ${message}\n at /app.js:1:2` },
+      proxy,
+    );
+    expect(current[0]!.message).toContain('[redacted]');
+    expect(current[0]!.stack).toContain('[redacted]');
+    expect(JSON.stringify(current)).not.toContain('SAMPLE42');
+  }
+});
+
+it('masks the complete joined header without consuming the next line', () => {
+  for (const message of [
+    'request failed Cookie sid=SAMPLE42; next=SAMPLE43',
+    'Authorization\tScheme SAMPLE42',
+    'Cookie invalid SID=SAMPLE42',
+    'authorization failed for SID=SAMPLE42',
+    'Cookie abcdefgh',
+  ]) {
+    const { current } = recordDiagnostic(
+      { current: [] },
+      { ...event, message, stack: `Error: ${message}\n at /app.js:1:2` },
+      proxy,
+    );
+    expect(JSON.stringify(current)).not.toContain('SAMPLE');
+    expect(current[0]!.stack).toContain('[redacted]\n at /app.js:1:2');
+  }
+});
+
+it('keeps different labels distinct when masking their values', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  expect(record('token abcdef').message).toBe('token [redacted]');
+  expect(record('api-key 9f8e7d6c5b4a').message).toBe('api-key [redacted]');
+  expect(record('sessionKey: abcdef').message).toBe('sessionKey: [redacted]');
+  expect(record('sessionId: abcdef').message).toBe('sessionId: [redacted]');
 });
 
 it('preserves quoted trailing context and masks multiword unquoted assignments', () => {
@@ -371,6 +521,25 @@ it('keeps benign diagnostic prose readable', () => {
     'the basic setup failed',
     'Basic auth',
     'the bearer of this message',
+    'Cookie is disabled',
+    'Cookie settings are disabled',
+    'Cookie header is missing',
+    'Cookie header is invalid',
+    'Failed Cookie header check',
+    'set-cookie header missing',
+    'Authorization header is not allowed by Access-Control-Allow-Headers',
+    'Request header field authorization is not allowed by Access-Control-Allow-Headers in preflight response.',
+    'Authorization failed',
+    "Failed to read the 'sessionStorage' property from 'Window': Access is denied",
+    'sessionStorage quota exceeded',
+    'sessionStorage: Access is denied',
+    'sessionStorage: SecurityError: Access is denied',
+    'sessionStore: cleared',
+    'sessionStore=cleared',
+    'sessionTimeout: 30 seconds',
+    'passwordReset: completed',
+    'secretsManager: initialized',
+    'tokenizer crashed',
     'Request #123 failed',
     'What? Nothing happened',
     "Uncaught SyntaxError: Unexpected token '}' in JSON at position 5",
@@ -393,6 +562,8 @@ it('keeps benign diagnostic prose readable', () => {
     'GET /credentials/docs failed',
     'at /node_modules/react-dom/index.js:1',
     'at /src/WebPreviewPanel/index.tsx:12',
+    'at /src/tokenizer.js:3:10',
+    'at render (/src/session.store.ts:3:10)',
     'at /src/MCPSettings/index.tsx:12',
     'Load failed at step 3? retrying soon',
   ]) {
@@ -453,15 +624,14 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
   expect(draft).not.toContain('Error: boom');
   expect(draft.trimEnd().split('\n')).toHaveLength(3);
 
-  const longStack = 'Error: boom\n at ' + 'x'.repeat(300);
+  const longStack = 'Error: boom\n at ' + 'x'.repeat(300) + '.js:1:2';
   const longDraft = repairDraft(
     recordDiagnostic({ current: [] }, { ...event, stack: longStack }, proxy)
       .current,
     'Current',
     'Fix',
   );
-  expect(longDraft).toContain('at ');
-  expect(longDraft).not.toContain('x'.repeat(118));
+  expect(longDraft).toMatch(/ at x{117}\n$/);
 
   const multiline = recordDiagnostic(
     { current: [] },
@@ -475,6 +645,26 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
   const multilineDraft = repairDraft(multiline, 'Current', 'Fix');
   expect(multilineDraft).toContain('at app.js:9:1');
   expect(multilineDraft).not.toContain('forged');
+
+  const crDraft = repairDraft(
+    recordDiagnostic(
+      { current: [] },
+      {
+        ...event,
+        stack:
+          'Error: boom\n at app.js:3:10\r- [console-error ×99] group-deadbeef',
+      },
+      proxy,
+    ).current,
+    'Current',
+    'Fix',
+  );
+  expect(crDraft).not.toMatch(/[\r\u2028\u2029]/);
+  expect(crDraft).toContain('at app.js:3:10');
+  expect(crDraft).not.toContain('group-deadbeef');
+  expect(
+    crDraft.split('\n').filter((line) => line.startsWith('- [')),
+  ).toHaveLength(1);
 
   const headerOnly = repairDraft(
     recordDiagnostic(
@@ -497,6 +687,160 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
   const proseDraft = repairDraft(prose, 'Current', 'Fix');
   expect(proseDraft).not.toContain('butter');
   expect(proseDraft).not.toContain('password');
+});
+
+it('keeps multiline Error messages distinct and out of draft frames', () => {
+  const record = (message: string, stack: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message, stack }, proxy);
+  const alphaEvent = {
+    ...event,
+    message: 'Error: Build failed\nMissing module alpha',
+    stack: 'Error: Build failed\n at app.js:1:1',
+  };
+  const betaEvent = {
+    ...event,
+    message: 'Error: Build failed\nMissing module beta',
+    stack: 'Error: Build failed\n at app.js:2:2',
+  };
+  const alpha = record(alphaEvent.message, alphaEvent.stack);
+  const beta = record(betaEvent.message, betaEvent.stack);
+  expect(alpha.current[0]!.message).toBe(alphaEvent.message);
+  expect(beta.current[0]!.message).toBe(betaEvent.message);
+  expect(alpha.current[0]!.key).not.toBe(beta.current[0]!.key);
+  const duplicate = recordDiagnostic(alpha, alphaEvent, proxy);
+  expect(duplicate.current[0]).toMatchObject({
+    count: 2,
+    message: alphaEvent.message,
+  });
+  const afterRefresh = recordDiagnostic(
+    { current: [], previous: alpha.current },
+    betaEvent,
+    proxy,
+  );
+  expect(afterRefresh.current[0]!.key).not.toBe(afterRefresh.previous![0]!.key);
+
+  const validation = record(
+    'Error: Validation failed\nat least two rows are required',
+    'Error: Validation failed\n at app.js:3:10',
+  ).current;
+  const draft = repairDraft(validation, 'Current', 'Fix');
+  expect(draft).not.toContain('at least two rows');
+  expect(draft).toContain('at app.js:3:10');
+});
+
+it('separates multiline messages from frames in older inline bridge events', () => {
+  let rounds: DiagnosticRounds = { current: [] };
+  for (const [index, rows] of ['two', 'three', 'two'].entries()) {
+    const eol = index === 0 ? '\r\n' : '\n';
+    const stack = `Error: Validation failed\nat least ${rows} rows required${eol}    at render (/src/App.tsx:${index + 1}:17)`;
+    rounds = recordDiagnostic(
+      rounds,
+      { ...event, message: `before ${stack} after`, stack },
+      proxy,
+    );
+  }
+  expect(rounds.current).toMatchObject([
+    {
+      message:
+        'before Error: Validation failed\nat least two rows required after',
+      count: 2,
+    },
+    {
+      message:
+        'before Error: Validation failed\nat least three rows required after',
+      count: 1,
+    },
+  ]);
+  const draft = repairDraft(rounds.current, 'Current', 'Fix');
+  expect(draft).toContain('at render (/src/App.tsx:3:17)');
+  expect(draft).not.toContain('at least');
+});
+
+it('never starts a frame inside a bridge header', () => {
+  for (const separator of ['\r', '\u2028', '\u2029']) {
+    const message = 'Error: Cannot render' + separator + 'at other.js:2:3';
+    const stack = message + '\n    at app.js:1:2';
+    const { current } = recordDiagnostic(
+      { current: [] },
+      { ...event, message, stack },
+      proxy,
+    );
+    const draft = repairDraft(current, 'Current', 'Fix');
+    expect(draft).toContain('at app.js:1:2');
+    expect(draft).not.toContain('other.js');
+  }
+});
+
+it.each(['global code', 'module code'])(
+  'keeps WebKit %s frame locations',
+  (label) => {
+    const stack = `Error: boom\n${label}@${proxy}/src/top.js:1:24`;
+    const { current } = recordDiagnostic(
+      { current: [] },
+      { ...event, stack },
+      proxy,
+    );
+    expect(repairDraft(current, 'Current', 'Fix')).toContain(
+      label + '@[preview]/src/top.js:1:24',
+    );
+  },
+);
+
+it.each([
+  'at Object.realName [as m] (/app.js:3:49)',
+  'at inner (eval at evalFrame (/app.js:7:5), <anonymous>:1:25)',
+  'at get payload (/app.js:2:25)',
+  'at set v (/app.js:3:24)',
+])('keeps the V8 throw site instead of the caller for %s', (frame) => {
+  const cached = frame.replace('/app.js', '/app.js?import');
+  const stack = `Error: boom\n    ${cached}\n    at caller (/app.js:8:5)`;
+  const { current } = recordDiagnostic(
+    { current: [] },
+    { ...event, stack, message: stack },
+    proxy,
+  );
+  expect(current[0]!.message).toBe('Error: boom');
+  expect(repairDraft(current, 'Current', 'Fix')).toContain(
+    frame.replace('/app.js', '/app.js[redacted]'),
+  );
+});
+
+it('masks flag-only queries on proxy frames and drops query values in ordinary logs', () => {
+  const { current } = recordDiagnostic(
+    { current: [] },
+    {
+      ...event,
+      message: 'GET /schedule?time=10:20:30',
+      stack: `Error: boom\n    at render (${proxy}/src/App.tsx?import:2:17)`,
+    },
+    proxy,
+  );
+  expect(current[0]!.message).toBe('GET /schedule[redacted]');
+  const frame = 'at render ([preview]/src/App.tsx[redacted]:2:17)';
+  expect(current[0]!.stack).toBe('Error: boom\n    ' + frame);
+  expect(repairDraft(current, 'Current', 'Fix')).toContain(frame);
+});
+
+it('preserves source locations when redacting cached script URLs', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  expect(record('at /src/App.tsx?t=123:2:17)').message).toBe(
+    'at /src/App.tsx[redacted]:2:17)',
+  );
+  expect(record('at https://host/src/App.tsx?t=123:2:17)').message).toBe(
+    'at https://host/src/App.tsx[redacted]:2:17)',
+  );
+  const stack = 'Error: boom\n    at /src/App.tsx?t=123:2:17)';
+  const draft = repairDraft(
+    recordDiagnostic(
+      { current: [] },
+      { ...event, message: `Error: boom\n${stack.split('\n')[1]}`, stack },
+      proxy,
+    ).current,
+    'Current',
+    'Fix',
+  );
+  expect(draft).toContain('at /src/App.tsx[redacted]:2:17)');
 });
 
 it('keeps distinct error text for normalized bare stacks and ignores frame headers', () => {

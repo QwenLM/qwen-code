@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeftIcon, ArrowRightIcon, CopyIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
@@ -53,18 +53,15 @@ export function PreviewAddress({
         onSubmit={(event) => {
           event.preventDefault();
           const input = address.trim();
-          const next =
-            parseWebPreviewUrl(input, window.location.href, baseUrl) ??
-            (() => {
-              const candidate = parseWebPreviewUrl(
-                `http://${input}`,
-                window.location.href,
-                baseUrl,
-              );
-              return candidate && isLoopbackPreviewUrl(candidate)
-                ? candidate
-                : undefined;
-            })();
+          let next = parseWebPreviewUrl(input, window.location.href, baseUrl);
+          if (!next && /^[\w.-]+:\d+(?:[/?#]|$)/.test(input)) {
+            const candidate = parseWebPreviewUrl(
+              `http://${input}`,
+              window.location.href,
+              baseUrl,
+            );
+            if (candidate && isLoopbackPreviewUrl(candidate)) next = candidate;
+          }
           setInvalid(!next);
           if (!next) return;
           setDraft(undefined);
@@ -139,22 +136,41 @@ export function PreviewHistory({
   onGo: (index: number) => void;
 }) {
   const { t } = useI18n();
+  const previous = useRef<HTMLButtonElement>(null);
+  const next = useRef<HTMLButtonElement>(null);
+  const focusedArrow = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (focusedArrow.current?.disabled) {
+      const enabled = index === 0 ? next : previous;
+      enabled.current?.focus();
+    }
+  }, [index, count]);
+
   return (
     <>
       {([-1, 1] as const).map((step) => {
+        const target = index + step;
         const label = t(
           step === -1 ? 'webPreview.previousRoute' : 'webPreview.nextRoute',
         );
         return (
           <Button
             key={step}
+            ref={step === -1 ? previous : next}
             type="button"
             variant="ghost"
             size="icon"
-            disabled={index + step < 0 || index + step >= count}
+            disabled={target < 0 || target >= count}
             title={label}
             aria-label={label}
-            onClick={() => onGo(index + step)}
+            onFocus={(event) => {
+              focusedArrow.current = event.currentTarget;
+            }}
+            onBlur={(event) => {
+              // Disabling the focused arrow can fire blur before the other one is enabled.
+              if (!event.currentTarget.disabled) focusedArrow.current = null;
+            }}
+            onClick={() => onGo(target)}
           >
             {step === -1 ? (
               <ArrowLeftIcon className="rtl:-scale-x-100" />

@@ -41,7 +41,10 @@ import type {
 } from '@google/genai';
 import { classifyAction } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
-import type { HostedLoopClassifier } from './hosted-loop-session.js';
+import type {
+  HostedLoopClassifier,
+  HostedLoopSessionOptions,
+} from './hosted-loop-session.js';
 import { withHostedStreamingFallback } from './hosted-streaming-fallback.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -639,15 +642,25 @@ export function createHostedLoopFireClassifier(deps: {
   /** The Session's definition model pin, used when there is no
    * modelConfigDigest — the same fallback the model turn resolves (R9-1). */
   model?: HostedAgentDefinition['model'];
-}): HostedLoopClassifier {
-  return async ({ delaySeconds, prompt, reason }) => {
+  /** The model selected for the turn, which takes the place of `model`. */
+  modelSelection?: (
+    turnId: string,
+  ) => Promise<HostedModelSelection | undefined>;
+}): NonNullable<HostedLoopSessionOptions['classifyFire']> {
+  return async ({ delaySeconds, prompt, reason }, turnId) => {
     let config: Awaited<ReturnType<typeof loadCliConfig>> | undefined;
     try {
       // Wire the Session's own model, exactly as the model turn does, so the
       // re-review classifies with the model the Session actually runs rather
       // than an ambient default that may have no credentials.
       const sessionModelConfig = await deps.modelConfig?.();
+      const selection = sessionModelConfig
+        ? undefined
+        : await deps.modelSelection?.(turnId);
       const settings = loadHostedSettings(deps.cwd);
+      const modelConfiguration =
+        sessionModelConfig ??
+        resolveHostedCatalogModelConfiguration(settings.merged, selection);
       const argv = {
         acp: true,
         safeMode: true,
@@ -668,14 +681,17 @@ export function createHostedLoopFireClassifier(deps: {
         {
           toolInvocationGuard: () => ({ allowed: false }),
           lspDisabled: true,
-          ...(sessionModelConfig
-            ? { modelConfiguration: sessionModelConfig }
-            : {}),
+          ...(modelConfiguration ? { modelConfiguration } : {}),
         },
       );
       // With no digest the turn falls back to the definition model pin; the
       // fire must pin the same model, not leave the ambient default (R9-1).
-      if (!sessionModelConfig) await applyHostedModelPin(config, deps.model);
+      if (!modelConfiguration)
+        await applyHostedModelPin(
+          config,
+          selection ? { id: selection.modelId } : deps.model,
+          { excludeAccountAuthTypes: Boolean(selection?.hostCatalog) },
+        );
       // loadCliConfig only constructs the Config; the classifier's side query
       // reads config.getBaseLlmClient(), whose content generator is created
       // only by initialize()+refreshAuth() (D1). Without them every fire
@@ -698,6 +714,12 @@ export function createHostedLoopFireClassifier(deps: {
         );
       }
       await config.refreshAuth(authType, true);
+      if (selection)
+        applyHostedReasoningEffort(
+          config,
+          selection.reasoningEffort,
+          selection,
+        );
       const result = await classifyAction({
         toolName: 'loop_wakeup',
         toolParams: { delaySeconds, prompt, reason },

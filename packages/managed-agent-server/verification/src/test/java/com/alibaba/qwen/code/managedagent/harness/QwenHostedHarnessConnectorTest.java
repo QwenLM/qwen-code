@@ -807,15 +807,21 @@ class QwenHostedHarnessConnectorTest {
         var capabilities = mock(HostedHarnessCapabilities.class);
         when(client.capabilities()).thenReturn(capabilities);
         var connector = connector(client);
-        when(capabilities.getFeatures()).thenReturn(List.of("auto-approval/1", "permission-rules/1"));
+        when(capabilities.getFeatures()).thenReturn(List.of(
+                "auto-approval/1", "permission-rules/1", "external-shell-approval-selection/1"));
         assertThat(connector.supportsAutoApproval()).isFalse();
         assertThat(connector.supportsPermissionRules()).isFalse();
-        when(capabilities.getFeatures()).thenReturn(List.of("approval-selection/1", "auto-approval/1", "permission-rules/1"));
+        assertThat(connector.supportsExternalShellApprovalSelection()).isFalse();
+        when(capabilities.getFeatures()).thenReturn(List.of(
+                "approval-selection/1", "auto-approval/1", "permission-rules/1",
+                "external-shell-approval-selection/1"));
         assertThat(connector.supportsAutoApproval()).isTrue();
         assertThat(connector.supportsPermissionRules()).isTrue();
+        assertThat(connector.supportsExternalShellApprovalSelection()).isTrue();
         when(client.capabilities()).thenThrow(new IllegalStateException("unavailable"));
         assertThat(connector.supportsAutoApproval()).isFalse();
         assertThat(connector.supportsPermissionRules()).isFalse();
+        assertThat(connector.supportsExternalShellApprovalSelection()).isFalse();
         verify(client, never()).loadSession(any());
         verify(client, never()).createSession(any());
     }

@@ -116,7 +116,7 @@ describe('managed-local external-workspace Shell opt-in', () => {
       'auto-edit',
     );
     expect(() => assertExternalWorkspaceShellApprovalMode('yolo')).toThrow(
-      /never "yolo"/,
+      /deployment default must be/,
     );
     expect(() => assertExternalWorkspaceShellApprovalMode('plan')).toThrow(
       /default.*auto-edit/,
@@ -160,7 +160,7 @@ describe('managed-local external-workspace Shell opt-in', () => {
         approvalMode: 'yolo',
         publicationServiceBaseUrl: 'http://127.0.0.1:5011',
       }),
-    ).toThrow(/never "yolo"/);
+    ).toThrow(/deployment default must be/);
 
     expect(() =>
       buildManagedLocalWorkerGatewayJavaEnv(handle, {

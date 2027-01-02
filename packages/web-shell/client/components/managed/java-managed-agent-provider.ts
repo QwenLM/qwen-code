@@ -1639,7 +1639,11 @@ export function createJavaManagedAgentProvider(
             directories: (request, command) =>
               client.workspaceDirectories(request, command.signal),
             getSessionOptions: (agentId, request) =>
-              client.getSessionOptions(agentId, request.signal),
+              client.getSessionOptions(
+                agentId,
+                request.signal,
+                request.workspaceId,
+              ),
             createEmpty: (
               {
                 agentId,

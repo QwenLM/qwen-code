@@ -58,6 +58,7 @@ test('desktop stop ring stays centered on the button @smoke', async ({
       const style = getComputedStyle(el);
       return {
         animation: style.animationName,
+        animationDuration: style.animationDuration,
         width: style.width,
         height: style.height,
         strokeWidth: style.strokeWidth,
@@ -65,6 +66,7 @@ test('desktop stop ring stays centered on the button @smoke', async ({
     });
   const running = await ringStyle();
   expect(running.animation).not.toBe('none');
+  expect(running.animationDuration).toBe('2.2s');
   expect(running.width).toBe('32px');
   expect(running.height).toBe('32px');
   expect(running.strokeWidth).toBe('1.5px');
