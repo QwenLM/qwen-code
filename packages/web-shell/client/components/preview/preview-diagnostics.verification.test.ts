@@ -233,6 +233,48 @@ it('closes credential leaks, benign prose mangling, and quadratic scans', () => 
     expect(record(message).message).toBe(message);
   }
   expect(record('X-Api-Key: abc123def').message).toBe('X-Api-Key: [redacted]');
+  for (const message of [
+    'session policy: strict',
+    'session policy: loose',
+    'password policy: rotated monthly',
+    'session expire: 30 minutes',
+    'token lifetime: 3600 seconds',
+    'api key policy: documented in the guide',
+    'password field: required',
+    'token rotation: daily',
+    'session storage: cookie',
+    'session token count 12',
+  ]) {
+    expect(record(message).message).toBe(message);
+  }
+  let sessionRounds: DiagnosticRounds = { current: [] };
+  for (const message of [
+    'session policy: strict',
+    'session policy: loose',
+    'session policy: disabled',
+  ]) {
+    sessionRounds = recordDiagnostic(
+      sessionRounds,
+      { ...event, message },
+      proxy,
+    );
+  }
+  expect(sessionRounds.current.map((group) => group.message)).toEqual([
+    'session policy: disabled',
+    'session policy: loose',
+    'session policy: strict',
+  ]);
+  for (const [message, secret] of [
+    ['/password value huntertwo', 'huntertwo'],
+    ['/password value my abc123def456', 'abc123def456'],
+    ['/password value: abc-def_ghi', 'abc-def_ghi'],
+    ['password\nhunter2', 'hunter2'],
+    ['password\n9f8e7d6c5b4a', '9f8e7d6c5b4a'],
+    [`${'a.'.repeat(129)}password: 9f8e7d6c5b4a`, '9f8e7d6c5b4a'],
+    [`${'a.'.repeat(151)}password: 9f8e7d6c5b4a`, '9f8e7d6c5b4a'],
+  ] as const) {
+    expect(record(message).message).not.toContain(secret);
+  }
 });
 
 it('keeps joined-header guard, sensitive-frame draft, and Authorization coverage', () => {

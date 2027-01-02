@@ -75,6 +75,7 @@ const whitespaceProse = new Set([
   'rotation',
   'sauce',
   'schema',
+  'count',
 ]);
 
 const credentialTokenPattern = /\b[A-Za-z0-9_-]{6,}\b/g;
@@ -100,7 +101,7 @@ const benignCredentialWordSource =
   'sessioniz(?:e|es|ed|ing|er|ers|ation|ations))';
 const secretKeySource =
   `(?!(?:${benignCredentialWordSource})["' \\t:=])` +
-  '(?:[A-Za-z0-9_.-]{0,256}(?:password|passwd|secret|token|session(?:[ \\t]+(?:id|token))?|credentials?|api[._ -]?key)|api[._ -]?key)([A-Za-z0-9_.-]{0,256})';
+  '(?:[A-Za-z0-9_.-]{0,1024}(?:password|passwd|secret|token|session(?:[ \\t]+(?:id|token))?|credentials?|api[._ -]?key)|api[._ -]?key)([A-Za-z0-9_.-]{0,1024})';
 const keyStart = '(?<![A-Za-z0-9_])(?<![A-Za-z0-9_.][.-])\\b';
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookies?)`;
 const quotedKeys = new RegExp(
@@ -120,7 +121,7 @@ const punctuationKeys = new RegExp(
   'gi',
 );
 const whitespaceKeys = new RegExp(
-  `(${keyStart}${secretKeySource}["']?[ \\t]+)([^\\s,;}]+)`,
+  `(${keyStart}${secretKeySource}["']?(?:[ \\t]+|\\r?\\n[ \\t]*))([^\\s,;}]+)`,
   'gi',
 );
 const connectorKeys = new RegExp(
@@ -128,7 +129,7 @@ const connectorKeys = new RegExp(
   'gi',
 );
 const spacedKeys = new RegExp(
-  `(${keyStart}${secretKeySource}["']?[ \\t]+[a-z]+[ \\t]*(?:[:=][ \\t]*)?)([^\\s,;}]+)`,
+  `(${keyStart}${secretKeySource}[ \\t]+[a-z]+(?![A-Za-z0-9_-])(?:[ \\t]+[a-z]+(?![A-Za-z0-9_-]))?[ \\t]*(?:[:=][ \\t]*)?)([^\\s,;}]+)`,
   'gi',
 );
 
@@ -138,14 +139,28 @@ function redactCredentialTokens(value: string) {
   );
 }
 
-function replaceSpacedKeys(match: string, prefix: string, raw: string) {
+function replaceSpacedKeys(
+  match: string,
+  prefix: string,
+  raw: string,
+  pathPrefixed: boolean,
+) {
   if (
     raw.startsWith('[redacted]') ||
     /^session[ \t]+(?:id|token)[ \t]*[:=]/i.test(prefix)
   )
     return match;
-  const hasSeparator = /[:=][ \t]*$/.test(prefix);
-  if (hasSeparator || (/[A-Za-z]/.test(raw) && /\d/.test(raw))) {
+  const credentialShaped =
+    /^["']/.test(raw) ||
+    (/[A-Za-z]/.test(raw) && /\d/.test(raw) && raw.length >= 6);
+  const descriptor = prefix
+    .replace(/[:=][ \t]*$/, '')
+    .trim()
+    .split(/[ \t]+/)
+    .at(-1)
+    ?.toLowerCase();
+  const sensitiveDescriptor = /^(?:value|note|details)$/.test(descriptor ?? '');
+  if (credentialShaped || (pathPrefixed && sensitiveDescriptor)) {
     return match.slice(0, match.length - raw.length) + '[redacted]';
   }
   return match;
@@ -466,8 +481,14 @@ function sanitize(value: string, proxyOrigin: string) {
   return replaceConnectors(replacePunctuationKeys(masked))
     .replace(
       spacedKeys,
-      (match, prefix: string, _suffix: string, raw: string) =>
-        replaceSpacedKeys(match, prefix, raw),
+      (
+        match,
+        prefix: string,
+        _suffix: string,
+        raw: string,
+        offset: number,
+        full: string,
+      ) => replaceSpacedKeys(match, prefix, raw, full[offset - 1] === '/'),
     )
     .replace(whitespaceKeys, replaceWhitespaceKey)
     .replace(/\/[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*/g, (segment) =>
