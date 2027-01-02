@@ -43,8 +43,10 @@ the classifier.
      project `.qwen/` configuration including `commands/`, `agents/`, and
      `skills/`) route through the classifier. Runtime data in `worktrees/`,
      `memory/`, `agent-memory/`, `agent-memory-local/`, `plans/`, `todo.md`,
-     and `projects/*/memory/` is exempt from the `.qwen/` directory-wide
-     check. Symlinks resolving to protected paths are caught too.
+     `projects/*/memory/`, and the user auto-memory store (`memories/` under
+     the runtime memory base, default `~/.qwen/memories/`; nested `.qwen`
+     config and `..` traversal out of it stay protected) is exempt from the
+     `.qwen/` directory-wide check. Symlinks resolving to protected paths are caught too.
 2. **Shell risk screening & destructive guards** — Shell commands
    (`run_shell_command` and `monitor`) keep deterministic pre-classifier guards
    for destructive Git/IaC commands (`git reset --hard`, `git checkout -- .`,

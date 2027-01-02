@@ -255,7 +255,9 @@ describe('extractShellOperations', () => {
     [
       'redirect: a quoted pipe plus .. cannot climb out of a denied path',
       'echo \'{}\' >"|/../".qwen/settings.json',
-      [write(SETTINGS)],
+      // Spelled `..` preserved for kernel-order classification; the
+      // `.qwen/settings.json` suffix still classifies as protected.
+      [write(`${CWD}/|/../.qwen/settings.json`)],
     ],
     // The other spellings: a single-quoted `|` keeps `|x/` in the resolved
     // path, and a quoted word ending in `>` must not turn the plain redirect
@@ -268,7 +270,7 @@ describe('extractShellOperations', () => {
     [
       'redirect: a quoted word before the redirect does not invent a clobber',
       'echo hi \'>\'>"|/../".qwen/settings.json',
-      [write(SETTINGS)],
+      [write(`${CWD}/|/../.qwen/settings.json`)],
     ],
     [
       'curl: extracts domain',
@@ -970,7 +972,7 @@ describe('extractShellOperationsAcrossCommand', () => {
     [
       'marks all file ops after dynamic `cd` as cwd-unknown',
       'cd "$QWEN_HOME" && echo hi > ../settings.json',
-      [uncertainWrite('/settings.json')],
+      [uncertainWrite('/repo/../settings.json')],
     ],
     [
       'clears cwd-unknown after an absolute static `cd`',
@@ -987,6 +989,41 @@ describe('extractShellOperationsAcrossCommand', () => {
       'cd .qwen && cd ..',
       [],
     ],
+    // bash `cd` is logical by default: `alias/..` is stripped textually,
+    // so the write lands in the spelled parent even when `alias` is a
+    // symlink elsewhere. Only `-P` resolves in kernel order, keeping the
+    // spelled `..` for classification.
+    [
+      'collapses dotdot logically after a plain cd',
+      'cd ~/.qwen/memories/alias/.. && printf x > settings.json',
+      [
+        write(
+          `${os.homedir().replace(/\\/g, '/')}/.qwen/memories/settings.json`,
+        ),
+      ],
+    ],
+    [
+      'keeps dotdot spelled after cd -P',
+      'cd -P ~/.qwen/memories/alias/.. && printf x > settings.json',
+      [
+        write(
+          `${os.homedir().replace(/\\/g, '/')}/.qwen/memories/alias/../settings.json`,
+        ),
+      ],
+    ],
+    // Mirror direction: the logical target is the protected `.qwen`
+    // directory itself, whatever `alias` points at in kernel order.
+    [
+      'collapses dotdot logically into a protected cd target',
+      'cd /repo/.qwen/alias/.. && printf x > settings.json',
+      [write(REPO_SETTINGS)],
+    ],
+    [
+      'collapses a logical cd round trip through a symlink name',
+      'cd alias && cd .. && printf x > settings.json',
+      [write('/repo/settings.json')],
+    ],
+
     // bash runs `echo … >| file` as ONE command. Splitting at the `|` of the
     // clobber override handed the permission path two segments and neither
     // carried the write, so a protected-path write went unseen.
@@ -1368,7 +1405,9 @@ describe('ANSI-C wrapper payloads', () => {
     [String.raw`cat $'\c?'`, [read('/repo/\x7f')]],
     [String.raw`cat $'\x3e'/etc/passwd`, [read('/repo/>/etc/passwd')]],
     ['echo hi ">"/tmp/x', []],
-    ["echo hi >'>'x/../settings.json", [write('/repo/settings.json')]],
+    // The spelled `..` is preserved (not lexically collapsed) so the
+    // classifier can resolve it in kernel order after any symlink.
+    ["echo hi >'>'x/../settings.json", [write('/repo/>x/../settings.json')]],
   ] as const)(
     'keeps decoded bytes and operators distinct: %s',
     (command, expected) => {

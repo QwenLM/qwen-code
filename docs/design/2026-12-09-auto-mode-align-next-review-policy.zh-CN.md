@@ -62,7 +62,7 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
   - 保留 Next 的 `DANGEROUS_FILES`（`.gitconfig`、`.gitmodules`、`.bashrc`、`.bash_profile`、`.zshrc`、`.zprofile`、`.profile`、`.ripgreprc`、`.mcp.json`）加 `.npmrc`，以及 `DANGEROUS_DIRECTORIES`（`.git`、`.vscode`、`.idea`、`.husky`、`.qwen`）。
   - 保留 Core 对 `package.json`、Makefile、Justfile、Taskfile 及 `.github/workflows/` 的既有保护。
   - 继续保护指令及上下文文件（`AGENTS.md`、`QWEN.md`、`QWEN.local.md` 及配置的记忆或上下文文件名）和 `.qwen/` 配置（`settings*.json`、`hooks/`、`rules/`、`fork-profiles/`、`commands/`、`agents/` 和 `skills/`），并在豁免检查前归一化 `..` 路径段。
-  - `.qwen/{worktrees,memory,agent-memory,agent-memory-local,plans}/`、`.qwen/todo.md` 与 `.qwen/projects/*/memory/` 中的运行数据可跳过目录级检查。全局 `~/.qwen` 与 `QWEN_HOME` 继续保护 `settings*.json`、`QWEN.local.md`、`.mcp.json`、`rules/`、`commands/`、`agents/`、`skills/`、`hooks/` 与 `fork-profiles/`。继续保留基于 `fs.realpathSync.native` 的符号链接解析保护。
+  - `.qwen/{worktrees,memory,agent-memory,agent-memory-local,plans}/`、`.qwen/todo.md`、`.qwen/projects/*/memory/`，以及用户自动记忆存储（运行时记忆基目录下的 `memories/`，默认为 `~/.qwen/memories/`；其中嵌套的 `.qwen` 配置与 `..` 穿越仍受保护）中的运行数据可跳过目录级检查。全局 `~/.qwen` 与 `QWEN_HOME` 继续保护 `settings*.json`、`QWEN.local.md`、`.mcp.json`、`rules/`、`commands/`、`agents/`、`skills/`、`hooks/` 与 `fork-profiles/`。继续保留基于 `fs.realpathSync.native` 的符号链接解析保护。
 - 保留 `DiscoveredMCPToolInvocation.requiresAutoReviewOnAllow()`（#19379）。在受信任工作区中，标记为 `trust: true` 的 MCP 服务器工具即使命中工具级 `permissions.allow` 规则，仍会送分类器审查。其他 MCP 服务器的工具命中工具级允许规则时可跳过分类器。
 
 ## 风险与权衡

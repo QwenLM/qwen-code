@@ -115,8 +115,14 @@ async function resolveSymlinkChain(filePath: string): Promise<string> {
       // Resolve relative targets against the kernel-resolved parent dir.
       // path.dirname() is purely string-based and would mis-resolve when
       // intermediate path components are themselves directory symlinks.
+      // Concatenate without lexical normalization: `path.resolve` would
+      // collapse a `..` after an intermediate symlink in the target
+      // (`sub/../settings.json` with `sub` a symlink) before the kernel
+      // follows that symlink, writing a different file than the one
+      // path classification resolved. The unnormalized spelling is
+      // resolved in kernel order by the lstat above and by the write.
       const parentDir = await fs.realpath(path.dirname(current));
-      current = path.resolve(parentDir, linkTarget);
+      current = parentDir + path.sep + linkTarget;
     }
   }
   const err = new Error(
@@ -479,8 +485,16 @@ function resolveSymlinkChainSync(filePath: string): string {
     if (path.isAbsolute(linkTarget)) {
       current = linkTarget;
     } else {
-      const parentDir = fsSync.realpathSync(path.dirname(current));
-      current = path.resolve(parentDir, linkTarget);
+      // Concatenate without lexical normalization, mirroring the async
+      // variant: a `..` after an intermediate symlink in the target
+      // must resolve in kernel order, not collapse lexically.
+      // Native realpath resolves in kernel order; the JS variant
+      // lexically collapses a `..` after a symlink component in
+      // `current` (second hop), defeating the concatenation below.
+      const parentDir = (fsSync.realpathSync.native ?? fsSync.realpathSync)(
+        path.dirname(current),
+      );
+      current = parentDir + path.sep + linkTarget;
     }
   }
   const err = new Error(

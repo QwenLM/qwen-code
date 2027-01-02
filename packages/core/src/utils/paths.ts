@@ -475,7 +475,13 @@ export function isSubpaths(parentPath: string[], childPath: string): boolean {
  */
 function resolveLeafSymlink(inputPath: string): string {
   const maxHops = 40; // POSIX SYMLOOP_MAX
-  let current = path.resolve(inputPath);
+  // Keep an absolute spelling unnormalized: `path.resolve` would collapse
+  // a `..` after a symlink component (`alias/../memories/x.md`) before
+  // the kernel follows `alias`, so lstat would never see the leaf link
+  // the write actually lands on. Relative inputs still absolutize.
+  let current = path.isAbsolute(inputPath)
+    ? inputPath
+    : path.resolve(inputPath);
   for (let i = 0; i < maxHops; i++) {
     let stat: fs.Stats;
     try {
@@ -519,7 +525,12 @@ function resolveLeafSymlink(inputPath: string): string {
 export function realpathNearestExisting(inputPath: string): string {
   try {
     const realpath = fs.realpathSync.native ?? fs.realpathSync;
-    return realpath(path.resolve(inputPath));
+    // Keep an absolute spelling unnormalized (mirroring
+    // resolveLeafSymlink): path.resolve would collapse a `..` after a
+    // symlink component before the kernel follows that symlink.
+    return realpath(
+      path.isAbsolute(inputPath) ? inputPath : path.resolve(inputPath),
+    );
   } catch {
     // Fall back to resolving a dangling leaf symlink + nearest existing ancestor.
   }
@@ -546,7 +557,12 @@ export function realpathNearestExisting(inputPath: string): string {
 
 async function resolveLeafSymlinkAsync(inputPath: string): Promise<string> {
   const maxHops = 40; // POSIX SYMLOOP_MAX
-  let current = path.resolve(inputPath);
+  // Keep an absolute spelling unnormalized, mirroring the sync variant:
+  // a spelled `..` after a symlink component must resolve in kernel
+  // order, not collapse lexically before lstat sees the leaf.
+  let current = path.isAbsolute(inputPath)
+    ? inputPath
+    : path.resolve(inputPath);
   for (let i = 0; i < maxHops; i++) {
     let stat: fs.Stats;
     try {
@@ -585,7 +601,10 @@ export async function realpathNearestExistingAsync(
   inputPath: string,
 ): Promise<string> {
   try {
-    return await fs.promises.realpath(path.resolve(inputPath));
+    // Unnormalized absolute spelling, mirroring the sync variant.
+    return await fs.promises.realpath(
+      path.isAbsolute(inputPath) ? inputPath : path.resolve(inputPath),
+    );
   } catch {
     // Fall back to resolving a dangling leaf symlink + nearest existing ancestor.
   }

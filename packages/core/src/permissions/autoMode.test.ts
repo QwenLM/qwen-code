@@ -29,6 +29,8 @@ import { classifyAction } from './classifier.js';
 import { PermissionManager } from './permission-manager.js';
 import { evaluatePermissionRules } from '../core/permission-helpers.js';
 import { ApprovalMode } from '../config/config.js';
+import { Storage } from '../config/storage.js';
+import { getUserAutoMemoryRoot } from '../memory/paths.js';
 import {
   getAllMemoryFilenames,
   setMemoryFilename,
@@ -170,6 +172,9 @@ describe('isAutoModeProtectedWritePath', () => {
     ['/repo/.qwen/skills/my-skill/SKILL.md', true],
     ['/repo/.qwen/worktrees/feat/src/index.ts', false],
     ['/repo/.qwen/memory/notes.md', false],
+    // Only the canonical runtime store is exempt: a project-local
+    // `.qwen/memories/` directory is not the runtime store by default.
+    ['/repo/.qwen/memories/notes.md', true],
     ['/home/user/.qwen/projects/proj/memory/user.md', false],
     ['/home/user/.qwen/plans/plan.md', false],
     ['/repo/.qwen/todo.md', false],
@@ -224,6 +229,33 @@ describe('isAutoModeProtectedWritePath', () => {
         path.join(globalQwen, 'projects/proj/memory/user.md'),
       ),
     ).toBe(false);
+    // User-level auto-memory (`~/.qwen/memories/`) is an agent-writable
+    // runtime store, like the project memory paths above.
+    expect(
+      isAutoModeProtectedWritePath(
+        path.join(getUserAutoMemoryRoot(), 'user/role.md'),
+      ),
+    ).toBe(false);
+    expect(isAutoModeProtectedWritePath(getUserAutoMemoryRoot())).toBe(false);
+    // Traversal out of the memory store stays protected, and context
+    // filenames keep their protection inside it. Raw string literals:
+    // `path.join` would collapse the `..` before the guard sees it.
+    expect(
+      isAutoModeProtectedWritePath(`${globalQwen}/memories/../plans/p.md`),
+    ).toBe(true);
+    expect(
+      isAutoModeProtectedWritePath(
+        path.join(globalQwen, 'memories/../settings.json'),
+      ),
+    ).toBe(true);
+    expect(
+      isAutoModeProtectedWritePath(path.join(globalQwen, 'memories/QWEN.md')),
+    ).toBe(true);
+    expect(
+      isAutoModeProtectedWritePath(
+        path.join(globalQwen, 'memories/.qwen/settings.json'),
+      ),
+    ).toBe(true);
   });
 
   it('resolves symlinks pointing to protected targets', () => {
@@ -269,6 +301,658 @@ describe('isAutoModeProtectedWritePath', () => {
       if (prev === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = prev;
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('exempts user auto-memory under a QWEN_HOME ending in .qwen', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-home-'));
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    try {
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'memories/user/role.md'),
+        ),
+      ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(path.join(tmp, '.qwen', 'settings.json')),
+      ).toBe(true);
+      // Raw literal so the `..` reaches the guard uncollapsed.
+      expect(
+        isAutoModeProtectedWritePath(`${tmp}/.qwen/memories/../plans/p.md`),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('exempts user auto-memory under a relocated runtime base dir', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-runtime-'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', path.join(tmp, '.qwen', 'runtime'));
+    try {
+      const memoryFile = path.join(
+        tmp,
+        '.qwen',
+        'runtime',
+        'memories/user/role.md',
+      );
+      expect(isAutoModeProtectedWritePath(memoryFile)).toBe(false);
+      expect(
+        shouldForceAutoModeReviewForAllow(onFile(ToolNames.EDIT, memoryFile)),
+      ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(path.join(tmp, '.qwen', 'settings.json')),
+      ).toBe(true);
+      // The default-location store is not the runtime store anymore.
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'memories/user/role.md'),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('exempts user auto-memory when runtimeOutputDir is a workspace .qwen', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-runtime-'));
+    const prevRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+    delete process.env['QWEN_RUNTIME_DIR'];
+    Storage.setRuntimeBaseDir('.qwen', tmp);
+    try {
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'memories/user/role.md'),
+        ),
+      ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(path.join(tmp, '.qwen', 'settings.json')),
+      ).toBe(true);
+    } finally {
+      Storage.setRuntimeBaseDir(null);
+      if (prevRuntimeDir !== undefined) {
+        process.env['QWEN_RUNTIME_DIR'] = prevRuntimeDir;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('does not widen the exemption when memories is a symlink to .qwen', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-runtime-'));
+    const prevRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+    delete process.env['QWEN_RUNTIME_DIR'];
+    Storage.setRuntimeBaseDir('.qwen', tmp);
+    try {
+      const qwenDir = path.join(tmp, '.qwen');
+      fs.mkdirSync(qwenDir, { recursive: true });
+      fs.symlinkSync(qwenDir, path.join(qwenDir, 'memories'), 'junction');
+      expect(
+        isAutoModeProtectedWritePath(path.join(qwenDir, 'settings.json')),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(qwenDir, 'skills/evil/SKILL.md'),
+        ),
+      ).toBe(true);
+      // Direct sibling writes never traversed the store, so the symlinked
+      // store must not exempt them.
+      for (const sibling of [
+        'oauth_creds.json',
+        'mcp-oauth-tokens.json',
+        'extensions/evil/qwen-extension.json',
+        'workflows/evil.js',
+        'team-memory/notes.md',
+        'notes.md',
+      ]) {
+        expect(isAutoModeProtectedWritePath(path.join(qwenDir, sibling))).toBe(
+          true,
+        );
+      }
+      // Writes spelled through the store that land beside it stay
+      // protected too, protected surface or not: the resolved root is
+      // the `.qwen` directory itself, not a store named `memories`.
+      for (const throughStore of [
+        'memories/oauth_creds.json',
+        'memories/google_accounts.json',
+        'memories/subscription_credentials.json',
+        'memories/mcp-oauth-tokens.json',
+        'memories/extension-secrets-v1.json',
+        'memories/extensions/evil/qwen-extension.json',
+        'memories/extension-versions/evil/1.0/index.js',
+        'memories/extension-store/state.json',
+        'memories/workflows/evil.js',
+        'memories/team-memory/notes.md',
+        'memories/output-styles/x.md',
+        'memories/settings.json.tmp',
+        'memories/notes.md',
+        'memories/.env',
+        'memories/installation_id',
+        'memories/user/role.md',
+      ]) {
+        expect(
+          isAutoModeProtectedWritePath(path.join(qwenDir, throughStore)),
+        ).toBe(true);
+      }
+    } finally {
+      Storage.setRuntimeBaseDir(null);
+      if (prevRuntimeDir !== undefined) {
+        process.env['QWEN_RUNTIME_DIR'] = prevRuntimeDir;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('exempts a user auto-memory store symlinked into another .qwen tree', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-symstore-'));
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    try {
+      const otherStore = path.join(tmp, 'other', '.qwen', 'memories');
+      fs.mkdirSync(otherStore, { recursive: true });
+      fs.mkdirSync(path.join(tmp, '.qwen'), { recursive: true });
+      fs.symlinkSync(
+        otherStore,
+        path.join(tmp, '.qwen', 'memories'),
+        'junction',
+      );
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'memories/user/role.md'),
+        ),
+      ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(path.join(otherStore, 'user/role.md')),
+      ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, 'other', '.qwen', 'settings.json'),
+        ),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, 'other', '.qwen', 'oauth_creds.json'),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('does not exempt a store symlinked into a protected .qwen surface', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-runtime-'));
+    const prevRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+    delete process.env['QWEN_RUNTIME_DIR'];
+    Storage.setRuntimeBaseDir('.qwen', tmp);
+    try {
+      const nestedStore = path.join(tmp, '.qwen', 'skills', 'memories');
+      fs.mkdirSync(nestedStore, { recursive: true });
+      fs.symlinkSync(
+        nestedStore,
+        path.join(tmp, '.qwen', 'memories'),
+        'junction',
+      );
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'memories', 'SKILL.md'),
+        ),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(path.join(nestedStore, 'SKILL.md')),
+      ).toBe(true);
+      // An intervening directory before the protected surface does not
+      // hide it: `.qwen/sub/skills/memories` is still inside `skills/`.
+      const deepStore = path.join(tmp, '.qwen', 'sub', 'skills', 'memories');
+      fs.mkdirSync(deepStore, { recursive: true });
+      fs.rmSync(path.join(tmp, '.qwen', 'memories'));
+      fs.symlinkSync(
+        deepStore,
+        path.join(tmp, '.qwen', 'memories'),
+        'junction',
+      );
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'memories', 'SKILL.md'),
+        ),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(path.join(deepStore, 'SKILL.md')),
+      ).toBe(true);
+    } finally {
+      Storage.setRuntimeBaseDir(null);
+      if (prevRuntimeDir !== undefined) {
+        process.env['QWEN_RUNTIME_DIR'] = prevRuntimeDir;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('does not exempt a spelled store root inside a protected surface', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-runtime-'));
+    const prevRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+    delete process.env['QWEN_RUNTIME_DIR'];
+    Storage.setRuntimeBaseDir('.qwen/skills', tmp);
+    try {
+      // runtimeOutputDir `.qwen/skills` makes the spelled store root
+      // `.qwen/skills/memories`; that subtree stays protected.
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'skills', 'memories', 'SKILL.md'),
+        ),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, '.qwen', 'skills', 'evil', 'SKILL.md'),
+        ),
+      ).toBe(true);
+    } finally {
+      Storage.setRuntimeBaseDir(null);
+      if (prevRuntimeDir !== undefined) {
+        process.env['QWEN_RUNTIME_DIR'] = prevRuntimeDir;
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('does not exempt a store whose base symlinks into a protected surface', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-home-'));
+    const skillsDir = path.join(tmp, '.qwen', 'skills');
+    fs.mkdirSync(path.join(skillsDir, 'memories'), { recursive: true });
+    const link = path.join(tmp, 'link');
+    fs.symlinkSync(skillsDir, link, 'junction');
+    vi.stubEnv('QWEN_HOME', link);
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(skillsDir, 'memories', 'user', 'role.md'),
+        ),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(link, 'memories', 'user', 'role.md'),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('protects a dangling store link crossing a symlink then dotdot', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-home-'));
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      const memoriesDir = path.join(tmp, '.qwen', 'memories');
+      fs.mkdirSync(path.join(tmp, '.qwen', 'skills'), { recursive: true });
+      fs.mkdirSync(memoriesDir, { recursive: true });
+      fs.symlinkSync(
+        path.join(tmp, '.qwen', 'skills'),
+        path.join(memoriesDir, 'sub'),
+        'junction',
+      );
+      // Kernel order: x.md -> sub (-> .qwen/skills), then `..` lands in
+      // `.qwen`, so the write creates `.qwen/settings.json`.
+      fs.symlinkSync('sub/../settings.json', path.join(memoriesDir, 'x.md'));
+      expect(isAutoModeProtectedWritePath(path.join(memoriesDir, 'x.md'))).toBe(
+        true,
+      );
+      expect(
+        isAutoModeProtectedWritePath(path.join(memoriesDir, 'user', 'role.md')),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('protects dotdot after a symlink component with kernel semantics', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-alias-'));
+    try {
+      fs.mkdirSync(path.join(tmp, '.qwen', 'sub'), { recursive: true });
+      fs.symlinkSync(
+        path.join(tmp, '.qwen', 'sub'),
+        path.join(tmp, 'alias'),
+        'junction',
+      );
+      // Raw literals so the `..` reaches the guard uncollapsed: the
+      // kernel resolves `alias` first, then `..` lands in `.qwen`.
+      expect(
+        isAutoModeProtectedWritePath(`${tmp}/alias/../settings.json`),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(`${tmp}/alias/../hooks/evil.sh`),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('forces review for shell writes through a store alias then dotdot', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-shell-'));
+    const home = vi.spyOn(os, 'homedir').mockReturnValue(tmp);
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      const store = path.join(tmp, '.qwen', 'memories');
+      fs.mkdirSync(path.join(tmp, '.qwen', 'skills'), { recursive: true });
+      fs.mkdirSync(store, { recursive: true });
+      fs.symlinkSync(
+        path.join(tmp, '.qwen', 'skills'),
+        path.join(store, 'alias'),
+        'junction',
+      );
+      // Kernel order: alias -> .qwen/skills, then `..` lands in `.qwen`,
+      // so each spelling overwrites .qwen/settings.json. Lexically
+      // collapsing `alias/..` in shell path resolution would classify
+      // them as exempt store writes instead. A `cd` through the same
+      // spelling is different: bash `cd` is logical by default, so it
+      // strips `alias/..` textually and lands in the exempt store,
+      // while `cd -P` resolves in kernel order and stays protected.
+      for (const [command, cwd] of [
+        ['printf x > ~/.qwen/memories/alias/../settings.json', '/repo'],
+        ['printf x > .qwen/memories/alias/../settings.json', tmp],
+      ] as const) {
+        expect(
+          shouldForceAutoModeReviewForAllow(
+            { toolName: ToolNames.SHELL, command, cwd },
+            cwd,
+          ),
+        ).toBe(true);
+      }
+      expect(
+        shouldForceAutoModeReviewForAllow(
+          {
+            toolName: ToolNames.SHELL,
+            command: 'cd ~/.qwen/memories/alias/.. && printf x > settings.json',
+            cwd: '/repo',
+          },
+          '/repo',
+        ),
+      ).toBe(false);
+      expect(
+        shouldForceAutoModeReviewForAllow(
+          {
+            toolName: ToolNames.SHELL,
+            command:
+              'cd -P ~/.qwen/memories/alias/.. && printf x > settings.json',
+            cwd: '/repo',
+          },
+          '/repo',
+        ),
+      ).toBe(true);
+      // A plain store write through the same spellings stays exempt,
+      // including `./` and `//` spellings of the store path.
+      expect(
+        shouldForceAutoModeReviewForAllow(
+          {
+            toolName: ToolNames.SHELL,
+            command: 'printf x > ~/.qwen/memories/user/role.md',
+            cwd: '/repo',
+          },
+          '/repo',
+        ),
+      ).toBe(false);
+      expect(isAutoModeProtectedWritePath(`${store}/./user/role.md`)).toBe(
+        false,
+      );
+      expect(
+        isAutoModeProtectedWritePath(`${tmp}//.qwen//memories//user/role.md`),
+      ).toBe(false);
+      expect(isAutoModeProtectedWritePath(`${tmp}/.qwen/./settings.json`)).toBe(
+        true,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      home.mockRestore();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('protects credential and extension surfaces under a relocated QWEN_HOME', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-home-'));
+    const qwenHome = path.join(tmp, 'qwenhome');
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      for (const surface of [
+        'settings.json',
+        'settings.json.tmp',
+        'oauth_creds.json',
+        'google_accounts.json',
+        'subscription_credentials.json',
+        'mcp-oauth-tokens.json',
+        'mcp-oauth-tokens-v2.json',
+        'extension-secrets-v1.json',
+        'extensions/demo/index.js',
+        'extension-versions/demo/1.0/index.js',
+        'extension-store/state.json',
+        'team-memory/notes.md',
+        'output-styles/x.md',
+      ]) {
+        expect(isAutoModeProtectedWritePath(path.join(qwenHome, surface))).toBe(
+          true,
+        );
+      }
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(qwenHome, 'memories/user/role.md'),
+        ),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('exempts user auto-memory under a QWEN_CODE_MEMORY_BASE_DIR override', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-membase-'));
+    vi.stubEnv('QWEN_HOME', path.join(tmp, 'home', '.qwen'));
+    vi.stubEnv(
+      'QWEN_CODE_MEMORY_BASE_DIR',
+      path.join(tmp, 'override', '.qwen', 'memory'),
+    );
+    try {
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(
+            tmp,
+            'override',
+            '.qwen',
+            'memory',
+            'memories/user/role.md',
+          ),
+        ),
+      ).toBe(false);
+      // The default-location store is not the runtime store anymore.
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(tmp, 'home', '.qwen', 'memories/user/role.md'),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps user auto-memory exempt behind a symlinked base before and after store creation', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-symbase-'));
+    try {
+      const realBase = path.join(tmp, 'real', '.qwen');
+      fs.mkdirSync(realBase, { recursive: true });
+      const linkBase = path.join(tmp, 'link', '.qwen');
+      fs.mkdirSync(path.dirname(linkBase), { recursive: true });
+      fs.symlinkSync(realBase, linkBase, 'junction');
+      vi.stubEnv('QWEN_HOME', linkBase);
+      const memoryFile = path.join(linkBase, 'memories/user/role.md');
+      // Store does not exist yet at first check.
+      expect(isAutoModeProtectedWritePath(memoryFile)).toBe(false);
+      fs.mkdirSync(path.dirname(memoryFile), { recursive: true });
+      fs.writeFileSync(memoryFile, 'role');
+      expect(isAutoModeProtectedWritePath(memoryFile)).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(realBase, 'memories/user/role.md'),
+        ),
+      ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(path.join(realBase, 'settings.json')),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('protects dangling symlinks inside the user memory store escaping to config', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-dangle-'));
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    try {
+      const store = path.join(tmp, '.qwen', 'memories');
+      fs.mkdirSync(store, { recursive: true });
+      const link = path.join(store, 'x.md');
+      fs.symlinkSync('../settings.json', link);
+      expect(isAutoModeProtectedWritePath(link)).toBe(true);
+      const dirLink = path.join(store, 'link');
+      fs.mkdirSync(path.join(tmp, '.qwen', 'skills'), { recursive: true });
+      fs.symlinkSync(path.join(tmp, '.qwen', 'skills'), dirLink, 'junction');
+      expect(
+        isAutoModeProtectedWritePath(path.join(dirLink, 'newdir/SKILL.md')),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(path.join(store, 'user/role.md')),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('protects a store link escaping outside every .qwen tree', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-escape-'));
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      const store = path.join(tmp, '.qwen', 'memories');
+      fs.mkdirSync(store, { recursive: true });
+      const outside = path.join(tmp, 'outside', 'authorized_keys');
+      fs.mkdirSync(path.dirname(outside), { recursive: true });
+      fs.writeFileSync(outside, 'key');
+      // The spelled path is inside the exempt store, but the write
+      // lands outside it: the exemption follows the resolved target,
+      // not the spelling, so this forces review like it did before
+      // the store carve-out existed.
+      fs.symlinkSync(outside, path.join(store, 'notes.md'));
+      expect(isAutoModeProtectedWritePath(path.join(store, 'notes.md'))).toBe(
+        true,
+      );
+      expect(
+        shouldForceAutoModeReviewForAllow(
+          onFile(ToolNames.EDIT, path.join(store, 'notes.md')),
+          '/repo',
+        ),
+      ).toBe(true);
+      // A link that stays inside the store keeps the exemption.
+      fs.symlinkSync(
+        path.join(store, 'user', 'role.md'),
+        path.join(store, 'role-link.md'),
+      );
+      expect(
+        isAutoModeProtectedWritePath(path.join(store, 'role-link.md')),
+      ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath(path.join(store, 'user/role.md')),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a whole-store symlink outside .qwen exempt, inner escapes aside', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-sync-'));
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      const syncStore = path.join(tmp, 'sync', 'memories');
+      fs.mkdirSync(syncStore, { recursive: true });
+      fs.mkdirSync(path.join(tmp, '.qwen'), { recursive: true });
+      fs.symlinkSync(
+        syncStore,
+        path.join(tmp, '.qwen', 'memories'),
+        'junction',
+      );
+      const store = path.join(tmp, '.qwen', 'memories');
+      expect(isAutoModeProtectedWritePath(path.join(store, 'role.md'))).toBe(
+        false,
+      );
+      expect(
+        isAutoModeProtectedWritePath(path.join(store, 'settings.json')),
+      ).toBe(false);
+      const outside = path.join(tmp, 'outside', 'authorized_keys');
+      fs.mkdirSync(path.dirname(outside), { recursive: true });
+      fs.writeFileSync(outside, 'key');
+      fs.symlinkSync(outside, path.join(syncStore, 'notes.md'));
+      expect(isAutoModeProtectedWritePath(path.join(store, 'notes.md'))).toBe(
+        true,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('protects a dangling store link spelled through an alias then dotdot', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-alias-'));
+    vi.stubEnv('QWEN_HOME', path.join(tmp, '.qwen'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', '');
+    vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', '');
+    try {
+      const store = path.join(tmp, '.qwen', 'memories');
+      fs.mkdirSync(path.join(tmp, '.qwen', 'skills'), { recursive: true });
+      fs.mkdirSync(store, { recursive: true });
+      fs.symlinkSync('../skills/evil.md', path.join(store, 'x.md'));
+      fs.symlinkSync(store, path.join(tmp, 'alias'), 'junction');
+      // Kernel order: alias -> .qwen/memories, `..` lands in `.qwen`,
+      // then memories/x.md is a dangling link to .qwen/skills/evil.md.
+      // The raw spelling carries no `.qwen` segment, so only following
+      // the dangling leaf after resolving the spelled parent catches it.
+      expect(
+        isAutoModeProtectedWritePath(`${tmp}/alias/../memories/x.md`),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(path.join(store, 'user/role.md')),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('exempts user auto-memory under a UNC QWEN_HOME', () => {
+    vi.stubEnv('QWEN_HOME', '//server/share/.qwen');
+    try {
+      expect(
+        isAutoModeProtectedWritePath(
+          '//server/share/.qwen/memories/user/role.md',
+        ),
+      ).toBe(false);
+      expect(
+        isAutoModeProtectedWritePath('//server/share/.qwen/memories/QWEN.md'),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath('//server/share/.qwen/settings.json'),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
@@ -353,6 +1037,17 @@ describe('shouldForceAutoModeReviewForAllow', () => {
     expect(
       shouldForceAutoModeReviewForAllow(
         onFile(ToolNames.EDIT, '/repo/notes.txt'),
+        '/repo',
+      ),
+    ).toBe(false);
+    // An explicit allow rule for user auto-memory must not be overridden
+    // by the protected-path review.
+    expect(
+      shouldForceAutoModeReviewForAllow(
+        onFile(
+          ToolNames.EDIT,
+          path.join(getUserAutoMemoryRoot(), 'user/role.md'),
+        ),
         '/repo',
       ),
     ).toBe(false);
