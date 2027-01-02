@@ -303,7 +303,7 @@ final class ManagedActivityDiagnosticProjection {
         });
     }
 
-    private static JsonNode message(JsonNode ref, Function<String, StoredResource> resources) {
+    static JsonNode message(JsonNode ref, Function<String, StoredResource> resources) {
         StoredResource resource = resources.apply(ref.path("resourceId").asText());
         requireReference(resource, ref);
         if (!"managed-message-chunks".equals(resource.kind()) && resource.bytes() == null) {

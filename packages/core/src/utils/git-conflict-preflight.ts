@@ -933,6 +933,14 @@ async function readPartialCloneFilter(
   return { kind: 'ok', value: filterValue, isPartialClone };
 }
 
+export function gitVersionSupportsNoLazyFetch(versionOutput: string): boolean {
+  const match = /^git version (\d+)\.(\d+)/.exec(versionOutput.trim());
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 2 || (major === 2 && minor >= 45);
+}
+
 async function supportsNoLazyFetch(
   context: GitContext,
   deadlineMs: number,
@@ -945,13 +953,9 @@ async function supportsNoLazyFetch(
     return versionRes;
   }
   if (versionRes.kind !== 'ok') return { kind: 'ok', supported: false };
-  const match = /^git version (\d+)\.(\d+)/.exec(versionRes.stdout.trim());
-  if (!match) return { kind: 'ok', supported: false };
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
   return {
     kind: 'ok',
-    supported: major > 2 || (major === 2 && minor >= 45),
+    supported: gitVersionSupportsNoLazyFetch(versionRes.stdout),
   };
 }
 
