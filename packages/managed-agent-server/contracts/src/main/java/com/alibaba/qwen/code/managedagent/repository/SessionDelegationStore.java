@@ -59,7 +59,18 @@ public interface SessionDelegationStore {
         }
     }
 
+    record FrozenStack(String actorId, List<String> others, String sourcePromptId,
+            DelegationOrigin.LocalStack stack) {
+        public FrozenStack {
+            others = List.copyOf(others);
+        }
+    }
+
     Row find(String tenantId, String sessionId, String childRunId);
+
+    default FrozenStack findLocalStack(String tenantId, String sessionId, String childRunId) {
+        return null;
+    }
 
     default boolean ownsLocalTarget(String tenant, String session, String target, ContextBinding project) {
         return false;

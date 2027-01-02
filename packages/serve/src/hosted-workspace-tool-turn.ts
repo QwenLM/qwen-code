@@ -2403,10 +2403,15 @@ export class HostedWorkspaceToolTurn {
   }
 
   private delegationAllowed(args: Readonly<Record<string, unknown>>): boolean {
-    return 'isolation' in args ||
-      (args['sessionId'] !== undefined &&
-        args['workspace'] ===
-          this.session.authority.sessionHeader.sessionKey.workspaceId)
+    if ('isolation' in args) return this.worktreeDelegationEnabled?.() === true;
+    if ('baseSessionId' in args || 'dependsOnSessionIds' in args)
+      return (
+        this.worktreeDelegationEnabled?.() === true ||
+        this.delegationEnabled?.() !== false
+      );
+    return args['sessionId'] !== undefined &&
+      args['workspace'] ===
+        this.session.authority.sessionHeader.sessionKey.workspaceId
       ? this.worktreeDelegationEnabled?.() === true
       : this.delegationEnabled?.() !== false;
   }
