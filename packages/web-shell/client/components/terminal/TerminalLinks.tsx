@@ -175,7 +175,10 @@ export function TerminalLinks({
         if (term.getSelection() === selection) link.open();
       }}
     >
-      {t(link.web ? 'webPreview.title' : 'turnOutputs.preview')}: {link.label}
+      {t(link.web ? 'webPreview.title' : 'turnOutputs.preview')}:{' '}
+      <bdi dir="ltr" className="break-all">
+        {link.label}
+      </bdi>
     </Button>
   );
 }
