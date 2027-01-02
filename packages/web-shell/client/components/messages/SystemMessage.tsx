@@ -85,6 +85,18 @@ interface SystemMessageProps {
   onRetryClick?: () => void;
 }
 
+/** What can start a Turn in a Managed Session without a user message. */
+const STARTED_BY_KEYS: ReadonlyMap<unknown, string> = new Map([
+  ['loop', 'background.startedBy.loop'],
+  ['automation', 'background.startedBy.automation'],
+  ['monitor', 'background.startedBy.monitor'],
+  ['child_agent', 'background.startedBy.agent'],
+  ['workflow', 'background.startedBy.workflow'],
+  ['session_delegation', 'background.startedBy.delegation'],
+  ['session_message', 'background.startedBy.message'],
+  ['pr_event', 'background.startedBy.pullRequest'],
+]);
+
 function formatVisionBridgeNotice(
   data: unknown,
   t: ReturnType<typeof useI18n>['t'],
@@ -307,6 +319,7 @@ export const SystemMessage = memo(function SystemMessage({
     const recordData = data as
       | {
           durationMs?: unknown;
+          startedBy?: unknown;
           backgroundTask?: {
             status?: string;
             description?: string;
@@ -324,11 +337,12 @@ export const SystemMessage = memo(function SystemMessage({
       typeof backgroundTask?.commandLabel === 'string'
         ? backgroundTask.commandLabel.trim()
         : '';
+    const startedByKey = STARTED_BY_KEYS.get(recordData?.startedBy);
     const displayLabel =
       turn?.label ??
       (rawDescription || rawCommandLabel || undefined) ??
       turn?.kind ??
-      content;
+      (startedByKey ? t(startedByKey) : content);
     const detailsTurn =
       turn && !turn.label && displayLabel !== turn.kind
         ? { ...turn, label: displayLabel }
