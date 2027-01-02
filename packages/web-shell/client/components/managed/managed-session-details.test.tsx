@@ -418,11 +418,11 @@ describe('managed session details parity', () => {
         'https://host.example/app/session/local-123?managedProvider=java',
       ),
     ).toBe(
-      'https://host.example/app/?managed=1&managedProvider=java&managedSession=sess-99',
+      'https://host.example/app?managed=1&managedProvider=java&managedSession=sess-99',
     );
     expect(
       buildManagedSessionDeepLink('sess-99', 'https://host.example/app/'),
-    ).toBe('https://host.example/app/?managed=1&managedSession=sess-99');
+    ).toBe('https://host.example/app?managed=1&managedSession=sess-99');
     expect(
       buildManagedSessionDeepLink(
         'sess-99',

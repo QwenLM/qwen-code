@@ -694,12 +694,13 @@ export function SessionDetailsContent({
   const openExternalLink = useExternalLinkOpener();
   const prConsoleContextOpener = usePrConsoleOpener();
   const contextSendSyncFollowUp = useStackSyncFollowUpHandler();
-  const resolvedSendSyncFollowUp = session.isArchived
-    ? undefined
-    : (onSendSyncFollowUp ?? contextSendSyncFollowUp);
   // Managed surfaces disable local PR actions without being read-only, so both
-  // flags must gate the local daemon catalogue.
+  // flags must gate every local daemon context.
   const localDaemonPrContextDisabled = readOnly || disablePrActions;
+  const resolvedSendSyncFollowUp =
+    session.isArchived || localDaemonPrContextDisabled
+      ? undefined
+      : (onSendSyncFollowUp ?? contextSendSyncFollowUp);
   const cachedCatalogSessions = useStackCatalogSessions(
     session.workspaceCwd,
     !localDaemonPrContextDisabled &&

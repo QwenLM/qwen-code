@@ -28,7 +28,10 @@ import {
   SidebarActionSheet,
   type SidebarSheetAction,
 } from '../../sidebar-core/SidebarActionSheet';
-import { buildManagedSessionLink } from './managed-session-storage';
+import {
+  buildManagedSessionDeepLink,
+  copyManagedSessionLink,
+} from './managed-session-details';
 import {
   ManagedSheetContext,
   ManagedGatewayContext,
@@ -36,8 +39,6 @@ import {
 import { StandaloneContext } from '../../config/standalone';
 import { useWebShellNavigation } from '../../navigation';
 import { useWebShellPortalRoot } from '../../portalRoot';
-import { requestToast } from '../ToastHost';
-import { writeClipboardText } from '../../utils/clipboard';
 import { hasManagedAppMarker } from '../../utils/managed-app-marker';
 import { useManagedGitMenu } from './use-managed-git-menu';
 import { useI18n } from '../../i18n';
@@ -185,25 +186,18 @@ export function ManagedSessionActions({
   const standalone = useContext(StandaloneContext);
   const basePath = useWebShellNavigation()?.basePath;
   const toastScope = useWebShellPortalRoot();
-  const link =
+  // The fallback shares the hardened builder with the hook path, so a
+  // daemon-bound page cannot produce a link the hook would refuse.
+  const copyLink =
     sidebar &&
     typeof window !== 'undefined' &&
-    (gateway || (standalone && basePath !== undefined && hasManagedAppMarker()))
-      ? buildManagedSessionLink(window.location, session.sessionId, basePath)
+    (gateway ||
+      (standalone && basePath !== undefined && hasManagedAppMarker())) &&
+    buildManagedSessionDeepLink(session.sessionId)
+      ? () => {
+          void copyManagedSessionLink(session.sessionId, t, toastScope);
+        }
       : undefined;
-  const copyLink = link
-    ? () =>
-        void writeClipboardText(link).then(
-          () =>
-            requestToast('success', t('sidebar.sessionLinkCopied'), toastScope),
-          () =>
-            requestToast(
-              'error',
-              t('sidebar.sessionLinkCopyFailed'),
-              toastScope,
-            ),
-        )
-    : undefined;
   const copySessionLink = onCopyLink
     ? () => onCopyLink(internalTriggerRef.current)
     : copyLink;

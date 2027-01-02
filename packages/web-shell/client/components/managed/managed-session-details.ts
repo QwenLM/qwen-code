@@ -10,6 +10,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
+import { buildManagedSessionLink } from './managed-session-storage';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { inferStandaloneBasePath } from '../../utils/sessionPath';
 import { requestToast } from '../ToastHost';
@@ -171,13 +172,17 @@ export function buildManagedSessionDeepLink(
       return undefined;
     }
     const basePath = inferStandaloneBasePath(page.pathname);
-    const url = new URL(basePath ? `${basePath}/` : '/', page.origin);
-    url.searchParams.set('managed', '1');
+    // Reuse the shared builder for base-path handling, id validation and
+    // encoding; this helper only adds the Managed-specific rules.
+    const link = buildManagedSessionLink(page, trimmed, basePath);
+    if (!link) return undefined;
+    const url = new URL(link);
     const managedProvider = page.searchParams.get('managedProvider');
     if (managedProvider && ALLOWED_MANAGED_PROVIDERS.has(managedProvider)) {
       url.searchParams.set('managedProvider', managedProvider);
     }
-    url.searchParams.set('managedSession', trimmed);
+    // Deterministic order regardless of which builder set which parameter.
+    url.searchParams.sort();
     return url.toString();
   } catch {
     return undefined;

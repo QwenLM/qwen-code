@@ -33,7 +33,7 @@ it('writes a managed deep link that keeps the deployment base path', async () =>
   const ok = await copyManagedSessionLink('sess-42', getTranslator('en'));
   expect(ok).toBe(true);
   expect(clipboard).toHaveBeenCalledWith(
-    'https://host.example/app/?managed=1&managedSession=sess-42',
+    'https://host.example/app?managed=1&managedSession=sess-42',
   );
   expect(toast).toHaveBeenCalledWith('success', expect.any(String), undefined);
 });

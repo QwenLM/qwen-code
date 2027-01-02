@@ -231,6 +231,38 @@ export function withManagedListAttention(
     : { ...detail, pendingApproval, pendingQuestion };
 }
 
+/**
+ * Counters are suppressed at zero, so omission means "no longer true" rather
+ * than "not reported"; PR links follow the same replace-or-clear rule. Shared
+ * by the catalog merge and the background patch so the two paths cannot drift.
+ */
+function applySummaryCounters(
+  target: ManagedAgentSessionSummary,
+  source: ManagedAgentSessionSummary,
+): ManagedAgentSessionSummary {
+  if (source.queuedMessageCount !== undefined) {
+    target.queuedMessageCount = source.queuedMessageCount;
+  } else {
+    delete target.queuedMessageCount;
+  }
+  if (source.hasRunningBackgroundTasks !== undefined) {
+    target.hasRunningBackgroundTasks = source.hasRunningBackgroundTasks;
+  } else {
+    delete target.hasRunningBackgroundTasks;
+  }
+  if (source.childSessionCount !== undefined) {
+    target.childSessionCount = source.childSessionCount;
+  } else {
+    delete target.childSessionCount;
+  }
+  if (source.prs !== undefined) {
+    target.prs = source.prs;
+  } else {
+    delete target.prs;
+  }
+  return target;
+}
+
 function mergeSameTimestampCatalogSummary(
   previous: ManagedAgentSessionSummary,
   incoming: ManagedAgentSessionSummary,
@@ -243,24 +275,10 @@ function mergeSameTimestampCatalogSummary(
   if (nextSeq < prevSeq) {
     return withManagedListAttention(previous, incoming);
   }
-  const next: ManagedAgentSessionSummary = {
-    ...withManagedListAttention(previous, incoming),
-  };
-  if (incoming.queuedMessageCount !== undefined) {
-    next.queuedMessageCount = incoming.queuedMessageCount;
-  } else {
-    delete next.queuedMessageCount;
-  }
-  if (incoming.hasRunningBackgroundTasks !== undefined) {
-    next.hasRunningBackgroundTasks = incoming.hasRunningBackgroundTasks;
-  } else {
-    delete next.hasRunningBackgroundTasks;
-  }
-  if (incoming.childSessionCount !== undefined) {
-    next.childSessionCount = incoming.childSessionCount;
-  } else {
-    delete next.childSessionCount;
-  }
+  const next = applySummaryCounters(
+    { ...withManagedListAttention(previous, incoming) },
+    incoming,
+  );
   if (isManagedSessionRunning(next.phase)) {
     const retryStatus = isManagedSessionRunning(incoming.phase)
       ? incoming.retryStatus
@@ -269,11 +287,6 @@ function mergeSameTimestampCatalogSummary(
     else delete next.retryStatus;
   } else {
     delete next.retryStatus;
-  }
-  if (incoming.prs !== undefined) {
-    next.prs = incoming.prs;
-  } else {
-    delete next.prs;
   }
   if (
     incoming.lastTurnStartedAt !== undefined &&
@@ -321,34 +334,10 @@ export function mergeManagedBackgroundSession(
     typeof list.pendingQuestion === 'boolean'
       ? list.pendingQuestion
       : current.pendingQuestion;
-  const next: ManagedAgentSessionSummary = {
-    ...current,
-    pendingApproval,
-    pendingQuestion,
-  };
-  // Counters are suppressed when they would be zero, so omission here means
-  // "no longer true" rather than "not reported".
-  if (list.queuedMessageCount !== undefined) {
-    next.queuedMessageCount = list.queuedMessageCount;
-  } else {
-    delete next.queuedMessageCount;
-  }
-  if (list.hasRunningBackgroundTasks !== undefined) {
-    next.hasRunningBackgroundTasks = list.hasRunningBackgroundTasks;
-  } else {
-    delete next.hasRunningBackgroundTasks;
-  }
-  if (list.childSessionCount !== undefined) {
-    next.childSessionCount = list.childSessionCount;
-  } else {
-    delete next.childSessionCount;
-  }
-  if (list.prs !== undefined) {
-    next.prs = list.prs;
-  } else {
-    delete next.prs;
-  }
-  return next;
+  return applySummaryCounters(
+    { ...current, pendingApproval, pendingQuestion },
+    list,
+  );
 }
 
 export interface ManagedSidebarPage {
