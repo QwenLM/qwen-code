@@ -58,7 +58,7 @@ Scripts and SDK programs that rely on the classifier today must name what they n
 
 ## What the repository brings along
 
-The Docker and Podman whole-CLI sandboxes use the existing project approval rules, and the run names on stderr what it leaves out. The sandbox child gets its own system settings and workspace path.
+The Docker and Podman whole-CLI sandboxes use the existing project approval rules. In a container without a TTY, an unattended run lists project MCP servers skipped for lack of approval on stderr. The sandbox child gets its own system settings and workspace path.
 
 - **Approval mode.** `tools.approvalMode` in the repository's `.qwen/settings.json` counts, whatever its value, and overrides the user's own setting. Only the administrator's system settings and the command line override it. This stays as it is today.
 - **MCP servers.** Servers defined in the repository, in `.mcp.json` or in `.qwen/settings.json`, start without prior approval in one-shot runs and with stream-JSON input. Today they stay off until someone approved them, and the run does not say so: the script only lacks tools it expects, and nobody can approve them while it runs. A server that the user rejected stays off, also when its entry changed since. Interactive sessions and ACP keep asking.

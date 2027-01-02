@@ -420,7 +420,7 @@ Together with `tools.approvalMode`, which the repository's settings can also set
 - Pass `--safe-mode` to ignore the repository's configuration, and your own hooks and MCP servers too, for one run.
 - Reject single items: `qwen mcp reject <name>` for a server, or the approval prompt of an interactive session for a server or the hooks. Whatever you rejected stays off in later runs, also after it changed, and the run names it on stderr. The decision counts for that folder only, not for another clone of the repository.
 
-Docker and Podman whole-CLI sandboxes use the existing project approval rules, and the run names on stderr what it leaves out. When folder trust is enabled inside the sandbox, unattended project hooks also require trust in the target folder.
+Docker and Podman whole-CLI sandboxes use the existing project approval rules. In a container without a TTY, an unattended run lists project MCP servers skipped for lack of approval on stderr. Pipe the prompt into `qwen` to see this notice when launching from a terminal. When folder trust is enabled inside the sandbox, unattended project hooks also require trust in the target folder.
 
 ### Run-level budgets
 

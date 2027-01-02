@@ -1843,11 +1843,15 @@ export async function main() {
           getProjectHooksHeadlessWarning(config.isProjectHooksRejected()),
         );
       }
-      const withheldMcpServers = isUnattendedSession(config)
-        ? (config.getMcpGating?.().pending ?? [])
-        : [];
+      const autoStartProjectPrograms = shouldAutoStartProjectPrograms(true);
+      // A container TTY merges stderr into stdout.
+      const withheldMcpServers =
+        isUnattendedSession(config) &&
+        (autoStartProjectPrograms || !process.stderr.isTTY)
+          ? (config.getMcpGating?.().pending ?? [])
+          : [];
       if (withheldMcpServers.length > 0) {
-        const reason = shouldAutoStartProjectPrograms(true)
+        const reason = autoStartProjectPrograms
           ? 'They, or earlier versions of them, were rejected'
           : 'They are not approved';
         writeStderrLine(

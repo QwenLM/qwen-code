@@ -23,6 +23,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import {
   createNonInteractivePromptId,
   main,
@@ -2438,6 +2439,13 @@ describe('llm.tsx main function', () => {
       ],
     ],
     [
+      'container stderr attached to a TTY',
+      true,
+      true,
+      'qwen-sandbox-tty',
+      ['Project hooks in .qwen/settings.json need approval'],
+    ],
+    [
       'in an untrusted folder',
       false,
       false,
@@ -2451,6 +2459,11 @@ describe('llm.tsx main function', () => {
     'names on stderr the project hooks and MCP servers that were withheld (%s)',
     async (_label, withheld, trusted, sandbox, expected) => {
       vi.stubEnv('SANDBOX', sandbox);
+      vi.spyOn(process, 'stderr', 'get').mockReturnValue(
+        Object.assign(new PassThrough(), {
+          isTTY: !sandbox || sandbox === 'qwen-sandbox-tty',
+        }) as unknown as typeof process.stderr,
+      );
       const hooks = {
         SessionStart: [{ hooks: [{ type: 'command', command: './x.sh' }] }],
       };
