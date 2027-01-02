@@ -39,6 +39,8 @@ Out of scope:
   Session view should repeat it is a separate product question.
 - **Tool calls and token streaming of a wake Turn.** The text appears after each
   model round.
+- **Token usage of a wake Turn.** Its terminal event has no `usage`, so a client that
+  adds up the usage in the stream misses these Turns. The numbers stay in the journal.
 - **Replies saved before the change** (see Decisions).
 - The model context, which already holds the reply.
 
@@ -60,9 +62,9 @@ whatever its outcome, so a loop that finds nothing to do adds nothing to the pag
 Failures without text stay visible where they are today, for example in the run list
 of an automation.
 
-These are existing event types, with the fields that they have for other Turns. The
-message projection, both history reads and existing clients handle them without a
-change.
+These are existing event types. Apart from the added `source` and the missing `usage`,
+they have the fields that they have for other Turns. The message projection, both
+history reads and existing clients handle them without a change.
 
 ### 2. Identity
 
@@ -98,7 +100,9 @@ out for a channel, so the rule about channels is in one place.
 
 The body of a large message is in object storage. The commit already reads it before
 its transaction, for the tool statistics. The projection uses the same copy, so no
-storage read happens under the Session lock.
+storage read happens under the Session lock. It therefore skips a message without a
+`diagnosticsRef`, for which no copy is read. The Harness always writes one when it
+saves to the server.
 
 ### 5. Web Shell
 
