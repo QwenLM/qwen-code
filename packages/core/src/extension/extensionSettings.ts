@@ -36,6 +36,21 @@ const ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SETTINGS_SELECTOR_FILENAME = '.qwen-extension-settings.json';
 const SETTINGS_BUNDLE_PREFIX = '$qwen:extension-settings:v2:';
 
+type ExtensionSettingsReadCode =
+  | 'selector-read'
+  | 'dotenv-read'
+  | 'credential-read'
+  | 'workspace-alias-read'
+  | 'bundle-missing'
+  | 'bundle-parse';
+
+export class ExtensionSettingsReadError extends Error {
+  constructor(readonly code: ExtensionSettingsReadCode) {
+    super(`Unable to read extension settings (${code}).`);
+    this.name = 'ExtensionSettingsReadError';
+  }
+}
+
 interface ExtensionSettingsSelector {
   version: 1;
   backend: TokenStorageType;
@@ -216,7 +231,11 @@ const getKeychainStorageName = (
       return `${base} workspace`;
     }
     const workspaceDir = options?.workspaceDir ?? process.cwd();
-    return `${base} ${workspaceDir}`;
+    try {
+      return `${base} ${fsSync.realpathSync(workspaceDir)}`;
+    } catch {
+      return `${base} ${workspaceDir}`;
+    }
   }
   return base;
 };
@@ -474,66 +493,94 @@ export async function getScopedEnvContents(
   scope: ExtensionSettingScope,
   options?: ExtensionSettingsPathOptions,
 ): Promise<Record<string, string>> {
-  const { name: extensionName } = extensionConfig;
-  const serviceName = getKeychainStorageName(
-    extensionName,
-    extensionId,
-    scope,
-    options,
-  );
-  const keychain = new HybridTokenStorage(serviceName);
-  const selector =
-    scope === ExtensionSettingScope.USER
-      ? await readSettingsSelector(
-          extensionName,
-          options?.userSettingsDir ?? options?.extensionDir,
-        )
-      : undefined;
-  const settingsStorage = selector
-    ? createSelectedStorage(serviceName, selector.backend)
-    : keychain;
-  const envFilePath = getEnvFilePath(extensionName, scope, options);
-  let customEnv: Record<string, string> = {};
-  if (fsSync.existsSync(envFilePath)) {
-    const envFile = fsSync.readFileSync(envFilePath, 'utf-8');
-    customEnv = dotenv.parse(envFile);
-  }
-
-  if (extensionConfig.settings) {
-    const bundleContent = selector
-      ? await settingsStorage.getSecret(selector.bundleKey)
-      : null;
-    if (selector && bundleContent === null) {
-      throw new Error('Stored extension settings bundle is missing.');
-    }
-    const bundle = bundleContent
-      ? parseSensitiveSettingsBundle(bundleContent)
-      : undefined;
+  let stage: ExtensionSettingsReadCode = 'selector-read';
+  try {
+    const { name: extensionName } = extensionConfig;
+    const serviceName = getKeychainStorageName(
+      extensionName,
+      extensionId,
+      scope,
+      options,
+    );
+    const keychain = new HybridTokenStorage(serviceName);
+    const selector =
+      scope === ExtensionSettingScope.USER
+        ? await readSettingsSelector(
+            extensionName,
+            options?.userSettingsDir ?? options?.extensionDir,
+          )
+        : undefined;
+    const settingsStorage = selector
+      ? createSelectedStorage(serviceName, selector.backend)
+      : keychain;
+    const envFilePath = getEnvFilePath(extensionName, scope, options);
+    const workspaceDir = options?.workspaceDir ?? process.cwd();
+    const legacyService = `Qwen Code Extensions ${extensionName} ${extensionId} ${workspaceDir}`;
+    const legacyWorkspaceStorage =
+      scope === ExtensionSettingScope.WORKSPACE &&
+      !options?.workspaceEnvFilePath &&
+      legacyService !== serviceName
+        ? new HybridTokenStorage(legacyService)
+        : undefined;
     const workspacePrefix =
       scope === ExtensionSettingScope.WORKSPACE
         ? versionedWorkspaceKeyPrefix(options)
         : undefined;
-    for (const setting of extensionConfig.settings) {
-      if (!setting.sensitive) continue;
-      const secretKey = workspacePrefix
-        ? `${workspacePrefix}${setting.envVar}`
-        : setting.envVar;
-      const override = selector
-        ? await settingsStorage.getSecret(
-            `${selector.bundleKey}:override:${setting.envVar}`,
-          )
-        : null;
-      const secret =
-        override ??
-        (selector
-          ? bundle?.[setting.envVar]
-          : await settingsStorage.getSecret(secretKey));
-      if (secret) {
-        customEnv[setting.envVar] = secret;
+    const customEnv: Record<string, string> = {};
+    stage = 'dotenv-read';
+    if (fsSync.existsSync(envFilePath)) {
+      const envFile = fsSync.readFileSync(envFilePath, 'utf-8');
+      const parsedEnv = dotenv.parse(envFile);
+      for (const setting of extensionConfig.settings ?? []) {
+        if (Object.hasOwn(parsedEnv, setting.envVar)) {
+          customEnv[setting.envVar] = parsedEnv[setting.envVar];
+        }
       }
     }
+
+    if (extensionConfig.settings) {
+      stage = 'credential-read';
+      const bundleContent = selector
+        ? await settingsStorage.getSecret(selector.bundleKey)
+        : null;
+      if (selector && bundleContent === null) {
+        stage = 'bundle-missing';
+        throw new Error('Stored extension settings bundle is missing.');
+      }
+      stage = 'bundle-parse';
+      const bundle = bundleContent
+        ? parseSensitiveSettingsBundle(bundleContent)
+        : undefined;
+      for (const setting of extensionConfig.settings) {
+        if (!setting.sensitive) continue;
+        stage = 'credential-read';
+        const override = selector
+          ? await settingsStorage.getSecret(
+              `${selector.bundleKey}:override:${setting.envVar}`,
+            )
+          : null;
+        let secret =
+          override ??
+          (selector
+            ? bundle?.[setting.envVar]
+            : await settingsStorage.getSecret(
+                workspacePrefix
+                  ? `${workspacePrefix}${setting.envVar}`
+                  : setting.envVar,
+              ));
+        if (secret == null && legacyWorkspaceStorage) {
+          stage = 'workspace-alias-read';
+          secret = await legacyWorkspaceStorage.getSecret(setting.envVar);
+        }
+        if (secret) {
+          customEnv[setting.envVar] = secret;
+        }
+      }
+    }
+    return customEnv;
+  } catch {
+    throw new ExtensionSettingsReadError(stage);
   }
-  return customEnv;
 }
 
 export async function getEnvContents(
@@ -620,9 +667,9 @@ export async function updateSetting(
       );
       try {
         await keychain.setSecret(settingToUpdate.envVar, newValue);
-      } catch (error) {
+      } catch {
         debugLogger.warn(
-          `Failed to synchronize legacy extension setting "${settingToUpdate.envVar}": ${error instanceof Error ? error.message : String(error)}`,
+          `Failed to synchronize legacy extension setting "${settingToUpdate.envVar}": legacy-sync-failed`,
         );
       }
     } else {
