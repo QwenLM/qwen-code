@@ -4149,6 +4149,8 @@ class ManagedAgentApiContractTest {
                 .put("requestId", "r").put("name", "topic").put("target", "a".repeat(64)).put("expectedHead", "b".repeat(40));
         assertThat(CONTRACT.validate(mutate, branch)).isNotEmpty();
         assertThat(CONTRACT.validate(mutate, branch.put("refsVersion", "c".repeat(64)))).isEmpty();
+        assertThat(CONTRACT.validate(mutate, branch.deepCopy().put("workspaceId", "w"))).isNotEmpty();
+        assertThat(CONTRACT.validate(mutate, branch.deepCopy().put("url", "https://github.com/o/r"))).isNotEmpty();
         String clone = CONTRACT.requestPointer(CONTRACT.operation("webShellWorkspaceGitClone"));
         var job = objectMapper.createObjectNode().put("operation", "cloneStatus").put("jobId", "a".repeat(32));
         assertThat(CONTRACT.validate(clone, job)).isEmpty();

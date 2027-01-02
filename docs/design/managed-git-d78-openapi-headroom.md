@@ -4,7 +4,7 @@
 
 ## Status
 
-Implemented (ready for CI and Java contract suite verification).
+Implemented.
 
 ## Background & Problem
 
@@ -21,7 +21,7 @@ At `main@bcaf798656d3` (`info.version: 1.199.0`), the contract stands at **`1,03
 
 - Factor `WebShellWorkspaceGitMutateRequest` using `allOf` + `unevaluatedProperties: false` with validation semantics equivalent on the server's Draft 2020-12 validator (see Known Limitations for the one library that disagrees), reclaiming **~9+ KiB** of headroom (target below `~1,027 KiB`, headroom `~21+ KiB`).
 - Advance `info.version` from `1.199.0` to `1.199.1` and regenerate `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`, verifying full type compatibility across all Web Shell consumers.
-- Add a deterministic 80-column lossless compaction + Prettier regression guard script and unit tests, wired into `scripts/lint.js` without modifying `.github/workflows/*.yml` or breaking existing workflow meta-tests.
+- Check the 80-column layout in the existing Prettier lane and keep the docs-only sparse checkout working.
 
 ### Non-Goals
 
@@ -94,11 +94,12 @@ The comparison is over the document's _canonical_ form, not only its layout: the
 - **Wired into `scripts/lint.js` (`lanes.prettier`)**:
   - Why `scripts/lint.js` instead of `scripts/check-contract-version.js`:
     - `check-contract-version.js` runs in CI _before_ `Install dependencies` (no `prettier`), skips `push` events, and is exercised by `scripts/tests/check-contract-version.test.js` and `scripts/tests/sdk-java-workflow.test.js` using uncompacted synthetic JSON fixtures.
-    - `scripts/lint.js --prettier` always runs after Prettier is provisioned, covers both PR incremental diffs touching `CONTRACT_DOCUMENT` and full scans on `main`, requires **no `.github/workflows/*.yml` edits**, preserves `lint.js` import purity, and leaves `runPrettier()` verbatim so all existing `lint.test.js` and `lint-scope.test.js` assertions remain green.
+    - `scripts/lint.js --prettier` runs after Prettier is provisioned and covers both incremental PR checks and full scans on `main`.
+    - The Prettier lane loads `scripts/contract-version-utils.js` to determine whether the contract is in scope. The `docs_only` sparse checkout in `ci.yml` therefore includes this helper even though it omits the contract itself.
   - Scope discipline: in incremental mode, the guard runs only when `CONTRACT_DOCUMENT` is in `scope.prettier`; in full mode, it runs only when `CONTRACT_DOCUMENT` exists in `process.cwd()` (so synthetic temp repos in `lint-scope.test.js` are unaffected).
 - **Tests**:
   - `scripts/tests/check-contract-layout.test.mjs` (`node:test` + `node:assert/strict`) validates 80-column boundary rendering, 0-byte fixed point on the real contract, negative liveness against Prettier-accepted expanded objects (both synthetic and a mutated copy of the real contract), invalid JSON / duplicate keys, import purity of both `check-contract-layout.js` and `lint.js`, and end-to-end `scripts/lint.js --prettier` enforcement in incremental and full modes.
-  - `scripts/tests/check-contract-layout.test.js` is a thin Vitest bridge (`/^check-contract-/` matches `select-scripts-tests.mjs` CI-meta rules) so `npm run test:scripts` automatically executes the `node:test` suite in CI without touching workflow files.
+  - `scripts/tests/check-contract-layout.test.js` runs the `node:test` suite through Vitest. `ci-platform-lanes.docs-only-sparse-checkout.test.js` checks that the sparse checkout includes the helper.
 
 ### Known Limitations (Accepted)
 
@@ -110,7 +111,7 @@ The comparison is over the document's _canonical_ form, not only its layout: the
 
 ## Acceptance Criteria & Verification Boundary
 
-### Verified Locally (Lightweight Node Only)
+### Initial verification
 
 - Strict recursive JSON duplicate-key scan: `9,728` objects, `0` duplicate keys.
 - `node scripts/check-contract-version.js` (`1.199.0` → `1.199.1`): pass.
@@ -122,10 +123,8 @@ The comparison is over the document's _canonical_ form, not only its layout: the
 - Prettier default and `--experimental-cli` dual-mode `--check`: `0` warnings across all modified/added files.
 - Dep-free CI meta-tests (`select-scripts-tests.test.mjs`, `classify-profile.test.mjs`, `pr-test-scope.test.mjs`): `59/59` pass, and `--ci-meta-for-files` selects `scripts/tests/check-contract-layout.test.js`.
 
-### Deferred to CI / Post-Window Verification (Not Run Locally)
+### Regression checks
 
-Local execution deliberately avoided Java/Maven, Vitest, `npm run build`, Docker, and VMs due to concurrent host runs:
-
-- Java contract & verification suites (`ManagedAgentApiContractTest` — `gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions` pins the _inspect_ double-locator rejection and, for mutate, only the missing-`refsVersion` and branch-name rules, so mutate's locator exclusivity and cross-operation extras rest on the matrix above rather than on that suite; `openApiDocumentFitsGitHubInlineContentLimit`; plus `ManagedSurfaceCaptureTest` and the `networknt` Draft 2020-12 runtime checks).
+- Run `ManagedAgentApiContractTest` and `ManagedSurfaceCaptureTest`. In `gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions`, a valid session-based `createBranch` request must fail validation when given a stray `workspaceId` or a remote operation's `url`. Both cases exercise `unevaluatedProperties: false` on the Draft 2020-12 validator.
 - Vitest runs of `scripts/tests/check-contract-layout.test.js`, `scripts/tests/lint.test.js`, `scripts/tests/lint-scope.test.js`, `scripts/tests/check-contract-version.test.js`, and `packages/web-shell/client/components/managed/managed-agent-api.test.ts`.
 - Full repository `npm run build`, `npm run typecheck`, and `npm run lint`.

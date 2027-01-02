@@ -4,7 +4,7 @@
 
 ## 状态
 
-已实现（待 CI 与 Java 契约套件验证）。
+已实现。
 
 ## 背景与问题
 
@@ -21,7 +21,7 @@
 
 - 对齐 `WebShellWorkspaceGitReadRequest` 的写法，以 `allOf` + `unevaluatedProperties: false` 因子化重构 `WebShellWorkspaceGitMutateRequest`，在服务端 Draft 2020-12 校验器上保持等价（唯一不一致的库见「已知限制」），净收回 **~9 KiB+**（压至 `~1,027 KiB` 以下、净空回升至 `~21 KiB+`）。
 - 将 `info.version` 从 `1.199.0` 递增至 `1.199.1` 并同步重生成 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`，核查全部 Web Shell 消费方的类型兼容性。
-- 新增确定性 80 列无损折行 + Prettier 防回退守卫脚本与单测，最小化接入 `scripts/lint.js`，不修改 `.github/workflows/*.yml` 且不破坏现有工作流元测试。
+- 在现有 Prettier 步骤中检查 80 列布局，并保持纯文档 PR 的稀疏检出可用。
 
 ### 非目标
 
@@ -94,11 +94,12 @@
 - **接入 `scripts/lint.js`（`lanes.prettier`）**：
   - 为何接入 `scripts/lint.js` 而非 `scripts/check-contract-version.js`：
     - `check-contract-version.js` 在 CI 的 `Install dependencies` 之前运行（无 `prettier`），在 `push` 事件跳过，且 `scripts/tests/check-contract-version.test.js` 与 `scripts/tests/sdk-java-workflow.test.js` 使用未折行的合成 JSON 夹具测试它。
-    - `scripts/lint.js --prettier` 始终在 Prettier 就绪后运行，同时覆盖改动 `CONTRACT_DOCUMENT` 的 PR 增量扫描与 `main` 全量扫描，**无需修改 `.github/workflows/*.yml`**，保持 `lint.js` 模块导入零副作用（import purity），且完全不动 `runPrettier()` 源码，确保既有 `lint.test.js` 与 `lint-scope.test.js` 全部断言零回归。
+    - `scripts/lint.js --prettier` 在 Prettier 就绪后运行，同时覆盖 PR 增量扫描与 `main` 全量扫描。
+    - Prettier 步骤会加载 `scripts/contract-version-utils.js` 来判断契约是否在检查范围内。因此，`ci.yml` 的 `docs_only` 稀疏检出清单包含这个脚本，即使它不检出契约文件本身。
   - 作用范围：增量模式下仅当 `scope.prettier` 包含 `CONTRACT_DOCUMENT` 时执行；全量模式下仅当 `process.cwd()` 下存在 `CONTRACT_DOCUMENT` 时执行（不影响 `lint-scope.test.js` 中的合成临时仓库）。
 - **单测**：
   - `scripts/tests/check-contract-layout.test.mjs`（`node:test` + `node:assert/strict`）覆盖 80 列边界渲染、真实仓契约 0 字节不动点、Prettier 放行但守卫拦截的未折行负例（合成样例 + 真实契约变异副本）、非法 JSON / 重复键负例、`check-contract-layout.js` 与 `lint.js` 的导入纯净性，以及 `scripts/lint.js --prettier` 在增量/全量模式下的端到端正反联动。
-  - `scripts/tests/check-contract-layout.test.js` 为薄 Vitest 桥接（命名匹配 `select-scripts-tests.mjs` 的 `/^check-contract-/` 规则），使 CI 的 `npm run test:scripts` 自动执行上述 `node:test` 套件而无需改动工作流 YAML。
+  - `scripts/tests/check-contract-layout.test.js` 通过 Vitest 运行上述 `node:test` 套件。`ci-platform-lanes.docs-only-sparse-checkout.test.js` 检查稀疏检出清单是否包含该脚本。
 
 ### 已知限制（接受）
 
@@ -110,7 +111,7 @@
 
 ## 验收标准与验证边界
 
-### 本机纯 Node 已验项
+### 初始验证结果
 
 - 严格递归 JSON 重复键扫描：`9,728` 个对象，`0` 重复键。
 - `node scripts/check-contract-version.js`（`1.199.0` → `1.199.1`）：通过。
@@ -122,10 +123,8 @@
 - Prettier 默认模式与 `--experimental-cli` 双模式 `--check`：全部改动与新增文件 `0` 告警。
 - 零依赖 CI 元测试（`select-scripts-tests.test.mjs`、`classify-profile.test.mjs`、`pr-test-scope.test.mjs`）：`59/59` 通过，且 `--ci-meta-for-files` 自动选中 `scripts/tests/check-contract-layout.test.js`。
 
-### 待 CI / 后续窗口验证项（本机未执行）
+### 回归检查
 
-因本机并发窗口约束，本次开发未运行 Java/Maven、Vitest、`npm run build`、Docker 或 VM：
-
-- Java 契约与校验测试套件（`ManagedAgentApiContractTest` —— `gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions` 钉住的是 _inspect_ 的双定位器互斥，对 mutate 只覆盖「缺 `refsVersion`」与分支名规则，因此 mutate 的定位器互斥与跨操作多余字段依赖上文本地矩阵而非该套件；`openApiDocumentFitsGitHubInlineContentLimit`；以及 `ManagedSurfaceCaptureTest` 与 `networknt` Draft 2020-12 运行时校验）。
+- 运行 `ManagedAgentApiContractTest` 与 `ManagedSurfaceCaptureTest`。在 `gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions` 中，给使用会话定位的合法 `createBranch` 请求单独添加 `workspaceId` 或远端操作专用的 `url`，两种情况都必须校验失败。这两个用例验证 Draft 2020-12 校验器会执行 `unevaluatedProperties: false`。
 - Vitest 运行 `scripts/tests/check-contract-layout.test.js`、`scripts/tests/lint.test.js`、`scripts/tests/lint-scope.test.js`、`scripts/tests/check-contract-version.test.js` 及 `packages/web-shell/client/components/managed/managed-agent-api.test.ts`。
 - 全仓 `npm run build`、`npm run typecheck` 与 `npm run lint`。
