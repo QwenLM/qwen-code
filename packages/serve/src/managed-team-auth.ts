@@ -5,12 +5,20 @@
  */
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Duplex } from 'node:stream';
 import express, { type Request, type Response } from 'express';
+import { createTeamAudit } from './managed-team-audit.js';
+import { createTeamChat } from './managed-team-chat.js';
+import type { TeamTextModel } from './managed-team-text-model.js';
 import {
   reachesPasswordComparison,
   type TeamUser,
   type TeamUsers,
 } from './managed-team-users.js';
+import {
+  mountTeamWorkspaces,
+  type TeamWorkspaceConfig,
+} from './managed-team-workspaces.js';
 
 const statuses = new Map([
   ['invalid_input', 400],
@@ -39,9 +47,24 @@ function publicUser({ actorId, username, role, enabled }: TeamUser) {
 
 const MAX_CONCURRENT_LOGINS_PER_ADDRESS = 4;
 
-export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
+export function createTeamAuth(
+  users: TeamUsers,
+  bootstrapToken: string,
+  workspace?: TeamWorkspaceConfig,
+  model?: TeamTextModel,
+) {
   const router: express.Router = express.Router();
-  const sessions = new Map<string, { actorId: string; expires: number }>();
+  const chat =
+    workspace && model ? createTeamChat(model, resolve, workspace) : undefined;
+  const sessions = new Map<
+    string,
+    {
+      actorId: string;
+      expires: number;
+      sockets: Set<Duplex>;
+      timer?: NodeJS.Timeout;
+    }
+  >();
   const failures = new Map<string, { count: number; expires: number }>();
   const activeLogins = new Map<string, number>();
   const bootstrap = Buffer.from(bootstrapToken);
@@ -80,13 +103,40 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
     if (!session) return undefined;
     const user = users.get(session.actorId);
     if (session.expires > Date.now() && user?.enabled) return user;
-    sessions.delete(token);
+    invalidate(token);
     return undefined;
+  }
+
+  function invalidate(token: string) {
+    const session = sessions.get(token);
+    if (!session) return;
+    sessions.delete(token);
+    chat?.logout(token);
+    clearTimeout(session.timer);
+    for (const socket of session.sockets) socket.destroy();
+  }
+
+  function trackSocket(token: string, socket: Duplex): boolean {
+    const session = sessions.get(token);
+    if (!session || !resolve(token)) return false;
+    session.timer ??= setTimeout(
+      () => invalidate(token),
+      session.expires - Date.now(),
+    ).unref();
+    session.sockets.add(socket);
+    socket.once('close', () => {
+      session.sockets.delete(socket);
+      if (!session.sockets.size) {
+        clearTimeout(session.timer);
+        delete session.timer;
+      }
+    });
+    return true;
   }
 
   function revoke(actorId: string) {
     for (const [token, session] of sessions) {
-      if (session.actorId === actorId) sessions.delete(token);
+      if (session.actorId === actorId) invalidate(token);
     }
   }
 
@@ -94,17 +144,22 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
     if (!user?.enabled) throw new Error('invalid_credentials');
     const now = Date.now();
     for (const [token, session] of sessions) {
-      if (session.expires <= now) sessions.delete(token);
+      if (session.expires <= now) invalidate(token);
     }
     const token = randomBytes(32).toString('base64url');
     sessions.set(token, {
       actorId: user.actorId,
       expires: now + 12 * 60 * 60_000,
+      sockets: new Set(),
     });
+    res.locals['teamActorId'] = user.actorId;
     res.json({ user: publicUser(user), token });
   }
 
+  const audit = createTeamAudit();
+  router.use(audit.observe);
   const json = express.json({ limit: '8kb', inflate: false });
+  const chatJson = express.json({ limit: '32kb', inflate: false });
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const origin = req.headers.origin;
@@ -127,15 +182,19 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
       return;
     }
     const length = Number(req.headers['content-length'] ?? 0);
+    const parser =
+      chat && /^\/workspaces\/sessions\/chat\/?$/iu.test(req.path)
+        ? chatJson
+        : json;
     if (
-      length > 8192 ||
+      length > (parser === chatJson ? 32768 : 8192) ||
       ((length || req.headers['transfer-encoding']) &&
         !req.is('application/json'))
     ) {
       res.status(400).json({ error: 'invalid_input' });
       return;
     }
-    json(req, res, (error) => {
+    parser(req, res, (error) => {
       if (error) res.status(400).json({ error: 'invalid_input' });
       else next();
     });
@@ -237,6 +296,11 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
     return serial(async (req, res) => {
       const user = resolve(bearer(req));
       if (!user) throw new Error('invalid_credentials');
+      res.locals['teamActorId'] = user.actorId;
+      const target = req.params['actorId'];
+      if (typeof target === 'string') {
+        res.locals['teamTargetActorId'] = users.get(target)?.actorId;
+      }
       if (admin && user.role !== 'ADMIN') throw new Error('forbidden');
       await handler(req, res, user);
     });
@@ -251,7 +315,7 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
   router.post(
     '/auth/logout',
     authenticated((req, res) => {
-      sessions.delete(bearer(req));
+      invalidate(bearer(req));
       res.sendStatus(204);
     }),
   );
@@ -280,6 +344,7 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
         field(req, 'username'),
         field(req, 'password'),
       );
+      res.locals['teamTargetActorId'] = user.actorId;
       res.json({ user: publicUser(user) });
     }, true),
   );
@@ -303,6 +368,15 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
       res.sendStatus(204);
     }, true),
   );
+  router.get(
+    '/audit',
+    authenticated((_req, res) => {
+      res.json({ records: audit.recent() });
+    }, true),
+  );
+  if (workspace)
+    mountTeamWorkspaces(router, users, resolve, workspace, chat?.revoke);
+  if (chat) router.use(chat.router);
   router.use((_req, res) => {
     res.status(404).json({ error: 'not_found' });
   });
@@ -317,7 +391,12 @@ export function createTeamAuth(users: TeamUsers, bootstrapToken: string) {
     res.status(status ?? 500).json({ error: status ? code : 'internal_error' });
   };
   router.use(handleError);
-  return { router, resolve };
+  return {
+    router,
+    resolve,
+    trackSocket,
+    ...(chat ? { closeChat: chat.close } : {}),
+  };
 }
 
 export type TeamAuth = ReturnType<typeof createTeamAuth>;

@@ -214,6 +214,39 @@ describe('the model of a Turn the Harness starts itself', () => {
     ).toHaveLength(1);
   });
 
+  it('skips the Store-backed child cancellation read for an unreadable turn', async () => {
+    let start!: () => void;
+    wakeDeps.runTurnGate = new Promise<void>((resolve) => (start = resolve));
+    await openSession([FIRST]);
+    const deps = wakeDeps.last as {
+      session: HostedSession;
+      cancelled: (turn: {
+        turnId: string;
+        text: string;
+        source?: string;
+        unreadable?: unknown;
+      }) => Promise<boolean>;
+    };
+    deps.session.publicChildAgentsVersion = 1;
+    const childCancel = vi
+      .spyOn(deps.session.childAgents!, 'cancelledNotification')
+      .mockRejectedValue(
+        new MonitorWakeTransientReadError('Store unreachable'),
+      );
+    await expect(
+      deps.cancelled({
+        turnId: 'child-1:accept:notify',
+        text: '',
+        source: 'child_agent',
+        unreadable: new Error('gone'),
+      }),
+    ).resolves.toBe(false);
+    expect(childCancel).not.toHaveBeenCalled();
+    childCancel.mockRestore();
+    start();
+    expect(await resultOf(FIRST)).toMatchObject({ outcome: 'completed' });
+  });
+
   it('reviews the content of a loop fire on the same model', async () => {
     const review = vi.fn(async () => ({ allowed: true, reason: null }));
     const create = vi

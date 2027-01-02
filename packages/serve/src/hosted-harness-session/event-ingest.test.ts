@@ -62,6 +62,7 @@ function fixture(
           return events.length;
         },
         sessionHeader: { sessionKey: { sessionId: 'session-1' } },
+        settlePendingAppend: async () => undefined,
         readCommittedEvents: async ({
           afterSequence,
           limit,
@@ -425,6 +426,32 @@ describe('startHostedEventIngest', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reports a block after a commit that landed without an answer', async () => {
+    const { session, events, requests, start } = fixture(2, [
+      async () => {
+        throw new ManagedSessionStoreHttpError(
+          409,
+          'managed_event_ingest_end_refused',
+          'The end marker does not follow the committed journal.',
+          false,
+          { reason: 'journal_behind', committedSequence: 3 },
+        );
+      },
+    ]);
+    session.managed.authority.settlePendingAppend = async () => {
+      events.push(delta(3));
+    };
+    session.active = undefined;
+    session.blocked = true;
+    start(0);
+
+    await vi.waitFor(() => expect(session.streams.size).toBe(0));
+    expect(requests.at(-1)).toMatchObject({
+      throughSequence: 3,
+      end: 'recovery_blocked',
+    });
   });
 
   it('drains multiple batches before sending the parked marker', async () => {
@@ -954,6 +981,24 @@ describe('POST /session/:id/events/push', () => {
 
     expect((await push(session, {})).body.code).toBe(
       'hosted_event_ingest_unavailable',
+    );
+  });
+
+  it('accepts a cursor up to observedSequenceHighWater after writesStopped rewinds committedSequence', async () => {
+    const { session } = fixture(1, []);
+    Object.assign(session, { clientId: 'client-1' });
+    Object.defineProperty(
+      session.managed.authority,
+      'observedSequenceHighWater',
+      {
+        value: 3,
+        configurable: true,
+      },
+    );
+
+    expect((await push(session, { afterSequence: 3 })).status).toBe(202);
+    expect((await push(session, { afterSequence: 4 })).body.code).toBe(
+      'invalid_event_cursor',
     );
   });
 });

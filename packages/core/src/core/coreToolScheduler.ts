@@ -36,7 +36,7 @@ import { logToolResultSize } from '../telemetry/loggers.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import {
   attachToolOutputProvenance,
-  getShellReadKey,
+  getShellStallKeys,
   getToolOutputProvenance,
   isToolOutputTruncated,
   measureToolOutput,
@@ -188,6 +188,7 @@ import {
   persistPermissionOutcome,
 } from './permission-helpers.js';
 import {
+  canPromptForToolApproval,
   canUsePortableApproval,
   evaluatePermissionFlow,
   getEffectivePermissionForConfirmation,
@@ -6392,7 +6393,7 @@ export class CoreToolScheduler {
       !result.shouldProceed &&
       (result.blockType !== 'ask' ||
         fixedPolicy ||
-        !this.canPromptForPreToolUseAsk())
+        !canPromptForToolApproval(this.config))
     ) {
       // An 'ask' needs a confirmation surface. A non-interactive or
       // background caller cannot prompt, and a fixed_policy invocation is
@@ -6570,7 +6571,7 @@ export class CoreToolScheduler {
         tool,
         invocation,
         modToolCheck: this.schedulerOptions.modToolCheck,
-        canPrompt: () => this.canPromptForPreToolUseAsk(),
+        canPrompt: () => canPromptForToolApproval(this.config),
         signal,
       }),
     );
@@ -6610,28 +6611,6 @@ export class CoreToolScheduler {
         .getMatchingHooks(sessionId, HookEventName.PreToolUse, toolName)
         .map((entry) => entry.hookId) ?? [],
     );
-  }
-
-  /**
-   * Whether a PreToolUse 'ask' decision can be surfaced as an interactive
-   * confirmation. Mirrors the confirmation-phase guards: a non-interactive
-   * CLI (unless STREAM_JSON, which can answer control requests) and
-   * background agents cannot prompt, so an 'ask' there must fall back to
-   * deny rather than hang forever in awaiting_approval.
-   */
-  private canPromptForPreToolUseAsk(): boolean {
-    const isNonInteractive =
-      !this.config.isInteractive() &&
-      !this.config.getExperimentalZedIntegration() &&
-      (this.config.getInputFormat() !== InputFormat.STREAM_JSON ||
-        !this.config.getSdkMode());
-    if (isNonInteractive) {
-      return false;
-    }
-    if (this.config.getShouldAvoidPermissionPrompts?.()) {
-      return false;
-    }
-    return true;
   }
 
   private safelyAddToolArgumentsAttributes(
@@ -6906,6 +6885,7 @@ export class CoreToolScheduler {
     // validation and approval time. Read from the monotonic clock so a system
     // clock adjustment during a long tool cannot skew the duration.
     let executionStartedAt: number | undefined;
+    let executionDurationMs: number | undefined;
     let preDispatched: ClaimedPreDispatchedToolExecution | undefined;
     let preDispatchedCommitted = false;
     const elapsedExecutionMs = (): number | undefined => {
@@ -7413,6 +7393,7 @@ export class CoreToolScheduler {
             : ToolErrorType.UNKNOWN))
         : undefined;
       executionStatus = aborted ? 'cancelled' : failed ? 'error' : 'success';
+      executionDurationMs = elapsedExecutionMs();
       executionSettled = true;
       try {
         this.schedulerOptions.onToolExecutionSettled?.(
@@ -8132,10 +8113,20 @@ export class CoreToolScheduler {
             );
           }
         }
-        const shellReadKey =
-          canonicalName === ToolNames.SHELL && !hookReplacedOutput
-            ? await getShellReadKey(invocation.params, toolResult)
-            : undefined;
+        const shellStallKeys = hookReplacedOutput
+          ? {}
+          : canonicalName === ToolNames.SHELL
+            ? await getShellStallKeys(invocation.params, toolResult)
+            : canonicalName === ToolNames.EXEC
+              ? { shellReadKey: toolResult.shellReadKey }
+              : {};
+        const shellReadDurationMs = !shellStallKeys.shellReadKey
+          ? undefined
+          : canonicalName === ToolNames.SHELL
+            ? executionDurationMs
+            : canonicalName === ToolNames.EXEC
+              ? toolResult.shellReadDurationMs
+              : undefined;
         if (
           cancelAfterPostProcessing(
             artifacts,
@@ -8149,11 +8140,24 @@ export class CoreToolScheduler {
           return;
         }
         observeProducerOutput(successResponse);
-        if (shellReadKey && successResponse.responseParts[0]) {
+        if (
+          (shellStallKeys.shellReadKey || shellStallKeys.shellUnknownKey) &&
+          successResponse.responseParts[0]
+        ) {
           const source = getToolOutputProvenance(
             successResponse.responseParts[0],
           );
-          if (source) source.shellReadKey = shellReadKey;
+          if (source) {
+            if (shellStallKeys.shellReadKey) {
+              source.shellReadKey = shellStallKeys.shellReadKey;
+            }
+            if (shellStallKeys.shellUnknownKey) {
+              source.shellUnknownKey = shellStallKeys.shellUnknownKey;
+            }
+            if (shellReadDurationMs !== undefined) {
+              source.shellReadDurationMs = shellReadDurationMs;
+            }
+          }
         }
         if (preDispatched && !preDispatchedCommitted) {
           preDispatchedCommitted = true;

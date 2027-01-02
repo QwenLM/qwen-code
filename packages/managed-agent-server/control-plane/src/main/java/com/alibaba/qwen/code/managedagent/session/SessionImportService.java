@@ -23,6 +23,7 @@ import com.alibaba.qwen.code.managedagent.repository.SessionImportStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -70,7 +71,7 @@ public class SessionImportService {
     static final int INITIAL_PRESIGN_PART_LIMIT = 16;
     static final int MAX_REFRESH_PART_COUNT = 64;
     private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
-    private static final int MAX_TITLE_LENGTH = 512;
+    private static final int MAX_TITLE_LENGTH = 256;
     private static final Pattern SHA256_HEX = Pattern.compile("^[0-9a-f]{64}$");
     private static final Pattern DEFINITION_REVISION = Pattern.compile("^[1-9][0-9]{0,17}$");
     private static final Logger LOG = LoggerFactory.getLogger(SessionImportService.class);
@@ -289,8 +290,8 @@ public class SessionImportService {
         long deadline = now + positiveMillis(importSettings.getUploadTtl(), Duration.ofHours(1));
         Map<String, Object> storedRequest = new LinkedHashMap<>();
         storedRequest.put("agentId", target.agentId());
-        if (request.agentRevision() != null) {
-            storedRequest.put("agentRevision", request.agentRevision());
+        if (StringUtils.isNotBlank(request.agentRevision())) {
+            storedRequest.put("agentRevision", request.agentRevision().trim());
         }
         storedRequest.put("pinnedAgentRevision", target.agentRevision());
         if (target.toolProfile() != null) {
@@ -311,7 +312,7 @@ public class SessionImportService {
         if (target.modelId() != null) {
             storedRequest.put("modelId", target.modelId());
         }
-        if (request.approvalMode() != null) {
+        if (StringUtils.isNotBlank(request.approvalMode())) {
             storedRequest.put("approvalMode", request.approvalMode().trim());
         }
         storedRequest.put("sourceFormat", sourceFormat);
@@ -532,7 +533,7 @@ public class SessionImportService {
                     target.toolProfile(),
                     validatedActor,
                     validatedActor,
-                    false,
+                    contextBinding == null,
                     contextBinding,
                     binding == null ? null : binding.configRef(),
                     binding == null ? null : binding.policyRef(),
@@ -597,6 +598,7 @@ public class SessionImportService {
             @Nullable String requestedModelId, @Nullable String requestedApprovalMode) {
         ManagedWorkspaceRegistry.ResolvedBinding resolvedBinding = null;
         boolean workspaceBound = workspaceSelection != null;
+        boolean sshWorkspace = false;
         if (workspaceSelection != null) {
             var summary = workspaces.findReadable(tenantId, actorId, workspaceSelection.workspaceId());
             if (summary == null) {
@@ -606,14 +608,17 @@ public class SessionImportService {
                 throw new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be used.");
             }
             resolvedBinding = workspaces.resolveForCreation(tenantId, actorId, workspaceSelection);
+            sshWorkspace = store.verifyStorageOpenForAdmission(tenantId, resolvedBinding.binding().getStorageId());
         }
 
         String resolvedRevision;
         String digest;
         String compiledApprovalMode;
         String toolProfile;
+        boolean compiledMcp = false;
+        String normalizedRevision = StringUtils.isBlank(requestedRevision) ? null : requestedRevision.trim();
         if ("qwen-code".equals(agentId)) {
-            if (requestedRevision != null && !requestedRevision.equals(settings.getAgentRevision())) {
+            if (normalizedRevision != null && !normalizedRevision.equals(settings.getAgentRevision())) {
                 throw new ManagedAgentException(400, "unsupported_feature",
                         "Only the current agent revision can be selected.");
             }
@@ -639,6 +644,7 @@ public class SessionImportService {
             digest = def.digest();
             compiledApprovalMode = compiled.approvalMode();
             toolProfile = compiled.toolProfile();
+            compiledMcp = !compiled.mcpServers().isEmpty();
         }
 
         boolean externalWorkspace = resolvedBinding != null && workspaces.isExternal(resolvedBinding.binding());
@@ -654,13 +660,46 @@ public class SessionImportService {
                         "External workspace tool profile requires an external workspace.");
             }
         }
+        if (sshWorkspace) {
+            if (!WorkspaceToolProfiles.FILES.equals(toolProfile)
+                    && !WorkspaceToolProfiles.isPublicShell(toolProfile)) {
+                throw new ManagedAgentException(409, "workspace_execution_unavailable",
+                        "Workspace execution is unavailable for this SSH workspace.");
+            }
+            if (compiledMcp) {
+                throw new ManagedAgentException(409, "workspace_execution_unavailable",
+                        "MCP servers are unavailable for this SSH workspace.");
+            }
+        }
 
+        boolean approvalSelectionSupported = WorkspaceToolProfiles.isExternalShell(toolProfile)
+                ? harness.supportsExternalShellApprovalSelection()
+                : harness.supportsApprovalSelection();
         String effectiveApprovalMode = resolveApprovalMode(
-                toolProfile, digest != null, compiledApprovalMode, requestedApprovalMode);
+                toolProfile, digest != null, compiledApprovalMode, requestedApprovalMode, approvalSelectionSupported);
+        // A pinned Shell definition must start from an asking policy (#13271), as at creation.
         if (externalWorkspace
-                && !WorkspaceToolProfiles.admitsExternalApprovalMode(toolProfile, effectiveApprovalMode)) {
+                && (!WorkspaceToolProfiles.admitsExternalApprovalMode(toolProfile, effectiveApprovalMode)
+                        || (WorkspaceToolProfiles.requiresExternalShellApprovalSelection(
+                                toolProfile, effectiveApprovalMode)
+                                && (digest != null
+                                        || !harness.supportsExternalShellApprovalSelection())))) {
             throw new ManagedAgentException(409, "workspace_execution_unavailable",
                     "Approval mode '" + effectiveApprovalMode + "' is not available for this external workspace.");
+        }
+        boolean privateRootEnabled = settings.getRuntimeBroker() != null
+                && settings.getRuntimeBroker().privateRootfs() != null;
+        if (resolvedBinding != null && privateRootEnabled && !externalWorkspace && !sshWorkspace) {
+            if (!settings.getHarness().isWorkspaceShellEnabled()
+                    || !"qwen-code".equals(agentId)
+                    || digest != null
+                    || !WorkspaceToolProfiles.SHELL.equals(toolProfile)
+                    || !".".equals(resolvedBinding.binding().getCwdRelative())
+                    || !Set.of("default", "auto-edit").contains(effectiveApprovalMode)) {
+                throw new ManagedAgentException(409, WorkspaceExecutionProfile.CONFINEMENT_DENIED,
+                        "This Workspace Session cannot use private-root foreground Shell.");
+            }
+            toolProfile = WorkspaceToolProfiles.CONFINED_SHELL;
         }
         String effectiveModelId = resolveModelId(tenantId, actorId, requestedModelId);
 
@@ -704,7 +743,8 @@ public class SessionImportService {
     }
 
     private String resolveApprovalMode(@Nullable String toolProfile, boolean pinnedDefinition,
-            @Nullable String compiledApprovalMode, @Nullable String requestedApprovalMode) {
+            @Nullable String compiledApprovalMode, @Nullable String requestedApprovalMode,
+            boolean approvalSelectionSupported) {
         String baseMode = StringUtils.isBlank(compiledApprovalMode) ? "yolo" : compiledApprovalMode;
         if (StringUtils.isBlank(requestedApprovalMode)) {
             return baseMode;
@@ -722,7 +762,7 @@ public class SessionImportService {
             return normalized;
         }
         List<String> allowed = WorkspaceToolProfiles.creationApprovalModes(
-                toolProfile, pinnedDefinition, baseMode, harness.supportsApprovalSelection());
+                toolProfile, pinnedDefinition, baseMode, approvalSelectionSupported);
         if (!allowed.contains(normalized)) {
             throw new ManagedAgentException(400, "invalid_approval_mode",
                     "Approval mode '" + normalized + "' is not permitted for this Agent and Workspace.");
@@ -734,6 +774,10 @@ public class SessionImportService {
     private String resolveModelId(String tenantId, String actorId, @Nullable String requestedModelId) {
         if (StringUtils.isBlank(requestedModelId)) {
             return null;
+        }
+        if (!harness.supportsModelSelection()) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "Initial model selection is unavailable.");
         }
         String trimmed = requestedModelId.trim();
         List<WebShellModelOption> options = policyStore.modelOptions(
@@ -1040,15 +1084,21 @@ public class SessionImportService {
 
     @Nullable
     private static String normalizeOptionalTitle(@Nullable String value) {
+        if (value == null) {
+            return null;
+        }
+        if (value.length() > MAX_TITLE_LENGTH) {
+            throw new ManagedAgentException(400, "invalid_title",
+                    "Title must not exceed " + MAX_TITLE_LENGTH + " characters.");
+        }
+        if (value.chars().anyMatch(character -> character <= 31 || character == 127)) {
+            throw new ManagedAgentException(400, "invalid_title",
+                    "Title must not contain control characters.");
+        }
         if (StringUtils.isBlank(value)) {
             return null;
         }
-        String trimmed = value.trim();
-        if (trimmed.length() > MAX_TITLE_LENGTH) {
-            throw new ManagedAgentException(400, "invalid_title",
-                    "title must be at most " + MAX_TITLE_LENGTH + " characters.");
-        }
-        return trimmed;
+        return value.trim();
     }
 
     private static String stagingKey(@Nullable String prefix, String tenantId, String importId) {
@@ -1068,12 +1118,13 @@ public class SessionImportService {
             @Nullable String expectedSha256, String hotContextMode) {
         Map<String, Object> semantic = new LinkedHashMap<>();
         semantic.put("agentId", agentId);
-        semantic.put("agentRevision", agentRevision);
+        semantic.put("agentRevision", StringUtils.isBlank(agentRevision) ? null : agentRevision.trim());
         semantic.put("title", title);
         semantic.put("workspaceId", workspace == null ? null : workspace.workspaceId());
         semantic.put("cwdRelative", workspace == null ? null : workspace.cwdRelative());
         semantic.put("modelId", modelId);
-        semantic.put("approvalMode", approvalMode == null ? null : approvalMode.trim().toLowerCase(Locale.ROOT));
+        semantic.put("approvalMode",
+                StringUtils.isBlank(approvalMode) ? null : approvalMode.trim().toLowerCase(Locale.ROOT));
         semantic.put("sourceFormat", sourceFormat);
         semantic.put("expectedBytes", expectedBytes);
         semantic.put("expectedSha256", expectedSha256);

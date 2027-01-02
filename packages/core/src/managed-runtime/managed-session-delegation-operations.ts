@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { MAX_SUB_SESSION_DEPENDENCIES } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import { MANAGED_CHILD_LIMITS } from './managed-child-operations.js';
 import type {
   ChildCompletion,
@@ -32,21 +33,105 @@ export interface DelegationLaunchEnvelope {
   /** The new Session's title, if the call gave one. */
   readonly name: string | null;
   readonly prompt: string;
+  readonly isolation?: 'worktree';
+  readonly baseSessionId?: string;
+  readonly dependsOnSessionIds?: readonly string[];
 }
+
+export const MAX_WORKTREE_DELEGATION_DEPENDENCIES =
+  MAX_SUB_SESSION_DEPENDENCIES;
+export const MAX_WORKTREE_DELEGATION_ID_LENGTH = 256;
 
 const ENVELOPE_KEYS =
   'name,prompt,schemaVersion,sourcePromptId,targetWorkspaceId';
 const FOLLOW_UP_ENVELOPE_KEYS =
   'followUp,schemaVersion,sourcePromptId,targetWorkspaceId';
 const FOLLOW_UP_KEYS = 'prompt,targetSessionId';
+const WORKTREE_KEYS = new Set([
+  'isolation',
+  'prompt',
+  'baseSessionId',
+  'dependsOnSessionIds',
+]);
 
 const keysOf = (value: object): string => Object.keys(value).sort().join(',');
+
+export function isValidDelegationReferenceId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_WORKTREE_DELEGATION_ID_LENGTH &&
+    value.trim() === value &&
+    !/\p{Cc}/u.test(value)
+  );
+}
+
+/** Validates the closed worktree base/dependency projection and returns the
+ * deduplicated dependency list (including `baseSessionId`), or `undefined`. */
+export function validWorktreeDelegationReferences(
+  fields: Readonly<Record<string, unknown>>,
+  forbiddenSessionId?: string,
+): readonly string[] | undefined {
+  const hasBase = Object.hasOwn(fields, 'baseSessionId');
+  const hasDeps = Object.hasOwn(fields, 'dependsOnSessionIds');
+  const baseSessionId = fields['baseSessionId'];
+  const dependsOn = fields['dependsOnSessionIds'];
+  if (
+    hasBase &&
+    (!isValidDelegationReferenceId(baseSessionId) ||
+      baseSessionId === forbiddenSessionId)
+  ) {
+    return undefined;
+  }
+  const merged = new Set<string>();
+  if (hasDeps) {
+    if (
+      !Array.isArray(dependsOn) ||
+      dependsOn.length === 0 ||
+      dependsOn.length > MAX_WORKTREE_DELEGATION_DEPENDENCIES
+    ) {
+      return undefined;
+    }
+    for (const item of dependsOn) {
+      if (!isValidDelegationReferenceId(item) || item === forbiddenSessionId) {
+        return undefined;
+      }
+      merged.add(item);
+    }
+  }
+  if (hasBase) merged.add(baseSessionId as string);
+  if (merged.size > MAX_WORKTREE_DELEGATION_DEPENDENCIES) return undefined;
+  return [...merged];
+}
 
 /** Encodes the envelope; one beyond the launch bound is refused. */
 export function encodeDelegationLaunchEnvelope(
   envelope: DelegationLaunchEnvelope,
 ): Buffer {
-  const { targetSessionId, name, prompt } = envelope;
+  const {
+    targetSessionId,
+    name,
+    prompt,
+    isolation,
+    baseSessionId,
+    dependsOnSessionIds,
+  } = envelope;
+  const hasStackFields =
+    baseSessionId !== undefined || dependsOnSessionIds !== undefined;
+  if (
+    (isolation === undefined && hasStackFields) ||
+    (isolation !== undefined &&
+      (isolation !== 'worktree' ||
+        targetSessionId !== null ||
+        name !== null ||
+        !prompt.trim() ||
+        validWorktreeDelegationReferences({
+          ...(baseSessionId !== undefined ? { baseSessionId } : {}),
+          ...(dependsOnSessionIds !== undefined ? { dependsOnSessionIds } : {}),
+        }) === undefined))
+  ) {
+    throw new ManagedSessionRecordError('Invalid worktree delegation.');
+  }
   const bytes = Buffer.from(
     JSON.stringify({
       schemaVersion: 1,
@@ -54,9 +139,20 @@ export function encodeDelegationLaunchEnvelope(
       targetWorkspaceId: envelope.targetWorkspaceId,
       // A server that knows no follow-ups must fail on one for want of a
       // prompt; beside a prompt it would miss the Session and create a new one.
-      ...(targetSessionId === null
-        ? { name, prompt }
-        : { followUp: { targetSessionId, prompt } }),
+      ...(isolation === 'worktree'
+        ? {
+            worktree: {
+              isolation,
+              prompt,
+              ...(baseSessionId !== undefined ? { baseSessionId } : {}),
+              ...(dependsOnSessionIds !== undefined
+                ? { dependsOnSessionIds: [...dependsOnSessionIds] }
+                : {}),
+            },
+          }
+        : targetSessionId === null
+          ? { name, prompt }
+          : { followUp: { targetSessionId, prompt } }),
     }),
     'utf8',
   );
@@ -78,6 +174,41 @@ export function decodeDelegationLaunchEnvelope(
     value = {};
   }
   const { sourcePromptId, targetWorkspaceId, followUp } = value;
+  const rawTree = value['worktree'];
+  const tree =
+    rawTree && typeof rawTree === 'object' && !Array.isArray(rawTree)
+      ? (rawTree as Record<string, unknown>)
+      : undefined;
+  if (
+    keysOf(value) ===
+      'schemaVersion,sourcePromptId,targetWorkspaceId,worktree' &&
+    value['schemaVersion'] === 1 &&
+    typeof sourcePromptId === 'string' &&
+    typeof targetWorkspaceId === 'string' &&
+    tree !== undefined &&
+    tree['isolation'] === 'worktree' &&
+    Object.keys(tree).every((key) => WORKTREE_KEYS.has(key)) &&
+    typeof tree['prompt'] === 'string' &&
+    tree['prompt'].trim() &&
+    validWorktreeDelegationReferences(tree) !== undefined
+  ) {
+    const baseSessionId = Object.hasOwn(tree, 'baseSessionId')
+      ? (tree['baseSessionId'] as string)
+      : undefined;
+    const dependsOnSessionIds = Object.hasOwn(tree, 'dependsOnSessionIds')
+      ? Object.freeze([...(tree['dependsOnSessionIds'] as string[])])
+      : undefined;
+    return Object.freeze({
+      sourcePromptId,
+      targetWorkspaceId,
+      targetSessionId: null,
+      name: null,
+      isolation: 'worktree' as const,
+      prompt: tree['prompt'],
+      ...(baseSessionId !== undefined ? { baseSessionId } : {}),
+      ...(dependsOnSessionIds !== undefined ? { dependsOnSessionIds } : {}),
+    });
+  }
   const continues =
     keysOf(value) === FOLLOW_UP_ENVELOPE_KEYS &&
     keysOf(followUp ?? {}) === FOLLOW_UP_KEYS;

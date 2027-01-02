@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
-import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
@@ -99,6 +98,9 @@ final class RuntimeToolAcknowledgements {
                         && !execution.getHarnessSessionId().equals(binding.getRequest().getIsolationKey())) {
             return failed(conflict("workspace_close_identity_unverified", "Persisted Tool ownership conflicts"));
         }
+        if (external && execution.refusedBeforeDispatch()) {
+            return CompletableFuture.completedFuture(null);
+        }
         if (terminalHold) {
             // Terminal ledger rows were never dispatched as Tools. Their
             // terminal outcome is proved by the original worker's hold control.
@@ -117,8 +119,7 @@ final class RuntimeToolAcknowledgements {
         var original = session.getSession();
         var authority = binding.getRequest().getScope().getLifecycleAuthority();
         if (external && authority != null) {
-            original = new RuntimeSession(original.getHarnessSessionId(), original.getRuntimeSessionId(),
-                    original.getTurnKind(), original.getScope().withLifecycleAuthority(authority));
+            original = original.withLifecycleAuthority(authority);
         }
         if (measured) {
             if (RuntimeToolMeasurements.locallySettledWithoutDiagnostics(

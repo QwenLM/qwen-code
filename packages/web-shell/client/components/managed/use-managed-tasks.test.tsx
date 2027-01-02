@@ -17,8 +17,9 @@ describe('useManagedTasks', () => {
   let current: ReturnType<typeof useManagedTasks>;
   let sessionId: string;
   let open: boolean;
+  let workspaceId: string | undefined;
   function Probe() {
-    current = useManagedTasks(provider, 'client', sessionId, open);
+    current = useManagedTasks(provider, 'client', sessionId, open, workspaceId);
     return null;
   }
   const render = () =>
@@ -33,6 +34,7 @@ describe('useManagedTasks', () => {
     vi.useFakeTimers();
     root = createRoot(document.createElement('div'));
     sessionId = 's1';
+    workspaceId = 'ws-a';
     open = true;
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     provider = {
@@ -50,6 +52,22 @@ describe('useManagedTasks', () => {
     await act(async () => root.unmount());
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it('drops selection and late pages when the same ID changes Workspace', async () => {
+    await render();
+    await act(async () => current.select(task.taskId));
+    const late = Promise.withResolvers<ManagedTaskPage>();
+    vi.mocked(provider.tasks!.list)
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValue({ data: [], hasMore: false });
+    await advance();
+    workspaceId = 'ws-b';
+    await render();
+    await act(async () => late.resolve({ data: [task], hasMore: false }));
+    expect(current.selectedId).toBeUndefined();
+    expect(current.task).toBeUndefined();
+    expect(current.page.data).toEqual([]);
   });
 
   it('reads raw pages without scanning, retains cursors and pauses when closed or hidden', async () => {

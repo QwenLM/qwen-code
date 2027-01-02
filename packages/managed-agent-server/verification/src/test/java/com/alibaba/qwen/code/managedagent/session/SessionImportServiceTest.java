@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationStor
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionPolicyStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
@@ -24,6 +25,8 @@ import com.alibaba.qwen.code.managedagent.session.SessionImportService.StartPart
 import com.alibaba.qwen.code.managedagent.session.SessionImportService.StartRequest;
 import com.alibaba.qwen.code.managedagent.session.SessionImportService.StartView;
 import com.alibaba.qwen.code.managedagent.session.SessionImportService.UploadPlan;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -114,6 +117,7 @@ public class SessionImportServiceTest {
         clock = Clock.fixed(Instant.ofEpochMilli(System.currentTimeMillis()), ZoneOffset.UTC);
 
         when(harness.supportsApprovalSelection()).thenReturn(true);
+        when(harness.supportsModelSelection()).thenReturn(true);
         when(harness.supportsHostModelCatalog()).thenReturn(true);
         when(policyStore.modelOptions(anyString(), anyString(), anyBoolean(), anyBoolean())).thenReturn(List.of(
                 new WebShellModelOption("qwen3-coder", "Qwen3 Coder")));
@@ -439,6 +443,7 @@ public class SessionImportServiceTest {
                     assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
                 });
         properties.getHarness().setApprovalMode("yolo");
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
         assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-ext-yolo", new InitiateRequest(
                 "qwen-code", "1", null, new WorkspaceSelection("ws-ext-blocked", "."),
                 null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null)))
@@ -456,6 +461,43 @@ public class SessionImportServiceTest {
         properties.getHarness().setApprovalMode("default");
         service.cancel(TENANT, ACTOR, extShellOk.view().importId());
 
+        // External shell explicit non-asking mode (yolo) is rejected when supportsExternalShellApprovalSelection is false,
+        // accepted for built-in qwen-code when true, and still rejected for pinned custom definitions even when true.
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-ext-yolo-explicit-denied", new InitiateRequest(
+                "qwen-code", "1", null, new WorkspaceSelection("ws-ext-blocked", "."),
+                null, "yolo", SessionImportService.SOURCE_FORMAT_V1, 64L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_approval_mode");
+                });
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
+        InitiateView extYoloOk = service.initiate(TENANT, ACTOR, "idem-ext-yolo-allowed", new InitiateRequest(
+                "qwen-code", "1", null, new WorkspaceSelection("ws-ext-blocked", "."),
+                null, "yolo", SessionImportService.SOURCE_FORMAT_V1, 64L, null, null));
+        assertThat(extYoloOk.view().phase()).isEqualTo("awaiting_upload");
+        service.cancel(TENANT, ACTOR, extYoloOk.view().importId());
+
+        properties.setDefinitionToolProfiles(List.of(
+                WorkspaceToolProfiles.FILES, WorkspaceToolProfiles.EXTERNAL_SHELL));
+        String extPinnedYoloDef = "{\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                + WorkspaceToolProfiles.EXTERNAL_SHELL + "\"}],"
+                + "\"permission_policy\":{\"approval_mode\":\"yolo\"}}";
+        when(definitions.latest(TENANT, "custom-ext-yolo")).thenReturn(Optional.of(
+                new DefinitionRevision("custom-ext-yolo", 1L, "d".repeat(64), extPinnedYoloDef, 100L)));
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-ext-pinned-yolo-denied", new InitiateRequest(
+                "custom-ext-yolo", null, null, new WorkspaceSelection("ws-ext-blocked", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
+                });
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(false);
+        properties.setDefinitionToolProfiles(List.of(WorkspaceToolProfiles.FILES));
+
         // Valid custom AgentDefinition initiates and starts cleanly.
         InitiateView ok = service.initiate(TENANT, ACTOR, "idem-custom-ok", new InitiateRequest(
                 "custom-agent", null, "Custom", new WorkspaceSelection(WORKSPACE_ID, "."),
@@ -465,6 +507,54 @@ public class SessionImportServiceTest {
         objects.putIfAbsent(stagingKeyOf(ok.view().importId()), payload);
         StartView started = service.start(TENANT, ACTOR, ok.view().importId(), new StartRequest(null, null));
         assertThat(started.view().phase()).isEqualTo("queued");
+    }
+
+    @Test
+    void externalShellImportAdmitsBuiltInYoloAndRefusesPinnedDefinitions() {
+        var extBinding = new ContextBinding(TENANT, "ws-ext-shell", 1L, "ext-1", ".", "cfg", 1L);
+        when(workspaces.findReadable(TENANT, ACTOR, "ws-ext-shell")).thenReturn(
+                new WorkspaceSummary("ws-ext-shell", "Ext", "ACTIVE", true));
+        when(workspaces.resolveForCreation(TENANT, ACTOR, new WorkspaceSelection("ws-ext-shell", ".")))
+                .thenReturn(new ResolvedBinding(extBinding, "cfg", "pol"));
+        when(workspaces.isExternal(extBinding)).thenReturn(true);
+        when(workspaces.externalShellAllowed(extBinding)).thenReturn(true);
+        when(harness.supportsExternalShellApprovalSelection()).thenReturn(true);
+        properties.getHarness().setApprovalMode("yolo");
+
+        InitiateView builtIn = service.initiate(TENANT, ACTOR, "ext-shell-built-in-yolo", new InitiateRequest(
+                "qwen-code", "1", null, new WorkspaceSelection("ws-ext-shell", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null));
+        assertThat(builtIn.view().phase()).isEqualTo("awaiting_upload");
+
+        String shellDefinition = "{\"instructions\":\"You are a shell agent.\","
+                + "\"permission_policy\":{\"approval_mode\":\"yolo\"},"
+                + "\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                + WorkspaceToolProfiles.EXTERNAL_SHELL + "\"}]}";
+        when(definitions.latest(TENANT, "shell-agent")).thenReturn(Optional.of(
+                new DefinitionRevision("shell-agent", 2L, "e".repeat(64), shellDefinition, 100L)));
+        properties.setDefinitionToolProfiles(List.of(WorkspaceToolProfiles.EXTERNAL_SHELL));
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "ext-shell-pinned-yolo", new InitiateRequest(
+                "shell-agent", null, null, new WorkspaceSelection("ws-ext-shell", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
+                });
+
+        // The refusal is bound to the compiled mode: a pinned Shell definition
+        // that starts from an asking policy stays importable (#13271).
+        String askingShellDefinition = "{\"instructions\":\"You are a shell agent.\","
+                + "\"permission_policy\":{\"approval_mode\":\"default\"},"
+                + "\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                + WorkspaceToolProfiles.EXTERNAL_SHELL + "\"}]}";
+        when(definitions.latest(TENANT, "shell-agent-asking")).thenReturn(Optional.of(
+                new DefinitionRevision("shell-agent-asking", 4L, "f".repeat(64), askingShellDefinition, 100L)));
+        InitiateView pinnedAsking = service.initiate(TENANT, ACTOR, "ext-shell-pinned-default", new InitiateRequest(
+                "shell-agent-asking", null, null, new WorkspaceSelection("ws-ext-shell", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null));
+        assertThat(pinnedAsking.view().phase()).isEqualTo("awaiting_upload");
     }
 
     @Test
@@ -511,6 +601,222 @@ public class SessionImportServiceTest {
                 new StartRequest(List.of(new StartPart(1, "e1"), new StartPart(2, "e2")), null)))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(err -> assertThat(((ManagedAgentException) err).getStatus()).isEqualTo(410));
+    }
+
+    @Test
+    void unboundImportSetsOwnerOnlyAndEnforcesTitleModelSelectionAndReplayNormalization() throws Exception {
+        // Unbound import sets owner_only = 1 on ma_session (matching AgentSessionAdmissions).
+        byte[] payload = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        String sha = DigestUtils.sha256Hex(payload);
+        InitiateRequest unboundBlankApproval = new InitiateRequest(
+                "qwen-code", " 1 ", "Unbound Chat", null, null, "  ",
+                SessionImportService.SOURCE_FORMAT_V1, payload.length, sha, SessionImportService.HOT_CONTEXT_MODE_AUTO);
+        InitiateView created = service.initiate(TENANT, ACTOR, "idem-unbound-1", unboundBlankApproval);
+        String importId = created.view().importId();
+
+        // Idempotent replay with omitted/null approvalMode and trimmed agentRevision matches digest.
+        InitiateRequest unboundOmitted = new InitiateRequest(
+                "qwen-code", "1", "Unbound Chat", null, null, null,
+                SessionImportService.SOURCE_FORMAT_V1, payload.length, sha, SessionImportService.HOT_CONTEXT_MODE_AUTO);
+        InitiateView replayed = service.initiate(TENANT, ACTOR, "idem-unbound-1", unboundOmitted);
+        assertThat(replayed.replayed()).isTrue();
+        assertThat(replayed.view().importId()).isEqualTo(importId);
+
+        objects.putIfAbsent(stagingKeyOf(importId), payload);
+        service.start(TENANT, ACTOR, importId, new StartRequest(null, sha));
+        String sessionId = importStore.findById(TENANT, importId).orElseThrow().sessionId();
+        Map<String, Object> row = jdbc.queryForMap(
+                "SELECT workspace_id, owner_only, creator_actor_key, owner_actor_key FROM ma_session"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                TENANT, sessionId);
+        assertThat(row.get("workspace_id")).isNull();
+        assertThat(((Number) row.get("owner_only")).intValue()).isEqualTo(1);
+        assertThat(row.get("creator_actor_key")).isEqualTo(ACTOR);
+        assertThat(row.get("owner_actor_key")).isEqualTo(ACTOR);
+
+        // Title > 256 characters or containing control characters is rejected at initiate time.
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-title-len", new InitiateRequest(
+                "qwen-code", "1", "a".repeat(257), null, null, null,
+                SessionImportService.SOURCE_FORMAT_V1, 32L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_title");
+                });
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-title-ctrl", new InitiateRequest(
+                "qwen-code", "1", "bad\u0001title", null, null, null,
+                SessionImportService.SOURCE_FORMAT_V1, 32L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_title");
+                });
+
+        // Requesting a modelId when the Harness does not support model selection fails with 409 unsupported_feature.
+        when(harness.supportsModelSelection()).thenReturn(false);
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-model-unsupported",
+                singlePutRequest(32L, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("unsupported_feature");
+                });
+    }
+
+    @Test
+    void enforcesMigrationFenceAndPrivateRootConfinementOnImportAdmission() throws Exception {
+        // Migration-fenced storage is refused at initiate with 409 workspace_unavailable and zero ma_session rows.
+        jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, storage_kind, fence_operation_id)"
+                + " VALUES (?, 'storage-0', 'LOCAL', 'mig-fence-1')", TENANT);
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-fenced-init",
+                singlePutRequest(32L, null)))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .satisfies(err -> {
+                    var ex = (RuntimeBrokerException) err;
+                    assertThat(ex.getStatusCode()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("workspace_unavailable");
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session", Integer.class)).isZero();
+
+        // Removing the fence lets initiate succeed; installing a fence before start refuses start with zero sessions.
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = NULL WHERE tenant_id = ? AND storage_id = 'storage-0'",
+                TENANT);
+        byte[] payload = "{\"type\":\"user\"}\n".getBytes(StandardCharsets.UTF_8);
+        String sha = DigestUtils.sha256Hex(payload);
+        InitiateView preFence = service.initiate(TENANT, ACTOR, "idem-fenced-start",
+                singlePutRequest(payload.length, sha));
+        String preFenceId = preFence.view().importId();
+        objects.putIfAbsent(stagingKeyOf(preFenceId), payload);
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = 'mig-fence-2'"
+                + " WHERE tenant_id = ? AND storage_id = 'storage-0'", TENANT);
+        assertThatThrownBy(() -> service.start(TENANT, ACTOR, preFenceId, new StartRequest(null, sha)))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .satisfies(err -> {
+                    var ex = (RuntimeBrokerException) err;
+                    assertThat(ex.getStatusCode()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("workspace_unavailable");
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session", Integer.class)).isZero();
+        jdbc.update("DELETE FROM ma_storage WHERE tenant_id = ? AND storage_id = 'storage-0'", TENANT);
+        service.cancel(TENANT, ACTOR, preFenceId);
+
+        // Private-root confinement pins hosted-workspace-confined-shell/1 for eligible built-in imports
+        // and refuses non-'.' cwd, yolo approval mode, or custom definitions with 409 managed_runtime_confinement_denied.
+        properties.getRuntimeBroker().setProviderOptions(Map.of("private-rootfs", "/opt/private-rootfs"));
+        var subBinding = new ContextBinding(TENANT, WORKSPACE_ID, 1L, "storage-0", "sub", "cfg-1", 1L);
+        when(workspaces.resolveForCreation(TENANT, ACTOR, new WorkspaceSelection(WORKSPACE_ID, "sub")))
+                .thenReturn(new ResolvedBinding(subBinding, "cfg-1", "pol-1"));
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-pr-sub", new InitiateRequest(
+                "qwen-code", "1", null, new WorkspaceSelection(WORKSPACE_ID, "sub"),
+                null, "default", SessionImportService.SOURCE_FORMAT_V1, 32L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo(WorkspaceExecutionProfile.CONFINEMENT_DENIED);
+                });
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-pr-yolo", new InitiateRequest(
+                "qwen-code", "1", null, new WorkspaceSelection(WORKSPACE_ID, "."),
+                null, "yolo", SessionImportService.SOURCE_FORMAT_V1, 32L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo(WorkspaceExecutionProfile.CONFINEMENT_DENIED);
+                });
+        String customDefJson = "{\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                + WorkspaceToolProfiles.FILES + "\"}]}";
+        when(definitions.latest(TENANT, "custom-pr")).thenReturn(Optional.of(
+                new DefinitionRevision("custom-pr", 1L, "e".repeat(64), customDefJson, 100L)));
+        assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-pr-custom", new InitiateRequest(
+                "custom-pr", null, null, new WorkspaceSelection(WORKSPACE_ID, "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 32L, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo(WorkspaceExecutionProfile.CONFINEMENT_DENIED);
+                });
+
+        InitiateView confined = service.initiate(TENANT, ACTOR, "idem-pr-ok", new InitiateRequest(
+                "qwen-code", "1", "Confined", new WorkspaceSelection(WORKSPACE_ID, "."),
+                null, "default", SessionImportService.SOURCE_FORMAT_V1, payload.length, sha, null));
+        String confinedId = confined.view().importId();
+        objects.putIfAbsent(stagingKeyOf(confinedId), payload);
+        service.start(TENANT, ACTOR, confinedId, new StartRequest(null, sha));
+        String confinedSessionId = importStore.findById(TENANT, confinedId).orElseThrow().sessionId();
+        String persistedProfile = jdbc.queryForObject(
+                "SELECT tool_profile FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, TENANT, confinedSessionId);
+        assertThat(persistedProfile).isEqualTo(WorkspaceToolProfiles.CONFINED_SHELL);
+
+        // SSH-backed storage bypasses private-root confinement and retains the standard public shell profile.
+        jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, storage_kind) VALUES (?, 'storage-ssh', 'SSH_LOCAL')",
+                TENANT);
+        var sshBinding = new ContextBinding(TENANT, "ws-ssh", 1L, "storage-ssh", ".", "cfg-1", 1L);
+        when(workspaces.findReadable(TENANT, ACTOR, "ws-ssh")).thenReturn(
+                new WorkspaceSummary("ws-ssh", "SSH WS", "ACTIVE", true));
+        when(workspaces.resolveForCreation(TENANT, ACTOR, new WorkspaceSelection("ws-ssh", ".")))
+                .thenReturn(new ResolvedBinding(sshBinding, "cfg-1", "pol-1"));
+        InitiateView sshOk = service.initiate(TENANT, ACTOR, "idem-pr-ssh", new InitiateRequest(
+                "qwen-code", "1", "SSH Session", new WorkspaceSelection("ws-ssh", "."),
+                null, "default", SessionImportService.SOURCE_FORMAT_V1, payload.length, sha, null));
+        String sshId = sshOk.view().importId();
+        objects.putIfAbsent(stagingKeyOf(sshId), payload);
+        service.start(TENANT, ACTOR, sshId, new StartRequest(null, sha));
+        String sshSessionId = importStore.findById(TENANT, sshId).orElseThrow().sessionId();
+        String sshProfile = jdbc.queryForObject(
+                "SELECT tool_profile FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, TENANT, sshSessionId);
+        assertThat(sshProfile).isEqualTo(WorkspaceToolProfiles.SHELL);
+    }
+
+    @Test
+    void initiateRefusesDisallowedToolProfilesAndMcpServersOnSshWorkspaces() {
+        jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, storage_kind) VALUES (?, 'storage-ssh', 'SSH_LOCAL')",
+                TENANT);
+        var sshBinding = new ContextBinding(TENANT, "ws-ssh", 1L, "storage-ssh", ".", "cfg-1", 1L);
+        when(workspaces.findReadable(TENANT, ACTOR, "ws-ssh")).thenReturn(
+                new WorkspaceSummary("ws-ssh", "SSH WS", "ACTIVE", true));
+        when(workspaces.resolveForCreation(TENANT, ACTOR, new WorkspaceSelection("ws-ssh", ".")))
+                .thenReturn(new ResolvedBinding(sshBinding, "cfg-1", "pol-1"));
+        properties.setDefinitionToolProfiles(List.of(
+                WorkspaceToolProfiles.FILES, WorkspaceToolProfiles.READ,
+                WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.MCP));
+
+        String mcpPin = "{\"server_id\":\"srv-1\",\"server_revision\":1,\"definition_digest\":\""
+                + "a".repeat(64) + "\"}";
+        Map<String, String> refusedDefs = Map.of(
+                "ssh-read-profile", "{\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                        + WorkspaceToolProfiles.READ + "\"}]}",
+                "ssh-mcp-profile", "{\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                        + WorkspaceToolProfiles.MCP + "\"}],\"mcp_servers\":[" + mcpPin + "]}",
+                "ssh-shell-mcp", "{\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                        + WorkspaceToolProfiles.SHELL + "\"}],\"mcp_servers\":[" + mcpPin + "]}");
+        for (var entry : refusedDefs.entrySet()) {
+            when(definitions.latest(TENANT, entry.getKey())).thenReturn(Optional.of(
+                    new DefinitionRevision(entry.getKey(), 1L, "1".repeat(64), entry.getValue(), 100L)));
+            assertThatThrownBy(() -> service.initiate(TENANT, ACTOR, "idem-" + entry.getKey(), new InitiateRequest(
+                    entry.getKey(), null, null, new WorkspaceSelection("ws-ssh", "."),
+                    null, null, SessionImportService.SOURCE_FORMAT_V1, 32L, null, null)))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .satisfies(err -> {
+                        var ex = (ManagedAgentException) err;
+                        assertThat(ex.getStatus()).isEqualTo(409);
+                        assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
+                    });
+        }
+        String shellOnlyDef = "{\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                + WorkspaceToolProfiles.SHELL + "\"}]}";
+        when(definitions.latest(TENANT, "ssh-shell-only")).thenReturn(Optional.of(
+                new DefinitionRevision("ssh-shell-only", 1L, "2".repeat(64), shellOnlyDef, 100L)));
+        InitiateView ok = service.initiate(TENANT, ACTOR, "idem-ssh-shell-only", new InitiateRequest(
+                "ssh-shell-only", null, null, new WorkspaceSelection("ws-ssh", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 32L, null, null));
+        assertThat(ok.view().importId()).isNotBlank();
     }
 
     private InitiateRequest singlePutRequest(long bytes, String sha256) {

@@ -212,6 +212,19 @@ public class ManagedAgentProperties
         this.environment = environment;
     }
 
+    @Override
+    public boolean defaultWorkspaceSessionsToPrivate() {
+        return environment != null && environment.matchesProfiles("managed-local")
+                && "true".equals(environment.getProperty("QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED"));
+    }
+
+    @Override
+    public String localOperatorActorId() {
+        return defaultWorkspaceSessionsToPrivate()
+                ? environment.getRequiredProperty("QWEN_MANAGED_AGENT_LOCAL_ADMIN_ACTOR_ID")
+                : ManagedAgentSettings.LOCAL_OPERATOR_ACTOR_ID;
+    }
+
     /** Runs the startup validation without a Spring context. */
     public void validateForPreflight() {
         applyHarnessCredentialsFile();
@@ -599,6 +612,10 @@ public class ManagedAgentProperties
                 throw new IllegalStateException(
                         "Automation scan-delay, lease, late-tolerance and lookback must be positive durations.");
             }
+            if (automation.isShardingEnabled()
+                    && automation.getLease().toMillis() <= automation.getScanDelay().toMillis()) {
+                throw new IllegalStateException("Automation sharding requires lease to exceed scan-delay.");
+            }
         }
         // Snapshot children (#13753 I3) are read-only child Workspaces: they
         // need the capability itself. Their switch is separate so it can be
@@ -843,6 +860,7 @@ public class ManagedAgentProperties
         private boolean externalWorkspacePackageChildAgentsEnabled;
         private boolean workspaceChildAgentsEnabled = true;
         private boolean crossWorkspaceDelegationEnabled;
+        private boolean sameWorkspaceWorktreeDelegationEnabled;
         private String token = "";
         private String capabilityDigest = "";
         private String credentialsFile = "";
@@ -1482,6 +1500,7 @@ public class ManagedAgentProperties
         private int scannerThreads = 4;
         private int scannerQueueCapacity = 100;
         private int scannerPagesPerScan = 1;
+        private boolean shardingEnabled;
     }
 
     /** H5b/H5c: the trusted channel adapter surface and its claim lease. */

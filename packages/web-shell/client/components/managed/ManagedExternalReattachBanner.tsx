@@ -33,6 +33,7 @@ interface SuccessNoticeState {
   readonly sessionId: string;
   readonly state: ManagedExternalReattachResult['state'];
   readonly runningTurnKey?: string;
+  readonly closing: boolean;
 }
 
 export function ManagedExternalReattachBanner({
@@ -53,6 +54,8 @@ export function ManagedExternalReattachBanner({
   const [successNotice, setSuccessNotice] = useState<
     SuccessNoticeState | undefined
   >();
+  // Whether the dialog was opened on a Session that was already closing.
+  const closingRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const successCloseRef = useRef<HTMLButtonElement>(null);
 
@@ -73,7 +76,11 @@ export function ManagedExternalReattachBanner({
   );
   const sessionClosed = recovery?.reasonCode === 'session_not_active';
   useEffect(() => {
-    if (canConfirmReattach || sessionClosed) setSuccessNotice(undefined);
+    if (canConfirmReattach || sessionClosed) {
+      setSuccessNotice((current) =>
+        current?.closing && !canConfirmReattach ? current : undefined,
+      );
+    }
   }, [canConfirmReattach, sessionClosed]);
   useEffect(() => {
     if (
@@ -87,7 +94,7 @@ export function ManagedExternalReattachBanner({
   const visibleSuccess =
     successNotice &&
     !canConfirmReattach &&
-    !sessionClosed &&
+    (!sessionClosed || successNotice.closing) &&
     successNotice.sessionId === sessionId
       ? successNotice
       : undefined;
@@ -106,6 +113,7 @@ export function ManagedExternalReattachBanner({
         sessionId: result.sessionId,
         state: result.state,
         runningTurnKey,
+        closing: closingRef.current,
       });
       onReattachConfirmed?.();
       void onRefreshRecovery();
@@ -161,9 +169,11 @@ export function ManagedExternalReattachBanner({
           <CircleCheckIcon aria-hidden="true" />
           <AlertDescription>
             {recoveryText(
-              visibleSuccess.state === 'already_clear'
-                ? 'managed.recovery.externalReattach.successAlreadyClear'
-                : 'managed.recovery.externalReattach.successReattached',
+              visibleSuccess.closing
+                ? 'managed.recovery.externalReattach.successClosing'
+                : visibleSuccess.state === 'already_clear'
+                  ? 'managed.recovery.externalReattach.successAlreadyClear'
+                  : 'managed.recovery.externalReattach.successReattached',
             )}
           </AlertDescription>
           <AlertAction>
@@ -203,7 +213,9 @@ export function ManagedExternalReattachBanner({
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground @max-[40rem]:hidden [@media(max-height:520px)]:hidden">
                 {recoveryText(
-                  'managed.recovery.externalReattach.bannerDescription',
+                  sessionClosed
+                    ? 'managed.recovery.externalReattach.bannerDescriptionClosing'
+                    : 'managed.recovery.externalReattach.bannerDescription',
                 )}
               </p>
             </div>
@@ -217,11 +229,16 @@ export function ManagedExternalReattachBanner({
             className="h-auto min-h-7 shrink-0 whitespace-normal py-1 text-center leading-snug @max-[40rem]:w-full"
             data-web-shell-external-reattach-trigger
             onClick={() => {
+              closingRef.current = sessionClosed;
               setSuccessNotice(undefined);
               setDialogSessionId(sessionId);
             }}
           >
-            {recoveryText('managed.recovery.externalReattach.action')}
+            {recoveryText(
+              sessionClosed
+                ? 'managed.recovery.externalReattach.actionClosing'
+                : 'managed.recovery.externalReattach.action',
+            )}
           </Button>
         </section>
       )}
@@ -231,6 +248,7 @@ export function ManagedExternalReattachBanner({
           open={dialogOpen}
           sessionId={sessionId}
           interactive={interactive && canConfirmReattach}
+          closing={sessionClosed}
           onOpenChange={handleDialogOpenChange}
           onConfirm={onConfirmReattach}
           onConfirmed={handleConfirmed}

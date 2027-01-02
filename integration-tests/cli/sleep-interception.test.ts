@@ -56,7 +56,7 @@ describe('sleep-interception', () => {
       .filter((log) => log.toolRequest.name === 'run_shell_command')
       .map((log) => log.toolRequest);
 
-  it('should block sleep >= 2s without Monitor guidance when Monitor is unavailable', async () => {
+  it('should block sleep >= 2s and name Monitor as the alternative', async () => {
     rig = new TestRig();
     await rig.setup('sleep-blocked');
 
@@ -84,14 +84,13 @@ describe('sleep-interception', () => {
       'Expected a blocked (success: false) run_shell_command call for sleep 5',
     ).toBeTruthy();
 
-    // The one-shot YOLO run disables Monitor, so the block guidance must not
-    // name it. The error attribute is only available from file-based
-    // telemetry; the podman stdout fallback leaves it undefined.
+    // The error attribute is only available from file-based telemetry; the
+    // podman stdout fallback leaves it undefined.
     const blockedCall = shellCalls().find(
       (call) => !!call.args?.includes('sleep 5') && call.success === false,
     );
     if (blockedCall?.error !== undefined) {
-      expect(blockedCall.error).not.toContain('Monitor');
+      expect(blockedCall.error).toContain('Monitor');
     }
 
     // Narration is best-effort: warns instead of failing if the model

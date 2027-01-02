@@ -38,11 +38,14 @@ describe('agent team panel i18n catalog parity', () => {
 
 function flatten(copy: TeamCopy) {
   const strings: Record<string, string> = {};
-  for (const section of ['gate', 'login', 'account', 'members'] as const) {
-    for (const [key, value] of Object.entries(copy[section])) {
+  for (const [section, labels] of Object.entries(copy)) {
+    for (const [key, value] of Object.entries(labels)) {
       strings[`${section}.${key}`] =
         typeof value === 'function'
-          ? (value as (username: string) => string)('alice')
+          ? (value as (name: string, workspace: string) => string)(
+              'alice',
+              'sample',
+            )
           : (value as string);
     }
   }
@@ -53,6 +56,16 @@ describe('team account copy catalog parity', () => {
   it('translates every gate key across all shipped Web Shell locales', () => {
     const en = flatten(getTeamCopy('en'));
     expect(Object.keys(en).length).toBeGreaterThan(60);
+    for (const key of [
+      'sessions.chatHint',
+      'sessions.messageLabel',
+      'sessions.cancelled',
+      'sessions.cancelConflict',
+      'sessions.refreshSession',
+      'sessions.send',
+    ]) {
+      expect(en[key]).toBeTruthy();
+    }
     for (const language of ['zh-CN', 'zh-TW', 'ja', 'ru', 'ar'] as const) {
       const localized = flatten(getTeamCopy(language));
       expect(Object.keys(localized).sort()).toEqual(Object.keys(en).sort());

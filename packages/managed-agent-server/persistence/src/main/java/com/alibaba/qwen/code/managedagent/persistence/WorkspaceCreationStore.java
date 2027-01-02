@@ -10,12 +10,14 @@ import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -51,8 +53,17 @@ public class WorkspaceCreationStore {
     private final WorkspaceCreationRoots roots;
     private final WorkspaceLocalDirectories localDirectories;
     private final boolean localDirectoryImport;
+    private final boolean privateWorkspaceSessions;
     private final ObjectMapper json;
     private final Clock clock;
+    private ManagedAgentStore sessions;
+    private JdbcWorkspaceLifecycleStore lifecycle;
+
+    @Autowired(required = false)
+    void setSessions(ManagedAgentStore sessions, JdbcWorkspaceLifecycleStore lifecycle) {
+        this.sessions = sessions;
+        this.lifecycle = lifecycle;
+    }
 
     public WorkspaceCreationStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
             WorkspaceStorageGuard guard, JdbcManagedWorkspaceRegistry registry,
@@ -68,6 +79,7 @@ public class WorkspaceCreationStore {
         roots = new WorkspaceCreationRoots(jdbc, properties);
         localDirectories = new WorkspaceLocalDirectories(properties);
         localDirectoryImport = properties.getRuntimeBroker().isLocalDirectoryImportEnabled();
+        privateWorkspaceSessions = properties.defaultWorkspaceSessionsToPrivate();
         this.json = json;
         this.clock = clock;
     }
@@ -299,7 +311,11 @@ public class WorkspaceCreationStore {
                         + " AND (other_s.tenant_id <> s.tenant_id OR other_s.storage_id <> s.storage_id))) AS shared_storage,"
                         + " (EXISTS (SELECT 1 FROM ma_session x WHERE x.tenant_id = w.tenant_id"
                         + " AND (x.workspace_id = w.workspace_id OR x.workspace_storage_id = w.storage_id)"
-                        + " AND x.status NOT IN ('CLOSED','ARCHIVED','DELETED'))"
+                        + " AND x.status NOT IN ('CLOSED','ARCHIVED','DELETED')"
+                        + (privateWorkspaceSessions ? " AND (x.workspace_id = w.workspace_id AND x.workspace_storage_id = w.storage_id"
+                                + " AND x.workspace_generation = w.workspace_generation AND "
+                                + WorkspaceSessionReclaim.RECLAIMABLE + ") IS NOT TRUE" : "")
+                        + ")"
                         + " OR EXISTS (SELECT 1 FROM ma_schedule x WHERE x.tenant_id = w.tenant_id"
                         + " AND x.workspace_id = w.workspace_id AND x.state <> 'retired')"
                         + " OR EXISTS (SELECT 1 FROM ma_session_worktree x WHERE x.tenant_id = w.tenant_id"
@@ -350,6 +366,13 @@ public class WorkspaceCreationStore {
                         result.put(id, new Actions(true, eligible && !blocked, shared, blocked));
                     }
                 }, arguments.toArray());
+        if (privateWorkspaceSessions) {
+            var removable = result.entrySet().stream().filter(entry -> entry.getValue().remove())
+                    .map(Map.Entry::getKey).toList();
+            for (String id : WorkspaceSessionReclaim.blockedByJournal(jdbc, lifecycle, tenant, removable, LockMode.NONE)) {
+                result.put(id, new Actions(true, false, false, true));
+            }
+        }
         return result;
     }
 
@@ -373,6 +396,9 @@ public class WorkspaceCreationStore {
         actionTransaction.executeWithoutResult(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant);
             String storage = lockOwnedRoot(tenant, actor, workspace, "ACTIVE");
+            if (privateWorkspaceSessions) {
+                WorkspaceSessionReclaim.closeRevoked(jdbc, json, clock, sessions, lifecycle, tenant, workspace, storage);
+            }
             verifyExclusiveRoot(tenant, actor, workspace, storage, ".");
             if (jdbc.update("UPDATE ma_workspace SET state = 'REMOVED', gmt_modified = ? WHERE tenant_id = ?"
                     + " AND workspace_id = ? AND state = 'ACTIVE' AND is_default = FALSE", clock.millis(), tenant, workspace) != 1) {
@@ -473,7 +499,7 @@ public class WorkspaceCreationStore {
         }
     }
 
-    private static ManagedAgentException conflict() {
+    static ManagedAgentException conflict() {
         return new ManagedAgentException(409, "workspace_unavailable", "Workspace cannot be changed in its current state.");
     }
 

@@ -38,6 +38,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -867,6 +868,7 @@ class ExternalWorkspaceMaterializationTest {
             var rules = new SdkHarnessRules();
             var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules,
                     null, skills, packages, null, revisions, null, null);
+            context.registerBean(WorkerEnvironmentRouting.class, () -> mock(WorkerEnvironmentRouting.class));
             context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
                     sessions, digests, mock(HarnessCoordinator.class), harness, registry, rules));
             context.refresh();
@@ -1029,6 +1031,7 @@ class ExternalWorkspaceMaterializationTest {
                     .thenReturn(List.of(new Pin("available", 1, "a".repeat(64), null)));
             var rules = new SdkHarnessRules();
             var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules);
+            context.registerBean(WorkerEnvironmentRouting.class, () -> mock(WorkerEnvironmentRouting.class));
             context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
                     sessions, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, rules));
             context.refresh();
@@ -1142,6 +1145,7 @@ class ExternalWorkspaceMaterializationTest {
         context.registerBean(ManagedWorkspaceRegistry.class, () -> registry);
         context.registerBean(ManagedArtifactReader.class, () -> mock(ManagedArtifactReader.class));
         context.registerBean(ExtensionPackages.class, () -> packages);
+        context.registerBean(WorkerEnvironmentRouting.class, () -> mock(WorkerEnvironmentRouting.class));
         context.registerBean(ManagedAgentService.class, () -> new ManagedAgentService(
                 sessions, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, rules));
         context.refresh();
@@ -1499,8 +1503,9 @@ class ExternalWorkspaceMaterializationTest {
                 .andExpect(status().isOk());
         var a = new WorkspaceRules.RuleFile(".qwen/rules/a.md", "A");
         var b = new WorkspaceRules.RuleFile(".qwen/rules/b.md", "B");
-        assertThat(new ManagedRulesStore(jdbc).rules("tenant", "workspace"))
-                .isEqualTo(new ManagedRulesStore.Rules(1L, List.of(a, b)));
+        var rules = new ManagedRulesStore(jdbc, null, null);
+        assertThat(rules.rules("tenant", "workspace"))
+                .isEqualTo(new ManagedRulesStore.Rules(1L, List.of(a, b), List.of(), false));
         assertThat(jdbc.queryForObject("SELECT instructions_revision FROM ma_workspace", Long.class)).isNull();
         assertThat(store.materialize("tenant", "workspace", "Name", "owner", "key", null, List.of(a, b)).workspaceId())
                 .isEqualTo("workspace");
@@ -1515,7 +1520,7 @@ class ExternalWorkspaceMaterializationTest {
         assertThat(jdbc.queryForObject("SELECT request_digest FROM ma_request_receipt WHERE idempotency_key = 'plain-key'"
                 + " AND namespace = 'EXTERNAL_WORKSPACE'", String.class))
                 .isEqualTo(ManagedSchemaKeys.key("plain", "Name", "owner"));
-        assertThat(new ManagedRulesStore(jdbc).rules("tenant", "plain").revision()).isNull();
+        assertThat(rules.rules("tenant", "plain").revision()).isNull();
     }
 
     @Test
@@ -1559,6 +1564,278 @@ class ExternalWorkspaceMaterializationTest {
                 Long.class)).isNull();
     }
 
+    @Test
+    void managesPrivateExternalWorkspaceAndPreservesHistory() throws Exception {
+        String route = "/internal/managed-workspaces/v1/workspace:manage-external";
+        String rename = """
+                {"workspaceId":"personal","ownerActorId":"owner","operation":"rename","displayName":"After","requestId":"rename"}
+                """;
+        String remove = """
+                {"workspaceId":"personal","ownerActorId":"owner","operation":"remove","requestId":"remove"}
+                """;
+        registerPrivate("personal", 1);
+        mvc.perform(post(route).contentType("application/json").header("X-Qwen-Tenant-Id", "tenant").content(remove))
+                .andExpect(status().isForbidden());
+        mvc.perform(operator(route).content(remove.replace("remove\"}", "remove\",\"displayName\":null}")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(operator(route).content(remove.replace("\"owner\"", "\"other\""))).andExpect(status().isConflict());
+        mvc.perform(operator(route).content(rename)).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+        assertThat(registry.findReadable("tenant", "owner", "personal").displayName()).isEqualTo("After");
+        mvc.perform(operator(route).content(rename.replace("After", "Changed"))).andExpect(status().isConflict());
+        store.manage("tenant", "personal", "owner", "rename", "Latest", "next");
+        mvc.perform(operator(route).content(rename)).andExpect(status().isOk());
+        assertThat(registry.findReadable("tenant", "owner", "personal").displayName()).isEqualTo("Latest");
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
+                + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref)"
+                + " VALUES ('tenant', 'history', 'agent', 1, 1, 'personal', 1, 'personal', '.', 'ctx', 1, 'cfg', 'policy')");
+        mvc.perform(operator(route).content(remove)).andExpect(status().isConflict());
+        jdbc.update("UPDATE ma_session SET status = 'ARCHIVED' WHERE session_id = 'history'");
+        mvc.perform(operator(route).content(remove)).andExpect(status().isOk());
+        assertThat(registry.listReadable("tenant", "owner", null, 10)).singleElement()
+                .satisfies(row -> {
+                    assertThat(row.workspaceId()).isEqualTo("personal");
+                    assertThat(row.state()).isEqualTo("REMOVED");
+                });
+        assertThat(registry.findReadable("tenant", "owner", "personal").canCreateSession()).isFalse();
+        var discovery = new WorkspaceDiscoveryController(new WorkspaceDiscoveryService(registry, json), null, properties, null);
+        var owner = new TenantContext("tenant", "owner");
+        assertThatThrownBy(() -> discovery.webShellGet(owner, new WorkspaceDiscoveryController.GetRequest("personal")))
+                .isInstanceOfSatisfying(com.alibaba.qwen.code.managedagent.exception.ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(404));
+        assertThat(discovery.webShellGet(owner, new WorkspaceDiscoveryController.GetRequest("personal", true))
+                .getBody().state()).isEqualTo("removed");
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE session_id = 'history'", String.class)).isEqualTo("ARCHIVED");
+        assertThat(registrations.find("tenant", "personal")).isEmpty();
+        conflict(() -> store.materialize("tenant", "personal", "Before", "owner", "personal", null), "external_workspace_conflict");
+        registerPrivate("replacement", 2);
+        mvc.perform(operator(route).content(remove)).andExpect(status().isOk());
+        mvc.perform(operator(route).content(remove.replace("\"remove\"}", "\"retry\"}"))).andExpect(status().isOk());
+        assertThat(registrations.find("tenant", "replacement").orElseThrow().registrationRevision()).isEqualTo(2L);
+        store.manage("tenant", "replacement", "owner", "remove", null, "second-remove");
+        registerPrivate("third", 3);
+        assertThat(registrations.find("tenant", "third").orElseThrow().registrationRevision()).isEqualTo(3L);
+        assertThat(store.findByPhysicalKey("tenant", "provider", "private-root").orElseThrow().workspaceId()).isEqualTo("third");
+        assertThat(registry.listReadable("tenant", "owner", null, 10))
+                .filteredOn(row -> "ACTIVE".equals(row.state()))
+                .singleElement()
+                .satisfies(row -> assertThat(row.workspaceId()).isEqualTo("third"));
+    }
+
+    @Test
+    void removalExemptsSettledChildRelayAndChannelIngressButRefusesLiveOrUndecidedWork() {
+        registerPrivate("personal", 1);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
+                + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, status)"
+                + " VALUES ('tenant', 'history', 'agent', 1, 1, 'personal', 1, 'personal', '.', 'ctx', 1, 'cfg', 'policy', 'ARCHIVED')");
+        for (String[] op : List.of(
+                new String[]{"child-done", "CHILD_SESSION_START", "done"},
+                new String[]{"channel-admitted", "CHANNEL_INGRESS", "admitted"})) {
+            jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                            + " tenant_id, session_id, workspace_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                            + " delivery_state, gmt_create, gmt_modified)"
+                            + " VALUES (?, 'SESSION', 'history', ?, ?, 'tenant', 'history', 'personal', 'SESSION', ?,"
+                            + " 'digest', '{}', ?, 'PENDING', 'PENDING', 1, 1)",
+                    op[0] + "-ref", op[0], op[1], "c".repeat(64), op[2]);
+        }
+        store.manage("tenant", "personal", "owner", "remove", null, "remove-settled");
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal'", String.class))
+                .isEqualTo("REMOVED");
+
+        registerPrivate("busy", 1);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
+                + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, status)"
+                + " VALUES ('tenant', 'busy-history', 'agent', 1, 1, 'busy', 1, 'busy', '.', 'ctx', 1, 'cfg', 'policy', 'ARCHIVED')");
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                        + " tenant_id, session_id, workspace_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                        + " delivery_state, gmt_create, gmt_modified)"
+                        + " VALUES ('other-op-ref', 'SESSION', 'busy-history', 'other-op', 'CLOSE', 'tenant', 'busy-history', 'busy',"
+                        + " 'SESSION', ?, 'digest', '{}', 'done', 'PENDING', 'PENDING', 1, 1)", "d".repeat(64));
+        conflict(() -> store.manage("tenant", "busy", "owner", "remove", null, "busy-remove-1"), "external_workspace_conflict");
+        jdbc.update("DELETE FROM ma_operation WHERE operation_id = 'other-op'");
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, session_id, domain, record_id, revision, gmt_create,"
+                + " record_kind, state, action_id, action_version, options_json)"
+                + " VALUES ('tenant', 'busy-history', 'action', 'act-1', 1, 1, 'ACTION', 'requested', 'act-1', 1, '{}')");
+        conflict(() -> store.manage("tenant", "busy", "owner", "remove", null, "busy-remove-2"), "external_workspace_conflict");
+        jdbc.update("UPDATE ma_session_record SET state = 'decided' WHERE record_id = 'act-1'");
+        store.manage("tenant", "busy", "owner", "remove", null, "busy-remove-3");
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'busy'", String.class))
+                .isEqualTo("REMOVED");
+    }
+
+    @Test
+    void removalIgnoresExpiredImportOperationsAndRecoveryBlockedTurns() {
+        registerPrivate("personal", 1);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id, workspace_generation,"
+                + " workspace_storage_id, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref, status)"
+                + " VALUES ('tenant', 'history', 'agent', 1, 1, 'personal', 1, 'personal', '.', 'ctx', 1, 'cfg', 'policy', 'ARCHIVED')");
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                        + " tenant_id, session_id, workspace_id, target_kind, target_id, request_digest, request_json, state, phase,"
+                        + " delivery_state, gmt_create, gmt_modified)"
+                        + " VALUES ('import-ref', 'SESSION', 'history', 'import-op', 'SESSION_IMPORT', 'tenant', 'history', 'personal',"
+                        + " 'SESSION', ?, 'digest', '{}', 'EXPIRED', 'PENDING', 'PENDING', 1, 1)", "e".repeat(64));
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                        + " error_code, gmt_create, gmt_modified) VALUES ('tenant', 'history', 'turn', 'prompt', '{}', ?,"
+                        + " 'ACCEPTED', 'hosted_workflow_recovery_blocked', 1, 1)", "f".repeat(71));
+        store.manage("tenant", "personal", "owner", "remove", null, "remove-expired");
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal'", String.class))
+                .isEqualTo("REMOVED");
+    }
+
+    @Test
+    void removalGatesSchedulesOnLifecycleStateRatherThanEnabledFlag() {
+        for (String state : List.of("retired", "live")) {
+            boolean enabled = state.equals("retired");
+            String id = "sched-" + state;
+            registerPrivate(id, 1);
+            jdbc.update("INSERT INTO ma_schedule (tenant_id, schedule_id, session_id, workspace_id, actor_id,"
+                            + " record_revision, definition_revision, definition_digest, goal, cron, timezone,"
+                            + " session_mode, overlap, catch_up, catch_up_limit, is_enabled, state, armed_at,"
+                            + " fence, gmt_create, gmt_modified) VALUES ('tenant', ?, ?, ?, 'owner', 1, 1, ?,"
+                            + " 'goal', '0 2 * * *', 'UTC', 'persistent', 'skip', 'none', NULL, ?, ?, 1, 0, 1, 1)",
+                    id + "-row", "session-" + id, id, "0".repeat(64), enabled, state);
+            if (enabled) {
+                store.manage("tenant", id, "owner", "remove", null, "remove-" + id);
+            } else {
+                conflict(() -> store.manage("tenant", id, "owner", "remove", null, "remove-" + id),
+                        "external_workspace_conflict");
+            }
+        }
+    }
+
+    @Test
+    void deterministicMaterializeKeyReplayKeepsCurrentNameForOwnerOnly() {
+        registrations.registerExternalStorage("tenant", "personal:storage", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root", 1),
+                new ExternalStorageRegistration.StorageAlias("personal", "/private/personal", "/private/personal",
+                        "session", "owner", true)));
+        String key = "pw-workspace-" + "a".repeat(32);
+        store.materialize("tenant", "personal", "Initial", "owner", key, null);
+        assertThat(store.materialize("tenant", "personal", "LateSlowName", "owner", key, null).displayName())
+                .isEqualTo("Initial");
+        store.manage("tenant", "personal", "owner", "rename", "UserRename", "rename-1");
+        assertThat(store.materialize("tenant", "personal", "LateSlowName", "owner", key, null).displayName())
+                .isEqualTo("UserRename");
+        assertThat(store.materialize("tenant", "personal", "Initial", "owner", key, null).displayName())
+                .isEqualTo("UserRename");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal'", String.class))
+                .isEqualTo("UserRename");
+        conflict(() -> store.materialize("tenant", "personal", "Hijack", "stranger", key, null), "idempotency_conflict");
+        conflict(() -> store.materialize("tenant", "personal", "Other", "owner", "regular-key", null), "external_workspace_conflict");
+
+        registrations.registerExternalStorage("tenant", "personal2:storage", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root-2", 1),
+                new ExternalStorageRegistration.StorageAlias("personal2", "/private/personal2", "/private/personal2",
+                        "session", "owner", true)));
+        store.materialize("tenant", "personal2", "LegacyA", "owner", "pw-workspace-abc:workspace", null);
+        conflict(() -> store.materialize("tenant", "personal2", "LegacyB", "owner", "pw-workspace-abc:workspace", null), "idempotency_conflict");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'personal2'", String.class))
+                .isEqualTo("LegacyA");
+    }
+
+    @Test
+    void deterministicMaterializeKeyAdoptsLegacyMaterializedWorkspaceWithMatchingOwner() {
+        registerPrivate("legacyw", 1);
+        store.manage("tenant", "legacyw", "owner", "rename", "UserJavaName", "rename-legacy-1");
+        String key = "pw-workspace-" + "b".repeat(32);
+        var adopted = store.materialize("tenant", "legacyw", "NewClientName", "owner", key, null);
+        assertThat(adopted.workspaceId()).isEqualTo("legacyw");
+        assertThat(adopted.displayName()).isEqualTo("UserJavaName");
+        assertThat(store.materialize("tenant", "legacyw", "OtherLabel", "owner", key, null).displayName())
+                .isEqualTo("UserJavaName");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'legacyw'", String.class))
+                .isEqualTo("UserJavaName");
+        conflict(() -> store.materialize("tenant", "legacyw", "StrangerName", "stranger", "pw-workspace-" + "c".repeat(32), null),
+                "external_workspace_conflict");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'legacyw'", String.class))
+                .isEqualTo("UserJavaName");
+    }
+
+    @Test
+    void workerRegistrationRecoversOnlyMatchingLegacyStorage() {
+        var identity = new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-storage-only", 1);
+        var original = new ExternalStorageRegistration(identity, new ExternalStorageRegistration.StorageAlias(
+                "personal", "/personal/personal", "/personal/personal", "session", "owner", true));
+        registrations.registerExternalStorage("tenant", "lost:storage", original);
+        registrations.updateExternalStorageCapabilities("tenant", "provider", "personal", true);
+        String key = "pw-storage-" + "a".repeat(32);
+        var changed = new ExternalStorageRegistration(identity, new ExternalStorageRegistration.StorageAlias(
+                "personal", "/personal/personal", "/personal/personal", "workspace", "owner", true));
+        conflict(() -> registrations.registerExternalStorage("tenant", key, changed), "alias_conflict");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isZero();
+        var recovered = registrations.registerExternalStorage("tenant", key, original);
+        assertThat(registrations.registerExternalStorage("tenant", key, original)).isEqualTo(recovered);
+        assertThat(registrations.find("tenant", "personal").orElseThrow().foregroundShellSupported()).isTrue();
+        conflict(() -> registrations.registerExternalStorage("tenant", key, changed), "idempotency_conflict");
+    }
+
+    @Test
+    void deterministicMaterializeKeyWithRulesReplaysNameAgnostically() {
+        registrations.registerExternalStorage("tenant", "rulepw:storage", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "rulepw-root", 1L),
+                new ExternalStorageRegistration.StorageAlias("rulepw", "/private/rulepw", "/private/rulepw",
+                        "session", "owner", true)));
+        String key = "pw-workspace-" + "f".repeat(32);
+        var rules = List.of(new WorkspaceRules.RuleFile(".qwen/rules/a.md", "A"));
+        var created = store.materialize("tenant", "rulepw", "Initial", "owner", key, null, rules);
+        var replayed = store.materialize("tenant", "rulepw", "Renamed", "owner", key, null, rules);
+        assertThat(replayed.displayName()).isEqualTo(created.displayName());
+        assertThat(replayed.materializationId()).isEqualTo(created.materializationId());
+        conflict(() -> store.materialize("tenant", "rulepw", "Initial", "owner", key, null,
+                List.of(new WorkspaceRules.RuleFile(".qwen/rules/a.md", "B"))), "idempotency_conflict");
+    }
+
+    @Test
+    void workerRegistrationAdoptsUnmaterializedRebindStorageUnderLegacyKey() {
+        var identity = new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root", 2L);
+        var registration = new ExternalStorageRegistration(identity, new ExternalStorageRegistration.StorageAlias(
+                "rebind", "/private/rebind", "/private/rebind", "session", "owner", true));
+        registrations.registerExternalStorage("tenant", "pw-reg-rebind:storage", registration);
+        String key = "pw-storage-" + "c".repeat(32);
+        var recovered = registrations.registerExternalStorage("tenant", key, registration);
+        assertThat(recovered).isEqualTo(registrations.registerExternalStorage("tenant", key, registration));
+        assertThat(registrations.find("tenant", "rebind").orElseThrow().registrationRevision()).isEqualTo(2L);
+        var changed = new ExternalStorageRegistration(identity, new ExternalStorageRegistration.StorageAlias(
+                "rebind", "/private/rebind", "/private/rebind", "workspace", "owner", true));
+        conflict(() -> registrations.registerExternalStorage("tenant", "pw-storage-" + "e".repeat(32), changed),
+                "alias_conflict");
+    }
+
+    @Test
+    void deterministicMaterializeKeyAdoptsStorageOnlyLegacyPartialCommit() {
+        registrations.registerExternalStorage("tenant", "storageonly:storage", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-storage-only", 1),
+                new ExternalStorageRegistration.StorageAlias("storageonly", "/private/storageonly", "/private/storageonly",
+                        "session", "owner", true)));
+        String key = "pw-workspace-" + "d".repeat(32);
+        var created = store.materialize("tenant", "storageonly", "RetryLabel", "owner", key, null);
+        assertThat(created.workspaceId()).isEqualTo("storageonly");
+        assertThat(created.displayName()).isEqualTo("RetryLabel");
+        assertThat(store.materialize("tenant", "storageonly", "AnotherLabel", "owner", key, null).displayName())
+                .isEqualTo("RetryLabel");
+    }
+
+    @Test
+    void refusesSharedForeignRevokedAndFencedExternalWorkspaces() {
+        store.materialize("tenant", "workspace", "Shared", "owner", "shared", null);
+        conflict(() -> store.manage("tenant", "workspace", "owner", "remove", null, "k"), "external_workspace_conflict");
+        registerPrivate("personal", 1);
+        conflict(() -> store.manage("foreign", "personal", "owner", "remove", null, "k"), "external_workspace_conflict");
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = 'busy' WHERE storage_id = 'personal'");
+        conflict(() -> store.manage("tenant", "personal", "owner", "remove", null, "k"), "external_workspace_conflict");
+        jdbc.update("UPDATE ma_storage SET fence_operation_id = NULL WHERE storage_id = 'personal'");
+        jdbc.update("UPDATE ma_workspace_access SET role = 'READER' WHERE workspace_id = 'personal'");
+        conflict(() -> store.manage("tenant", "personal", "owner", "remove", null, "k"), "external_workspace_conflict");
+        assertThat(registrations.find("tenant", "personal")).isPresent();
+    }
+
+    private void registerPrivate(String workspace, long revision) {
+        registrations.registerExternalStorage("tenant", workspace + ":storage", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root", revision),
+                new ExternalStorageRegistration.StorageAlias(workspace, "/private/" + workspace, "/private/" + workspace,
+                        "session", "owner", true)));
+        store.materialize("tenant", workspace, "Before", "owner", workspace, null);
+    }
+
     private void register(String tenant, String workspace) {
         registrations.registerExternalStorage(tenant, "registration-" + workspace,
                 new ExternalStorageRegistration(new ExternalStorageRegistration.ExternalStorageIdentity("provider", tenant + "-" + workspace, 1),
@@ -1566,7 +1843,11 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     private MockHttpServletRequestBuilder operator() {
-        return post(ROUTE).contentType("application/json").header("X-Qwen-Tenant-Id", "tenant")
+        return operator(ROUTE);
+    }
+
+    private MockHttpServletRequestBuilder operator(String route) {
+        return post(route).contentType("application/json").header("X-Qwen-Tenant-Id", "tenant")
                 .header("Authorization", "Bearer operator-secret").with(request -> {
                     request.setLocalAddr("127.0.0.1");
                     request.setRemoteAddr("127.0.0.1");

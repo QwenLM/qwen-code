@@ -626,6 +626,10 @@ export interface ToolResult {
   codeModeData?: CodeModeData;
   /** In-process projection used only after a nested shell call settles. */
   projectCodeModeShell?: ProjectShellReceipt;
+  /** Verified read-only shell fingerprint propagated by code mode exec. */
+  shellReadKey?: string;
+  /** Merged active execution duration (ms) of nested read-only shell calls in code mode exec. */
+  shellReadDurationMs?: number;
   /** Numeric size before a producer reduces its semantic result. */
   rawOutputSize?: ToolOutputSize | null;
   /**

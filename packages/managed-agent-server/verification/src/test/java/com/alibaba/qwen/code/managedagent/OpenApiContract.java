@@ -92,6 +92,10 @@ final class OpenApiContract {
         return properties;
     }
 
+    boolean hasSchema(String schemaName) {
+        return !spec.at("/components/schemas/" + schemaName).isMissingNode();
+    }
+
     private void collectProperties(JsonNode schema,
             Map<String, Boolean> properties) {
         if (schema.has("$ref")) {

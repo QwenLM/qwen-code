@@ -4,27 +4,62 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
-import { BackupService } from '@qwen-code/serve/backup/engine.js';
-import { OssBackupStorage } from '@qwen-code/serve/backup/oss.js';
+import type { BackupService } from '@qwen-code/serve/backup/engine.js';
 import { loadOwnerBackupTargets } from '@qwen-code/serve/backup/owner-config.js';
+import { isValidBackupInterval } from '@qwen-code/serve/backup/scheduler.js';
+import { openBackupTarget } from '@qwen-code/serve/backup/targets.js';
+
+export type BackupStatus =
+  | 'empty'
+  | 'available'
+  | 'incomplete'
+  | 'unavailable'
+  | 'stale'
+  | 'fresh';
+
+export type BackupStatusResult =
+  | { status: 'unavailable' }
+  | { status: 'empty'; snapshotCount: 0 }
+  | {
+      status: Exclude<BackupStatus, 'empty' | 'unavailable'>;
+      intervalMinutes?: number;
+      snapshotCount: number;
+      latest: {
+        snapshotId: string;
+        createdAt: string;
+        ageSeconds: number | null;
+      };
+    };
+
+const healthyStatuses: Record<BackupStatus, boolean> = {
+  available: true,
+  fresh: true,
+  empty: false,
+  incomplete: false,
+  stale: false,
+  unavailable: false,
+};
+
+export function isHealthyBackupStatus(status: BackupStatus): boolean {
+  return healthyStatuses[status];
+}
 
 export async function backupStatus(
   service: BackupService,
   intervalMinutes?: number,
-) {
+): Promise<Exclude<BackupStatusResult, { status: 'unavailable' }>> {
   let incomplete = false;
   const snapshots = await service.list(() => {
     incomplete = true;
   });
   const snapshotCount = snapshots.length;
-  if (!snapshotCount) return { status: 'empty', snapshotCount };
+  if (!snapshotCount) return { status: 'empty', snapshotCount: 0 };
   const { snapshotId, createdAt } = snapshots.reduce((latest, item) =>
     Date.parse(item.createdAt) > Date.parse(latest.createdAt) ? item : latest,
   );
   const age = Date.now() - Date.parse(createdAt);
   const ageSeconds = age >= 0 ? Math.floor(age / 1000) : null;
-  let status = 'available';
+  let status: Exclude<BackupStatus, 'empty' | 'unavailable'> = 'available';
   if (incomplete || ageSeconds === null) status = 'incomplete';
   else if (intervalMinutes !== undefined)
     status = age > intervalMinutes * 60_000 ? 'stale' : 'fresh';
@@ -36,38 +71,17 @@ export async function backupStatus(
   };
 }
 
-export async function configuredStatus(file: string, protectedRoots: string[]) {
+export async function configuredStatus(
+  file: string,
+  protectedRoots: string[],
+): Promise<BackupStatusResult[]> {
   const targets = await loadOwnerBackupTargets(file, protectedRoots);
-  const results = [];
+  const results: BackupStatusResult[] = [];
   for (const target of targets) {
-    const { intervalMinutes, repositoryId } = target;
+    const { intervalMinutes } = target;
     try {
-      if (
-        !Number.isInteger(intervalMinutes) ||
-        intervalMinutes < 1 ||
-        intervalMinutes * 60_000 > 0x7fffffff
-      )
-        throw new Error();
-      const storage =
-        target.type === 'directory'
-          ? await DirectoryBackupStorage.open({
-              directory: target.directory,
-              repositoryId,
-              protectedRoots,
-            })
-          : new OssBackupStorage({
-              bucket: target.bucket,
-              region: target.region,
-              prefix: target.prefix,
-              repositoryId,
-              credentials: await target.loadCredentials(),
-            });
-      const key = await target.loadRecoveryKey();
-      const service = await BackupService.open(
-        storage,
-        repositoryId,
-        key,
-      ).finally(() => key.fill(0));
+      if (!isValidBackupInterval(intervalMinutes)) throw new Error();
+      const service = await openBackupTarget(target, protectedRoots);
       results.push(await backupStatus(service, intervalMinutes));
     } catch {
       results.push({ status: 'unavailable' });

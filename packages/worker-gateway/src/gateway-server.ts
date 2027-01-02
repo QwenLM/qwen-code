@@ -368,14 +368,17 @@ export async function createWorkerGateway(
           nodeId,
           tokenGeneration,
         ),
-      recordHeartbeat: (worker, command) => {
-        workerService.recordHeartbeat(worker, command);
-      },
+      recordHeartbeat: (worker, command) =>
+        workerService.recordHeartbeat(worker, command).lastHeartbeatAt,
       markConnectionOffline: (tenantId, nodeId, connectionId) => {
         workerService.markConnectionOffline(tenantId, nodeId, connectionId);
       },
     },
-    { now, maxTerminalChannelsPerNode },
+    {
+      now,
+      offlineGraceMs: config.offlineGraceMs,
+      maxTerminalChannelsPerNode,
+    },
   );
   streamRegistryRef = streamRegistry;
 
@@ -508,7 +511,12 @@ export async function createWorkerGateway(
     }
     if (
       lease.leaseEpoch !== leaseEpoch ||
-      (lease.state === 'STOPPED') !== receiptOnly
+      (lease.state === 'STOPPED') !== receiptOnly ||
+      store.removedWorkspaceRevision(
+        lease.tenantId,
+        lease.actorId,
+        lease.workspaceId,
+      ) !== null
     ) {
       throw new GatewayError(
         403,
@@ -675,6 +683,11 @@ export async function createWorkerGateway(
         allowedRoots: asStringArray(body['allowedRoots']),
         resources: body['resources'],
       });
+      streamRegistry.evictStreamForPoll(
+        worker.tenantId,
+        worker.nodeId,
+        connectionId,
+      );
       const pollAbort = new AbortController();
       const onResClose = () => {
         if (!res.writableEnded) {
@@ -921,6 +934,65 @@ export async function createWorkerGateway(
       return;
     }
 
+    const action =
+      /^\/v1\/personal-workers\/workspaces\/([^/]+)\/(git|manage|worktree)$/.exec(
+        pathname,
+      );
+    if (method === 'POST' && action) {
+      if (!config.managementToken?.trim()) {
+        throw new GatewayError(
+          403,
+          'management_unauthorized',
+          'Workspace actions require management authentication.',
+        );
+      }
+      const { tenantId, actorId } = requireActorHeaders(req);
+      const workspaceId = decodePathSegment(action[1]!);
+      const body = await readJsonObjectBody(req, CONTROL_BODY_LIMIT_BYTES);
+      const operation = body['operation'];
+      const keys = Object.keys(body).length;
+      if (
+        action[2] === 'git' &&
+        keys === 1 &&
+        (operation === 'status' || operation === 'diff')
+      ) {
+        const result = await workerService.workspaceGit(
+          tenantId,
+          actorId,
+          workspaceId,
+          operation,
+        );
+        writeJson(res, 200, result);
+        return;
+      }
+      if (
+        action[2] === 'manage' &&
+        ((operation === 'remove' && keys === 1) ||
+          (operation === 'rename' && keys === 2))
+      ) {
+        workerService.manageWorkspace(
+          tenantId,
+          actorId,
+          workspaceId,
+          singleHeader(req.headers, 'x-qwen-workspace-revision'),
+          operation === 'remove' ? null : asString(body['displayName']),
+        );
+        writeJson(res, 200, { ok: true });
+        return;
+      }
+      if (action[2] === 'worktree') {
+        const rev = singleHeader(req.headers, 'x-qwen-workspace-revision');
+        const req0 = { tenantId, actorId, workspaceId, body, rev };
+        writeJson(res, 200, await workerService.workspaceWorktree(req0));
+        return;
+      }
+      throw new GatewayError(
+        400,
+        'invalid_operation',
+        'Invalid workspace operation.',
+      );
+    }
+
     const wsDetailMatch = /^\/v1\/personal-workers\/workspaces\/([^/]+)$/.exec(
       pathname,
     );
@@ -932,6 +1004,9 @@ export async function createWorkerGateway(
         actorId,
         workspaceId,
       );
+      if (config.managementToken?.trim()) {
+        res.setHeader('X-Qwen-Workspace-Management', '1');
+      }
       writeJson(res, 200, workspace);
       return;
     }
@@ -1102,6 +1177,11 @@ export async function createWorkerGateway(
     }
     if (pathname === '/reattach') {
       const response = await providerService.reattach(body);
+      writeJson(res, 200, response);
+      return;
+    }
+    if (pathname === '/workspace-files') {
+      const response = await providerService.workspaceFiles(body);
       writeJson(res, 200, response);
       return;
     }

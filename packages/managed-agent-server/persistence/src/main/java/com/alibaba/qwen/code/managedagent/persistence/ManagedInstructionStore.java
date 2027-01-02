@@ -293,6 +293,11 @@ public class ManagedInstructionStore {
     }
 
     private void requireAccess(String tenant, String actor, String workspaceId, WorkspaceAccess required) {
+        requireAccess(workspaces, tenant, actor, workspaceId, required);
+    }
+
+    static void requireAccess(ManagedWorkspaceRegistry workspaces, String tenant, String actor, String workspaceId,
+            WorkspaceAccess required) {
         requireActor(tenant, actor);
         WorkspaceAccess access = workspaces.accessOf(tenant, actor, workspaceId);
         if (!access.canRead()) {
@@ -300,7 +305,7 @@ public class ManagedInstructionStore {
         }
         if (!access.atLeast(required)) {
             throw new ManagedAgentException(403, "workspace_forbidden",
-                    "Changing Workspace instructions requires a Workspace operator.");
+                    "Changing Workspace instructions or rules requires a Workspace operator.");
         }
     }
 

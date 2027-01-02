@@ -7,8 +7,18 @@ import java.util.List;
 import java.util.Map;
 
 public interface ManagedAgentSettings {
+    String LOCAL_OPERATOR_ACTOR_ID = "local-user";
+
     public default boolean isSessionComponentTimingsEnabled() {
         return false;
+    }
+
+    public default boolean defaultWorkspaceSessionsToPrivate() {
+        return false;
+    }
+
+    public default String localOperatorActorId() {
+        return LOCAL_OPERATOR_ACTOR_ID;
     }
 
     public Harness getHarness();
@@ -106,6 +116,7 @@ public interface ManagedAgentSettings {
         public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }
         /** Lets a Session hand a task to a Session of another Workspace. */
         public default boolean isCrossWorkspaceDelegationEnabled() { return false; }
+        public default boolean isSameWorkspaceWorktreeDelegationEnabled() { return false; }
         public boolean isWorkspaceShellEnabled();
         /**
          * Explicit switch for the external foreground-Shell profile. The full
@@ -385,6 +396,7 @@ public interface ManagedAgentSettings {
         public int getScannerThreads();
         public int getScannerQueueCapacity();
         public int getScannerPagesPerScan();
+        public boolean isShardingEnabled();
     }
     public interface Channels {
         public boolean isEnabled();

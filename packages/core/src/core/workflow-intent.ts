@@ -125,10 +125,9 @@ export function buildWorkflowSteeringNotice(
         ? 'This session runs named workflows only: if a saved or extension workflow fits ' +
           'this request, run it with the Workflow tool as { name, args }, and ' +
           'do not write a workflow script. If none fits, proceed normally.'
-        : 'If this request benefits from orchestrating multiple steps or subagents, strongly prefer ' +
-          'the Workflow tool — author a script using phase(), log(), agent(), and ' +
-          'parallel()/pipeline() — over ad-hoc sequential tool calls. If a workflow ' +
-          'is not a good fit for this request, proceed normally.'),
+        : 'Respect explicit tool choices. Otherwise, proceed normally for a single step, ' +
+          'use ordinary tool calls for a few independent checks, and consider the Workflow tool ' +
+          'for multi-stage fan-out with verification and synthesis.'),
   ];
   if (options.bridgeWorkflowTool) {
     parts.push(toolSearchBridgeSentence(ToolDisplayNames.WORKFLOW));

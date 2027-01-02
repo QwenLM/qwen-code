@@ -27,7 +27,10 @@ import { describe, expect, it, vi } from 'vitest';
 import * as hostedHistory from './hosted-file-history.js';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
-import { ManagedSessionStoreTransportError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import {
+  ManagedSessionStoreHttpError,
+  ManagedSessionStoreTransportError,
+} from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { channelInputId } from '@qwen-code/qwen-code-core/managed-runtime/managed-channel-operations.js';
@@ -481,6 +484,33 @@ describe('Hosted Harness no-tool session', () => {
         ),
     ).toHaveLength(0);
     expect(state.model).not.toHaveBeenCalled();
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).set(
+      'X-Qwen-Client-Id',
+      clientId,
+    );
+  });
+
+  it('tells a channel envelope that is gone from one the Store may still serve', async () => {
+    const { turnId, server, clientId, resident } =
+      await loadChannelWakePark('queued');
+    const { deps } = resident.monitorWake as unknown as {
+      deps: { next(): Promise<unknown> };
+    };
+    const gone = new ManagedSessionStoreHttpError(
+      404,
+      'managed_session_resource_not_found',
+      'No envelope',
+    );
+    vi.spyOn(LocalManagedSessionResourceStore.prototype, 'read')
+      .mockRejectedValueOnce(new ManagedSessionStoreTransportError('offline'))
+      .mockRejectedValueOnce(gone);
+    await expect(deps.next()).rejects.toThrow('offline');
+    await expect(deps.next()).resolves.toEqual({
+      turnId,
+      source: 'channel',
+      text: '',
+      unreadable: gone,
+    });
     await headers(supertest(server).delete(`/session/${SESSION_ID}`)).set(
       'X-Qwen-Client-Id',
       clientId,

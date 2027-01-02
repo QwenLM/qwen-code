@@ -12,7 +12,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { describe, expect, it, vi } from 'vitest';
 import { derivePrAttention } from '../../utils/prAttention';
-import { SESSION_PR_ACTIONS_FEATURE } from '../sidebar/session-pr-actions';
+import {
+  SESSION_PR_ACTIONS_FEATURE,
+  SESSION_PR_RETARGET_FEATURE,
+} from '../sidebar/session-pr-actions';
 import { SESSION_PR_REFRESH_FEATURE } from '../sidebar/session-pr-refresh';
 import {
   buildPrBarDirectActions,
@@ -575,6 +578,7 @@ describe('createPrBarDirectActionsHost', () => {
       workspaces: [makeWorkspace('/repo', { primary: true })],
       features: [
         SESSION_PR_ACTIONS_FEATURE,
+        SESSION_PR_RETARGET_FEATURE,
         SESSION_PR_REFRESH_FEATURE,
         WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
       ],
@@ -582,6 +586,9 @@ describe('createPrBarDirectActionsHost', () => {
       refreshWorkspace,
     });
     expect(trustedHost?.prActions?.updateBranch).toBeTypeOf('function');
+    expect(trustedHost?.prActions?.retarget?.getRetargetInfo).toBeTypeOf(
+      'function',
+    );
     expect(trustedHost?.refreshPr).toBeTypeOf('function');
     expect(trustedHost?.sessionId).toBe('s1');
     expect(trustedHost?.workspaceScope).toEqual({

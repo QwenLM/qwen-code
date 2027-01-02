@@ -501,7 +501,7 @@ jobs:
         env:
           # GitHub forbids self-approval, so use an identity distinct from
           # CI_DEV_BOT_PAT. The org disables PR creation with GITHUB_TOKEN.
-          GITHUB_TOKEN: '${{ secrets.CI_REVIEW_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           RELEASE_BRANCH: '${{ needs.prepare.outputs.release_branch }}'
           RELEASE_TAG: '${{ env.RELEASE_TAG }}'
         run: |-

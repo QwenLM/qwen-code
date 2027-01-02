@@ -345,3 +345,76 @@ it('only reopens grants after a confirmed disconnect, without shell or token', a
     false,
   );
 });
+
+it('displays the worker version badge and restart hint when running an older version', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...running,
+      cliVersion: 'v0.36.0',
+      runningVersion: 'v0.35.0',
+    }),
+  );
+  await render('en');
+  expect(
+    host
+      .querySelector('[data-managed-local-worker-version]')
+      ?.getAttribute('data-managed-local-worker-version'),
+  ).toBe('0.35.0');
+  expect(
+    host.querySelector('[data-managed-local-worker-version]')?.textContent,
+  ).toBe('v0.35.0');
+  expect(
+    host.querySelector('[data-managed-local-worker-restart-required="true"]')
+      ?.textContent,
+  ).toBe('Restart worker to apply v0.36.0.');
+});
+
+it('omits the restart hint when paired and stopped', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...running,
+      running: false,
+      cliVersion: '0.36.0',
+      runningVersion: '0.35.0',
+    }),
+  );
+  await render('zh-CN');
+  expect(
+    host.querySelector('[data-managed-local-worker-version]')?.textContent,
+  ).toBe('v0.36.0');
+  expect(
+    host.querySelector('[data-managed-local-worker-restart-required="true"]'),
+  ).toBeNull();
+});
+
+it('omits the restart hint when the running version only differs by a leading v', async () => {
+  // Separate mount: the fetch effect runs once per mount, so reusing the root
+  // would leave the second mock unconsumed and the assertion vacuous.
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...running,
+      cliVersion: '0.36.0',
+      runningVersion: 'v0.36.0',
+    }),
+  );
+  await render('zh-CN');
+  expect(
+    host.querySelector('[data-managed-local-worker-version]')?.textContent,
+  ).toBe('v0.36.0');
+  expect(
+    host.querySelector('[data-managed-local-worker-restart-required="true"]'),
+  ).toBeNull();
+});
+
+it('handles non-string or unknown version payloads without crashing or rendering vunknown', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...running,
+      cliVersion: 123,
+      runningVersion: 'unknown',
+    }),
+  );
+  await render('en');
+  expect(host.querySelector('[data-managed-local-worker-version]')).toBeNull();
+  expect(host.textContent).not.toContain('vunknown');
+});

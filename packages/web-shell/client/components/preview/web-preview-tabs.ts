@@ -92,15 +92,90 @@ export function removePendingPreviews<T extends { id: string; kind: string }>(
   tabIds: ReadonlySet<string>,
 ) {
   if (!state) return false;
-  const tabs = state.tabs.filter(
-    (tab) => tab.kind !== 'web_preview' || !tabIds.has(tab.id),
-  );
+  const tabs = state.tabs.filter((tab) => !tabIds.has(tab.id));
   if (tabs.length === state.tabs.length) return false;
   state.tabs = tabs;
   if (state.activeTabId && tabIds.has(state.activeTabId))
     state.activeTabId = tabs[0]?.id ?? null;
   if (tabs.length === 0) state.open = false;
   return true;
+}
+
+export function preserveMountedPreviewOrder(
+  tabs: readonly ArtifactPanelTab[],
+  mountedTabs: readonly ArtifactPanelTab[],
+): ArtifactPanelTab[] {
+  const mountedOrder = new Map<string, number>();
+  for (const tab of mountedTabs) {
+    if (tab.kind === 'web_preview') mountedOrder.set(tab.id, mountedOrder.size);
+  }
+  if (mountedOrder.size === 0) return [...tabs];
+  const previews = tabs.filter(
+    (tab): tab is PreviewTab => tab.kind === 'web_preview',
+  );
+  const ordered = [...previews].sort((a, b) => {
+    const left = mountedOrder.get(a.id);
+    const right = mountedOrder.get(b.id);
+    if (left !== undefined && right !== undefined) return left - right;
+    if (left !== undefined) return -1;
+    if (right !== undefined) return 1;
+    return 0;
+  });
+  let index = 0;
+  return tabs.map((tab) =>
+    tab.kind === 'web_preview' ? ordered[index++]! : tab,
+  );
+}
+
+export function restoreArtifactPanelTabs({
+  candidateTabs,
+  currentById,
+  tabsOpenedDuringRestore,
+  removedSideTaskSessionIds,
+  closedTabIds,
+  splitViewSettled,
+  mainView,
+  splitSessionIds,
+}: {
+  candidateTabs: readonly ArtifactPanelTab[];
+  currentById: ReadonlyMap<string, ArtifactPanelTab>;
+  tabsOpenedDuringRestore: readonly ArtifactPanelTab[];
+  removedSideTaskSessionIds: ReadonlySet<string>;
+  closedTabIds: ReadonlySet<string>;
+  splitViewSettled: boolean;
+  mainView: unknown;
+  splitSessionIds: readonly string[];
+}): ArtifactPanelTab[] {
+  const merged = candidateTabs.filter((tab) => {
+    // A tab reopened after a close supersedes the pending restore snapshot.
+    if (
+      !currentById.has(tab.id) &&
+      (closedTabIds.has(tab.id) || tab.kind === 'web_preview')
+    ) {
+      return false;
+    }
+    if (
+      tab.kind === 'side_task' &&
+      tab.sessionId &&
+      removedSideTaskSessionIds.has(tab.sessionId)
+    ) {
+      return false;
+    }
+    return (
+      // Once the split decision is final, drop stale pane-bound tabs before
+      // they can be selected active and mount a foreign collection; while
+      // the decision is pending, commit and let the settled sweep reclaim.
+      !splitViewSettled ||
+      !(
+        (tab.kind === 'token_usage' || tab.kind === 'context_usage') &&
+        tab.closeWithPane &&
+        (mainView !== 'split' ||
+          tab.sessionId === undefined ||
+          !splitSessionIds.includes(tab.sessionId))
+      )
+    );
+  });
+  return preserveMountedPreviewOrder(merged, tabsOpenedDuringRestore);
 }
 
 export function updatePreviewTab(

@@ -8,6 +8,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import type { ManagedSidebarWorkspaceOption } from '../managed/managed-sidebar-bridge';
+import type { WorkspaceSlot } from './MixedWorkspaceList';
 import { SIDEBAR_NESTED_OVERLAY_SELECTOR } from './sidebar-drawer-overlays';
 import {
   SessionSortMenu,
@@ -21,6 +22,7 @@ import {
   writeWorkspaceFilter,
   type SessionGroupBy,
   type SessionSort,
+  type SessionView,
   type WorkspaceFilter,
 } from './SessionSortMenu';
 
@@ -80,6 +82,8 @@ afterEach(async () => {
 });
 
 async function renderMenu({
+  view,
+  onViewChange,
   value = 'updatedAt',
   workspaceValue = 'all',
   groupValue = 'workspace',
@@ -97,8 +101,12 @@ async function renderMenu({
   questionEnabled,
   menuWorkspaces = workspaces,
   menuWorkspaceOrder = [],
+  menuWorkspaceSlots,
+  menuManagedWorkspaceOrder,
   menuManagedSourcePresent,
 }: {
+  view?: SessionView;
+  onViewChange?: (view: SessionView) => void;
   value?: SessionSort;
   workspaceValue?: WorkspaceFilter;
   groupValue?: SessionGroupBy;
@@ -116,6 +124,8 @@ async function renderMenu({
   questionEnabled?: boolean;
   menuWorkspaces?: readonly DaemonWorkspaceCapability[];
   menuWorkspaceOrder?: readonly string[];
+  menuWorkspaceSlots?: readonly WorkspaceSlot[];
+  menuManagedWorkspaceOrder?: readonly string[];
   menuManagedSourcePresent?: boolean;
 } = {}) {
   const resolvedManagedSource =
@@ -124,6 +134,8 @@ async function renderMenu({
     root.render(
       <I18nProvider language="en">
         <SessionSortMenu
+          view={view}
+          onViewChange={onViewChange}
           detailed={detailed}
           onDetailedChange={onDetailedChange}
           value={value}
@@ -137,6 +149,8 @@ async function renderMenu({
           managedWorkspaces={managedWorkspaces}
           managedSourcePresent={resolvedManagedSource}
           workspaceOrder={menuWorkspaceOrder}
+          workspaceSlots={menuWorkspaceSlots}
+          managedWorkspaceOrder={menuManagedWorkspaceOrder}
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
           questionEnabled={questionEnabled}
@@ -224,6 +238,62 @@ describe('SessionSortMenu', () => {
     );
     expect(trigger?.classList.contains('lucide-list-filter')).toBe(true);
   });
+
+  it.each([false, true])(
+    'switches views without changing workspace preferences (touch=%s)',
+    async (touchFriendly) => {
+      const onViewChange = vi.fn();
+      const onChange = vi.fn();
+      const onGroupChange = vi.fn();
+      const props = { touchFriendly, onViewChange, onChange, onGroupChange };
+      const viewGroup = () =>
+        document.body.querySelector('[role="group"][aria-label="View by"]');
+      await renderMenu({ touchFriendly });
+      await openMenu();
+      expect(viewGroup()).toBeNull();
+      await renderMenu(props);
+      const options = viewGroup()!.querySelectorAll<HTMLElement>(
+        '[role="menuitemradio"]',
+      );
+      expect(Array.from(options, (item) => item.textContent)).toEqual([
+        'Workspace',
+        'Recently visited',
+        'Recent activity',
+      ]);
+      expect(options[0]!.getAttribute('aria-checked')).toBe('true');
+      expect(document.body.textContent).toContain('Group by');
+      expect(document.body.textContent).toContain('Sort by');
+      await tap(options[1]!);
+      expect(onViewChange).toHaveBeenCalledWith('visited');
+      const trigger = container.querySelector(
+        'button[aria-label="Display options"]',
+      );
+      await vi.waitFor(() => {
+        expect(viewGroup()).toBeNull();
+        expect(document.activeElement).toBe(trigger);
+      });
+      await renderMenu({ ...props, view: 'visited' });
+      await openMenu();
+      expect(
+        viewGroup()!.querySelector('[aria-checked="true"]')?.textContent,
+      ).toBe('Recently visited');
+      expect(document.body.textContent).not.toContain('Group by');
+      expect(document.body.textContent).not.toContain('Sort by');
+      expect(menuItem('Workspace')).toBeDefined();
+      expect(document.body.textContent).toContain('Session layout');
+      await tap(radioByText(viewGroup()!, 'Recent activity')!);
+      expect(onViewChange).toHaveBeenLastCalledWith('activity');
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onGroupChange).not.toHaveBeenCalled();
+
+      await renderMenu({ ...props, view: 'activity' });
+      await openMenu();
+      await tap(menuItem('Restore defaults')!);
+      expect(onViewChange).toHaveBeenLastCalledWith('workspace');
+      expect(onChange).toHaveBeenCalledWith('updatedAt');
+      expect(onGroupChange).toHaveBeenCalledWith('workspace');
+    },
+  );
 
   it('keeps session sorting in a submenu and persists it per host', async () => {
     expect(readSessionSort('a')).toBe('updatedAt');
@@ -507,6 +577,43 @@ it('keeps the sidebar order while the managed catalog is empty', async () => {
     'Live sessions',
   ]);
 });
+
+it.each([
+  ['desktop', false],
+  ['touch', true],
+] as const)(
+  'orders mixed workspace options by the saved slots and managed order in the %s menu',
+  async (_mode, touchFriendly) => {
+    await renderMenu({
+      touchFriendly,
+      managedWorkspaces: [
+        { workspaceId: 'ws-cloud', label: 'Cloud Alpha' },
+        { workspaceId: 'ws-zulu', label: 'Zulu Cloud' },
+      ],
+      menuManagedWorkspaceOrder: ['ws-zulu', 'ws-cloud'],
+      menuWorkspaceSlots: ['managed', 'managed', 'local'],
+    });
+    await openMenu();
+    let picker: ParentNode = document.body;
+    if (touchFriendly) {
+      await tap(workspaceTrigger(sortSheet()!));
+      picker = sortSheet()!;
+    } else {
+      await openSubmenu('Workspace');
+    }
+    const labels = [...picker.querySelectorAll('[role="menuitemradio"]')]
+      .map((item) => item.textContent)
+      .filter((label) =>
+        /Cloud Alpha|Zulu Cloud|Qwen Code|opencode/.test(label ?? ''),
+      );
+    expect(labels).toEqual([
+      'Zulu CloudManaged',
+      'Cloud AlphaManaged',
+      'opencodeLocal',
+      'Qwen CodeLocal',
+    ]);
+  },
+);
 
 it.each([
   ['desktop', false],

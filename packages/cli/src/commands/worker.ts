@@ -10,6 +10,7 @@ import type { Argv, CommandModule } from 'yargs';
 import { delay } from '@qwen-code/qwen-code-core/utils/retry.js';
 import { getCliVersion } from '../utils/version.js';
 import {
+  PERSONAL_WORKER_PROTOCOL_VERSION,
   PersonalWorkerAgent,
   enrollWithToken,
   pollDevicePairing,
@@ -497,6 +498,7 @@ export const workerCommand: CommandModule = {
             );
             return;
           }
+          const clientVersion = await getCliVersion().catch(() => 'unknown');
           process.stdout.write(
             `${JSON.stringify(
               {
@@ -506,6 +508,12 @@ export const workerCommand: CommandModule = {
                 allowedRoots: loaded.allowedRoots,
                 allowShell: loaded.allowShell,
                 configPath,
+                // This command only reads the on-disk config, so the version
+                // here describes the CLI doing the query, not the worker.
+                queryingCli: {
+                  clientVersion,
+                  protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
+                },
               },
               null,
               2,

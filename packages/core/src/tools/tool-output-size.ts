@@ -5,6 +5,7 @@
  */
 
 import type { Part, PartListUnion } from '@google/genai';
+import { createHash } from 'node:crypto';
 import type { Config } from '../config/config.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
 import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
@@ -50,6 +51,10 @@ export interface ToolOutputProvenance {
   shellFailure?: ShellFailure;
   /** Executed read-only command and complete output, without renderer metadata. */
   shellReadKey?: string;
+  /** Executed unknown-effect foreground command and complete exit-0 output (never writes). */
+  shellUnknownKey?: string;
+  /** Active execution duration (ms) of the verified read-only shell command(s), excluding approval waits. */
+  shellReadDurationMs?: number;
 }
 
 const provenanceKey = Symbol('tool-output-provenance');
@@ -154,15 +159,20 @@ export function recordShellFailure(
   };
 }
 
+export interface ShellStallKeys {
+  shellReadKey?: string;
+  shellUnknownKey?: string;
+}
+
 // Classify the command after hook rewrites. The model-facing text includes a
 // different process group ID on each run, so fingerprint the process output.
 // The classifier needs the directory the command ran in, which is also the
 // field the fingerprint below uses: a local `diff.external` or `core.fsmonitor`
 // makes `git diff`/`git status` run an external program.
-export async function getShellReadKey(
+export async function getShellStallKeys(
   params: object,
   result: Pick<ToolResult, 'returnDisplay' | 'persistedOutputFiles'>,
-): Promise<string | undefined> {
+): Promise<ShellStallKeys> {
   const display = result.returnDisplay;
   const {
     command,
@@ -181,19 +191,54 @@ export async function getShellReadKey(
     // Even an empty file list means the producer cut the body but could not save it.
     result.persistedOutputFiles !== undefined ||
     display.outputFiles.length > 0 ||
-    display.output.length > 256_000 ||
-    (await classifyShellCommandSafetyInDirectory(
-      command,
-      display.directory,
-    )) !== 'read-only'
+    display.output.length > 256_000
   ) {
-    return undefined;
+    return {};
   }
-  return getToolCallRepeatKey(ToolNames.SHELL, {
+  const safety = await classifyShellCommandSafetyInDirectory(
+    command,
+    display.directory,
+  );
+  if (safety === 'write') {
+    return {};
+  }
+  const commandKey = getToolCallRepeatKey(ToolNames.SHELL, {
     command: command.trim(),
     directory: display.directory,
     timeout,
-    output: display.output,
+  });
+  const outputKey = createHash('sha256').update(display.output).digest('hex');
+  const key = `${commandKey}:${outputKey}`;
+  return safety === 'read-only'
+    ? { shellReadKey: key }
+    : { shellUnknownKey: key };
+}
+
+export async function getShellReadKey(
+  params: object,
+  result: Pick<ToolResult, 'returnDisplay' | 'persistedOutputFiles'>,
+): Promise<string | undefined> {
+  return (await getShellStallKeys(params, result)).shellReadKey;
+}
+
+export function getExecShellReadKey(
+  reads: ReadonlyArray<{ callId: string; key: string }>,
+  output: string,
+): string | undefined {
+  if (reads.length === 0 || output.length > 256_000) return undefined;
+  // Scripts that serialize a nested shell result object include its per-call
+  // nested callId; normalize each callId to its dispatch slot so identical
+  // reads with identical outputs match while changed outputs stay distinct.
+  let normalizedOutput = output;
+  const replacements = reads
+    .map((entry, index) => ({ callId: entry.callId, token: `#${index}` }))
+    .sort((a, b) => b.callId.length - a.callId.length);
+  for (const { callId, token } of replacements) {
+    if (callId) normalizedOutput = normalizedOutput.replaceAll(callId, token);
+  }
+  return getToolCallRepeatKey(ToolNames.EXEC, {
+    reads: reads.map((entry) => entry.key),
+    output: normalizedOutput,
   });
 }
 

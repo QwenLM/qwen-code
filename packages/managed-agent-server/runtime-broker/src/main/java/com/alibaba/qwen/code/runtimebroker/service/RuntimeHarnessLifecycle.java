@@ -21,22 +21,25 @@ import java.util.function.Function;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 
 final class RuntimeHarnessLifecycle {
     private final RuntimeProvisioner provisioner;
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeDrainCoordinator drainCoordinator;
+    private final SharedWorkspaceRelease sharedRelease;
     private final AtomicBoolean closed;
     private final Function<String, CompletionStage<RuntimeScope>> scopeResolver;
     private final BiFunction<RuntimeScope, String, RuntimeProvisionRequest> provisionRequest;
 
     RuntimeHarnessLifecycle(RuntimeProvisioner provisioner, RuntimeBindingRepository bindingRepository,
-            RuntimeDrainCoordinator drainCoordinator, AtomicBoolean closed,
+            RuntimeDrainCoordinator drainCoordinator, SharedWorkspaceRelease sharedRelease, AtomicBoolean closed,
             Function<String, CompletionStage<RuntimeScope>> scopeResolver,
             BiFunction<RuntimeScope, String, RuntimeProvisionRequest> provisionRequest) {
         this.provisioner = provisioner;
         this.bindingRepository = bindingRepository;
         this.drainCoordinator = drainCoordinator;
+        this.sharedRelease = sharedRelease;
         this.closed = closed;
         this.scopeResolver = scopeResolver;
         this.provisionRequest = provisionRequest;
@@ -55,11 +58,15 @@ final class RuntimeHarnessLifecycle {
         });
     }
 
+    CompletionStage<Void> releaseIdleWorkspace(String tenantId, String workspaceId, String provisionRequestId) {
+        requireOpen(closed);
+        return safeStage(() -> sharedRelease.release(tenantId, workspaceId, provisionRequestId));
+    }
+
     RuntimeBindingRecord idleBinding(String tenantId, String bindingId, long generation) {
         requireOpen(closed);
         var binding = bindingRepository.findById(bindingId);
-        boolean external = binding != null && WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(binding.getRequest().getScope().getCapabilityDigest());
+        boolean external = binding != null && WorkspaceExecutionProfile.supportsIndividualExternalRelease(binding.getRequest());
         boolean resume = external && binding.getState() == RuntimeBindingRecord.State.DRAINING
                 && binding.isDrainRequested();
         if (binding == null || binding.getGeneration() != generation || !binding.getBindingId().equals(bindingId)

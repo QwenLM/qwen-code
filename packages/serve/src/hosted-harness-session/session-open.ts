@@ -1027,6 +1027,8 @@ export function registerHostedSessionOpenRoutes({
     const stopMessages = body?.['stopMessages'] === true;
     const childWorkspaces = body?.['childWorkspaces'] === true;
     const childSnapshots = childWorkspaces && body?.['childSnapshots'] === true;
+    const sameWorkspaceWorktreeDelegation =
+      body?.['sameWorkspaceWorktreeDelegation'] === true;
     const crossWorkspaceDelegation =
       body?.['crossWorkspaceDelegation'] === true;
     if (
@@ -1455,7 +1457,7 @@ export function registerHostedSessionOpenRoutes({
       } else {
         resident.publicChildLaunchEnabled = launchEnabled;
         if (
-          crossWorkspaceDelegation &&
+          (crossWorkspaceDelegation || sameWorkspaceWorktreeDelegation) &&
           resident.childRuns &&
           (resident.shell || resident.backgroundLane)
         )
@@ -1466,6 +1468,8 @@ export function registerHostedSessionOpenRoutes({
       resident.childWorkspaces = childWorkspaces;
       resident.childSnapshots = childSnapshots;
       resident.crossWorkspaceDelegation = crossWorkspaceDelegation;
+      resident.sameWorkspaceWorktreeDelegation =
+        sameWorkspaceWorktreeDelegation;
       if (
         !resident.active &&
         brokerOptions &&
@@ -1588,8 +1592,8 @@ export function registerHostedSessionOpenRoutes({
       }
       if (sessions.get(sessionId) !== resident)
         return error(res, 404, 'hosted_session_not_found');
-      // Another recheck began to rebuild the Session meanwhile.
-      if (openings.inFlight.has(sessionId))
+      // Another recheck began to reconcile or rebuild the Session meanwhile.
+      if (recheck === 'busy' || openings.inFlight.has(sessionId))
         return error(res, 409, 'hosted_session_already_attached');
       if (recheck === 'blocked') {
         if (stopMessages) resident.messagesStopped = true;
@@ -2527,6 +2531,7 @@ export function registerHostedSessionOpenRoutes({
         ...(childWorkspaces ? { childWorkspaces: true } : {}),
         ...(childSnapshots ? { childSnapshots: true } : {}),
         ...(crossWorkspaceDelegation ? { crossWorkspaceDelegation: true } : {}),
+        sameWorkspaceWorktreeDelegation,
         ...(toolProfile ? { toolProfile } : {}),
         ...(foregroundOnly ? { foregroundOnly: true } : {}),
         ...(askUserQuestionEnabled ? {} : { askUserQuestionEnabled: false }),
@@ -2864,6 +2869,7 @@ export function registerHostedSessionOpenRoutes({
           // agents only delegations use it: publicChildLaunchEnabled is off.
           if (
             attachesChildAgents ||
+            sameWorkspaceWorktreeDelegation ||
             crossWorkspaceDelegation ||
             session.managed.authority
               .extensionRecordsInDomain('child_run')
@@ -4338,7 +4344,7 @@ async function waitsForSkillsOnly(
  */
 async function recheckBlockedTurn(
   session: HostedSession,
-): Promise<'blocked' | 'drive' | 'rebuild'> {
+): Promise<'blocked' | 'busy' | 'drive' | 'rebuild'> {
   const { hooks, managed } = session;
   const promptId = unsettledPromptId(session);
   const parked = () =>
@@ -4353,29 +4359,32 @@ async function recheckBlockedTurn(
   // Only a new writer can commit again. A Turn without progress gets one, and
   // not another, because each may repeat a model call. A cancellation reopens
   // the Session by itself.
-  if (managed.authority.writesStopped)
+  if (managed.authority.writesStopped) {
+    if (session.hooksBusy) return 'busy';
     return session.recoveryCancelPromptId !== promptId &&
-      !session.hooksBusy &&
       // Without Hooks, a cold load ends an MCP Turn that has to call its model.
       (!session.mcp || hooks !== undefined) &&
       (!takenUp?.replacedWriter || (await progressed())) &&
       parked()
       ? 'rebuild'
       : 'blocked';
+  }
   if (!hooks) {
     if (session.mcp) return 'drive';
     if (await findHostedModelRequest(managed, promptId))
       return (await progressed()) ? 'drive' : 'blocked';
-    // The resident recovery would decline these, and a decline ends the Turn.
+    // The resident recovery would leave the first blocked. It would decline the
+    // other two, and a decline ends the Turn.
     const coldOnly =
+      session.unansweredPromptId === promptId ||
       (await findHostedUnstartedPrompt(managed, promptId)) !== undefined ||
       (session.skills !== undefined &&
         (await parkNeedsNoRuntimeSettlement(managed)) &&
         (await waitsForSkillsOnly(managed, promptId)));
     return coldOnly && parked() ? 'rebuild' : 'drive';
   }
-  if (session.recoveryCancelPromptId === promptId || session.hooksBusy)
-    return 'blocked';
+  if (session.hooksBusy) return 'busy';
+  if (session.recoveryCancelPromptId === promptId) return 'blocked';
   if (hooks.hasPendingOperations) {
     session.hooksBusy = true;
     try {

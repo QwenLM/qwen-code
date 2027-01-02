@@ -147,7 +147,7 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     @Override
-    public Set<String> unsupportedFileStorageIds(String tenantId,
+    public Map<String, Boolean> nonLocalFilePreviews(String tenantId, String actorId,
             Collection<String> storageIds) {
         Set<String> distinct = new HashSet<>();
         for (String storageId : storageIds) {
@@ -156,18 +156,26 @@ public class JdbcManagedWorkspaceRegistry
             }
         }
         if (tenantId == null || distinct.isEmpty()) {
-            return Set.of();
+            return Map.of();
         }
         String placeholders = String.join(", ",
                 Collections.nCopies(distinct.size(), "?"));
         List<Object> arguments = new ArrayList<>(distinct.size() + 1);
         arguments.add(tenantId);
         arguments.addAll(distinct);
-        return Set.copyOf(jdbc.queryForList(
-                "SELECT storage_id FROM ma_storage WHERE tenant_id = ?"
-                        + " AND storage_kind NOT IN ('LOCAL', 'SSH_LOCAL')"
+        Map<String, Boolean> previews = new HashMap<>();
+        jdbc.query("SELECT storage_id, storage_kind, registration_state, registration_json, fence_operation_id"
+                        + " FROM ma_storage WHERE tenant_id = ? AND storage_kind NOT IN ('LOCAL', 'SSH_LOCAL')"
                         + " AND storage_id IN (" + placeholders + ")",
-                String.class, arguments.toArray()));
+                row -> {
+                    String id = row.getString("storage_id");
+                    previews.put(id, properties != null && properties.getHarness().isWorkspaceFilesEnabled()
+                            && "EXTERNAL".equals(row.getString("storage_kind"))
+                            && "REGISTERED".equals(row.getString("registration_state")) && row.getObject("fence_operation_id") == null
+                            && WorkspaceFilePreview.ownedBy(row.getString("registration_json"), id, actorId,
+                                    properties.getRuntimeBroker().getExternalProviderId()));
+                }, arguments.toArray());
+        return previews;
     }
 
     public boolean externalFilesAllowed(ContextBinding binding) {
@@ -322,7 +330,8 @@ public class JdbcManagedWorkspaceRegistry
                         + " JOIN ma_workspace_access a ON a.tenant_id = r.tenant_id AND a.workspace_id = r.workspace_id"
                         + " LEFT JOIN ma_storage s ON s.tenant_id = r.tenant_id AND s.storage_id = r.storage_id"
                         + " WHERE r.tenant_id = ? AND a.actor_id = ? AND a.role IN ('READER', 'OPERATOR', 'OWNER')"
-                        + " AND r.workspace_id > ?" + removedClause + privateClause + " ORDER BY r.workspace_id LIMIT ?",
+                        + " AND r.workspace_id > ?" + removedClause
+                        + privateClause + " ORDER BY r.workspace_id LIMIT ?",
                 (result, row) -> workspaceRow(result), arguments.toArray());
         return withDefaults(tenantId, summarize(tenantId, rows));
     }

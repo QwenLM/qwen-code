@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionSavedWorkflowDetail,
+  DaemonWorkflowActionInput,
   DaemonSessionSupportedCommandsStatus,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionWorkflowTasksStatus,
@@ -30,8 +31,15 @@ import { TasksStatusMessage } from '../messages/TasksStatusMessage';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { WorkflowRunComparison } from './WorkflowRunComparison';
 import { WorkflowRunPreview } from './WorkflowRunPreview';
+import {
+  useWorkflowDrafts,
+  WorkflowScriptEditor,
+  type WorkflowScriptDraft,
+} from './WorkflowScriptEditor';
 import { WorkflowStartAlert } from './WorkflowStartAlert';
+import { WorkflowTemplates } from './WorkflowTemplates';
 import styles from './WorkflowRunsPage.module.css';
 
 type WorkflowTab = 'saved' | 'active' | 'history';
@@ -82,6 +90,7 @@ export function WorkflowRunsPage({
   const [detailState, setDetailState] =
     useState<SavedWorkflowDetailState | null>(null);
   const [showSource, setShowSource] = useState(false);
+  const draftProps = useWorkflowDrafts();
   const activeSessionIdRef = useRef(connection.sessionId);
   const reloadGenerationRef = useRef(0);
   const detailGenerationRef = useRef(0);
@@ -283,8 +292,13 @@ export function WorkflowRunsPage({
   }, [startingName]);
 
   const runSavedWorkflow = useCallback(
-    async (workflow: SavedWorkflow, args?: unknown) => {
-      const sessionId = activeSessionIdRef.current;
+    async (
+      workflow: SavedWorkflow,
+      sessionId: string,
+      args?: unknown,
+      budget?: DaemonWorkflowActionInput['budget'],
+    ) => {
+      if (sessionId !== activeSessionIdRef.current) return;
       const generation = ++startGenerationRef.current;
       const isCurrent = () =>
         activeSessionIdRef.current === sessionId &&
@@ -294,7 +308,9 @@ export function WorkflowRunsPage({
       try {
         const result = await actions.runSavedWorkflow(
           workflow.name,
-          ...(args === undefined ? [] : [args]),
+          args,
+          budget,
+          sessionId,
         );
         if (!isCurrent()) return;
         if (!result.started) {
@@ -341,6 +357,7 @@ export function WorkflowRunsPage({
             </TabsTrigger>
           </TabsList>
           <div className={styles.toolbarActions}>
+            <WorkflowTemplates />
             <Button type="button" size="sm" onClick={onCreateViaChat}>
               <PlusIcon data-icon="inline-start" />
               {t('workflowRuns.create')}
@@ -375,7 +392,7 @@ export function WorkflowRunsPage({
               {startError && snapshot.sessionId === connection.sessionId && (
                 <WorkflowStartAlert error={startError} />
               )}
-              <TabsContent value="saved" className={styles.content}>
+              <TabsContent forceMount value="saved" className={styles.content}>
                 {savedWorkflows.length === 0 ? (
                   <div className={styles.savedEmpty}>
                     <FileCode2Icon aria-hidden="true" />
@@ -395,6 +412,7 @@ export function WorkflowRunsPage({
                         selectedWorkflow?.name === workflow.name &&
                         selectedWorkflow.source === workflow.source;
                       const detailId = `workflow-saved-detail-${workflow.source}-${workflow.name}`;
+                      const draftKey = `${connection.sessionId ?? ''}:${workflow.source}:${workflow.name}`;
                       return (
                         <div
                           key={`${workflow.source}:${workflow.name}`}
@@ -441,8 +459,13 @@ export function WorkflowRunsPage({
                               key={connection.sessionId}
                               workflow={workflow}
                               startingName={startingName}
-                              onRun={(args) =>
-                                void runSavedWorkflow(workflow, args)
+                              onRun={(sessionId, args, budget) =>
+                                void runSavedWorkflow(
+                                  workflow,
+                                  sessionId,
+                                  args,
+                                  budget,
+                                )
                               }
                             />
                           </div>
@@ -455,6 +478,7 @@ export function WorkflowRunsPage({
                                 recentRunsByName.get(workflow.name) ?? []
                               }
                               showSource={showSource}
+                              {...draftProps(draftKey)}
                               onToggleSource={() =>
                                 setShowSource((visible) => !visible)
                               }
@@ -494,6 +518,12 @@ export function WorkflowRunsPage({
                 value="history"
                 className={styles.content}
               >
+                {snapshot.sessionId === connection.sessionId && (
+                  <WorkflowRunComparison
+                    key={snapshot.sessionId}
+                    snapshot={snapshot}
+                  />
+                )}
                 <TasksStatusMessage
                   onOpenSubagent={onOpenSubagent}
                   message={{ snapshot }}
@@ -522,6 +552,8 @@ function SavedWorkflowDetail({
   state,
   recentRuns,
   showSource,
+  draft,
+  onDraftChange,
   onToggleSource,
   onRetry,
   onViewHistory,
@@ -531,6 +563,8 @@ function SavedWorkflowDetail({
   state: SavedWorkflowDetailState | null;
   recentRuns: readonly DaemonSessionTaskWithWorkflowStatus[];
   showSource: boolean;
+  draft?: WorkflowScriptDraft;
+  onDraftChange?: (draft: WorkflowScriptDraft | undefined) => void;
   onToggleSource: () => void;
   onRetry: () => void;
   onViewHistory: () => void;
@@ -661,6 +695,13 @@ function SavedWorkflowDetail({
             {detail.scriptPath}
           </code>
         </div>
+        <WorkflowScriptEditor
+          sessionId={detail.sessionId}
+          original={detail}
+          initialScript={detail.script}
+          draft={draft}
+          onDraftChange={onDraftChange}
+        />
         {showSource && (
           <div className={styles.detailSource} data-workflow-source>
             <Markdown content={fenceScript(detail.script)} />

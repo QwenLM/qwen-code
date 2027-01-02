@@ -52,6 +52,7 @@ interface RegisterCapabilitiesRoutesDeps {
   qwenCodeVersion?: string;
   mode: ServeOptions['mode'];
   currentServeFeatures: () => ReturnType<typeof getAdvertisedServeFeatures>;
+  managedSubSessionBinding?: string;
   boundWorkspace: string;
   workspaceRegistry: WorkspaceRegistry;
   permissionPolicy: AcpSessionBridge['permissionPolicy'];
@@ -279,6 +280,7 @@ export function registerCapabilitiesRoutes(
           : {}),
         shell,
         mode: deps.mode,
+        managedSubSessionBinding: deps.managedSubSessionBinding,
         features: standbyOnly
           ? formatStandbyCapabilitiesFeatures(
               features,

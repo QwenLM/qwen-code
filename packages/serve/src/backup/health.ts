@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { BackupSource } from './sources.js';
+
 interface Snapshot {
   createdAt: string;
   files: ReadonlyArray<{ source: string; size: number }>;
@@ -16,14 +18,17 @@ const MAX_INDEXED_SNAPSHOTS = 65536;
 const indexes = new Map<string, Map<string, number | null>>();
 
 function ordinary(snapshot: Snapshot) {
-  return !snapshot.files.some(({ source }) => source === 'managed');
+  return !snapshot.files.some(
+    ({ source }) => source === ('managed' satisfies BackupSource),
+  );
 }
 
 function totals(snapshot: Snapshot, includeSessions: boolean) {
   let count = 0;
   let bytes = 0;
   for (const file of snapshot.files) {
-    if (!includeSessions && file.source === 'sessions') continue;
+    if (!includeSessions && file.source === ('sessions' satisfies BackupSource))
+      continue;
     count++;
     bytes += file.size;
   }
@@ -40,7 +45,8 @@ function compare(
   const present = new Set(current.files.map((file) => file.source));
   if (
     previous.files.some(
-      ({ source }) => source !== 'sessions' && !present.has(source),
+      ({ source }) =>
+        source !== ('sessions' satisfies BackupSource) && !present.has(source),
     )
   )
     throw new Error('Possible backup source loss');
