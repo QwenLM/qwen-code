@@ -10289,6 +10289,7 @@ Other open files:
           loopReason: LoopReason.EXPLICIT_CAP,
           toolCallCount: 3,
           toolCallLimit: 2,
+          toolCallSummary: 'read_file ×3, 0 writes',
         },
       });
     });

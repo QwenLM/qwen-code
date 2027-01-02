@@ -147,7 +147,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         toolCallLimit: 3,
       }),
     ).toBe(
-      'This turn reached the limit of 3 tool calls set by model.maxToolCallsPerTurn, so it was stopped. Your session is still open—raise the limit in your settings, or send a new instruction to continue.',
+      'This turn reached the limit of 3 tool calls set by model.maxToolCallsPerTurn, so it was stopped. Your session is still open—adjust model.maxToolCallsPerTurn in settings.json, or send a new instruction to continue.',
     );
     expect(
       loopText(
@@ -160,7 +160,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         'zh-CN',
       ),
     ).toBe(
-      '本轮工具调用达到了 model.maxToolCallsPerTurn 设定的上限（100 次），因此系统停止了本轮操作。会话并未结束，你可以在设置中调高上限，或发送新的指令继续。',
+      '本轮工具调用达到了 model.maxToolCallsPerTurn 设定的上限（100 次），因此系统停止了本轮操作。会话并未结束，你可以在 settings.json 中调整 model.maxToolCallsPerTurn，或发送新的指令继续。',
     );
     expect(
       loopText({

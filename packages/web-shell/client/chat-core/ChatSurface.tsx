@@ -348,6 +348,10 @@ export function ChatSurface({
     },
     [],
   );
+  const handleInsertPrompt = useCallback((text: string) => {
+    internalComposerRef.current?.insertText(text);
+    internalComposerRef.current?.focus();
+  }, []);
   const activeApproval = controller.pendingApprovals.find(
     (approval) => approval.status === 'pending',
   );
@@ -857,6 +861,12 @@ export function ChatSurface({
                 onQuoteReply={
                   transcriptProps?.onQuoteReply ??
                   (canQuoteIntoComposer ? handleQuoteReply : undefined)
+                }
+                onInsertPrompt={
+                  transcriptProps?.onInsertPrompt ??
+                  (canQuoteIntoComposer && !composerSubmitBlocked
+                    ? handleInsertPrompt
+                    : undefined)
                 }
                 onLocateReplyQuote={
                   transcriptProps?.onLocateReplyQuote ?? handleLocateReplyQuote

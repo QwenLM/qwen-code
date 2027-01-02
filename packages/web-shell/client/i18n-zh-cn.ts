@@ -3734,8 +3734,22 @@ export const ZH: Messages = {
   'error.modelStreamInterrupted': '模型响应流已中断，请重试。',
   'error.loopDetected':
     '模型在调用工具时反复尝试或达到了安全上限，因此系统停止了本轮操作。会话并未结束，你可以换一个更明确的指令继续。',
+  'error.loopDetected.defaultCap': (vars) =>
+    `本轮工具调用达到了默认安全上限（${vars?.limit} 次），因此系统暂停了本轮操作。会话并未结束，你可以发送后续指令继续推进，或先让模型汇总当前进展。`,
   'error.loopDetected.explicitCap': (vars) =>
-    `本轮工具调用达到了 model.maxToolCallsPerTurn 设定的上限（${vars?.limit} 次），因此系统停止了本轮操作。会话并未结束，你可以在设置中调高上限，或发送新的指令继续。`,
+    `本轮工具调用达到了 model.maxToolCallsPerTurn 设定的上限（${vars?.limit} 次），因此系统停止了本轮操作。会话并未结束，你可以在 settings.json 中调整 model.maxToolCallsPerTurn，或发送新的指令继续。`,
+  'error.loopDetected.toolCallSummary': (vars) =>
+    `本轮工具调用：${vars?.summary}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'error.loopDetected.continueAction': '继续实施',
+        'error.loopDetected.continuePrompt':
+          '停止重复读取探索，请基于已掌握的上下文直接继续实施剩余改动。',
+        'error.loopDetected.summarizeAction': '汇总当前进展',
+        'error.loopDetected.summarizePrompt':
+          '先不要继续调用工具，请简要汇总目前已经确认的结论、已完成的改动以及剩余步骤。',
+      }),
   'error.loopDetected.providerDuplicateId':
     '模型服务发来了一个已经执行过的工具调用，为避免重复执行，系统停止了本轮操作。会话并未结束，你可以发送新消息继续。',
   'shell.command': 'Shell 命令',

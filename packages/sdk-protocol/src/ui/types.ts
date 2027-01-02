@@ -523,6 +523,7 @@ export interface DaemonLoopStop {
   loopReason?: string;
   toolCallCount?: number;
   toolCallLimit?: number;
+  toolCallSummary?: string;
 }
 
 export interface DaemonUiErrorEvent extends DaemonUiEventBase {

@@ -863,6 +863,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
                           onOpenMemoryFile: undefined,
                           onBranchSession: undefined,
                           onRetryClick: undefined,
+                          onInsertPrompt: undefined,
                           onRetryFailedPrompt: undefined,
                           showRetryHint: false,
                           failedPromptMessageId: undefined,

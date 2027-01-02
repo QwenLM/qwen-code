@@ -2009,6 +2009,7 @@ function broadcastTurnError(
   const loopReason = extractJsonRpcErrorField(err, 'loopReason');
   const toolCallCount = extractJsonRpcErrorNumber(err, 'toolCallCount');
   const toolCallLimit = extractJsonRpcErrorNumber(err, 'toolCallLimit');
+  const toolCallSummary = extractJsonRpcErrorField(err, 'toolCallSummary');
   if (errorKind) {
     writeServeDebugLine(
       `turn_error classified session=${JSON.stringify(sessionId)} ` +
@@ -2046,6 +2047,7 @@ function broadcastTurnError(
         ...(loopReason ? { loopReason } : {}),
         ...(toolCallCount !== undefined ? { toolCallCount } : {}),
         ...(toolCallLimit !== undefined ? { toolCallLimit } : {}),
+        ...(toolCallSummary ? { toolCallSummary } : {}),
         ...(promptId ? { promptId } : {}),
         ...(mutateTurnState ? {} : { queuedOnly: true }),
       },

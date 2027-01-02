@@ -3771,8 +3771,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'error.modelStreamInterrupted': '模型響應流已中斷，請重試。',
   'error.loopDetected':
     '模型在呼叫工具時反覆嘗試或達到了安全上限，因此系統停止了本輪操作。會話並未結束，你可以換一個更明確的指令繼續。',
+  'error.loopDetected.defaultCap': (vars) =>
+    `本輪工具呼叫達到了預設安全上限（${vars?.limit} 次），因此系統暫停了本輪操作。會話並未結束，你可以傳送後續指令繼續推進，或先讓模型彙總目前進展。`,
   'error.loopDetected.explicitCap': (vars) =>
-    `本輪工具呼叫達到了 model.maxToolCallsPerTurn 設定的上限（${vars?.limit} 次），因此系統停止了本輪操作。會話並未結束，你可以在設定中調高上限，或傳送新的指令繼續。`,
+    `本輪工具呼叫達到了 model.maxToolCallsPerTurn 設定的上限（${vars?.limit} 次），因此系統停止了本輪操作。會話並未結束，你可以在 settings.json 中調整 model.maxToolCallsPerTurn，或傳送新的指令繼續。`,
+  'error.loopDetected.toolCallSummary': (vars) =>
+    `本輪工具呼叫：${vars?.summary}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'error.loopDetected.continueAction': '繼續實施',
+        'error.loopDetected.continuePrompt':
+          '停止重複讀取探索，請基於已掌握的上下文直接繼續實施剩餘改動。',
+        'error.loopDetected.summarizeAction': '彙總目前進展',
+        'error.loopDetected.summarizePrompt':
+          '先不要繼續呼叫工具，請簡要彙總目前已確認的結論、已完成的改動以及剩餘步驟。',
+      }),
   'error.loopDetected.providerDuplicateId':
     '模型服務發來了一個已經執行過的工具呼叫，為避免重複執行，系統停止了本輪操作。會話並未結束，你可以傳送新訊息繼續。',
   'shell.command': 'Shell 命令',

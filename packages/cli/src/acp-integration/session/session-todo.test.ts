@@ -20,8 +20,6 @@ import {
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
-import { LOOP_DETECTED_TURN_ERROR_MESSAGE } from './Session.js';
-
 import type { Part } from '@google/genai';
 import * as core from '@qwen-code/qwen-code-core';
 
@@ -381,7 +379,7 @@ describe('Session', () => {
       mockClient.extMethod = vi.fn(async () => ({ messages: [] }));
 
       await expect(runPrompt()).rejects.toMatchObject({
-        message: LOOP_DETECTED_TURN_ERROR_MESSAGE,
+        message: expect.stringContaining('turn_tool_call_cap'),
         data: expect.objectContaining({
           code: 'LOOP_DETECTED',
           loopType: core.LoopType.TURN_TOOL_CALL_CAP,

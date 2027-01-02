@@ -25768,6 +25768,14 @@ export function App({
     },
     [expandMobileComposerIfCollapsed],
   );
+  const handleInsertRecoveryPrompt = useCallback(
+    (text: string) => {
+      expandMobileComposerIfCollapsed();
+      editorRef.current?.insertText(text);
+      editorRef.current?.focus();
+    },
+    [expandMobileComposerIfCollapsed],
+  );
   const prPanelIntegration = prPanel.usePrPanelIntegration({
     managedMode,
     activeWorkspaceCwd,
@@ -32065,6 +32073,11 @@ export function App({
                                 }
                                 showRetryHint={showCurrentRetryHint}
                                 onRetryClick={handleRetry}
+                                onInsertPrompt={
+                                  !composerDisabled && !sessionWriteBlocked
+                                    ? handleInsertRecoveryPrompt
+                                    : undefined
+                                }
                                 failedPromptMessageId={visibleFailedPromptBlock?.id}
                                 failedPromptStatus={visibleFailedPromptBlock ? failedPrompt?.reason : undefined}
                                 onRetryFailedPrompt={handleFailedPromptRetry}

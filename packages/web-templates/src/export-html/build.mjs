@@ -1051,7 +1051,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
 // 2,082,381 component CSS bytes. The forbidden-input guard passes and the
 // top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_617;
+// Turn tool-call cap attribution (`default_cap` + `toolCallSummary` copy in
+// transcript-inlined EN/ZH-CN/AR catalogs, `localizeLoopStop` + `loop` error
+// metadata preservation; interactive recovery actions & prompts stay stripped
+// via `import.meta.env.MODE === 'transcript'`) on Linux (Node 26.12.1) against
+// origin/main a214603040f58 measures 2,206,331 injected JS bytes vs 2,204,663
+// on main alone (+1,668), component CSS unchanged at 2,084,737 bytes, third-
+// party top inputs unchanged, and FORBIDDEN_DOCUMENT_INPUTS passing. Re-track
+// with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_206_331;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

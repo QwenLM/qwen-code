@@ -61,6 +61,10 @@ import {
   type ToolTimeRange,
 } from '@qwen-code/qwen-code-core/telemetry/tool-duration.js';
 import { LoopReason } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import {
+  resolveTurnToolCallCapReason,
+  TurnToolCallStats,
+} from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
 import { SessionToolSpanState } from './session-tool-span.js';
 import { InterimNoticeGate, queueMonitorNotice } from './monitor-notices.js';
 import { createAgentHostToolInvocationGuard } from '@qwen-code/qwen-code-core/agents/workspace-agents/capability.js';
@@ -864,6 +868,7 @@ export type DaemonToolLoopState = {
   loopType?: LoopType;
   /** Reason and tool-call numbers of the stop. */
   loopDetail?: LoopStopDetail;
+  toolCallStats?: TurnToolCallStats;
   /**
    * Per-tool count of refused partial edits, one per model response, for the
    * rejection the tool last got.
@@ -1101,9 +1106,10 @@ function createLoopDetectedTurnError(
   channelCap: boolean,
 ): RequestError {
   const detail = loopState.loopDetail;
-  const message = channelCap
-    ? formatLoopDetectedMessage({ loopType: loopState.loopType, ...detail })
-    : LOOP_DETECTED_TURN_ERROR_MESSAGE;
+  const message =
+    channelCap || loopState.loopType === LoopType.TURN_TOOL_CALL_CAP
+      ? formatLoopDetectedMessage({ loopType: loopState.loopType, ...detail })
+      : LOOP_DETECTED_TURN_ERROR_MESSAGE;
   return new RequestError(-32603, message, {
     code: channelCap ? CHANNEL_TOOL_CALL_CAP_CODE : 'LOOP_DETECTED',
     errorKind: 'loop_detected',
@@ -1114,6 +1120,9 @@ function createLoopDetectedTurnError(
       : {}),
     ...(detail?.toolCallLimit !== undefined
       ? { toolCallLimit: detail.toolCallLimit }
+      : {}),
+    ...(detail?.toolCallSummary
+      ? { toolCallSummary: detail.toolCallSummary }
       : {}),
   });
 }
@@ -1151,9 +1160,15 @@ function recordDaemonToolCalls(
   // Checked once per batch, before execution: a batch that would cross the
   // cap is skipped whole. A retry discards the failed attempt's calls before
   // they reach here, so nothing needs rolling back.
+  const stats = (loopState.toolCallStats ??= new TurnToolCallStats());
+  for (const call of calls) {
+    stats.record({ name: call.name, args: call.args });
+  }
   loopState.totalToolCalls += calls.length;
   const cap = config.getMaxToolCallsPerTurn();
   if (loopState.totalToolCalls <= cap) return false;
+  const loopReason = resolveTurnToolCallCapReason(config, cap);
+  const toolCallSummary = stats.format();
   return recordDaemonLoopDetected(
     config,
     promptId,
@@ -1161,9 +1176,10 @@ function recordDaemonToolCalls(
     `Stopping ACP turn after ${loopState.totalToolCalls} tool calls in one turn.`,
     loopState,
     {
-      loopReason: LoopReason.EXPLICIT_CAP,
+      loopReason,
       toolCallCount: loopState.totalToolCalls,
       toolCallLimit: cap,
+      ...(toolCallSummary ? { toolCallSummary } : {}),
     },
   );
 }

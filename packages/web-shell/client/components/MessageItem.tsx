@@ -86,6 +86,7 @@ interface MessageItemProps {
   workspaceCwd?: string;
   showRetryHint?: boolean;
   onRetryClick?: () => void;
+  onInsertPrompt?: (prompt: string) => void;
   sendFailed?: boolean;
   sendFailedStatus?: 'failed' | 'uncertain';
   onRetrySend?: () => void;
@@ -146,6 +147,7 @@ export const MessageItem = memo(function MessageItem({
   workspaceCwd,
   showRetryHint = false,
   onRetryClick,
+  onInsertPrompt,
   sendFailed = false,
   sendFailedStatus,
   onRetrySend,
@@ -378,6 +380,7 @@ export const MessageItem = memo(function MessageItem({
             onAttachmentPreview={onAttachmentPreview}
             showRetryHint={showRetryHint && message.retryable === true}
             onRetryClick={onRetryClick}
+            onInsertPrompt={onInsertPrompt}
           />
         );
       case 'user_shell':
@@ -586,6 +589,7 @@ function areMessageItemPropsEqual(
   if (prev.workspaceCwd !== next.workspaceCwd) return false;
   if (prev.showRetryHint !== next.showRetryHint) return false;
   if (prev.onRetryClick !== next.onRetryClick) return false;
+  if (prev.onInsertPrompt !== next.onInsertPrompt) return false;
   if (prev.sendFailed !== next.sendFailed) return false;
   if (prev.sendFailedStatus !== next.sendFailedStatus) return false;
   if (prev.onRetrySend !== next.onRetrySend) return false;

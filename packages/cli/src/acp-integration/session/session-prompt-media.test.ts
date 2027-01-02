@@ -35,7 +35,6 @@ import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { LOOP_DETECTED_TURN_ERROR_MESSAGE } from './Session.js';
 
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 
@@ -2114,7 +2113,7 @@ describe('Session', () => {
             prompt: [{ type: 'text', text: 'read many files' }],
           }),
         ).rejects.toMatchObject({
-          message: LOOP_DETECTED_TURN_ERROR_MESSAGE,
+          message: expect.stringContaining('`model.maxToolCallsPerTurn` (100)'),
           data: {
             code: 'LOOP_DETECTED',
             errorKind: 'loop_detected',
@@ -2125,6 +2124,7 @@ describe('Session', () => {
             loopReason: core.LoopReason.EXPLICIT_CAP,
             toolCallCount: 101,
             toolCallLimit: 100,
+            toolCallSummary: expect.stringContaining('read_file ×101'),
           },
         });
 

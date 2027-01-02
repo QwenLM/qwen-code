@@ -510,8 +510,12 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
     'انقطع بث استجابة النموذج. يُرجى إعادة المحاولة.',
   'error.loopDetected':
     'علق النموذج أثناء استخدام الأدوات أو وصل إلى حد الأمان، لذا تم إيقاف هذا الدور. جلستك لا تزال مفتوحة—جرّب تعليمة أكثر تحديداً للمتابعة.',
+  'error.loopDetected.defaultCap': (vars) =>
+    `بلغ هذا الدور حد الأمان الافتراضي البالغ ${vars?.limit} استدعاء أداة، لذا تم إيقافه. جلستك لا تزال مفتوحة—أرسل تعليمة متابعة للاستمرار أو اطلب ملخصاً للتقدم أولاً.`,
   'error.loopDetected.explicitCap': (vars) =>
-    `بلغ هذا الدور حد ${vars?.limit} استدعاء أداة الذي يضبطه model.maxToolCallsPerTurn، لذا تم إيقافه. جلستك لا تزال مفتوحة—ارفع الحد في إعداداتك أو أرسل تعليمة جديدة للمتابعة.`,
+    `بلغ هذا الدور حد ${vars?.limit} استدعاء أداة الذي يضبطه model.maxToolCallsPerTurn، لذا تم إيقافه. جلستك لا تزال مفتوحة—عدّل model.maxToolCallsPerTurn في settings.json أو أرسل تعليمة جديدة للمتابعة.`,
+  'error.loopDetected.toolCallSummary': (vars) =>
+    `استدعاءات الأدوات: ${vars?.summary}`,
   'error.loopDetected.backstop': (vars) =>
     `بلغ هذا الدور حد الأمان البالغ ${vars?.limit} استدعاء أداة، لذا تم إيقافه. جلستك لا تزال مفتوحة—أرسل تعليمة جديدة للمتابعة، أو اضبط model.maxToolCallsPerTurn لاختيار حد مختلف.`,
   'error.loopDetected.stuckRepetition': (vars) =>

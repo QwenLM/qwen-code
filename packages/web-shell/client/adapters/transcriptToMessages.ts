@@ -319,13 +319,15 @@ function getErrorDisplayText(
 function getErrorMessageData(
   data: unknown,
   errorKind: DaemonStatusTranscriptBlock['errorKind'],
+  loop?: DaemonLoopStop,
 ): { data?: unknown } {
-  if (data === undefined) return {};
-  if (!errorKind) return { data };
+  if (data === undefined && !loop) return {};
+  if (!errorKind && !loop) return { data };
   return {
     data: {
-      ...(getRecord(data) ?? { value: data }),
-      errorKind,
+      ...(data !== undefined ? (getRecord(data) ?? { value: data }) : {}),
+      ...(errorKind ? { errorKind } : {}),
+      ...(loop ? { loop } : {}),
     },
   };
 }
@@ -1684,7 +1686,7 @@ export function transcriptBlocksToDaemonMessages(
           timestamp: blockTime,
           sourceBlockIds: [block.id],
           ...(errorBlock.source ? { source: errorBlock.source } : {}),
-          ...getErrorMessageData(errorBlock.data, errorKind),
+          ...getErrorMessageData(errorBlock.data, errorKind, errorBlock.loop),
         });
         needsNewContentMessage = true;
         break;

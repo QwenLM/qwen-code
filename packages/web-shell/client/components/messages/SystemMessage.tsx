@@ -83,6 +83,7 @@ interface SystemMessageProps {
   }) => void;
   showRetryHint?: boolean;
   onRetryClick?: () => void;
+  onInsertPrompt?: (prompt: string) => void;
 }
 
 function formatVisionBridgeNotice(
@@ -257,6 +258,18 @@ function formatContextCompressionNotice(
   });
 }
 
+function isTurnToolCallCapData(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const record = data as Record<string, unknown>;
+  const loop = record['loop'];
+  if (loop && typeof loop === 'object') {
+    return (
+      (loop as Record<string, unknown>)['loopType'] === 'turn_tool_call_cap'
+    );
+  }
+  return record['loopType'] === 'turn_tool_call_cap';
+}
+
 export const SystemMessage = memo(function SystemMessage({
   content,
   variant,
@@ -272,6 +285,7 @@ export const SystemMessage = memo(function SystemMessage({
   onAttachmentPreview,
   showRetryHint = false,
   onRetryClick,
+  onInsertPrompt,
 }: SystemMessageProps) {
   const { language, t } = useI18n();
   if (
@@ -833,6 +847,41 @@ export const SystemMessage = memo(function SystemMessage({
     >
       <div className={styles.content}>
         {renderedContent}
+        {/* Keep typeof __QWEN_HTML_EXPORT__ inline so esbuild folds it out of the HTML export renderer. */}
+        {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+          import.meta.env.MODE !== 'transcript' &&
+          source === 'turn_error' &&
+          variant === 'error' &&
+          onInsertPrompt &&
+          isTurnToolCallCapData(data) && (
+            <div
+              className="mt-2 flex flex-wrap items-center gap-1.5"
+              data-web-shell-turn-cap-recovery-actions
+            >
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={() =>
+                  onInsertPrompt(t('error.loopDetected.continuePrompt'))
+                }
+              >
+                {t('error.loopDetected.continueAction')}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={() =>
+                  onInsertPrompt(t('error.loopDetected.summarizePrompt'))
+                }
+              >
+                {t('error.loopDetected.summarizeAction')}
+              </Button>
+            </div>
+          )}
         {showRetryHint && onRetryClick && (
           <div className={styles.retryHint}>
             <button

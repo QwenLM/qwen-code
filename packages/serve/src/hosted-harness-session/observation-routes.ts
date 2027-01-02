@@ -274,6 +274,9 @@ export async function eventEnvelope(
           loopReason: loopStop?.loopReason,
           toolCallCount: loopStop?.toolCallCount,
           toolCallLimit: loopStop?.toolCallLimit,
+          ...(loopStop?.toolCallSummary
+            ? { toolCallSummary: loopStop.toolCallSummary }
+            : {}),
           ...(usage ? { usage } : {}),
         },
       };
