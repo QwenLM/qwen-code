@@ -408,7 +408,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
     };
 
     // Spawn the process
-    const { executable, argsPrefix } = getShellConfiguration();
+    const { executable, argsPrefix, shell } = getShellConfiguration();
     const sandboxed = Boolean(this.config.getShellExecutionSandbox?.());
     let child: ChildProcess | undefined;
     try {
@@ -417,7 +417,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
         child = spawn(launch.command, launch.args, {
           cwd,
           stdio: ['ignore', 'pipe', 'pipe'],
-          detached: true,
+          // A detached cmd.exe can lose stdout/stderr from child executables.
+          detached: process.platform !== 'win32',
+          windowsHide: process.platform === 'win32',
+          // cmd.exe parses the command itself, not with MSVC CRT escaping.
+          windowsVerbatimArguments: shell === 'cmd',
           env: {
             ...sanitizeChildEnv(process.env),
             QWEN_CODE: '1',
