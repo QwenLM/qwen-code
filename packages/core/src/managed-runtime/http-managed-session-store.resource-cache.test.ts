@@ -10,7 +10,10 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHttpManagedSessionStores } from './http-managed-session-store.js';
 import { VerifiedResourceCache } from './http-managed-session-store-resource-cache.js';
-import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import {
+  ManagedSessionResourceUnreadableError,
+  type ManagedSessionDurableRef,
+} from './managed-session-records.js';
 
 const SESSION_KEY = {
   tenantId: 'tenant-1',
@@ -385,4 +388,74 @@ describe('HttpManagedSessionResourceStore committed resource cache', () => {
       await stores.stopLocal();
     }
   });
+
+  it.each([
+    ['digest mismatch', Buffer.from('tampered-bytes', 'utf8')],
+    ['oversized body', Buffer.from('original-bytes-extra', 'utf8')],
+  ])(
+    'classifies readResource %s as ManagedSessionResourceUnreadableError',
+    async (_label, servedBytes) => {
+      const expected = Buffer.from('original-bytes', 'utf8');
+      const ref: ManagedSessionDurableRef = {
+        resourceId: 'res-corrupt-1',
+        kind: 'managed-input',
+        schemaVersion: 1,
+        byteLength: expected.byteLength,
+        digest: createHash('sha256').update(expected).digest('hex'),
+      };
+      const fetchFn = vi.fn<typeof fetch>(async (input) => {
+        const url = new URL(
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url,
+        );
+        if (url.pathname.endsWith('/writers:acquire')) {
+          return new Response(
+            JSON.stringify({
+              writerGeneration: 1,
+              leaseUntil: Date.now() + 60_000,
+              journalRevision: 0,
+              committedSequence: 0,
+              lastCommitDigest: null,
+              activationEpoch: 0,
+            }),
+            {
+              status: 200,
+              headers: {
+                'Cache-Control': 'no-store',
+                'Content-Type': 'application/json',
+              },
+            },
+          );
+        }
+        return new Response(servedBytes, {
+          status: 200,
+          headers: {
+            'Cache-Control': 'no-store',
+            'Content-Type': 'application/octet-stream',
+            'X-Qwen-Resource-Kind': ref.kind,
+            'X-Qwen-Resource-Schema-Version': String(ref.schemaVersion),
+            'X-Qwen-Resource-Digest': ref.digest,
+          },
+        });
+      });
+      const stores = createHttpManagedSessionStores({
+        baseUrl: 'http://127.0.0.1:9',
+        sessionKey: SESSION_KEY,
+        writerId: 'writer-1',
+        writerToken: WRITER_TOKEN,
+        fetchFn,
+      });
+      try {
+        await stores.journalStore.open({ sessionKey: SESSION_KEY });
+        await expect(stores.resourceStore.read(ref)).rejects.toThrow(
+          ManagedSessionResourceUnreadableError,
+        );
+      } finally {
+        await stores.stopLocal();
+      }
+    },
+  );
 });
