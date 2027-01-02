@@ -116,6 +116,10 @@ export const ModRowAskerContext = createContext<ModRowAsker | undefined>(
   undefined,
 );
 
+export const FirstOfReplyContext = createContext<
+  ReadonlyMap<string, boolean> | undefined
+>(undefined);
+
 /** Reply blocks and whether they open the reply. Ephemeral logs and thinking
  * are skipped so a row keeps its identity when the transcript is replayed. */
 export function modReplyRows(

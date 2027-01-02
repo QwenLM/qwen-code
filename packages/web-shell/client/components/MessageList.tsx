@@ -80,6 +80,7 @@ import {
   type ChartLanguageRegistry,
 } from './messages/MarkdownChartRenderer';
 import { MessageItem } from './MessageItem';
+import { FirstOfReplyContext, ModRowAskerContext } from './messages/mod-rows';
 import { useReadAloudTranscriptTeardown } from '../read-aloud/read-aloud-controller';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 import {
@@ -102,7 +103,10 @@ import {
   stripReplyQuotesForPreview,
   type ReplyQuote,
 } from '../utils/reply-quote';
-import { useReplyQuoteMessageListBridge } from './reply-quote-bridge';
+import {
+  SideTaskQuotePrefixContext,
+  useReplyQuoteMessageListBridge,
+} from './reply-quote-bridge';
 import {
   displayItemMatchesLocateTarget,
   findRecordMessageIndex,
@@ -3662,6 +3666,52 @@ function GeneratedUiRevisionsProvider({
         {children}
       </GeneratedUiRevisionsContext.Provider>
     </ToolRevealProvider>
+  );
+}
+
+function SideTaskQuotePrefixProvider({
+  items,
+  stripAutofix,
+  children,
+}: {
+  items: readonly DisplayItem[];
+  stripAutofix: boolean;
+  children: ReactNode;
+}) {
+  const asker = useContext(ModRowAskerContext);
+  const rows = useContext(FirstOfReplyContext);
+  const prefixRef = useRef<(messageId: string) => string>(() => '');
+
+  // Only the last row has a footer. Read the committed, uncollapsed list on
+  // click without invalidating every quote button on each streaming delta.
+  useLayoutEffect(() => {
+    prefixRef.current = (messageId) => {
+      const end = findDisplayItemIndex(items, messageId);
+      const start = findAnswerStartIndex(items, -1, end);
+      let prefix = '';
+      for (let i = end - 1; i >= start; i--) {
+        const item = items[i];
+        if (item.type !== 'message' || item.message.role !== 'assistant')
+          continue;
+        if (item.message.agentMessage) break;
+        const text = displayAssistantContent(item.message, { stripAutofix });
+        const isFirstOfReply = rows?.get(item.message.id);
+        const rewrite =
+          isFirstOfReply !== undefined &&
+          asker?.answer({
+            component: 'AssistantMessage',
+            props: { text, isFirstOfReply },
+          })?.['text'];
+        prefix = (typeof rewrite === 'string' ? rewrite : text) + prefix;
+      }
+      return prefix;
+    };
+  }, [items, stripAutofix, asker, rows]);
+
+  return (
+    <SideTaskQuotePrefixContext.Provider value={prefixRef}>
+      {children}
+    </SideTaskQuotePrefixContext.Provider>
   );
 }
 
@@ -7467,7 +7517,12 @@ export const MessageList = memo(
           messages={messages}
           scrollToMessage={scrollToMessage}
         >
-          <TurnTooltipProvider>{list}</TurnTooltipProvider>
+          <SideTaskQuotePrefixProvider
+            items={displayItems}
+            stripAutofix={stripAutofixAnswerJson}
+          >
+            <TurnTooltipProvider>{list}</TurnTooltipProvider>
+          </SideTaskQuotePrefixProvider>
         </GeneratedUiRevisionsProvider>
       </ToolRevealFollowPauseProvider>
     ) : (

@@ -2442,6 +2442,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'لا تزال معلومات الأوامر غير متاحة. تم الاحتفاظ بموجه مهمتك الجانبية وسيُتحقق منه عند تحميلها.',
   'sideTask.promptFailed': 'فشل إرسال سؤال المهمة الجانبية',
   'sideTask.renameFailed': 'فشلت تسمية المهمة الجانبية',
+  'sideTask.quoteToMain': 'اقتباس في المحادثة الرئيسية',
+  'sideTask.quoteSource': (v) => `المهمة الجانبية: ${v?.['title']}`,
+  'sideTask.quoteBlocked':
+    'لا يمكن الاقتباس في المحادثة الرئيسية الآن. امسح مسودة الأمر أو الصدفة وحاول مرة أخرى.',
   'turnOutputs.previousTurn': 'الدور السابق',
   'turnOutputs.fileCount': (v) =>
     arPlural(

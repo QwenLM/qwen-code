@@ -321,6 +321,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/messages/autofix-pr-command.transcript-stub.ts',
     ],
     [
+      './client/components/messages/SideTaskQuoteButton.tsx',
+      './client/components/messages/SideTaskQuoteButton.transcript-stub.tsx',
+    ],
+    [
       './client/components/messages/AssistantMessageRow.tsx',
       './client/components/messages/AssistantMessageRow.transcript-stub.tsx',
     ],

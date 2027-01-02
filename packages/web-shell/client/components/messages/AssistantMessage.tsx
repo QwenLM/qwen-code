@@ -17,6 +17,7 @@ import {
 import { Markdown } from './Markdown';
 import { pagedTableText } from './PagedMarkdownTable';
 import { SelectionCopyMenu } from './SelectionCopyMenu';
+import { SideTaskQuoteButton } from './SideTaskQuoteButton';
 import type { ReplyQuote } from '../../utils/reply-quote';
 import { ThinkingBody, useThinkingBodyRewrite } from './ThinkingBody';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
@@ -343,6 +344,14 @@ export const AssistantMessage = memo(function AssistantMessage({
                     {t('assistant.copyMarkdownSource')}
                   </TooltipContent>
                 </Tooltip>
+                {renderMode === 'interactive' &&
+                  !agentMessage &&
+                  !isBlankAgentText(displayContent) && (
+                    <SideTaskQuoteButton
+                      messageId={messageId}
+                      content={displayContent}
+                    />
+                  )}
                 <ReadAloudButton
                   content={displayContent}
                   messageId={messageId}

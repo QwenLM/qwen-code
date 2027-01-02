@@ -2927,6 +2927,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     '命令資訊尚未就緒。側任務提示詞已保留，將在資訊載入後重新檢查。',
   'sideTask.promptFailed': '傳送側邊任務問題失敗',
   'sideTask.renameFailed': '側邊任務命名失敗',
+  'sideTask.quoteToMain': '引用到主對話',
+  'sideTask.quoteSource': (v) => `側邊任務：${v?.['title']}`,
+  'sideTask.quoteBlocked':
+    '暫時無法引用到主對話，請清空指令或 Shell 草稿後重試。',
   'turnOutputs.preview': '預覽',
   'turnOutputs.collapseFiles': '收起檔案',
   'turnOutputs.showMoreFiles': (v) => `再展示 ${v?.count ?? 0} 個檔案`,

@@ -2079,6 +2079,15 @@ export function ArtifactPanel({
               tabId={activeTab.id}
               sessionId={activeTab.sessionId}
               parentSessionId={activeTab.parentSessionId}
+              parentComposer={
+                !restoring &&
+                currentSessionId === activeTab.parentSessionId &&
+                currentSessionId !== activeTab.sessionId &&
+                (!activeTab.workspaceCwd ||
+                  activeTab.workspaceCwd === workspaceCwd)
+                  ? tableComposer
+                  : undefined
+              }
               workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
               title={activeTab.title}
               shouldNameFromFirstPrompt={activeTab.nameFromFirstPrompt}

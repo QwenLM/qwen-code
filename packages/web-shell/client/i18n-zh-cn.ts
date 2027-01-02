@@ -3072,6 +3072,10 @@ export const ZH: Messages = {
     '命令信息尚未就绪。侧任务提示词已保留，将在信息加载后重新检查。',
   'sideTask.promptFailed': '发送侧边任务问题失败',
   'sideTask.renameFailed': '侧边任务命名失败',
+  'sideTask.quoteToMain': '引用到主会话',
+  'sideTask.quoteSource': (v) => `侧边任务：${v?.['title']}`,
+  'sideTask.quoteBlocked':
+    '暂时无法引用到主会话，请清空命令或 Shell 草稿后重试。',
   'turnOutputs.preview': '预览',
   'turnOutputs.collapseFiles': '收起文件',
   'turnOutputs.showMoreFiles': (v) => `再展示 ${v?.count ?? 0} 个文件`,

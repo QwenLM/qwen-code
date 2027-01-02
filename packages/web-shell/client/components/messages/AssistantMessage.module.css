@@ -133,11 +133,23 @@
 /* Lucide glyphs fill more of their view box than the built-in copy icons.
    At 13px, a 2.4 stroke matches their ~1.3px visible stroke. */
 .feedbackButton svg,
+.quoteButton svg,
 .branchButton svg,
 .readAloudButton svg {
   width: 13px;
   height: 13px;
   stroke-width: 2.4;
+}
+
+.messageFooter:has(.quoteBlocked) {
+  flex-wrap: wrap;
+}
+
+.quoteBlocked {
+  min-width: 0;
+  max-width: 220px;
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.3;
 }
 
 .readAloudButtonActive,
