@@ -3406,9 +3406,12 @@ export class LlmChat {
     // then adjusted by the estimated delta — never replaced wholesale.
     const { authType: activeAuthType, baseUrl: activeBaseUrl } =
       this.config.getContentGeneratorConfig?.() ?? {};
+    const imageTokenEstimate = resolveSlimmingConfig(
+      this.config.getChatCompression(),
+    ).imageTokenEstimate;
     const beforeEstimate = estimateContentTokens(
       this.history,
-      undefined,
+      imageTokenEstimate,
       undefined,
       activeAuthType,
       activeBaseUrl,
@@ -3437,7 +3440,7 @@ export class LlmChat {
 
     const afterEstimate = estimateContentTokens(
       newHistory,
-      undefined,
+      imageTokenEstimate,
       undefined,
       activeAuthType,
       activeBaseUrl,

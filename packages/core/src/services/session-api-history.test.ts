@@ -144,6 +144,7 @@ describe('compressed recovery boundaries', () => {
         getProjectRoot: () => dir,
         getCliVersion: () => 'test',
         storage: { getProjectDir: () => dir, getRuntimeBaseDir: () => dir },
+        getChatCompression: () => undefined,
         getClearContextOnIdle: () => ({ toolResultsNumToKeep: 1 }),
         getToolRegistry: () => undefined,
         getUsageStatisticsEnabled: () => false,
