@@ -17,14 +17,20 @@ import {
   type ContextToolDetail,
   type ContextMemoryDetail,
   type ContextSkillDetail,
+  type ContextStartupDetail,
 } from '../types.js';
-import type { Content, Part } from '@google/genai';
-import type { CompactionThresholds } from '@qwen-code/qwen-code-core';
+import type { Content, FunctionDeclaration, Part } from '@google/genai';
+import type { CompactionThresholds, Config } from '@qwen-code/qwen-code-core';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getMainSessionBaseSystemPrompt } from '@qwen-code/qwen-code-core/core/client.js';
-import { getCustomSystemPrompt } from '@qwen-code/qwen-code-core/core/prompts.js';
+import {
+  assembleSystemPrompt,
+  getCustomSystemPrompt,
+} from '@qwen-code/qwen-code-core/core/prompts.js';
+import { buildOmniMediaGuidanceSection } from '@qwen-code/qwen-code-core/omni/media-guidance.js';
 import {
   buildAvailableSkillsReminder,
+  buildSessionStartContextBlock,
   isSkillListingReminder,
   getStartupContextLength,
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
@@ -49,6 +55,7 @@ import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   authorizedMemoryCatalog,
   getAutoMemorySnapshot,
+  isMemoryCatalogUpdate,
   projectMemoryCatalogHistory,
   withoutAutoMemorySnapshots,
 } from '@qwen-code/qwen-code-core/memory/request-context.js';
@@ -110,16 +117,21 @@ const CONTEXT_FILE_BLOCK =
  * Parse concatenated memory content into individual file entries.
  * Memory content format: "--- Context from: <path> ---\n<content>\n--- End of Context from: <path> ---"
  */
+interface ParsedMemoryFile {
+  detail: ContextMemoryDetail;
+  content: string;
+}
+
 function parseMemoryFiles(
   countText: CountText,
   memoryContent: string,
   workingDir: string,
   extensionOwners: ReadonlyMap<string, string> = new Map(),
   admissionRoot: string = workingDir,
-): ContextMemoryDetail[] {
+): ParsedMemoryFile[] {
   if (!memoryContent || memoryContent.trim().length === 0) return [];
 
-  const results: ContextMemoryDetail[] = [];
+  const results: ParsedMemoryFile[] = [];
   // The preview resolves the owning workspace from the session's admission
   // root (status.workspaceRoot), which stays put when session/cd relocates
   // the live cwd. Gate on that same root — not the live working dir — so a
@@ -147,21 +159,31 @@ function parseMemoryFiles(
     const absolutePath = path.resolve(workingDir, filePath);
     const owner = extensionOwners.get(absolutePath);
     const openPath = openablePath(absolutePath);
+    const label =
+      owner ?? formatContextFileDisplayPath(absolutePath, workingDir);
     results.push({
-      // An extension's file is named by its extension rather than by a path
-      // under the install directory, which is what makes the row actionable:
-      // the reader can disable or migrate that extension.
-      path: owner ?? formatContextFileDisplayPath(absolutePath, workingDir),
-      tokens: countText(content),
-      ...(openPath !== undefined ? { absolutePath: openPath } : {}),
+      content,
+      detail: {
+        key: `${results.length}:${label}`,
+        // An extension's file is named by its extension rather than by a path
+        // under the install directory, which is what makes the row actionable:
+        // the reader can disable or migrate that extension.
+        path: label,
+        tokens: countText(content),
+        ...(openPath !== undefined ? { absolutePath: openPath } : {}),
+      },
     });
   }
 
   // If no structured markers found, treat as a single memory block
   if (results.length === 0 && memoryContent.trim().length > 0) {
     results.push({
-      path: t('memory'),
-      tokens: countText(memoryContent),
+      content: memoryContent,
+      detail: {
+        key: '0:memory',
+        path: t('memory'),
+        tokens: countText(memoryContent),
+      },
     });
   }
 
@@ -184,6 +206,7 @@ const SKILL_LISTING_ENTRY =
 interface SkillListingEntryCost {
   /** Name exactly as rendered in the listing (unescaped, original case). */
   name: string;
+  content: string;
   tokens: number;
 }
 
@@ -205,6 +228,7 @@ function measureSkillListing(
     const name = unescapeXml(match[1]!);
     byName.set(name.toLowerCase(), {
       name,
+      content: match[0],
       tokens: countText(match[0]),
     });
   }
@@ -266,17 +290,65 @@ function measureTailSkillListings(
   return { listing, billedTexts };
 }
 
+type StartupKind = ContextStartupDetail['kind'];
+function startupLabel(kind: StartupKind): string {
+  switch (kind) {
+    case 'mcp_instructions':
+      return t('MCP server instructions');
+    case 'agent_roster':
+      return t('Agent roster');
+    case 'environment':
+      return t('Environment');
+    case 'git_snapshot':
+      return t('Git snapshot');
+    case 'deferred_tools':
+      return t('Deferred tools');
+    case 'other':
+    default:
+      return t('Other');
+  }
+}
+
+function startupKind(text: string): StartupKind {
+  const body = text.replace(/^<system-reminder>\s*/, '');
+  if (body.startsWith('The text below was supplied by the MCP server.'))
+    return 'mcp_instructions';
+  if (body.startsWith('Agent roster: available subagent_type values.'))
+    return 'agent_roster';
+  if (
+    body.startsWith("Today's date is ") ||
+    body.startsWith(
+      'This is the Qwen Code. We are setting up the context for our chat.',
+    )
+  )
+    return 'environment';
+  if (body.startsWith('Git snapshot at conversation start.'))
+    return 'git_snapshot';
+  if (body.startsWith('The following tools are reachable through '))
+    return 'deferred_tools';
+  return 'other';
+}
+
+interface ParsedStartupItem {
+  detail: ContextStartupDetail;
+  content: string;
+}
+
 interface StartupPreludeCost {
   skillListing: SkillListingCost;
   /** Prelude text outside the skill listing (environment context, MCP server instructions, deferred-tools reminder). */
   startupContextTokens: number;
+  items: ParsedStartupItem[];
 }
 
 function measureStartupPrelude(
   prelude: Content[],
+  preludeLength: number,
   countText: CountText,
 ): StartupPreludeCost {
   const skillListing: SkillListingCost = { tokens: 0, byName: new Map() };
+  const items: ParsedStartupItem[] = [];
+  const counts = new Map<StartupKind, number>();
   let startupContextTokens = 0;
   for (const content of prelude) {
     for (const part of content.parts ?? []) {
@@ -287,11 +359,30 @@ function measureStartupPrelude(
           measureSkillListing(part.text, countText),
         );
       } else {
-        startupContextTokens += countText(part.text);
+        const tokens = countText(part.text);
+        startupContextTokens += tokens;
+        const kind =
+          preludeLength === 2 ? 'environment' : startupKind(part.text);
+        const ordinal = counts.get(kind) ?? 0;
+        counts.set(kind, ordinal + 1);
+        items.push({
+          content: part.text,
+          detail: {
+            kind,
+            key: `${kind}:${ordinal}`,
+            label: startupLabel(kind),
+            tokens,
+          },
+        });
       }
     }
   }
-  return { skillListing, startupContextTokens };
+  for (const { detail } of items) {
+    if (detail.kind !== 'other' && counts.get(detail.kind) === 1) {
+      detail.key = detail.kind;
+    }
+  }
+  return { skillListing, startupContextTokens, items };
 }
 
 /**
@@ -438,11 +529,325 @@ function splitStartupReminders(
   ];
 }
 
+export interface ResolvedContextToolEntry {
+  category: 'builtinTools' | 'mcpTools' | 'skills';
+  name: string;
+  declaration: FunctionDeclaration;
+  tokens: number;
+}
+
+export interface ResolvedContextSnapshot {
+  modelName: string;
+  activeChat:
+    | ReturnType<NonNullable<ReturnType<Config['getLlmClient']>>['getChat']>
+    | undefined;
+  snapshot:
+    | ReturnType<
+        NonNullable<
+          ReturnType<
+            NonNullable<ReturnType<Config['getLlmClient']>>['getChat']
+          >['getLastPromptSnapshot']
+        >
+      >
+    | undefined;
+  countText: CountText;
+  history: Content[];
+  preludeLength: number;
+  conversationHistory: Content[];
+  imageTokenEstimate: number;
+  systemPrompt: {
+    base: string;
+    mediaGuidance?: string;
+    appendPrompt?: string;
+    sessionStart: string;
+    content: string;
+    tokens: number;
+    isSnapshot: boolean;
+  };
+  instructionFiles: ParsedMemoryFile[];
+  autoMemory: {
+    policy: string;
+    catalog: Array<{ text: string; update: boolean; pending: boolean }>;
+    tokens: number;
+  };
+  tools: {
+    entries: ResolvedContextToolEntry[];
+    declarations: readonly FunctionDeclaration[];
+    allToolsTokens: number;
+    skillToolDefinitionTokens: number;
+  };
+  skills: {
+    listing: SkillListingCost;
+    activeLoadedBodies: Array<{
+      name: string;
+      content: string;
+      tokens: number;
+    }>;
+    billedListingTexts: Set<string>;
+    loadedContentNames: ReadonlyMap<string, string>;
+  };
+  startupContextItems: ParsedStartupItem[];
+  startupContextTokens: number;
+  conversationTokens: number;
+}
+
+export async function resolveContextSnapshot(
+  config: Config,
+): Promise<ResolvedContextSnapshot> {
+  const modelName = config.getModel() || 'unknown';
+  const llmClient = config.getLlmClient?.();
+  const activeChat = llmClient?.isInitialized?.()
+    ? llmClient.getChat()
+    : undefined;
+  const snapshot = activeChat?.getLastPromptSnapshot?.();
+  const countText = await contextTokenCounter(snapshot?.model ?? modelName);
+  const history = snapshot
+    ? splitStartupReminders(snapshot.contents, snapshot.startupPartCount)
+    : (activeChat?.getHistoryShallow?.() ?? activeChat?.getHistory?.() ?? []);
+  // Determine the boundary before filtering; catalog-only entries can disappear.
+  const preludeLength = getStartupContextLength(history);
+  const prelude = measureStartupPrelude(
+    withoutAutoMemorySnapshots(history.slice(0, preludeLength)),
+    preludeLength,
+    countText,
+  );
+  const conversationHistory = withoutAutoMemorySnapshots(
+    history.slice(preludeLength),
+  );
+  // Skill-listing reminders appended after the prelude are listing cost, not
+  // conversation, and are billed with the startup listing under `skills`.
+  const tailSkillListings = measureTailSkillListings(
+    conversationHistory,
+    countText,
+  );
+
+  let systemPromptText: string;
+  let baseSystemPrompt = '';
+  let mediaGuidance: string | undefined;
+  let appendPrompt: string | undefined;
+  let sessionStart = '';
+  let autoMemory: string;
+  let memoryContent: string;
+
+  if (snapshot) {
+    systemPromptText = getCustomSystemPrompt(snapshot.systemInstruction);
+    // 只有真正进入系统提示词的配置才可单列；其余内容保留在系统提示词中。
+    const takeLayer = (value: string) => {
+      const text = value.trim();
+      const index = systemPromptText.lastIndexOf(text);
+      if (!text || index < 0) return '';
+      systemPromptText =
+        systemPromptText.slice(0, index) +
+        systemPromptText.slice(index + text.length);
+      return text;
+    };
+    autoMemory = takeLayer(snapshot.autoMemory);
+    memoryContent = takeLayer(snapshot.userMemory);
+    // 系统提示词生成后、请求发送前可能刷新扩展。只认实际发送过的已知文件块。
+    if (!memoryContent) {
+      memoryContent = Array.from(
+        snapshot.userMemory.matchAll(CONTEXT_FILE_BLOCK),
+        ([block]) => takeLayer(block),
+      ).join('\n');
+    }
+    baseSystemPrompt = systemPromptText;
+  } else {
+    baseSystemPrompt = getMainSessionBaseSystemPrompt(config);
+    mediaGuidance = buildOmniMediaGuidanceSection(config)?.trim() || undefined;
+    appendPrompt = config.getAppendSystemPrompt?.()?.trim() || undefined;
+    const extra = activeChat?.getSessionStartContext?.();
+    sessionStart = extra ? buildSessionStartContextBlock(extra) : '';
+    systemPromptText =
+      assembleSystemPrompt({
+        base: baseSystemPrompt,
+        mediaGuidance,
+        appendPrompt,
+      }) + sessionStart;
+    autoMemory = config.getAutoMemoryPrompt();
+    memoryContent = config.getUserMemory();
+  }
+  const systemPromptTokens = countText(systemPromptText);
+
+  const toolRegistry = snapshot ? undefined : config.getToolRegistry();
+  const allTools = toolRegistry ? toolRegistry.getAllTools() : [];
+  // Match client.ts's declaration source: registered tools can be hidden, and
+  // code mode can generate schemas that differ from the registered originals.
+  const toolDeclarations =
+    snapshot?.declarations ?? toolRegistry?.getFunctionDeclarations() ?? [];
+  const toolsJsonStr = JSON.stringify(toolDeclarations);
+  const allToolsTokens =
+    snapshot && !toolDeclarations.length ? 0 : countText(toolsJsonStr);
+
+  const toolEntries: ResolvedContextToolEntry[] = [];
+  let skillToolDefinitionTokens = 0;
+  for (const declaration of toolDeclarations) {
+    const tool = allTools.find((t) => t.name === declaration.name);
+    const tokens = countText(JSON.stringify(declaration));
+    const mcpName =
+      tool instanceof DiscoveredMCPTool
+        ? `${tool.serverName}__${tool.serverToolName || tool.name}`
+        : snapshot?.mcpNames.get(declaration.name ?? '');
+    if (mcpName) {
+      toolEntries.push({
+        category: 'mcpTools',
+        name: mcpName,
+        declaration,
+        tokens,
+      });
+    } else if (declaration.name === ToolNames.SKILL) {
+      skillToolDefinitionTokens = tokens;
+      toolEntries.push({
+        category: 'skills',
+        name: declaration.name,
+        declaration,
+        tokens,
+      });
+    } else {
+      toolEntries.push({
+        category: 'builtinTools',
+        name: declaration.name!,
+        declaration,
+        tokens,
+      });
+    }
+  }
+
+  const workingDir = snapshot?.workingDir ?? config.getWorkingDir();
+  const instructionFiles = parseMemoryFiles(
+    countText,
+    memoryContent,
+    workingDir,
+    extensionContextFileOwners(config, workingDir),
+    config.storage.getProjectRoot(),
+  );
+
+  const catalog = authorizedMemoryCatalog(config);
+  const visible = projectMemoryCatalogHistory(config, history, catalog);
+  const pending = snapshot
+    ? undefined
+    : getAutoMemorySnapshot(visible, catalog);
+  const projected = pending
+    ? projectMemoryCatalogHistory(
+        config,
+        [...visible, { role: 'user', parts: [pending] }],
+        catalog,
+      )
+    : visible;
+  const catalogParts = projected.flatMap((content) =>
+    (content.parts ?? []).flatMap((part) => {
+      if (
+        !part.text ||
+        part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true
+      )
+        return [];
+      return [
+        {
+          text: part.text,
+          update: isMemoryCatalogUpdate(part),
+          pending: part === pending,
+        },
+      ];
+    }),
+  );
+  const autoMemoryTokens =
+    countText(autoMemory) +
+    catalogParts.reduce((sum, part) => sum + countText(part.text), 0);
+
+  const skillTool = allTools.find((tool) => tool.name === ToolNames.SKILL);
+  const loadedContentNames: ReadonlyMap<string, string> =
+    snapshot?.loadedSkills ??
+    (skillTool && 'getLoadedSkillContentNames' in skillTool
+      ? (
+          skillTool as {
+            getLoadedSkillContentNames(): ReadonlyMap<string, string>;
+          }
+        ).getLoadedSkillContentNames()
+      : new Map());
+  const imageTokenEstimate = resolveSlimmingConfig(
+    config.getChatCompression?.(),
+  ).imageTokenEstimate;
+  const remainingSkillBodies = new Set(loadedContentNames.keys());
+  const conversationTokens = estimateConversationTokens(
+    conversationHistory,
+    {
+      imageTokenEstimate,
+      remainingSkillBodies,
+      billedListingTexts: tailSkillListings.billedTexts,
+    },
+    countText,
+  );
+  const activeLoadedBodies: Array<{
+    name: string;
+    content: string;
+    tokens: number;
+  }> = [];
+  for (const [content, name] of loadedContentNames) {
+    // 压缩或裁剪后，技能注册表可能仍记得请求里已经没有的正文。
+    if (snapshot && remainingSkillBodies.has(content)) continue;
+    activeLoadedBodies.push({
+      name,
+      content,
+      tokens: countText(content),
+    });
+  }
+
+  // Before a chat exists there is no prelude to read; measure the listing the
+  // session would send so the pre-conversation estimate still includes it.
+  let skillListing = prelude.skillListing;
+  if (!activeChat) {
+    const reminder = await buildAvailableSkillsReminder(config);
+    if (reminder) {
+      skillListing = measureSkillListing(reminder.reminder, countText);
+    }
+  }
+  mergeSkillListing(skillListing, tailSkillListings.listing);
+
+  return {
+    modelName,
+    activeChat,
+    snapshot,
+    countText,
+    history,
+    preludeLength,
+    conversationHistory,
+    imageTokenEstimate,
+    systemPrompt: {
+      base: baseSystemPrompt,
+      mediaGuidance,
+      appendPrompt,
+      sessionStart,
+      content: systemPromptText,
+      tokens: systemPromptTokens,
+      isSnapshot: Boolean(snapshot),
+    },
+    instructionFiles,
+    autoMemory: {
+      policy: autoMemory,
+      catalog: catalogParts,
+      tokens: autoMemoryTokens,
+    },
+    tools: {
+      entries: toolEntries,
+      declarations: toolDeclarations,
+      allToolsTokens,
+      skillToolDefinitionTokens,
+    },
+    skills: {
+      listing: skillListing,
+      activeLoadedBodies,
+      billedListingTexts: tailSkillListings.billedTexts,
+      loadedContentNames,
+    },
+    startupContextItems: prelude.items,
+    startupContextTokens: prelude.startupContextTokens,
+    conversationTokens,
+  };
+}
+
 export async function collectContextData(
-  config: import('@qwen-code/qwen-code-core').Config,
+  config: Config,
   showDetails: boolean,
 ): Promise<HistoryItemContextUsage> {
-  const modelName = config.getModel() || 'unknown';
   const contentGeneratorConfig = config.getContentGeneratorConfig();
   const contextWindowSize =
     contentGeneratorConfig.contextWindowSize ?? DEFAULT_TOKEN_LIMIT;
@@ -453,11 +858,20 @@ export async function collectContextData(
   // (#5763). The active chat carries the correct per-session value; fall back
   // to the global singleton only when no chat exists yet (first /context,
   // --continue resume before any send).
-  const llmClient = config.getLlmClient?.();
-  const activeChat = llmClient?.isInitialized?.()
-    ? llmClient.getChat()
-    : undefined;
-  const snapshot = activeChat?.getLastPromptSnapshot?.();
+  const resolved = await resolveContextSnapshot(config);
+  const {
+    modelName,
+    activeChat,
+    snapshot,
+    systemPrompt,
+    autoMemory,
+    tools,
+    skills: resolvedSkills,
+    startupContextItems: parsedStartupItems,
+    startupContextTokens,
+    conversationTokens,
+  } = resolved;
+
   const apiTotalTokens =
     snapshot?.promptTokenCount ??
     (activeChat
@@ -473,159 +887,41 @@ export async function collectContextData(
   const hasTokenCount = apiTotalTokens > 0;
   const isEstimated =
     !hasTokenCount || activeChat?.isLastPromptTokenCountEstimated() === true;
-  const countText = await contextTokenCounter(snapshot?.model ?? modelName);
-  const history = snapshot
-    ? splitStartupReminders(snapshot.contents, snapshot.startupPartCount)
-    : (activeChat?.getHistoryShallow?.() ?? activeChat?.getHistory?.() ?? []);
-  // Determine the boundary before filtering; catalog-only entries can disappear.
-  const preludeLength = getStartupContextLength(history);
-  const prelude = measureStartupPrelude(
-    withoutAutoMemorySnapshots(history.slice(0, preludeLength)),
-    countText,
-  );
-  const conversationHistory = withoutAutoMemorySnapshots(
-    history.slice(preludeLength),
-  );
-  // Skill-listing reminders appended after the prelude are listing cost, not
-  // conversation, and are billed with the startup listing under `skills`.
-  const tailSkillListings = measureTailSkillListings(
-    conversationHistory,
-    countText,
-  );
-  let systemPromptText = snapshot
-    ? getCustomSystemPrompt(snapshot.systemInstruction)
-    : getMainSessionBaseSystemPrompt(config);
-  // 只有真正进入系统提示词的配置才可单列；其余内容保留在系统提示词中。
-  function takeLayer(value: string) {
-    if (!snapshot) return value;
-    const text = value.trim();
-    const index = systemPromptText.lastIndexOf(text);
-    if (!text || index < 0) return '';
-    systemPromptText =
-      systemPromptText.slice(0, index) +
-      systemPromptText.slice(index + text.length);
-    return text;
-  }
-  const autoMemory = takeLayer(
-    snapshot?.autoMemory ?? config.getAutoMemoryPrompt(),
-  );
-  let memoryContent = takeLayer(snapshot?.userMemory ?? config.getUserMemory());
-  // 系统提示词生成后、请求发送前可能刷新扩展。只认实际发送过的已知文件块。
-  if (snapshot && !memoryContent) {
-    memoryContent = Array.from(
-      snapshot.userMemory.matchAll(CONTEXT_FILE_BLOCK),
-      ([block]) => takeLayer(block),
-    ).join('\n');
-  }
-  const systemPromptTokens = countText(systemPromptText);
 
-  const toolRegistry = snapshot ? undefined : config.getToolRegistry();
-  const allTools = toolRegistry ? toolRegistry.getAllTools() : [];
-  // Match client.ts's declaration source: registered tools can be hidden, and
-  // code mode can generate schemas that differ from the registered originals.
-  const toolDeclarations =
-    snapshot?.declarations ?? toolRegistry?.getFunctionDeclarations() ?? [];
-  const toolsJsonStr = JSON.stringify(toolDeclarations);
-  const allToolsTokens =
-    snapshot && !toolDeclarations.length ? 0 : countText(toolsJsonStr);
+  const systemPromptTokens = systemPrompt.tokens;
+  const allToolsTokens = tools.allToolsTokens;
+  const skillToolDefinitionTokens = tools.skillToolDefinitionTokens;
 
   const builtinTools: ContextToolDetail[] = [];
   const mcpTools: ContextToolDetail[] = [];
-  for (const declaration of toolDeclarations) {
-    const tool = allTools.find((tool) => tool.name === declaration.name);
-    const toolJsonStr = JSON.stringify(declaration);
-    const tokens = countText(toolJsonStr);
-    const mcpName =
-      tool instanceof DiscoveredMCPTool
-        ? `${tool.serverName}__${tool.serverToolName || tool.name}`
-        : snapshot?.mcpNames.get(declaration.name ?? '');
-    if (mcpName) {
-      mcpTools.push({ name: mcpName, tokens });
-    } else if (declaration.name !== ToolNames.SKILL) {
-      builtinTools.push({
-        name: declaration.name!,
-        tokens,
-      });
+  for (const entry of tools.entries) {
+    if (entry.category === 'mcpTools') {
+      mcpTools.push({ name: entry.name, tokens: entry.tokens });
+    } else if (entry.category === 'builtinTools') {
+      builtinTools.push({ name: entry.name, tokens: entry.tokens });
     }
   }
 
-  const workingDir = snapshot?.workingDir ?? config.getWorkingDir();
-  const instructionFiles = parseMemoryFiles(
-    countText,
-    memoryContent,
-    workingDir,
-    extensionContextFileOwners(config, workingDir),
-    config.storage.getProjectRoot(),
-  );
-  const memoryFiles: ContextMemoryDetail[] = [];
+  const instructionFiles = resolved.instructionFiles.map((file) => file.detail);
   const instructionFilesTokens = instructionFiles.reduce(
     (sum, f) => sum + f.tokens,
     0,
   );
-  const catalog = authorizedMemoryCatalog(config);
-  const visible = projectMemoryCatalogHistory(config, history, catalog);
-  const pending = snapshot
-    ? undefined
-    : getAutoMemorySnapshot(visible, catalog);
-  const projected = pending
-    ? projectMemoryCatalogHistory(
-        config,
-        [...visible, { role: 'user', parts: [pending] }],
-        catalog,
-      )
-    : visible;
-  const snapshots = projected.flatMap((content) =>
-    (content.parts ?? []).filter(
-      (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
-    ),
-  );
-  const autoMemoryTokens =
-    countText(autoMemory) +
-    snapshots.reduce((sum, part) => sum + countText(part.text ?? ''), 0);
-  if (autoMemoryTokens > 0) {
-    memoryFiles.push({
-      path: t('auto memory'),
-      tokens: autoMemoryTokens,
-    });
-  }
-  const memoryFilesTokens = memoryFiles.reduce((sum, f) => sum + f.tokens, 0);
+  const memoryFiles: ContextMemoryDetail[] =
+    autoMemory.tokens > 0
+      ? [
+          {
+            key: 'auto-memory',
+            path: t('auto memory'),
+            tokens: autoMemory.tokens,
+          },
+        ]
+      : [];
+  const memoryFilesTokens = autoMemory.tokens;
 
-  const skillTool = allTools.find((tool) => tool.name === ToolNames.SKILL);
-  const skillDeclaration = toolDeclarations.find(
-    (declaration) => declaration.name === ToolNames.SKILL,
-  );
-  const skillToolDefinitionTokens = skillDeclaration
-    ? countText(JSON.stringify(skillDeclaration))
-    : 0;
-
-  const loadedContentNames: ReadonlyMap<string, string> =
-    snapshot?.loadedSkills ??
-    (skillTool && 'getLoadedSkillContentNames' in skillTool
-      ? (
-          skillTool as {
-            getLoadedSkillContentNames(): ReadonlyMap<string, string>;
-          }
-        ).getLoadedSkillContentNames()
-      : new Map());
-  const remainingSkillBodies = new Set(loadedContentNames.keys());
-  const conversationTokens = estimateConversationTokens(
-    conversationHistory,
-    {
-      imageTokenEstimate: resolveSlimmingConfig(config.getChatCompression?.())
-        .imageTokenEstimate,
-      remainingSkillBodies,
-      billedListingTexts: tailSkillListings.billedTexts,
-    },
-    countText,
-  );
   const bodyTokensByName = new Map<string, number>();
-  for (const [content, name] of loadedContentNames) {
-    // 压缩或裁剪后，技能注册表可能仍记得请求里已经没有的正文。
-    if (snapshot && remainingSkillBodies.has(content)) continue;
-    bodyTokensByName.set(
-      name,
-      (bodyTokensByName.get(name) ?? 0) + countText(content),
-    );
+  for (const { name, tokens } of resolvedSkills.activeLoadedBodies) {
+    bodyTokensByName.set(name, (bodyTokensByName.get(name) ?? 0) + tokens);
   }
   const loadedBodiesTokens = [...bodyTokensByName.values()].reduce(
     (sum, tokens) => sum + tokens,
@@ -640,16 +936,7 @@ export async function collectContextData(
       .filter((skill) => config.isSkillEnabled(skill))
       .map((skill) => skill.name.toLowerCase()),
   );
-  // Before a chat exists there is no prelude to read; measure the listing the
-  // session would send so the pre-conversation estimate still includes it.
-  let skillListing = prelude.skillListing;
-  if (!activeChat) {
-    const reminder = await buildAvailableSkillsReminder(config);
-    if (reminder) {
-      skillListing = measureSkillListing(reminder.reminder, countText);
-    }
-  }
-  mergeSkillListing(skillListing, tailSkillListings.listing);
+  const skillListing = resolvedSkills.listing;
 
   const skills: ContextSkillDetail[] = skillConfigs.map((skill) => {
     const listingTokens =
@@ -695,7 +982,7 @@ export async function collectContextData(
 
   const skillsTokens =
     skillToolDefinitionTokens + skillListing.tokens + loadedBodiesTokens;
-  const startupContextTokens = prelude.startupContextTokens;
+  const startupContextItems = parsedStartupItems.map((item) => item.detail);
 
   const thresholds = computeThresholds(
     contextWindowSize,
@@ -805,6 +1092,7 @@ export async function collectContextData(
     mcpTools: showDetails ? detailMcpTools : [],
     instructionFiles: showDetails ? instructionFiles : [],
     memoryFiles: showDetails ? memoryFiles : [],
+    ...(showDetails && { startupContextItems, skillToolDefinitionTokens }),
     skills: showDetails
       ? skills.filter(
           (skill) =>

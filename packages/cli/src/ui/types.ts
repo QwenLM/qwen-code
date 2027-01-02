@@ -584,7 +584,21 @@ export interface ContextToolDetail {
   tokens: number;
 }
 
+export interface ContextStartupDetail {
+  key: string;
+  kind:
+    | 'mcp_instructions'
+    | 'agent_roster'
+    | 'environment'
+    | 'git_snapshot'
+    | 'deferred_tools'
+    | 'other';
+  label: string;
+  tokens: number;
+}
+
 export interface ContextMemoryDetail {
+  key?: string;
   path: string;
   tokens: number;
   /**
@@ -617,6 +631,8 @@ export type HistoryItemContextUsage = HistoryItemBase & {
   instructionFiles?: ContextMemoryDetail[];
   memoryFiles: ContextMemoryDetail[];
   skills: ContextSkillDetail[];
+  skillToolDefinitionTokens?: number;
+  startupContextItems?: ContextStartupDetail[];
   /** True when totalTokens is absent or derived from a local estimate rather than provider usage. */
   isEstimated?: boolean;
   /** When true, show per-item detail sections (tools, memory, skills). Default: false (compact). */

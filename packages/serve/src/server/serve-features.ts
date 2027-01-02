@@ -14,6 +14,7 @@ import {
   isSessionPrRefreshEnabledByEnv,
 } from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
+import { getServeHost } from '../host.js';
 import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
 import { isWorktreeArtifactReleaseSupported } from '../worktree-artifact-release-platform.js';
 import type { ServeOptions } from '../types.js';
@@ -188,6 +189,8 @@ export function createServeFeatures(
         modelPreferencesAvailable: deps.modelPreferencesAvailable,
         userSkillActivationAvailable: deps.userSkillActivationAvailable,
         sessionShellCommandEnabled,
+        sessionContextUsageItemAvailable:
+          getServeHost().supportsContextUsageItem,
         sessionArtifactsPersistenceAvailable,
         sessionGenerationAvailable: sessionGenerationAvailable(),
         sessionBtwStreamAvailable: sessionBtwStreamAvailable(),

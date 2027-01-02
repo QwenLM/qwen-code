@@ -35,6 +35,7 @@ import {
   ContextUsageMessage,
   parseContextUsageMessage,
 } from './ContextUsageMessage';
+import type { TranscriptContextInspector } from '../artifacts/contextUsageView';
 import type { DaemonContextMemoryDetail } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   StatsMessage,
@@ -67,6 +68,7 @@ interface SystemMessageProps {
   }>;
   /** Run /context detail, exactly like typing it (context-usage panels). */
   onShowContextDetail?: () => void;
+  contextInspector?: TranscriptContextInspector;
   /** Open a context instruction file in a read-only preview. */
   onOpenMemoryFile?: (
     file: DaemonContextMemoryDetail,
@@ -265,6 +267,7 @@ export const SystemMessage = memo(function SystemMessage({
   images,
   files,
   onShowContextDetail,
+  contextInspector,
   onOpenMemoryFile,
   onLocateBackgroundSource,
   onLocateReplyQuote,
@@ -533,6 +536,12 @@ export const SystemMessage = memo(function SystemMessage({
         <ContextUsageMessage
           status={contextUsage}
           onShowDetail={onShowContextDetail}
+          onInspectContextItem={
+            contextInspector &&
+            contextUsage.sessionId === contextInspector.sessionId
+              ? contextInspector.inspect
+              : undefined
+          }
           onOpenMemoryFile={
             onOpenMemoryFile
               ? (file) =>

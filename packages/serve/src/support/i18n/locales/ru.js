@@ -1962,6 +1962,27 @@ export default {
   Skills: 'Навыки',
   Messages: 'Сообщения',
   'Startup context': 'Стартовый контекст',
+  'MCP server instructions': 'Инструкции MCP-сервера',
+  'Agent roster': 'Список агентов',
+  Environment: 'Окружение',
+  'Git snapshot': 'Снимок Git',
+  'Deferred tools': 'Отложенные инструменты',
+  Other: 'Прочее',
+  'Base system prompt': 'Базовая системная подсказка',
+  'Media guidance': 'Руководство по медиа',
+  'Appended system prompt': 'Дополненная системная подсказка',
+  'Instruction files and auto memory are shown and counted separately.':
+    'Файлы инструкций и автопамять отображаются и учитываются отдельно.',
+  'Auto-memory instructions': 'Инструкции автопамяти',
+  'Pending catalog update (next turn)':
+    'Ожидающее обновление каталога (следующий ход)',
+  'Pending catalog snapshot (next turn)':
+    'Ожидающий снимок каталога (следующий ход)',
+  'Memory catalog update': 'Обновление каталога памяти',
+  'Memory catalog snapshot': 'Снимок каталога памяти',
+  'Skill listing': 'Список навыков',
+  'Loaded body (~{{tokens}} tokens)':
+    'Загруженное содержимое (~{{tokens}} токенов)',
   Unattributed: 'Не распределено',
   'Cached prefix': 'Кэшированный префикс',
   'Run /context detail for per-item breakdown.':

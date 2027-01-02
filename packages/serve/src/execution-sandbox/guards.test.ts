@@ -255,6 +255,7 @@ describe('serve execution-sandbox guards', () => {
       ['POST', '/session/sess-1/prompt'],
       ['POST', '/session/sess-1/permission/req-1'],
       ['GET', '/session/sess-1/events'],
+      ['GET', '/session/sess-1/context-usage'],
       ['POST', '/acp'],
       ['GET', '/acp'],
       ['POST', '/workspaces/ws1/acp'],
@@ -306,6 +307,7 @@ describe('serve execution-sandbox guards', () => {
       ['GET', '/image-proxy'],
       ['GET', '/daemon/logs-extra'],
       ['GET', '/daemon/logs/extra'],
+      ['GET', '/session/sess-1/context-usage/item'],
       ['POST', '/scheduled-tasks'],
       ['GET', '/autofix-pr/watches'],
     ])('blocks %s %s', (method, reqPath) => {
@@ -321,6 +323,12 @@ describe('serve execution-sandbox guards', () => {
       expect(isServeSandboxAcpMethodAllowed('session/new')).toBe(true);
       expect(isServeSandboxAcpMethodAllowed('session/prompt')).toBe(true);
       expect(isServeSandboxAcpMethodAllowed('_qwen/file/read')).toBe(true);
+      expect(
+        isServeSandboxAcpMethodAllowed('_qwen/session/context_usage'),
+      ).toBe(true);
+      expect(
+        isServeSandboxAcpMethodAllowed('_qwen/session/context_usage_item'),
+      ).toBe(false);
       expect(isServeSandboxAcpMethodAllowed('_qwen/file/write')).toBe(false);
       expect(isServeSandboxAcpMethodAllowed('_qwen/file/edit')).toBe(false);
       expect(isServeSandboxAcpMethodAllowed('_qwen/session/shell')).toBe(false);
@@ -674,6 +682,7 @@ describe('serve execution-sandbox guards', () => {
       // These share a predicate toggle with the suppressed tags above, so
       // their presence proves the sandbox gate, not an unset toggle, hid them.
       expect(features).toContain('session_message_deletion');
+      expect(features).toContain('session_context_usage');
       expect(features).toContain('workspace_runtime');
     });
 
@@ -902,6 +911,10 @@ describe('serve execution-sandbox guards', () => {
     const suppressed: Array<[string, AdvertiseFeatureToggles]> = [
       ['session_pr_actions', {}],
       ['session_pr_merge', {}],
+      [
+        'session_context_usage_content',
+        { sessionContextUsageItemAvailable: true },
+      ],
       [
         'multi_workspace_session_rewind',
         { multiWorkspaceSessionsEnabled: true },

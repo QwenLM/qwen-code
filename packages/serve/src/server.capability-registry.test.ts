@@ -133,6 +133,15 @@ describe('createServeApp', () => {
           );
           continue;
         }
+        if (feature === 'session_context_usage_content') {
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              sessionContextUsageItemAvailable: true,
+            }),
+          ).toContain(feature);
+          continue;
+        }
         if (feature === 'session_sub_session_send_managed') {
           const bound = { managedSubSessionBinding: 'instance' };
           expect(predicate({})).toBe(false);

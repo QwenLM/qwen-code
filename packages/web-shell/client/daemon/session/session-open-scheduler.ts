@@ -564,6 +564,10 @@ export function wrapSessionActionsForOpenScheduling(
   };
   return {
     ...actions,
+    // The initial binding can precede capability negotiation.
+    get getContextUsageItem() {
+      return actions.getContextUsageItem;
+    },
     listSources: (options) => schedule(() => actions.listSources(options)),
     getTasks: (opts) =>
       schedule(() => actions.getTasks(opts), {

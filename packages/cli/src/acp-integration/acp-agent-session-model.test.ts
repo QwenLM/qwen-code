@@ -6,6 +6,7 @@
 
 import {
   mockConnectionState,
+  mockDebugLogger,
   mockListSavedWorkflows,
   mockListWorkflowSnapshots,
   mockClaimInterruptedWorkflowRuns,
@@ -28,7 +29,75 @@ import { SESSION_SOURCE_META_KEY } from '@qwen-code/acp-bridge';
 import { buildAvailableCommandsSnapshot } from './session/Session.js';
 import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 
+import { readContextUsageItem } from '../ui/commands/context-inspector.js';
+
+vi.mock('../ui/commands/context-inspector.js', () => ({
+  readContextUsageItem: vi.fn(),
+}));
+
 describe('QwenAgent MCP SSE/HTTP support', () => {
+  it('validates context item reads and keeps private failures out of ACP', async () => {
+    mockDebugLogger.warn.mockClear();
+    const sessionId = 'session-item';
+    const config = await setupSessionMocks(sessionId);
+    const { agent, agentPromise } = await bootAcpAgent();
+    const read = vi.mocked(readContextUsageItem);
+    const method = SERVE_STATUS_EXT_METHODS.sessionContextUsageItem;
+    const params = {
+      sessionId,
+      category: 'skills',
+      itemKey: 'foo',
+      part: 'body',
+    };
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      await expect(
+        agent.extMethod(method, { ...params, maxBytes: '1' }),
+      ).rejects.toThrow('Invalid context item parameters');
+      await expect(
+        agent.extMethod(method, { ...params, maxbytes: 1024 }),
+      ).rejects.toThrow('Invalid context item parameters');
+      Object.assign(config, { isTrustedFolder: () => false });
+      await expect(agent.extMethod(method, params)).rejects.toMatchObject({
+        data: { errorKind: 'untrusted_workspace' },
+      });
+      expect(read).not.toHaveBeenCalled();
+      Object.assign(config, { isTrustedFolder: () => true });
+      read
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('private body'));
+      await expect(agent.extMethod(method, params)).rejects.toMatchObject({
+        data: { errorKind: 'context_usage_item_not_found' },
+      });
+      await expect(agent.extMethod(method, params)).rejects.toThrow(
+        'Context item read failed',
+      );
+      expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('private body'),
+      );
+      read.mockResolvedValueOnce({
+        category: 'skills',
+        itemKey: 'foo',
+        part: 'body',
+        title: 'foo',
+        format: 'text',
+        content: 'abc',
+        byteLength: 3,
+        totalBytes: 3,
+        estimatedTokens: 1,
+        truncated: false,
+      });
+      await expect(agent.extMethod(method, params)).resolves.toMatchObject({
+        v: 1,
+        sessionId,
+        workspaceCwd: '/tmp',
+        item: { content: 'abc' },
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
   it('stores ACP session source metadata on the session config', async () => {
     const innerConfig = await setupSessionMocks('session-source');
     const agentPromise = runAcpAgent(
@@ -469,6 +538,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         showDetails: true,
         breakdown: { instructionFiles: 30, memoryFiles: 20 },
         instructionFiles: [{ path: 'QWEN.md', tokens: 30 }],
+        skillToolDefinitionTokens: 8,
+        startupContextItems: [
+          { key: 'environment', kind: 'environment', tokens: 4 },
+        ],
       },
       formattedText: expect.stringContaining('## Context Usage'),
     });

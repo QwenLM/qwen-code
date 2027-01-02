@@ -2295,6 +2295,7 @@ export function currentServeFeaturesForRunQwenServe(
       opts.profile !== 'hosted-harness' && !opts.experimentalPairedEngines,
     userSkillActivationAvailable: true,
     sessionShellCommandEnabled,
+    sessionContextUsageItemAvailable: getServeHost().supportsContextUsageItem,
     sessionArtifactsPersistenceAvailable,
     sessionGenerationAvailable: true,
     sessionBtwStreamAvailable: true,

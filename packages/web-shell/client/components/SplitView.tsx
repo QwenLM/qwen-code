@@ -37,6 +37,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import type { RegisterContextUsageControls } from '../hooks/useContextUsageControls';
+import type { OpenContextPreview } from './artifacts/ContextItemPreview';
 import { useI18n } from '../i18n';
 import {
   ChatPane,
@@ -190,6 +191,7 @@ export interface SplitViewProps {
   ) => void;
   registerContextUsageControls?: RegisterContextUsageControls;
   onBeforeContextCompress?: (sessionId: string) => void;
+  onInspectContextItem?: OpenContextPreview;
   onOpenContextUsage?: (
     sessionId: string,
     sessionActions: DaemonSessionActions,
@@ -252,6 +254,7 @@ export function SplitView({
   onPaneArtifactsChange,
   registerContextUsageControls,
   onBeforeContextCompress,
+  onInspectContextItem,
   onOpenContextUsage,
   messageTurnOutputs,
   renderPaneHeaderActions,
@@ -1306,6 +1309,7 @@ export function SplitView({
                         registerContextUsageControls
                       }
                       onBeforeContextCompress={onBeforeContextCompress}
+                      onInspectContextItem={onInspectContextItem}
                       onOpenContextUsage={onOpenContextUsage}
                       messageTurnOutputs={messageTurnOutputs}
                       sessionWorkflowEnabled={sessionWorkflowEnabled}

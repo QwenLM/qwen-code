@@ -90,6 +90,48 @@ conformance.daemonToChildRequest(
 );
 
 conformance.daemonToChildRequest(
+  SERVE_STATUS_EXT_METHODS.sessionContextUsageItem,
+  async ({ daemon, project }) => {
+    const sessionId = await daemon.newSession();
+    const read = (params: Record<string, unknown>) =>
+      daemon.request(SERVE_STATUS_EXT_METHODS.sessionContextUsageItem, {
+        sessionId,
+        ...params,
+      });
+
+    expect(await read({ category: 'systemPrompt' })).toMatchObject({
+      v: 1,
+      sessionId,
+      workspaceCwd: project,
+      item: {
+        category: 'systemPrompt',
+        itemKey: 'base',
+        title: TEXT,
+        format: 'markdown',
+        content: TEXT,
+        estimatedTokens: NUMBER,
+        byteLength: NUMBER,
+        totalBytes: NUMBER,
+        truncated: false,
+      },
+    });
+    await expect(read({ category: 'messages' })).rejects.toMatchObject(
+      INVALID_PARAMS,
+    );
+    await expect(
+      read({ category: 'builtinTools', itemKey: 'missing-tool' }),
+    ).rejects.toMatchObject({
+      data: { errorKind: 'context_usage_item_not_found' },
+    });
+    await expect(
+      daemon.request(SERVE_STATUS_EXT_METHODS.sessionContextUsageItem, {
+        category: 'systemPrompt',
+      }),
+    ).rejects.toMatchObject(INVALID_PARAMS);
+  },
+);
+
+conformance.daemonToChildRequest(
   SERVE_STATUS_EXT_METHODS.sessionSupportedCommands,
   async ({ daemon }) => {
     const sessionId = await daemon.newSession();

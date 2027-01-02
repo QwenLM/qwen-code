@@ -6,6 +6,7 @@
 
 import type { ComponentProps } from 'react';
 import type { ArtifactPanelTab } from './ArtifactPanel';
+import type { OpenContextPreview } from './ContextItemPreview';
 import { ContextUsagePanel } from './ContextUsagePanel';
 import { TokenUsagePanel } from './TokenUsagePanel';
 import { TrajectoryPanel } from './TrajectoryPanel';
@@ -21,12 +22,14 @@ export function SessionAnalyticsTabPanel({
   tab,
   controls,
   onOpenMemoryFile,
+  onInspectContextItem,
   navigation,
   currentModel,
 }: {
   tab: SessionAnalyticsTab;
   controls: ContextUsagePanelProps['controls'] | undefined;
   onOpenMemoryFile: ContextUsagePanelProps['onOpenMemoryFile'];
+  onInspectContextItem?: OpenContextPreview;
   navigation: TrajectoryNavigation | undefined;
   currentModel?: string;
 }) {
@@ -51,12 +54,24 @@ export function SessionAnalyticsTabPanel({
       />
     );
   if (tab.sessionId === undefined) return null;
+  const read = tab.sessionActions?.getContextUsageItem;
   return (
     <ContextUsagePanel
       key={tab.id}
       controls={controls}
       sessionActions={tab.sessionActions}
       sessionId={tab.sessionId}
+      onInspectContextItem={
+        read && onInspectContextItem
+          ? (request) =>
+              onInspectContextItem(
+                request,
+                tab.sessionId,
+                read,
+                tab.closeWithPane,
+              )
+          : undefined
+      }
       onOpenMemoryFile={onOpenMemoryFile}
     />
   );

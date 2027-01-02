@@ -626,6 +626,9 @@ class FakeBridge {
       timedOut: false,
     };
   }
+  async getSessionContextUsageItem(sessionId: string, options: unknown) {
+    return { sessionId, options };
+  }
   async getSessionContextUsageStatus(sessionId: string) {
     return { sessionId, used: 100, total: 1000 };
   }
@@ -10590,6 +10593,33 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       const frames = await takeFrames(await streamRes, 2);
       expect(frames[1]).toMatchObject({
         result: { sessionId: 'sess-1', used: 100 },
+      });
+    });
+
+    it('_qwen/session/context_usage_item validates and requires ownership', async () => {
+      const connId = await initialize();
+      const stream = await openStream(connId);
+      const method = '_qwen/session/context_usage_item';
+      const params = { sessionId: 'sess-1', category: 'systemPrompt' };
+      const call = { jsonrpc: '2.0', method, params };
+      await post(connId, { ...call, id: 1 });
+      await post(connId, { ...call, id: 2, method: 'session/new', params: {} });
+      await post(connId, {
+        ...call,
+        id: 3,
+        params: { ...params, part: 'body' },
+      });
+      await post(connId, { ...call, id: 4 });
+      const frames = await takeFrames(stream, 4);
+      const replies = new Map(
+        frames.map((frame) => [(frame as { id: number }).id, frame]),
+      );
+      expect(replies.get(1)).toMatchObject({
+        error: { message: expect.stringContaining('not owned') },
+      });
+      expect(replies.get(3)).toMatchObject({ error: { code: -32602 } });
+      expect(replies.get(4)).toMatchObject({
+        result: { sessionId: 'sess-1', options: { category: 'systemPrompt' } },
       });
     });
 

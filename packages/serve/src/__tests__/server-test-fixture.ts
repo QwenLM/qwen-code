@@ -821,6 +821,9 @@ const EXPECTED_REGISTERED_FEATURES = [
   // they appear here in their registry-declaration order, not the
   // stage1 order.
   ...EXPECTED_STAGE1_FEATURES.flatMap((feature) => {
+    if (feature === 'session_context_usage') {
+      return [feature, 'session_context_usage_content'];
+    }
     if (feature === 'session_sub_session_send_daemon') {
       return [feature, 'session_sub_session_send_managed'];
     }
@@ -2889,6 +2892,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     async getSessionContextStatus(sessionId) {
       sessionContextCalls.push(sessionId);
       return sessionContextImpl(sessionId);
+    },
+    async getSessionContextUsageItem() {
+      throw new Error('Unexpected context item read');
     },
     async getSessionContextUsageStatus(sessionId, opts) {
       sessionContextUsageCalls.push(sessionId);

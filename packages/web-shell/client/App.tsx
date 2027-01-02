@@ -1027,6 +1027,10 @@ import {
   useGoalStagesProjection,
   useGoalStagesWorkflow,
 } from './components/workflow/use-goal-stages';
+import {
+  bindSecondaryContextUsageActions,
+  useContextPreviewTabs,
+} from './components/artifacts/useContextPreviewTabs';
 import { createContextUsageMessageData } from './components/messages/ContextUsageMessage';
 import {
   createStatsMessageData,
@@ -6212,7 +6216,9 @@ export function App({
     artifactPanelPersistedStatesRef.current[panelStateKey] = {
       open: artifactPanelOpen,
       activeTabId:
-        activeArtifactPanelTabId ??
+        (activeArtifactPanelTabId?.startsWith('context-item:')
+          ? null
+          : activeArtifactPanelTabId) ??
         (deferredTabs.some(
           (tab) => tab.id === previousPersistedState?.activeTabId,
         )
@@ -6294,8 +6300,12 @@ export function App({
   const draftMaterializedSessionIdRef = useRef<string | undefined>(undefined);
   artifactPanelSessionStateRef.current = {
     open: artifactPanelOpen,
-    tabs: artifactPanelTabs,
-    activeTabId: activeArtifactPanelTabId,
+    tabs: artifactPanelTabs.filter(
+      (tab) => tab.kind !== 'file' || !tab.contextPreview,
+    ),
+    activeTabId: activeArtifactPanelTabId?.startsWith('context-item:')
+      ? null
+      : activeArtifactPanelTabId,
     reviewChanges,
     selectedReviewPath,
     extraArtifacts: artifactPanelExtraArtifacts,
@@ -8968,14 +8978,11 @@ export function App({
                               getStats: () =>
                                 workspace.client.sessionStats(sessionId),
                             }
-                          : {
-                              ...sessionActions,
-                              getContextUsage: (opts) =>
-                                workspace.client.sessionContextUsage(
-                                  sessionId,
-                                  opts,
-                                ),
-                            },
+                          : bindSecondaryContextUsageActions(
+                              sessionActions,
+                              sessionId,
+                              workspace.client,
+                            ),
                   };
                 }
                 case 'workflow':
@@ -9880,25 +9887,18 @@ export function App({
     },
     [closeArtifactPanelTabs],
   );
-  const closeUsageTabs = useCallback(
-    (sessionIds?: readonly string[], paneOnly = false) => {
-      const sessions = sessionIds ? new Set(sessionIds) : undefined;
-      closeArtifactPanelTabs(
-        new Set(
-          artifactPanelTabsRef.current
-            .filter(
-              (tab) =>
-                (tab.kind === 'token_usage' || tab.kind === 'context_usage') &&
-                (!paneOnly || tab.closeWithPane) &&
-                (!sessions ||
-                  (tab.sessionId !== undefined && sessions.has(tab.sessionId))),
-            )
-            .map((tab) => tab.id),
-        ),
-      );
-    },
-    [closeArtifactPanelTabs],
-  );
+  const { openContextPreview, contextInspector, closeUsageTabs } =
+    useContextPreviewTabs({
+      sessionId: connection.sessionId,
+      readContextItem: managedMode
+        ? undefined
+        : sessionActions.getContextUsageItem,
+      artifactPanelTabsRef,
+      setArtifactPanelTabs,
+      setActiveArtifactPanelTabId,
+      setArtifactPanelOpen,
+      closeArtifactPanelTabs,
+    });
   const handleArtifactPanelResizeStart = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       event.preventDefault();
@@ -28831,7 +28831,8 @@ export function App({
       : undefined,
     onRenameTerminal: webTerminalAvailable ? renameTerminalTab : undefined,
     onOpenFilePreview: openFilePreview,
-    onOpenMemoryFile: openMemoryFilePreview,
+    onOpenMemoryFile: managedMode ? undefined : openMemoryFilePreview,
+    onInspectContextItem: managedMode ? undefined : openContextPreview,
     onOpenFiles: filesAvailable ? openFilesPanel : undefined,
     onReferenceFile:
       workspaceContextActive && !dialogOpen && mainView === 'chat'
@@ -31740,6 +31741,7 @@ export function App({
                     <McpAppVisibilityContext.Provider value={!activePanel && !artifactPanelFullscreen}>
                       <SplitView
                         {...embeddedChatPaneProps}
+                        onInspectContextItem={managedMode ? undefined : openContextPreview}
                         sessionIds={splitSessionIds}
                         showSessionDetails={sessionActionItems.includes('details')}
                         // Mirror live pane add/remove back up so switching away
@@ -32024,8 +32026,11 @@ export function App({
                                     ? openCurrentContextUsagePanel
                                     : undefined
                                 }
+                                contextInspector={
+                                  contextUsageAvailable ? contextInspector : undefined
+                                }
                                 onOpenMemoryFile={
-                                  contextUsageAvailable
+                                  contextUsageAvailable && !managedMode
                                     ? openMemoryFilePreview
                                     : undefined
                                 }

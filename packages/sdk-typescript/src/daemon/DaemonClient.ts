@@ -185,6 +185,8 @@ import type {
   DaemonWorkspaceSessionGoal,
   DaemonArtifactLibrarySessionEnvelope,
   DaemonContinueSessionResult,
+  DaemonSessionContextUsageItemOptions,
+  DaemonSessionContextUsageItemStatus,
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
@@ -5090,6 +5092,32 @@ export class DaemonClient {
           throw await this.failOnError(res, 'GET /session/:id/context-usage');
         }
         return (await res.json()) as DaemonSessionContextUsageStatus;
+      },
+    );
+  }
+
+  async sessionContextUsageItem(
+    sessionId: string,
+    opts: DaemonSessionContextUsageItemOptions,
+    clientId?: string,
+  ): Promise<DaemonSessionContextUsageItemStatus> {
+    await this.requireCapability('session_context_usage_content');
+    const params = new URLSearchParams({ category: opts.category });
+    if (opts.itemKey !== undefined) params.set('itemKey', opts.itemKey);
+    if (opts.part !== undefined) params.set('part', opts.part);
+    if (opts.maxBytes !== undefined)
+      params.set('maxBytes', String(opts.maxBytes));
+    return this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/context-usage/item?${params}`,
+      { headers: this.headers({}, clientId), cache: 'no-store' },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(
+            res,
+            'GET /session/:id/context-usage/item',
+          );
+        }
+        return (await res.json()) as DaemonSessionContextUsageItemStatus;
       },
     );
   }

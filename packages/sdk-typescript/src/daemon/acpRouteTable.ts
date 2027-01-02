@@ -489,6 +489,28 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       }),
     },
   },
+  {
+    httpMethod: 'GET',
+    pattern: /^\/session\/([^/]+)\/context-usage\/item$/,
+    mapping: {
+      method: '_qwen/session/context_usage_item',
+      extractParams: (segs, _b, _m, q) => {
+        const params: Record<string, unknown> = { sessionId: segs[0] };
+        for (const [key, value] of q ?? []) {
+          if (Object.hasOwn(params, key)) {
+            const existing = params[key];
+            params[key] = Array.isArray(existing)
+              ? [...existing, value]
+              : [existing, value];
+            continue;
+          }
+          params[key] =
+            key === 'maxBytes' && /^\d+$/.test(value) ? Number(value) : value;
+        }
+        return params;
+      },
+    },
+  },
   // GET /session/:id/supported-commands → _qwen/session/supported_commands
   {
     httpMethod: 'GET',

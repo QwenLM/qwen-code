@@ -56,6 +56,7 @@ export interface AdvertiseFeatureToggles {
   userSkillActivationAvailable?: boolean;
   voiceTranscriptionAvailable?: boolean;
   sessionShellCommandEnabled?: boolean;
+  sessionContextUsageItemAvailable?: boolean;
   sessionArtifactsPersistenceAvailable?: boolean;
   sessionGenerationAvailable?: boolean;
   sessionBtwStreamAvailable?: boolean;
@@ -244,6 +245,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'session_shell_command',
     (toggles) => toggles.sessionShellCommandEnabled === true,
+  ],
+  [
+    'session_context_usage_content',
+    (toggles) => toggles.sessionContextUsageItemAvailable === true,
   ],
   [
     'session_artifact_library',
@@ -540,6 +545,7 @@ function applyExecutionSandboxFeatureToggles(
     modelPreferencesAvailable: false,
     userSkillActivationAvailable: false,
     sessionShellCommandEnabled: false,
+    sessionContextUsageItemAvailable: false,
     sessionArtifactsPersistenceAvailable: false,
     sessionGenerationAvailable: false,
     currentSessionSchedulingAvailable: false,

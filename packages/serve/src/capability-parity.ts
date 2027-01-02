@@ -280,6 +280,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SESSION_CONTEXT_USAGE',
   },
+  session_context_usage_content: NO_MANAGED_EQUIVALENT(
+    'Managed diagnostics snapshots carry bounded token aggregates only and do not expose raw session prompt or history payloads',
+  ),
   session_supported_commands: NO_MANAGED_EQUIVALENT(
     'no Managed supported-commands route',
   ),

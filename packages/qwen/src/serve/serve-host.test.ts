@@ -36,3 +36,8 @@ it('keeps checkout eager until the ACP child can materialize worktrees', async (
   const { qwenServeHost } = await import('./serve-host.js');
   expect(qwenServeHost.supportsLazyWorktree).not.toBe(true);
 });
+
+it('omits context item reads until the ACP child implements them', async () => {
+  const { qwenServeHost } = await import('./serve-host.js');
+  expect(qwenServeHost.supportsContextUsageItem).not.toBe(true);
+});

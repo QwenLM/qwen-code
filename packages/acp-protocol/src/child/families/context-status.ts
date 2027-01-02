@@ -24,6 +24,10 @@ export interface ContextStatusRequests {
     };
     result: ServeSessionContextUsageStatus;
   };
+  [SERVE_STATUS_EXT_METHODS.sessionContextUsageItem]: {
+    params: { sessionId: string } & ServeSessionContextUsageItemOptions;
+    result: ServeSessionContextUsageItemStatus;
+  };
   [SERVE_STATUS_EXT_METHODS.sessionSupportedCommands]: {
     params: { sessionId: string };
     result: SessionSupportedCommandsResult;
@@ -157,6 +161,7 @@ export interface ServeContextToolDetail {
 }
 
 export interface ServeContextMemoryDetail {
+  key?: string;
   path: string;
   tokens: number;
   /**
@@ -175,6 +180,19 @@ export interface ServeContextSkillDetail {
   bodyTokens?: number;
 }
 
+export interface ServeContextStartupDetail {
+  key: string;
+  kind:
+    | 'mcp_instructions'
+    | 'agent_roster'
+    | 'environment'
+    | 'git_snapshot'
+    | 'deferred_tools'
+    | 'other';
+  label: string;
+  tokens: number;
+}
+
 export interface ServeSessionContextUsage {
   modelName: string;
   totalTokens: number;
@@ -185,8 +203,103 @@ export interface ServeSessionContextUsage {
   instructionFiles?: ServeContextMemoryDetail[];
   memoryFiles: ServeContextMemoryDetail[];
   skills: ServeContextSkillDetail[];
+  startupContextItems?: ServeContextStartupDetail[];
+  skillToolDefinitionTokens?: number;
   isEstimated?: boolean;
   showDetails?: boolean;
+}
+
+export interface ServeSessionContextUsageItemOptions {
+  category:
+    | 'systemPrompt'
+    | 'builtinTools'
+    | 'mcpTools'
+    | 'instructionFiles'
+    | 'memoryFiles'
+    | 'skills'
+    | 'startupContext';
+  itemKey?: string;
+  part?: string;
+  maxBytes?: number;
+}
+
+export function parseContextUsageItemOptions(
+  params: Record<string, unknown>,
+): ServeSessionContextUsageItemOptions | undefined {
+  if (
+    Object.keys(params).some(
+      (key) =>
+        ![
+          'sessionId',
+          '_meta',
+          'category',
+          'itemKey',
+          'part',
+          'maxBytes',
+        ].includes(key),
+    )
+  )
+    return undefined;
+  const { category, itemKey, part, maxBytes } = params;
+  if (
+    category !== 'systemPrompt' &&
+    category !== 'builtinTools' &&
+    category !== 'mcpTools' &&
+    category !== 'instructionFiles' &&
+    category !== 'memoryFiles' &&
+    category !== 'skills' &&
+    category !== 'startupContext'
+  ) {
+    return undefined;
+  }
+  if (
+    category === 'systemPrompt'
+      ? itemKey !== undefined && itemKey !== 'base'
+      : typeof itemKey !== 'string' || !itemKey.trim() || itemKey.includes('\0')
+  ) {
+    return undefined;
+  }
+  if (
+    part !== undefined &&
+    (category !== 'skills' ||
+      (part !== 'all' && part !== 'listing' && part !== 'body'))
+  ) {
+    return undefined;
+  }
+  if (
+    maxBytes !== undefined &&
+    (typeof maxBytes !== 'number' ||
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes <= 0)
+  ) {
+    return undefined;
+  }
+  return {
+    category,
+    ...(typeof itemKey === 'string' && { itemKey }),
+    ...(part !== undefined && { part }),
+    ...(maxBytes !== undefined && { maxBytes }),
+  };
+}
+
+export interface ServeSessionContextUsageItemStatus {
+  v: typeof STATUS_SCHEMA_VERSION;
+  sessionId: string;
+  workspaceCwd: string;
+  workspaceRoot?: string;
+  item: {
+    category: ServeSessionContextUsageItemOptions['category'];
+    itemKey: string;
+    part?: string;
+    title: string;
+    format: 'markdown' | 'json' | 'text';
+    content: string;
+    estimatedTokens: number;
+    byteLength: number;
+    totalBytes: number;
+    truncated: boolean;
+    note?: string;
+  };
 }
 
 export interface ServeSessionContextUsageStatus {

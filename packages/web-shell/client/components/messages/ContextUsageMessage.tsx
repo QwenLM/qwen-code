@@ -2,12 +2,15 @@ import { useState, type ReactNode } from 'react';
 import { ChevronDownIcon, ChevronUpIcon } from 'lucide-react';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
+  ContextInspectRequest,
+  InspectContextItem,
   ContextUsageMemoryDetail,
   ContextUsageReading,
   ContextUsageSkillDetail,
   ContextUsageToolDetail,
 } from '../artifacts/contextUsageView';
 import { useI18n } from '../../i18n';
+import { inspectorMessages } from '../artifacts/context-inspector-messages';
 import { Button } from '../ui/button';
 import { getContextUsageLevel } from '../../utils/contextUsage';
 import { formatContextTokens as formatTokens } from '../../utils/formatTokenCount';
@@ -126,7 +129,9 @@ function CategoryRow({
   children,
   compact = false,
   hideRatio = false,
+  action,
 }: {
+  action?: ReactNode;
   label: string;
   tokens: number;
   contextWindowSize: number;
@@ -151,7 +156,10 @@ function CategoryRow({
         className={`${styles.symbol} ${symbolClassName}`}
         aria-hidden="true"
       />
-      <span className={styles.label}>{label}</span>{' '}
+      <span className={styles.label}>
+        {label}
+        {action && <> {action}</>}
+      </span>{' '}
       <span
         className={`${styles.value}${isOverLimit ? ` ${styles.error}` : ''}`}
       >
@@ -197,6 +205,8 @@ function DetailHint({
   );
 }
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 function DetailRow({
   name,
   tokens,
@@ -212,7 +222,7 @@ function DetailRow({
   return (
     <div className={styles.detailRow}>
       <span className={styles.secondary}>{'\u2514'} </span>
-      {onOpen ? (
+      {typeof __QWEN_HTML_EXPORT__ === 'undefined' && onOpen ? (
         <button
           type="button"
           className={styles.detailNameButton}
@@ -240,7 +250,9 @@ function DetailRow({
 function McpDetails({
   tools,
   tokenLabel,
+  inspect,
 }: {
+  inspect?: InspectContextItem;
   tools: ContextUsageToolDetail[];
   tokenLabel: string;
 }) {
@@ -260,7 +272,7 @@ function McpDetails({
       continue;
     }
     const items = groups.get(server) ?? [];
-    items.push({ ...tool, name });
+    items.push(tool);
     groups.set(server, items);
   }
   return (
@@ -272,10 +284,21 @@ function McpDetails({
             {formatTokens(items.reduce((sum, item) => sum + item.tokens, 0))}{' '}
             {tokenLabel}
           </summary>
-          <DetailSection items={items} tokenLabel={tokenLabel} />
+          <DetailSection
+            items={items}
+            tokenLabel={tokenLabel}
+            category="mcpTools"
+            inspect={inspect}
+            prefix={`${server}__`}
+          />
         </details>
       ))}
-      <DetailSection items={other} tokenLabel={tokenLabel} />
+      <DetailSection
+        items={other}
+        tokenLabel={tokenLabel}
+        category="mcpTools"
+        inspect={inspect}
+      />
     </>
   );
 }
@@ -284,7 +307,13 @@ function DetailSection({
   items,
   tokenLabel,
   onOpen,
+  inspect,
+  category,
+  prefix = '',
 }: {
+  inspect?: InspectContextItem;
+  category: ContextInspectRequest['category'];
+  prefix?: string;
   items: readonly (ContextUsageToolDetail | ContextUsageMemoryDetail)[];
   tokenLabel: string;
   onOpen?: (item: ContextUsageMemoryDetail) => void;
@@ -294,17 +323,20 @@ function DetailSection({
   return (
     <>
       {sorted.map((item) => {
-        // Only real files (those carrying an absolute path) are openable;
-        // synthetic aggregates such as the auto-memory prompt are not.
+        const itemKey = 'path' in item ? item.key : item.name;
+        const label = 'path' in item ? item.path : item.name;
         const handleOpen =
-          onOpen && 'absolutePath' in item && item.absolutePath
-            ? () => onOpen(item)
-            : undefined;
-        const name = 'path' in item ? item.path : item.name;
+          typeof __QWEN_HTML_EXPORT__ !== 'undefined'
+            ? undefined
+            : inspect && itemKey
+              ? () => inspect({ category, itemKey, label })
+              : onOpen && 'absolutePath' in item && item.absolutePath
+                ? () => onOpen(item)
+                : undefined;
         return (
           <DetailRow
-            key={name}
-            name={name}
+            key={itemKey ?? label}
+            name={label.slice(prefix.length)}
             tokens={item.tokens}
             tokenLabel={tokenLabel}
             onOpen={handleOpen}
@@ -318,7 +350,11 @@ function DetailSection({
 function SkillsSection({
   skills,
   labels,
+  inspect,
+  toolTokens,
 }: {
+  inspect?: InspectContextItem;
+  toolTokens?: number;
   skills: readonly ContextUsageSkillDetail[];
   labels: {
     bodyLoaded: string;
@@ -329,25 +365,73 @@ function SkillsSection({
     if (!a.loaded !== !b.loaded) return a.loaded ? -1 : 1;
     return b.tokens + (b.bodyTokens ?? 0) - (a.tokens + (a.bodyTokens ?? 0));
   });
-  if (sorted.length === 0) return null;
-
+  const { language } = useI18n();
+  const toolLabel =
+    typeof __QWEN_HTML_EXPORT__ === 'undefined'
+      ? inspectorMessages[language].skillTool
+      : '';
   return (
     <>
+      {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+        toolTokens !== undefined &&
+        toolTokens > 0 && (
+          <DetailRow
+            name={toolLabel}
+            tokens={toolTokens}
+            tokenLabel={labels.tokens}
+            onOpen={
+              inspect
+                ? () =>
+                    inspect({
+                      category: 'skills',
+                      itemKey: '__skill_tool__',
+                      label: toolLabel,
+                    })
+                : undefined
+            }
+          />
+        )}
       {sorted.map((skill) => (
         <div key={skill.name} className={styles.skillBlock}>
-          <div className={styles.detailRow}>
-            <span className={styles.secondary}>{'\u2514'} </span>
-            <span className={styles.detailName} title={skill.name}>
-              {skill.name}
-            </span>
-            <span className={styles.value}>
-              {formatTokens(skill.tokens)} {labels.tokens}
-            </span>
-          </div>
+          <DetailRow
+            name={skill.name}
+            tokens={skill.tokens}
+            tokenLabel={labels.tokens}
+            onOpen={
+              typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+              inspect &&
+              (skill.tokens > 0 || (skill.bodyTokens ?? 0) > 0)
+                ? () =>
+                    inspect({
+                      category: 'skills',
+                      itemKey: skill.name,
+                      part: 'all',
+                      label: skill.name,
+                    })
+                : undefined
+            }
+          />
           {skill.loaded && skill.bodyTokens != null && skill.bodyTokens > 0 && (
             <div className={styles.subDetailRow}>
               <span className={styles.secondary}>{'  \u2514'} </span>
-              <span className={styles.bodyLoaded}>{labels.bodyLoaded}</span>
+              {typeof __QWEN_HTML_EXPORT__ === 'undefined' && inspect ? (
+                <button
+                  type="button"
+                  className={styles.detailNameButton}
+                  onClick={() =>
+                    inspect({
+                      category: 'skills',
+                      itemKey: skill.name,
+                      part: 'body',
+                      label: `${skill.name} · ${labels.bodyLoaded}`,
+                    })
+                  }
+                >
+                  {labels.bodyLoaded}
+                </button>
+              ) : (
+                <span className={styles.bodyLoaded}>{labels.bodyLoaded}</span>
+              )}
               <span className={styles.success}>
                 +{formatTokens(skill.bodyTokens)} {labels.tokens}
               </span>
@@ -364,7 +448,9 @@ export function ContextUsageMessage({
   onShowDetail,
   compact = false,
   onOpenMemoryFile,
+  onInspectContextItem: inspect,
 }: {
+  onInspectContextItem?: InspectContextItem;
   status: ContextUsageReading;
   /** Run /context detail, exactly like typing it. */
   onShowDetail?: () => void;
@@ -372,7 +458,7 @@ export function ContextUsageMessage({
   /** Open a memory file row in a read-only preview. */
   onOpenMemoryFile?: (file: ContextUsageMemoryDetail) => void;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   if (status.unavailable) {
     return (
@@ -416,10 +502,15 @@ export function ContextUsageMessage({
     tokens?: number;
     items?: readonly (ContextUsageToolDetail | ContextUsageMemoryDetail)[];
     skills?: readonly ContextUsageSkillDetail[];
-    kind?: 'mcp';
+    kind?: ContextInspectRequest['category'];
   }[] = [
-    { label: t('contextUsage.systemPrompt'), tokens: breakdown.systemPrompt },
     {
+      kind: 'systemPrompt',
+      label: t('contextUsage.systemPrompt'),
+      tokens: breakdown.systemPrompt,
+    },
+    {
+      kind: 'builtinTools',
       label: t('contextUsage.builtinTools'),
       tokens: breakdown.builtinTools,
       items: usage.builtinTools,
@@ -428,14 +519,16 @@ export function ContextUsageMessage({
       label: t('contextUsage.mcpTools'),
       tokens: breakdown.mcpTools || undefined,
       items: usage.mcpTools,
-      kind: 'mcp',
+      kind: 'mcpTools',
     },
     {
+      kind: 'instructionFiles',
       label: t('contextUsage.instructionFiles'),
       tokens: breakdown.instructionFiles,
       items: usage.instructionFiles,
     },
     {
+      kind: 'memoryFiles',
       label: t(
         breakdown.instructionFiles === undefined
           ? 'contextUsage.memoryFiles'
@@ -450,8 +543,17 @@ export function ContextUsageMessage({
       skills: usage.skills,
     },
     {
+      kind: 'startupContext',
       label: t('contextUsage.startupContext'),
       tokens: breakdown.startupContext || undefined,
+      items:
+        typeof __QWEN_HTML_EXPORT__ === 'undefined'
+          ? usage.startupContextItems?.map(({ key, label, tokens }) => ({
+              key,
+              path: label,
+              tokens,
+            }))
+          : undefined,
     },
     {
       label: t('contextUsage.messages'),
@@ -640,22 +742,49 @@ export function ContextUsageMessage({
                   tokens={tokens}
                   contextWindowSize={compact ? scale : contextWindowSize}
                   hideRatio={compact ? !estimatesFit : windowUnknown}
+                  action={
+                    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+                    inspect &&
+                    kind === 'systemPrompt' && (
+                      <button
+                        type="button"
+                        className={styles.detailNameButton}
+                        onClick={() =>
+                          inspect({ category: kind, itemKey: 'base', label })
+                        }
+                      >
+                        {inspectorMessages[language].inspect}
+                      </button>
+                    )
+                  }
                 >
-                  {hasDetails && items?.length ? (
-                    compact && kind === 'mcp' ? (
+                  {hasDetails && kind && items?.length ? (
+                    // Only the live side panel groups MCP tools; transcripts show full names.
+                    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+                    compact &&
+                    kind === 'mcpTools' ? (
                       <McpDetails
+                        inspect={inspect}
                         tools={usage.mcpTools}
                         tokenLabel={t('contextUsage.tokens')}
                       />
                     ) : (
                       <DetailSection
+                        category={kind}
+                        inspect={inspect}
                         items={items}
                         tokenLabel={t('contextUsage.tokens')}
                         onOpen={onOpenMemoryFile}
                       />
                     )
-                  ) : hasDetails && skills?.length ? (
+                  ) : hasDetails &&
+                    skills &&
+                    (skills.length ||
+                      (typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+                        (usage.skillToolDefinitionTokens ?? 0) > 0)) ? (
                     <SkillsSection
+                      inspect={inspect}
+                      toolTokens={usage.skillToolDefinitionTokens}
                       skills={skills}
                       labels={{
                         bodyLoaded: t('contextUsage.bodyLoaded'),

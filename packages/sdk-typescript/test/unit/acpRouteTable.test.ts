@@ -1272,6 +1272,45 @@ describe('acpRouteTable – query param coercion', () => {
     });
   });
 
+  it('forwards context inspection keys and a numeric byte budget', () => {
+    expect(
+      extract(
+        '/session/s1/context-usage/item?category=skills&itemKey=a%26b&part=body&maxBytes=2048',
+        'GET',
+      ),
+    ).toEqual({
+      method: '_qwen/session/context_usage_item',
+      params: {
+        sessionId: 's1',
+        category: 'skills',
+        itemKey: 'a&b',
+        part: 'body',
+        maxBytes: 2048,
+      },
+    });
+  });
+
+  it.each([
+    ['maxbytes=1024', { maxbytes: '1024' }],
+    ['maxBytes=', { maxBytes: '' }],
+    ['maxBytes=1e5', { maxBytes: '1e5' }],
+    ['maxBytes=1&maxBytes=2', { maxBytes: [1, '2'] }],
+  ])(
+    'forwards malformed context item query %s for daemon validation',
+    (query, expected) => {
+      const { method, params } = extract(
+        `/session/s1/context-usage/item?category=systemPrompt&${query}`,
+        'GET',
+      );
+      expect(method).toBe('_qwen/session/context_usage_item');
+      expect(params).toMatchObject({
+        sessionId: 's1',
+        category: 'systemPrompt',
+        ...expected,
+      });
+    },
+  );
+
   it('GET context-usage coerces detail to the boolean true', () => {
     const { method, params } = extract(
       '/session/s1/context-usage?detail=true',

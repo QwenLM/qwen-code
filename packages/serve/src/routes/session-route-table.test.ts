@@ -173,6 +173,7 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
   ],
   ['GET', '/session/:id/context', 2, 'none', '<anon>|ownerReadHandler'],
   ['GET', '/session/:id/context-usage', 1, 'none', 'ownerReadHandler'],
+  ['GET', '/session/:id/context-usage/item', 1, 'none', 'ownerReadHandler'],
   ['GET', '/session/:id/stats', 1, 'none', 'ownerReadHandler'],
   [
     'GET',

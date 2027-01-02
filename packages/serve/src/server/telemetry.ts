@@ -225,6 +225,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'GET',
+    path: '/session/:id/context-usage/item',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/context-usage/item',
+  },
+  {
+    method: 'GET',
     path: '/session/:id/stats',
     attribution: 'handler_resolved',
     route: 'GET /session/:id/stats',

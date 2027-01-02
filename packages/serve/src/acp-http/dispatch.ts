@@ -10,6 +10,7 @@ import {
   isServeSandboxAcpMethodAllowed,
   sessionModelRequest,
 } from '../execution-sandbox/guards.js';
+import { getServeHost } from '../host.js';
 import {
   parseSessionStartupConfig,
   isSessionStartupConfigError,
@@ -95,6 +96,7 @@ import {
 } from '../support/runtime/agent-session-source.js';
 
 import {
+  parseContextUsageItemOptions,
   readServeWorkflowActionInput,
   workflowBudgetError,
 } from '@qwen-code/acp-bridge/status';
@@ -228,6 +230,7 @@ import {
   type JsonRpcRequest,
   type JsonRpcResponse,
 } from './json-rpc.js';
+import { contextUsageItemRpcError } from './context-usage-item.js';
 
 /**
  * Sources only the daemon itself may create a session under: `agent` sessions
@@ -327,6 +330,7 @@ type AddSessionArtifactInput = Parameters<
 >[1];
 
 const SESSION_SHELL_METHOD = `${QWEN_METHOD_NS}session/shell`;
+const CONTEXT_USAGE_ITEM_METHOD = `${QWEN_METHOD_NS}session/context_usage_item`;
 const SSH_METHODS = new Set([
   'authenticate',
   'session/new',
@@ -349,6 +353,7 @@ const SSH_METHODS = new Set([
     'session/recap',
     'session/detach',
     'session/context_usage',
+    'session/context_usage_item',
     'session/tasks',
     'session/task_runtime',
     'session/agents',
@@ -419,6 +424,7 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
   SESSION_SHELL_METHOD,
   `${QWEN_METHOD_NS}session/detach`,
   `${QWEN_METHOD_NS}session/context_usage`,
+  CONTEXT_USAGE_ITEM_METHOD,
   `${QWEN_METHOD_NS}session/tasks`,
   `${QWEN_METHOD_NS}session/task_runtime`,
   `${QWEN_METHOD_NS}session/agents`,
@@ -472,6 +478,7 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
 ];
 
 const TRUSTED_WORKSPACE_METHODS = new Set<string>([
+  CONTEXT_USAGE_ITEM_METHOD,
   `${QWEN_METHOD_NS}workspace/mcp`,
   `${QWEN_METHOD_NS}workspace/skills`,
   `${QWEN_METHOD_NS}workspace/providers`,
@@ -550,7 +557,10 @@ function advertisedQwenVendorMethods(
   sessionShellCommandEnabled: boolean,
 ): string[] {
   return ALL_QWEN_VENDOR_METHODS.filter(
-    (method) => sessionShellCommandEnabled || method !== SESSION_SHELL_METHOD,
+    (method) =>
+      (sessionShellCommandEnabled || method !== SESSION_SHELL_METHOD) &&
+      (method !== CONTEXT_USAGE_ITEM_METHOD ||
+        getServeHost().supportsContextUsageItem === true),
   );
 }
 
@@ -950,6 +960,8 @@ export function toRpcError(err: unknown): {
       },
     };
   }
+  const itemError = contextUsageItemRpcError(err);
+  if (itemError) return itemError;
   const workflowStatus =
     isObject(err) && isObject(err['data'])
       ? workflowRequestErrorStatus(err['data']['errorKind'])
@@ -4460,6 +4472,21 @@ export class AcpDispatcher {
             { detail: params['detail'] === true },
           );
           this.replyConn(conn, id, result as unknown);
+          return;
+        }
+
+        case CONTEXT_USAGE_ITEM_METHOD: {
+          const sessionId = params['sessionId'];
+          const options = parseContextUsageItemOptions(params);
+          if (typeof sessionId !== 'string' || !sessionId || !options) {
+            throw new AcpParamError('Invalid context item parameters');
+          }
+          if (!this.requireOwned(conn, sessionId, id)) return;
+          this.replyConn(
+            conn,
+            id,
+            await this.bridge.getSessionContextUsageItem(sessionId, options),
+          );
           return;
         }
 

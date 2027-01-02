@@ -16,6 +16,7 @@ import type {
   ContextUsageControls,
 } from '../../hooks/useContextUsageControls';
 import type {
+  InspectContextItem,
   ContextUsageReading,
   ContextUsageSource,
 } from './contextUsageView';
@@ -83,6 +84,7 @@ export function ContextUsagePanel({
   sessionId,
   controls,
   onOpenMemoryFile,
+  onInspectContextItem,
   source,
   notices,
 }: {
@@ -90,6 +92,7 @@ export function ContextUsagePanel({
   sessionId: string;
   controls?: ContextCompressionControls &
     Partial<Pick<ContextUsageControls, 'sessionId' | 'getContextUsage'>>;
+  onInspectContextItem?: InspectContextItem;
   onOpenMemoryFile?: (
     file: DaemonContextMemoryDetail,
     workspaceCwd: string,
@@ -443,6 +446,11 @@ export function ContextUsagePanel({
         <ContextUsageMessage
           status={status}
           compact
+          onInspectContextItem={
+            status.sessionId === sessionId && !source
+              ? onInspectContextItem
+              : undefined
+          }
           onOpenMemoryFile={
             onOpenMemoryFile
               ? (file) => {

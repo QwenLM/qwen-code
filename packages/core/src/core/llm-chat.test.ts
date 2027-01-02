@@ -1099,8 +1099,10 @@ describe('LlmChat', async () => {
         },
       });
 
+      expect(isolatedChat.getSessionStartContext()).toBeUndefined();
       isolatedChat.setSessionStartContext('Ctx1');
       isolatedChat.setSessionStartContext('Ctx2');
+      expect(isolatedChat.getSessionStartContext()).toBe('Ctx2');
 
       expect(isolatedChat['generationConfig'].systemInstruction).toBe(
         `Base content instruction\n\n${block('Ctx2')}`,

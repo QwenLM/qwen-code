@@ -286,6 +286,37 @@ describe('DaemonSessionProvider session-open scheduling integration', () => {
     });
   }
 
+  it('exposes item reads when capabilities arrive after action binding', async () => {
+    sdkMocks.capabilities.mockResolvedValue({
+      workspaceCwd: '/mock-workspace',
+      features: [
+        'session_transcript_pagination',
+        'session_context_usage',
+        'session_context_usage_content',
+      ],
+    });
+    sdkMocks.sessions.push(
+      createPendingTranscriptSession(
+        'sess-big',
+        Promise.resolve({
+          v: 1,
+          sessionId: 'sess-big',
+          events: [],
+          hasMore: false,
+        }),
+      ),
+    );
+    function Probe() {
+      const { status } = useDaemonConnection();
+      const actions = useDaemonActions();
+      return `${status}:${typeof actions.getContextUsageItem}`;
+    }
+    await renderProvider(<Probe />, 'sess-big');
+    await vi.waitFor(() =>
+      expect(container?.textContent).toBe('connected:function'),
+    );
+  });
+
   it('defers auxiliary metadata and side-panel queries until initial GET /transcript settles', async () => {
     const transcriptDeferred = createDeferred<DaemonSessionTranscriptPage>();
     const session = createPendingTranscriptSession(

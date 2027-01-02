@@ -13,6 +13,7 @@ import type {
   TodoItem,
   ToolGroupMessage,
 } from '../adapters/types';
+import type { TranscriptContextInspector } from './artifacts/contextUsageView';
 import type { DaemonContextMemoryDetail } from '@qwen-code/web-shell/daemon-react-sdk';
 import { CompactModeContext } from '../WebShellContexts';
 import type {
@@ -70,6 +71,7 @@ interface MessageItemProps {
   pendingApproval?: PermissionRequest | null;
   /** Run /context detail, exactly like typing it (context-usage panels). */
   onShowContextDetail?: () => void;
+  contextInspector?: TranscriptContextInspector;
   /** Open a context instruction file in a read-only preview. */
   onOpenMemoryFile?: (
     file: DaemonContextMemoryDetail,
@@ -135,6 +137,7 @@ export const MessageItem = memo(function MessageItem({
   sessionKey,
   pendingApproval,
   onShowContextDetail,
+  contextInspector,
   onOpenMemoryFile,
   onLocateBackgroundSource,
   onImagePreview,
@@ -371,6 +374,7 @@ export const MessageItem = memo(function MessageItem({
             images={message.images}
             files={message.files}
             onShowContextDetail={onShowContextDetail}
+            contextInspector={contextInspector}
             onOpenMemoryFile={onOpenMemoryFile}
             onLocateBackgroundSource={onLocateBackgroundSource}
             onLocateReplyQuote={onLocateReplyQuote}
@@ -575,6 +579,7 @@ function areMessageItemPropsEqual(
   if (prev.overflowKey !== next.overflowKey) return false;
   if (prev.pendingApproval?.id !== next.pendingApproval?.id) return false;
   if (prev.onShowContextDetail !== next.onShowContextDetail) return false;
+  if (prev.contextInspector !== next.contextInspector) return false;
   if (prev.onOpenMemoryFile !== next.onOpenMemoryFile) return false;
   if (prev.onLocateBackgroundSource !== next.onLocateBackgroundSource)
     return false;
