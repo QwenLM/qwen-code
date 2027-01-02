@@ -23,6 +23,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { AnyToolInvocation } from '../tools/tools.js';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
+import { InputFormat } from '../output/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getGlobPatternConcreteTargets } from '../tools/glob-native.js';
 import {
@@ -427,6 +428,17 @@ function isToolWideDenyRule(raw: string): boolean {
   }
   // `*` is the documented catch-all for command and domain specifiers.
   return rule.specifier === '*';
+}
+
+/** Only an initialized stream-JSON host can answer control requests. */
+export function canPromptForToolApproval(config: Config): boolean {
+  return (
+    !config.getShouldAvoidPermissionPrompts?.() &&
+    (config.isInteractive() ||
+      config.getExperimentalZedIntegration() ||
+      (config.getInputFormat() === InputFormat.STREAM_JSON &&
+        config.getSdkMode()))
+  );
 }
 
 /**

@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
@@ -75,7 +76,8 @@ public final class ExternalStorageRegistrationController {
     }
 
     public record UpdateCapabilitiesRequest(String providerId, String tenantWorkspaceId,
-            Boolean foregroundShellSupported, String requestId) {
+            Boolean foregroundShellSupported,
+            @JsonDeserialize(using = ExternalStorageRegistration.GrepFlag.class) Boolean grepSupported, String requestId) {
     }
 
     @PostMapping(value = "/internal/managed-workspaces/v1/storage:update-capabilities", consumes = "application/json")
@@ -104,7 +106,8 @@ public final class ExternalStorageRegistrationController {
         RequestIdFilter.useClientId(request, response, input.requestId());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
                 store.updateExternalStorageCapabilities(
-                        tenant, input.providerId(), input.tenantWorkspaceId(), input.foregroundShellSupported()));
+                        tenant, input.providerId(), input.tenantWorkspaceId(),
+                        input.foregroundShellSupported(), input.grepSupported()));
     }
 
     public record MaterializeRequest(String registeredAliasId, String displayName, String ownerActorId,

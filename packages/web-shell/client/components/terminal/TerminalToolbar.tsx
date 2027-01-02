@@ -57,12 +57,16 @@ export function TerminalToolbar({
   const { t } = useI18n();
   const [searching, setSearching] = useState(false);
   const [preview, setPreview] = useState('');
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback] = useState<{
+    key: string;
+    id: number;
+  } | null>(null);
   const [selected, setSelected] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const generation = useRef(0);
   const focusSearch = useRef(false);
+  const feedbackSeq = useRef(0);
   const [composing, setComposing] = useState(false);
   const writable = active && status === 'connected';
   const acceptsAuxInput = writable && !composing;
@@ -97,7 +101,7 @@ export function TerminalToolbar({
 
   useEffect(() => {
     if (!feedback) return;
-    const timer = setTimeout(() => setFeedback(''), 2000);
+    const timer = setTimeout(() => setFeedback(null), 2000);
     return () => clearTimeout(timer);
   }, [feedback]);
 
@@ -110,6 +114,11 @@ export function TerminalToolbar({
     generation.current++;
   }
 
+  function notifyFeedback(key: string) {
+    feedbackSeq.current += 1;
+    setFeedback({ key, id: feedbackSeq.current });
+  }
+
   async function copy(
     text: string,
     options: { feedback?: boolean; refocus?: boolean } = {},
@@ -119,21 +128,24 @@ export function TerminalToolbar({
       typeof document !== 'undefined' &&
       document.activeElement instanceof Element &&
       document.activeElement.closest('[data-terminal-ai]') !== null;
-    try {
-      await writeClipboardText(text);
-      if (options.feedback !== false) setFeedback('terminal.surface.copied');
-    } catch {
-      if (options.feedback !== false) setFeedback('terminal.surface.clipboard');
-    }
+    const write = writeClipboardText(text);
     if (options.refocus !== false && !keepOverlayFocus) term.focus();
+    try {
+      await write;
+      if (options.feedback !== false) notifyFeedback('terminal.surface.copied');
+    } catch {
+      if (options.feedback !== false)
+        notifyFeedback('terminal.surface.clipboard');
+    }
   }
 
   function paste(text: string) {
-    if (!acceptsPaste || !text || preview) return;
+    if (!acceptsPaste || !text) return;
     if (/[\r\n]/.test(text)) {
       setPreview(text);
       return;
     }
+    if (preview) return;
     term.paste(text);
     term.focus();
   }
@@ -146,14 +158,14 @@ export function TerminalToolbar({
       if (request === generation.current) paste(text);
     } catch {
       if (request === generation.current)
-        setFeedback('terminal.surface.clipboard');
+        notifyFeedback('terminal.surface.clipboard');
     }
   }
 
   function openSearch() {
     setSearching(true);
     if (touch) invalidatePaste();
-    if (preview) {
+    if (touch && preview) {
       cancel.current?.focus();
       return;
     }
@@ -165,7 +177,8 @@ export function TerminalToolbar({
   useLayoutEffect(() => {
     const element = term.element;
     if (!element || !active) return;
-    const scope = scopeRef?.current ?? element;
+    const terminalElement = element;
+    const scope = scopeRef?.current ?? terminalElement;
     function key(event: KeyboardEvent) {
       if (
         event.isComposing ||
@@ -175,13 +188,21 @@ export function TerminalToolbar({
           event.target.closest('[data-terminal-ai] textarea'))
       )
         return;
+      const target = event.target;
+      const textEntryOutsideTerminal =
+        target instanceof HTMLElement &&
+        !terminalElement.contains(target) &&
+        target.closest('input, textarea, [contenteditable="true"]') !== null;
       const inOverlay =
-        event.target instanceof Element &&
-        event.target.closest('[data-terminal-ai]') !== null;
+        target instanceof Element &&
+        target.closest('[data-terminal-ai]') !== null;
       const letter = event.key.toLowerCase();
       if (letter === 'f' || event.code === 'KeyF') {
         openSearch();
-      } else if (letter === 'c' || event.code === 'KeyC') {
+      } else if (
+        !textEntryOutsideTerminal &&
+        (letter === 'c' || event.code === 'KeyC')
+      ) {
         void copy(term.getSelection(), {
           feedback: !inOverlay,
           refocus: !inOverlay,
@@ -207,14 +228,17 @@ export function TerminalToolbar({
   });
 
   useLayoutEffect(() => {
-    if (preview) {
-      cancel.current?.focus();
+    if (touch) {
+      if (preview) {
+        cancel.current?.focus();
+        return;
+      }
+      if (searching && active && focusSearch.current) input.current?.focus();
+      focusSearch.current = false;
       return;
     }
-    if (searching && active && (!touch || focusSearch.current)) {
-      input.current?.focus();
-    }
-    focusSearch.current = false;
+    if (searching && active) input.current?.focus();
+    else if (preview) cancel.current?.focus();
   }, [preview, searching, active, term, touch]);
 
   function closeSearch() {
@@ -315,7 +339,7 @@ export function TerminalToolbar({
       {touch && (
         <TerminalMobileKeys term={term} disabled={!acceptsPaste || !!preview} />
       )}
-      {feedback && <div role="status">{t(feedback)}</div>}
+      {feedback && <div role="status">{t(feedback.key)}</div>}
       {searching && (
         <TerminalSearch
           term={term}
@@ -430,7 +454,15 @@ function TerminalSearch({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [term, query, regex, caseSensitive]);
   return (
-    <div className="flex flex-wrap items-center gap-1">
+    <div
+      className="flex flex-wrap items-center gap-1"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+    >
       <Input
         ref={input}
         className={`${touch ? 'h-[44px]' : 'h-7'} flex-1 basis-24`}
