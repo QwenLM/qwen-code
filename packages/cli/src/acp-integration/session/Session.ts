@@ -625,6 +625,7 @@ import {
 import type {
   ApprovalModeValue,
   CumulativeUsage,
+  ActiveWorkHoldsOptions,
   SessionContext,
   ToolCallStartParams,
 } from './types.js';
@@ -4546,14 +4547,7 @@ export class Session implements SessionContext {
    * wider than anything reported from here (it covers prompts still waiting in
    * the FIFO, which the child cannot see).
    */
-  collectActiveWorkHolds(
-    options?:
-      | boolean
-      | {
-          includeDisposed?: boolean;
-          includeScheduledTasks?: boolean;
-        },
-  ): ActiveWorkHoldV1[] {
+  collectActiveWorkHolds(options?: ActiveWorkHoldsOptions): ActiveWorkHoldV1[] {
     const includeDisposed =
       typeof options === 'boolean'
         ? options
@@ -4597,7 +4591,10 @@ export class Session implements SessionContext {
       holds.push({ category: 'notification', id: taskId });
     }
     const shellActive =
-      this.config.getBackgroundShellRegistry().hasRunningEntries() ||
+      (!(
+        typeof options === 'object' && options.ignoreRunningBackgroundShells
+      ) &&
+        this.config.getBackgroundShellRegistry().hasRunningEntries()) ||
       this.notificationQueue.some((item) => item.kind === 'shell') ||
       this.currentShellNotificationActive;
     if (shellActive) {
