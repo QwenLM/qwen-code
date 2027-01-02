@@ -9,6 +9,7 @@ import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-message
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_EN } from './components/composer/composer-compression-strip-messages.js';
+import { SEND_COMMAND_MESSAGES_EN } from './completions/send-command-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_EN } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_EN } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
@@ -516,11 +517,6 @@ const EN: Messages = {
     'Workspace is bound. You cannot send messages in this Session.',
   'managed.workspaceSharedFiles':
     'Sessions in the same Workspace share files. Directory availability is checked before execution.',
-  'send.commandCase': 'Use lowercase /send.',
-  'send.managedNewOnly':
-    'Start a new Managed session without --daemon or --session-id.',
-  'send.managedUnavailable': 'No Managed workspace can start a session.',
-  'send.managedInvalid': 'Use lowercase managed:<workspaceId>.',
   'managed.workspaceEmpty': 'No readable Workspaces are available.',
   'managed.newWorkspaceTitle': 'New workspace',
   'managed.modelFixed':
@@ -5225,6 +5221,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_EN,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_EN,
   ...CHANNEL_EVENTS_MESSAGES_EN,
+  ...SEND_COMMAND_MESSAGES_EN,
   'trajectory.title': 'Trajectory',
   'trajectory.description': 'View time and tokens',
   'trajectory.turn': (v) => `Turn ${v?.index ?? 0}`,

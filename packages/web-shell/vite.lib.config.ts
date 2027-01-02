@@ -642,6 +642,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/messages/workspace-file-link.transcript-stub.ts',
     ],
     [
+      './client/completions/send-command-messages.ts',
+      './client/completions/send-command-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/image-proxy-auth.ts',
       './client/components/messages/image-proxy-auth.transcript-stub.ts',
     ],
