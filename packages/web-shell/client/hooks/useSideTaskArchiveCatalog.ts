@@ -18,6 +18,7 @@ import {
   resolveSessionCatalogRouteKind,
   type SessionCatalogRouteCapabilities,
 } from '../session-catalog/session-catalog-store';
+import { canArchiveSideTaskSummary } from './use-active-side-task-catalog';
 
 interface SideTaskArchiveCatalog {
   parentSessionId?: string;
@@ -138,6 +139,7 @@ export function useSideTaskArchiveCatalog({
                 title: session.displayName?.trim() ?? '',
                 workspaceCwd: session.workspaceCwd || workspaceCwd,
                 updatedAt: session.updatedAt || session.createdAt,
+                archivable: canArchiveSideTaskSummary(session),
               });
             }
             cursor = page.nextCursor;

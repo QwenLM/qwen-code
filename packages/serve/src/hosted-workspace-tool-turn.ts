@@ -2403,10 +2403,15 @@ export class HostedWorkspaceToolTurn {
   }
 
   private delegationAllowed(args: Readonly<Record<string, unknown>>): boolean {
-    return 'isolation' in args ||
-      (args['sessionId'] !== undefined &&
-        args['workspace'] ===
-          this.session.authority.sessionHeader.sessionKey.workspaceId)
+    if ('isolation' in args) return this.worktreeDelegationEnabled?.() === true;
+    if ('baseSessionId' in args || 'dependsOnSessionIds' in args)
+      return (
+        this.worktreeDelegationEnabled?.() === true ||
+        this.delegationEnabled?.() !== false
+      );
+    return args['sessionId'] !== undefined &&
+      args['workspace'] ===
+        this.session.authority.sessionHeader.sessionKey.workspaceId
       ? this.worktreeDelegationEnabled?.() === true
       : this.delegationEnabled?.() !== false;
   }
@@ -2873,7 +2878,7 @@ export class HostedWorkspaceToolTurn {
 
   planModeInstructions(): string {
     return this.planning
-      ? hostedPublicPlanRefusal(this.askUserQuestionEnabled)
+      ? hostedPublicPlanRefusal(this.questionsAdmitted())
       : '';
   }
 
@@ -4013,6 +4018,9 @@ export class HostedWorkspaceToolTurn {
     signal: AbortSignal,
   ): Promise<Part[]> {
     if (!this.hooks) return [...responses];
+    if (this.publicPlanMode) {
+      this.planning = await hostedPublicPlanActive(this.session, this.promptId);
+    }
     const history = await this.session.sink.project();
     const assistant = history.findLast(
       (entry) =>
@@ -4139,6 +4147,7 @@ export class HostedWorkspaceToolTurn {
       batchWithNext ?? (type === 'tool_result' && this.holdToolResult),
     );
     if (type === 'tool_result') this.toolResults.record(parts);
+    else this.toolResults.invalidateProjection();
     return id;
   }
 
@@ -4817,7 +4826,7 @@ export class HostedWorkspaceToolTurn {
           !(this.memory && HOSTED_MEMORY_READS.has(call.name))
         ) {
           validationError = denied(
-            hostedPublicPlanRefusal(this.askUserQuestionEnabled),
+            hostedPublicPlanRefusal(this.questionsAdmitted()),
           );
           input = { ...call.args };
         } else if (call.name === 'ask_user_question') {
@@ -7297,7 +7306,7 @@ export class HostedWorkspaceToolTurn {
           (await hostedPublicPlanActive(this.session, this.promptId))
         )
           throw new HostedToolRecoveryRequiredError(
-            hostedPublicPlanRefusal(this.askUserQuestionEnabled),
+            hostedPublicPlanRefusal(this.questionsAdmitted()),
           );
         state.acceptedMemoryInputId ??= this.memoryInputId(
           messageId,

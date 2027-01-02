@@ -2256,6 +2256,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'صفحة حية. يؤدي فتح رابط من رسالة سابقة إلى عرض محتواه الحالي، وليس نسخة محفوظة.',
   'webPreview.invalidUrl':
     'استخدم عنوان تطوير HTTP/HTTPS منفصلًا باسم مضيف أو عنوان IPv4، دون بيانات تسجيل دخول. لا يمكن معاينة عناوين Web Shell والخدمة الخلفية.',
+  'webPreview.reuse': 'إعادة استخدام المعاينة الفارغة',
+  'webPreview.new': 'معاينة ويب جديدة',
+  'webPreview.services.heading': 'فتح معاينة من هذه الجلسة',
+  'webPreview.services.monitor': 'مخرجات المهمة',
+  'webPreview.services.published': 'منشور',
+  'webPreview.services.local':
+    'يشير localhost و127.0.0.1 إلى جهاز هذا المتصفح، وليس إلى مساحة عمل بعيدة.',
   'webPreview.inspect': 'فحص',
   'webPreview.inspectHint':
     'انقر فوق أي عنصر في المعاينة لإرسال محدد CSS وHTML الخاص به إلى المحادثة',
@@ -2280,6 +2287,27 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'terminal.tabs.confirm':
     'هل تريد إنهاء هذه الطرفيات وإغلاقها؟ قد تتوقف الأوامر الجارية. لإبقائها قيد التشغيل، اطوِ اللوحة بدلاً من ذلك.',
   'terminal.tabs.duplicateTitle': 'توجد طرفية بهذا الاسم بالفعل.',
+  'terminal.surface.connecting': 'جارٍ الاتصال…',
+  'terminal.surface.reconnecting': 'جارٍ إعادة الاتصال…',
+  'terminal.surface.restoring': 'جارٍ الاستعادة…',
+  'terminal.surface.connected': 'متصل',
+  'terminal.surface.failed': 'فشلت الطرفية',
+  'terminal.surface.restart': 'إعادة التشغيل',
+  'terminal.surface.cwd': 'مجلد البدء',
+  'terminal.surface.copyPath': 'نسخ مجلد البدء',
+  'terminal.surface.search': 'البحث في الطرفية',
+  'terminal.surface.previous': 'التطابق السابق',
+  'terminal.surface.next': 'التطابق التالي',
+  'terminal.surface.case': 'مطابقة حالة الأحرف',
+  'terminal.surface.regex': 'تعبير نمطي',
+  'terminal.surface.invalid': 'تعبير غير صالح',
+  'terminal.surface.clear': 'مسح الشاشة',
+  'terminal.surface.copy': 'نسخ التحديد',
+  'terminal.surface.paste': 'لصق',
+  'terminal.surface.preview':
+    'قد يؤدي لصق عدة أسطر إلى تنفيذ أوامر. هل تريد اللصق؟',
+  'terminal.surface.clipboard': 'الحافظة غير متاحة',
+  'terminal.surface.copied': 'تم النسخ',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>
     `انتهت العملية برمز الخروج ${v?.['exitCode'] ?? '?'}`,
@@ -2898,7 +2926,22 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.running': 'قيد التشغيل',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `إعادة المحاولة (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `#${attempt}`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `إعادة المحاولة (${detail})` : 'إعادة المحاولة';
   },
   'sidebar.activeWork': 'عمل نشط',
   'sidebar.activityUnknown': 'نشاط الخلفية غير معروف',

@@ -105,7 +105,9 @@ final class AgentStoreRows {
                                 result.getString("status"),
                                 result.getLong("gmt_create"),
                                 nullableLong(result, "completed_at"),
-                                result.getString("error_code"));
+                                result.getString("error_code"),
+                                additiveInt(result, "consecutive_failures"),
+                                nullableLong(result, "retry_after"));
         this.turnMapper = (result, row) ->
                 new TurnRecord(result.getString("tenant_id"),
                         result.getString("session_id"),

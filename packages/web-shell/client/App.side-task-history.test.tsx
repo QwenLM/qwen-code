@@ -13,6 +13,7 @@ import {
   renderApp,
   testState,
 } from './test/app-fixture';
+import { RESTORED_SIDE_TASK_RETENTION_MS } from './hooks/use-active-side-task-catalog';
 
 const item = (text: string) =>
   Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
@@ -146,6 +147,7 @@ it('keeps a restored task beyond the first active page visible', async () => {
     title: second.displayName,
     workspaceCwd: '/tmp/project',
     updatedAt: '2026-01-01T00:00:00.000Z',
+    archivable: true,
   };
   const unarchiveSessionsData = vi.fn(async () => ({
     unarchived: [archivedTask.sessionId],
@@ -169,6 +171,114 @@ it('keeps a restored task beyond the first active page visible', async () => {
   expect(
     testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
   ).toEqual(expect.arrayContaining(['Alpha', 'Beta']));
+  expect(
+    testState.latestArtifactPanelProps?.sideTasks?.find(
+      (row) => row.sessionId === archivedTask.sessionId,
+    )?.archivable,
+  ).toBe(true);
+});
+
+it('forgets a restored optimistic row when archive reports it missing', async () => {
+  const { rerender } = await setup();
+  const archivedTask = {
+    sessionId: second.sessionId,
+    title: second.displayName,
+    workspaceCwd: '/tmp/project',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    archivable: true,
+  };
+  const workspace = mockWorkspace.client.workspaceByCwd('/tmp/project');
+  const unarchiveSessionsData = vi.fn(async () => ({
+    unarchived: [archivedTask.sessionId],
+    alreadyActive: [],
+    resolvedConflicts: [],
+    notFound: [],
+    errors: [],
+  }));
+  const archiveSessionsData = vi.fn(async () => ({
+    archived: [],
+    alreadyArchived: [],
+    resolvedConflicts: [],
+    notFound: [archivedTask.sessionId],
+    errors: [],
+  }));
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...workspace,
+    unarchiveSessionsData,
+    archiveSessionsData,
+  });
+  await act(async () => {
+    await testState.latestArtifactPanelProps!.onUnarchiveSideTasks!([
+      archivedTask,
+    ]);
+    await flush();
+  });
+  const restored = testState.latestArtifactPanelProps?.sideTasks?.find(
+    (row) => row.sessionId === archivedTask.sessionId,
+  );
+  expect(restored).toBeDefined();
+  await act(async () => {
+    await testState.latestArtifactPanelProps!.onArchiveSideTasks!([restored!]);
+    await flush();
+  });
+  expect(archiveSessionsData).toHaveBeenCalledWith([archivedTask.sessionId], {
+    requireIdle: true,
+  });
+  mockConnection.sessionId = 'session-2';
+  rerender();
+  await flush();
+  mockConnection.sessionId = 'session-1';
+  rerender();
+  await flush();
+  expect(
+    testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+  ).not.toContain('Beta');
+});
+
+it('drops a restored optimistic row after the retention bound', async () => {
+  const now = vi.spyOn(Date, 'now');
+  try {
+    const { rerender } = await setup();
+    const archivedTask = {
+      sessionId: second.sessionId,
+      title: second.displayName,
+      workspaceCwd: '/tmp/project',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      archivable: true,
+    };
+    mockWorkspace.client.workspaceByCwd.mockReturnValue({
+      ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+      unarchiveSessionsData: vi.fn(async () => ({
+        unarchived: [archivedTask.sessionId],
+        alreadyActive: [],
+        resolvedConflicts: [],
+        notFound: [],
+        errors: [],
+      })),
+    });
+    now.mockReturnValue(1_000_000);
+    await act(async () => {
+      await testState.latestArtifactPanelProps!.onUnarchiveSideTasks!([
+        archivedTask,
+      ]);
+      await flush();
+    });
+    expect(
+      testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+    ).toContain('Beta');
+    now.mockReturnValue(1_000_000 + RESTORED_SIDE_TASK_RETENTION_MS + 1);
+    mockConnection.sessionId = 'session-2';
+    rerender();
+    await flush();
+    mockConnection.sessionId = 'session-1';
+    rerender();
+    await flush();
+    expect(
+      testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+    ).not.toContain('Beta');
+  } finally {
+    now.mockRestore();
+  }
 });
 
 it('keeps a task restored while another parent is active when returning', async () => {
@@ -178,6 +288,7 @@ it('keeps a task restored while another parent is active when returning', async 
     title: second.displayName,
     workspaceCwd: '/tmp/project',
     updatedAt: '2026-01-01T00:00:00.000Z',
+    archivable: true,
   };
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
@@ -226,6 +337,7 @@ it('places a restored task at its authoritative continuation position', async ()
     title: second.displayName,
     workspaceCwd: '/tmp/project',
     updatedAt: '2026-01-01T00:00:00.000Z',
+    archivable: true,
   };
   mockWorkspace.client.workspaceByCwd.mockReturnValue({
     ...mockWorkspace.client.workspaceByCwd('/tmp/project'),

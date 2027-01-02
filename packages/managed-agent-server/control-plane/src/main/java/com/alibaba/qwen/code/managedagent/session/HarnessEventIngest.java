@@ -29,6 +29,8 @@ import java.util.Set;
 @Component
 public class HarnessEventIngest {
     static final String OWNER_PREFIX = AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX;
+    static final String BLOCKED_MESSAGE = "The Hosted Harness stopped with recovery blocked;"
+            + " reconcile its saved execution before continuing.";
     private static final Logger LOG = LoggerFactory.getLogger(HarnessEventIngest.class);
     private static final Set<String> ACTIVE = Set.of("ACCEPTED", "RUNNING", "CANCELLING");
 
@@ -167,9 +169,7 @@ public class HarnessEventIngest {
         boolean ended = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
                 ? store.parkTurnForAction(turn.tenantId(), turn.sessionId(), turn.turnId(), owner)
                 : store.markTurnRecoveryBlocked(turn.tenantId(), turn.sessionId(), turn.turnId(),
-                        owner, AgentStateStore.HARNESS_RECOVERY_BLOCKED,
-                        "The Hosted Harness stopped with recovery blocked;"
-                                + " reconcile its saved execution before continuing.");
+                        owner, AgentStateStore.HARNESS_RECOVERY_BLOCKED, BLOCKED_MESSAGE);
         if (!ended) {
             TurnRecord current = store.findTurn(turn.tenantId(), turn.sessionId(), turn.turnId())
                     .orElse(turn);

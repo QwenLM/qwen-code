@@ -751,6 +751,13 @@ export const RU_PART3: Record<
     'Живая страница. Ссылка из более раннего сообщения покажет текущее содержимое, а не сохранённую версию.',
   'webPreview.invalidUrl':
     'Укажите отдельный HTTP/HTTPS-адрес разработки с именем хоста или IPv4, без учётных данных. Адреса Web Shell и демона превьюить нельзя.',
+  'webPreview.reuse': 'Использовать пустое превью',
+  'webPreview.new': 'Новое веб-превью',
+  'webPreview.services.heading': 'Открыть превью из этой сессии',
+  'webPreview.services.monitor': 'Вывод задачи',
+  'webPreview.services.published': 'Опубликовано',
+  'webPreview.services.local':
+    'localhost и 127.0.0.1 указывают на устройство этого браузера, а не на удалённое рабочее пространство.',
   'webPreview.inspect': 'Инспектор',
   'webPreview.inspectHint':
     'Нажмите на любой элемент превью, чтобы отправить его селектор и HTML в чат',
@@ -776,6 +783,31 @@ export const RU_PART3: Record<
   'terminal.tabs.confirm':
     'Завершить и закрыть эти терминалы? Выполнение команд может прерваться. Чтобы сохранить их, сверните панель.',
   'terminal.tabs.duplicateTitle': 'Терминал с таким названием уже существует.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': 'Подключение…',
+        'terminal.surface.reconnecting': 'Переподключение…',
+        'terminal.surface.restoring': 'Восстановление…',
+        'terminal.surface.connected': 'Подключено',
+        'terminal.surface.failed': 'Ошибка терминала',
+        'terminal.surface.restart': 'Перезапустить',
+        'terminal.surface.cwd': 'Начальная папка',
+        'terminal.surface.copyPath': 'Скопировать начальную папку',
+        'terminal.surface.search': 'Поиск в терминале',
+        'terminal.surface.previous': 'Предыдущее совпадение',
+        'terminal.surface.next': 'Следующее совпадение',
+        'terminal.surface.case': 'Учитывать регистр',
+        'terminal.surface.regex': 'Регулярное выражение',
+        'terminal.surface.invalid': 'Некорректное выражение',
+        'terminal.surface.clear': 'Очистить экран',
+        'terminal.surface.copy': 'Копировать выделение',
+        'terminal.surface.paste': 'Вставить',
+        'terminal.surface.preview':
+          'Вставка нескольких строк может запустить команды. Вставить?',
+        'terminal.surface.clipboard': 'Буфер обмена недоступен',
+        'terminal.surface.copied': 'Скопировано',
+      }),
   'terminal.open': 'Открыть терминал',
   'terminal.notice.exited': (v) =>
     `Процесс завершился с кодом ${v?.exitCode ?? '?'}`,

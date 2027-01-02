@@ -5,7 +5,34 @@ import {
   redactWorkflowModeFromSessionState,
   redactWorkflowsFromAvailableCommandsEvent,
   redactWorkflowsFromReplayArrays,
+  redactWorkflowsFromSupportedCommands,
 } from './workflow-session-gate.js';
+
+it('withdraws copy support when the daemon rejects workspace trust', () => {
+  const status = {
+    v: 1 as const,
+    sessionId: 's',
+    availableCommands: [],
+    availableSkills: [],
+  };
+  expect(redactWorkflowsFromSupportedCommands(status)).not.toHaveProperty(
+    'workflowToolFeatures',
+  );
+  const features = {
+    sourceRef: true,
+    agentStepId: true,
+    workflowStepId: true,
+    saveCopy: true,
+    captureRun: true,
+  };
+  expect(
+    redactWorkflowsFromSupportedCommands({
+      ...status,
+      workflowToolFeatures: features,
+    }).workflowToolFeatures,
+  ).toEqual({ ...features, saveCopy: false, captureRun: false });
+  expect(features.saveCopy).toBe(true);
+});
 
 const configOptions = [
   { id: 'model', currentValue: 'qwen' },

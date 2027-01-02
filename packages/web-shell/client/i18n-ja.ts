@@ -2924,6 +2924,13 @@ ${v.url}`
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'webPreview.reuse': '空のプレビューを再利用',
+        'webPreview.new': '新しい Web プレビュー',
+        'webPreview.services.heading': 'このセッションのプレビューを開く',
+        'webPreview.services.monitor': 'タスク出力',
+        'webPreview.services.published': '公開済み',
+        'webPreview.services.local':
+          'localhost と 127.0.0.1 はこのブラウザの端末を指し、リモートワークスペースではありません。',
         'webPreview.inspect': '要素を選択',
         'webPreview.inspectHint':
           'プレビュー内の任意の要素をクリックすると、そのセレクターと HTML をチャットに送信します',
@@ -2951,6 +2958,31 @@ ${v.url}`
   'terminal.tabs.confirm':
     '次のターミナルを終了して閉じますか？実行中のコマンドが停止する場合があります。続行するにはパネルを折りたたんでください。',
   'terminal.tabs.duplicateTitle': '同じ名前のターミナルが既に存在します。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': '接続中…',
+        'terminal.surface.reconnecting': '再接続中…',
+        'terminal.surface.restoring': '復元中…',
+        'terminal.surface.connected': '接続済み',
+        'terminal.surface.failed': 'ターミナルエラー',
+        'terminal.surface.restart': '再起動',
+        'terminal.surface.cwd': '起動ディレクトリ',
+        'terminal.surface.copyPath': '起動ディレクトリをコピー',
+        'terminal.surface.search': 'ターミナルを検索',
+        'terminal.surface.previous': '前の一致',
+        'terminal.surface.next': '次の一致',
+        'terminal.surface.case': '大文字と小文字を区別',
+        'terminal.surface.regex': '正規表現',
+        'terminal.surface.invalid': '無効な正規表現',
+        'terminal.surface.clear': '画面をクリア',
+        'terminal.surface.copy': '選択範囲をコピー',
+        'terminal.surface.paste': '貼り付け',
+        'terminal.surface.preview':
+          '複数行でコマンドが実行される可能性があります。貼り付けますか？',
+        'terminal.surface.clipboard': 'クリップボードを使用できません',
+        'terminal.surface.copied': 'コピーしました',
+      }),
   'terminal.open': 'ターミナルを開く',
   'terminal.notice.exited': (v) =>
     `プロセスが終了しました。終了コード ${v?.exitCode ?? '?'}`,
@@ -3524,7 +3556,22 @@ ${v.url}`
   'sidebar.running': '実行中',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `再試行中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `${attempt}回目`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `再試行中 (${detail})` : '再試行中';
   },
   'sidebar.activeWork': 'アクティブな作業',
   'sidebar.activityUnknown': 'バックグラウンドのアクティビティは不明',
@@ -6634,6 +6681,8 @@ ${v?.facts ?? ''}`,
           'ワークスペースの準備ができていません。再試行の前に状態を確認してください。',
         'worktreeRestore.unavailable':
           'スナップショットを復元できません。一覧を更新し、元のワークスペースで利用可能か確認してください。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `入力欄の上にある「${v?.action}」ボタンで再試行できます。`,
         'worktreeRestore.busy':
           'セッションは使用中です。処理が終わってから一覧を更新してください。',
         'worktreeRestore.overloaded':

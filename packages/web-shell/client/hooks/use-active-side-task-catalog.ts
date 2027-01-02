@@ -78,6 +78,13 @@ export function mergeSideTaskCatalog(
   return { parentSessionId, loaded: true, items: [...items.values()] };
 }
 
+export const RESTORED_SIDE_TASK_RETENTION_MS = 5 * 60 * 1000;
+
+interface RestoredEntry {
+  item: SideTaskListItem;
+  restoredAt: number;
+}
+
 function restoredScopeKey(
   scopeKey: string | undefined,
   parentSessionId: string | undefined,
@@ -109,13 +116,26 @@ export function useActiveSideTaskCatalog({
   const optimisticIds = useRef(new Set<string>());
   const generation = useRef(0);
   const seen = useRef(new Set<string>());
-  const restoredByScope = useRef(
-    new Map<string, Map<string, SideTaskListItem>>(),
-  );
+  const restoredByScope = useRef(new Map<string, Map<string, RestoredEntry>>());
   const currentScope = useRef({ scopeKey, parentSessionId });
   useLayoutEffect(() => {
     currentScope.current = { scopeKey, parentSessionId };
   }, [parentSessionId, scopeKey]);
+  const pruneExpiredRestored = useCallback(() => {
+    const now = Date.now();
+    const expired = new Set<string>();
+    for (const [key, pending] of restoredByScope.current) {
+      for (const [id, entry] of pending) {
+        if (now - entry.restoredAt >= RESTORED_SIDE_TASK_RETENTION_MS) {
+          pending.delete(id);
+          expired.add(id);
+        }
+      }
+      if (pending.size === 0) restoredByScope.current.delete(key);
+    }
+    for (const id of expired) optimisticIds.current.delete(id);
+    return expired;
+  }, []);
   const applyRestoredItems = useCallback(
     (parentId: string, items: readonly SideTaskListItem[]) => {
       if (!items.length) return;
@@ -131,7 +151,7 @@ export function useActiveSideTaskCatalog({
         for (const sideTask of items) {
           if (next.some((item) => item.sessionId === sideTask.sessionId))
             continue;
-          const restoredItem = { ...sideTask, archivable: false };
+          const restoredItem = { ...sideTask };
           const updatedAt = Date.parse(sideTask.updatedAt ?? '') || 0;
           const index = next.findIndex(
             (item) => (Date.parse(item.updatedAt ?? '') || 0) < updatedAt,
@@ -156,7 +176,14 @@ export function useActiveSideTaskCatalog({
         pending = new Map();
         restoredByScope.current.set(key, pending);
       }
-      for (const item of items) pending.set(item.sessionId, item);
+      const restoredAt = Date.now();
+      for (const item of items) {
+        const existing = pending.get(item.sessionId);
+        pending.set(item.sessionId, {
+          item,
+          restoredAt: existing?.restoredAt ?? restoredAt,
+        });
+      }
       if (
         currentScope.current.scopeKey !== origin.scopeKey ||
         currentScope.current.parentSessionId !== origin.parentSessionId
@@ -216,6 +243,7 @@ export function useActiveSideTaskCatalog({
             updatedAt: session.updatedAt || session.createdAt,
             archivable: canArchiveSideTaskSummary(session),
           }));
+          const expired = pruneExpiredRestored();
           const pending = restoredByScope.current.get(
             restoredScopeKey(scopeKey, parentSessionId),
           );
@@ -233,17 +261,27 @@ export function useActiveSideTaskCatalog({
             page.nextCursor && !seen.current.has(page.nextCursor)
               ? page.nextCursor
               : undefined;
-          setCatalog((previous) => ({
-            ...mergeSideTaskCatalog(
-              previous,
-              parentSessionId,
-              listed,
-              optimisticIds.current,
-              Boolean(cursor),
-            ),
-            nextCursor,
-            generation: request,
-          }));
+          setCatalog((previous) => {
+            const base = expired.size
+              ? {
+                  ...previous,
+                  items: previous.items.filter(
+                    (item) => !expired.has(item.sessionId),
+                  ),
+                }
+              : previous;
+            return {
+              ...mergeSideTaskCatalog(
+                base,
+                parentSessionId,
+                listed,
+                optimisticIds.current,
+                Boolean(cursor),
+              ),
+              nextCursor,
+              generation: request,
+            };
+          });
         })
         .catch(() => {
           if (request !== generation.current) return;
@@ -271,6 +309,7 @@ export function useActiveSideTaskCatalog({
       enabled,
       panelOpen,
       parentSessionId,
+      pruneExpiredRestored,
       routeKind,
       scopeKey,
       t,
@@ -286,13 +325,24 @@ export function useActiveSideTaskCatalog({
     setCatalog(empty);
     optimisticIds.current.clear();
     seen.current.clear();
+    pruneExpiredRestored();
     if (!enabled || !parentSessionId) return;
     const pending = restoredByScope.current.get(
       restoredScopeKey(scopeKey, parentSessionId),
     );
     if (pending?.size)
-      applyRestoredItems(parentSessionId, [...pending.values()]);
-  }, [applyRestoredItems, enabled, parentSessionId, scopeKey, workspaceCwd]);
+      applyRestoredItems(
+        parentSessionId,
+        [...pending.values()].map((entry) => entry.item),
+      );
+  }, [
+    applyRestoredItems,
+    enabled,
+    parentSessionId,
+    pruneExpiredRestored,
+    scopeKey,
+    workspaceCwd,
+  ]);
   useLayoutEffect(
     () => () => {
       generation.current += 1;

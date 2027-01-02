@@ -434,8 +434,8 @@ describe('ManagedFleetSection components', () => {
       '[data-web-shell-managed-status="running"]',
     );
     expect(running?.textContent).toBe('Running');
-    const ring = running?.querySelector('svg[aria-hidden="true"]');
-    expect(ring?.querySelector('circle[stroke-opacity]')).toBeTruthy();
+    const ring = running?.querySelector('[data-running-ring]');
+    expect(ring?.getAttribute('aria-hidden')).toBe('true');
     expect(ring?.classList.contains('motion-reduce:animate-none')).toBe(true);
 
     renderSession(sampleSession);
@@ -443,7 +443,7 @@ describe('ManagedFleetSection components', () => {
       '[data-web-shell-managed-status="needsApproval"]',
     );
     expect(approval?.querySelector('svg.lucide-shield-alert')).toBeTruthy();
-    expect(approval?.querySelector('circle[stroke-opacity]')).toBeNull();
+    expect(approval?.querySelector('[data-running-ring]')).toBeNull();
   });
 
   it('applies search and status filters to Managed rows and renders empty/loading/truncated states', () => {

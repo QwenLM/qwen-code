@@ -7260,7 +7260,13 @@ describe('DaemonClient', () => {
     });
 
     it('sends the Managed idempotency key and scopes the listing flag to sub-sessions', async () => {
-      const { fetch, calls } = recordingFetch(() => jsonResponse(202, {}));
+      const { fetch, calls } = recordingFetch(({ url }) =>
+        url.endsWith('/capabilities')
+          ? jsonResponse(200, {
+              features: ['session_sub_session_send_managed'],
+            })
+          : jsonResponse(202, {}),
+      );
       const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
       const req = {
         prompt: 'run',
@@ -7268,11 +7274,12 @@ describe('DaemonClient', () => {
         idempotencyKey: 'send-1',
       };
       await client.sendToSubSession('main-1', req);
-      expect(JSON.parse(calls[0]!.body!)).toEqual(req);
+      expect(calls[0]?.url).toBe('http://daemon/capabilities');
+      expect(JSON.parse(calls[1]!.body!)).toEqual(req);
       await client.sessionTasks('main-1', undefined, {
         includeManagedSubSessions: true,
       });
-      expect(calls[1]?.url).toBe('http://daemon/session/main-1/tasks');
+      expect(calls[2]?.url).toBe('http://daemon/session/main-1/tasks');
     });
 
     it('asks the tasks route for the sends it reports back', async () => {

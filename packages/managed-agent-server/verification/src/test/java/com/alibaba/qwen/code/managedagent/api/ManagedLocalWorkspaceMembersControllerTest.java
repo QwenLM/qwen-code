@@ -26,18 +26,21 @@ class ManagedLocalWorkspaceMembersControllerTest {
     void requiresOptInSignedModeAndLocalTenant() {
         var controller = new ManagedLocalWorkspaceMembersController(members, security, "tenant", "true");
         when(security.getMode()).thenReturn(BrokerSecurity.Mode.OPEN);
-        assertThatThrownBy(() -> controller.set(owner, set)).isInstanceOf(ManagedAgentException.class);
+        fails(404, () -> controller.set(owner, set));
         when(security.getMode()).thenReturn(BrokerSecurity.Mode.SIGNED);
         var disabled = new ManagedLocalWorkspaceMembersController(members, security, "tenant", "false");
-        assertThatThrownBy(() -> disabled.query(owner, query)).isInstanceOf(ManagedAgentException.class);
-        assertThatThrownBy(() -> disabled.set(owner, set)).isInstanceOf(ManagedAgentException.class);
-        assertThatThrownBy(() -> controller.query(new TenantContext("other", "admin"), query))
-                .isInstanceOf(ManagedAgentException.class);
-        assertThatThrownBy(() -> controller.set(new TenantContext("tenant", null), set))
-                .isInstanceOf(ManagedAgentException.class);
-        assertThatThrownBy(() -> controller.query(owner, set)).isInstanceOf(ManagedAgentException.class);
-        assertThatThrownBy(() -> controller.set(owner, query)).isInstanceOf(ManagedAgentException.class);
+        fails(404, () -> disabled.query(owner, query));
+        fails(404, () -> disabled.set(owner, set));
+        fails(404, () -> controller.query(new TenantContext("other", "admin"), query));
+        fails(401, () -> controller.set(new TenantContext("tenant", null), set));
+        fails(400, () -> controller.query(owner, set));
+        fails(400, () -> controller.set(owner, query));
         verifyNoInteractions(members);
+    }
+
+    private static void fails(int status, org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(ManagedAgentException.class,
+                error -> assertThat(error.getStatus()).isEqualTo(status));
     }
 
     @Test
