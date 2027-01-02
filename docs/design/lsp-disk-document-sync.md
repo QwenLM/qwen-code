@@ -297,7 +297,7 @@ answer with no attributable owner from` goes red); requiring ownership when an
 extension is not attributable (`keeps a clean answer from the declared owner`,
 the `Dockerfile` row, and `keeps a clean answer for a non-file URI the tables
 cannot place`). The workspace leg and the
-attribution tables add four more: the workspace catch routes `pullUnsupported`
+attribution tables add four more: the workspace catch routes `isMethodNotFound`
 back into `failures` (`keeps a clean workspace report from the pull-capable of
 two servers`, `does not treat a lone -32601 workspace refusal as a failed
 pull`, and `names a -32601 workspace refusal beside the failure that did

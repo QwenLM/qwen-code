@@ -151,11 +151,14 @@ describe('NativeLspService query failures', () => {
 
   it.each(queries)(
     'ignores unsupported $method servers without hiding a failure',
-    async ({ run }) => {
+    async ({ run, method }) => {
       server('unsupported').mockRejectedValue(
         new LspJsonRpcError('Method not found', -32601),
       );
       await expect(run()).resolves.toEqual([]);
+      expect(logger.warn).toHaveBeenCalledWith(
+        `LSP ${method}: unsupported does not implement this method`,
+      );
       server('offline').mockRejectedValue(new Error('LSP connection closed'));
       await expect(run()).rejects.toThrow(/\(offline: connection closed\)/);
       server('empty').mockResolvedValue([]);
@@ -171,6 +174,9 @@ describe('NativeLspService query failures', () => {
     server('one').mockRejectedValue(error);
     await expect(service.documentSymbols(uri)).rejects.toThrow(
       /All textDocument\/documentSymbol requests failed/,
+    );
+    expect(logger.warn).not.toHaveBeenCalledWith(
+      'LSP textDocument/documentSymbol: one does not implement this method',
     );
   });
 
@@ -351,6 +357,7 @@ describe('NativeLspService query failures', () => {
       expect(unavailable.error).toBeUndefined();
       server('one').mockRejectedValue(new Error('gone'));
       const failed = await runTool(params);
+      expect(failed.llmContent).toContain('(one: request failed)');
       expect(failed.error).toEqual({
         message: failed.llmContent,
         type: ToolErrorType.EXECUTION_FAILED,
@@ -371,11 +378,14 @@ describe('NativeLspService query failures', () => {
       operation: 'documentSymbol',
       filePath: file,
     });
-    expect(result.llmContent).toMatch(
-      /^LSP document symbols failed: .*ts: .*-32603/,
-    );
+    const failure = /^LSP document symbols failed: .*ts: .*-32603/;
+    expect(result.llmContent).toMatch(failure);
     expect(result.llmContent).not.toContain('private source');
     expect(String(result.llmContent).length).toBeLessThan(1100);
     expect(result.returnDisplay).toBe(result.llmContent);
+    expect(result.error?.type).toBe(ToolErrorType.EXECUTION_FAILED);
+    expect(result.error?.message).toMatch(failure);
+    expect(result.error?.message).not.toContain('private source');
+    expect(result.error?.message.length).toBeLessThan(1100);
   });
 });

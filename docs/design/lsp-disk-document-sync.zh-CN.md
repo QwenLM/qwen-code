@@ -204,7 +204,7 @@ empty answer with no attributable owner from` 的 `pyright` 行会变红）；�
 扩展名也强制要求归属（`keeps a clean answer from the declared owner` 的 `Dockerfile`
 行，以及 `keeps a clean answer for a non-file URI the tables cannot place`）。
 工作区分支与归属表另增四项：工作区 catch 把
-`pullUnsupported` 重新并入 `failures`（`keeps a clean workspace report from the
+`isMethodNotFound` 重新并入 `failures`（`keeps a clean workspace report from the
 pull-capable of two servers`、`does not treat a lone -32601 workspace refusal as
 a failed pull`、`names a -32601 workspace refusal beside the failure that did
 veto`）；`serverDeclaredIrrelevant` 的归属谓词回退为
