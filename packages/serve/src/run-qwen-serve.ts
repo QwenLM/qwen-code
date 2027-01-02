@@ -5016,10 +5016,7 @@ async function runQwenServeImpl(
       stopDaemonHousekeeping?: () => void;
       subSessionStoppers?: Array<() => void | Promise<void>>;
     };
-    const stopSafely = async (
-      name: string,
-      stop: (() => Promise<void> | void) | undefined,
-    ) => {
+    const stopSafely = async (name: string, stop?: () => unknown) => {
       try {
         await stop?.();
       } catch (err) {
@@ -6532,6 +6529,7 @@ async function runQwenServeImpl(
       scheduledTaskRoutes,
       () => workspaceRegistryForPersistence.current,
       channelDeliveryAuthorizations,
+      () => runtimeApp ?? runtimeAppForCleanup,
     );
     // Late-binds the bridge (constructed just below) via `() => bridgeRef`. Only
     // wired on the daemon-created bridge — an injected `deps.bridge` (embed/test)

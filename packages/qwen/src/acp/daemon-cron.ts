@@ -27,7 +27,9 @@ import {
   getCustomContextFromContext,
   Kind,
   nextCronRunMs,
+  permissionRuleValueFromString,
   ToolErrorType,
+  toolNameMatchesRule,
   type AnyDeclarativeTool,
   type Config,
   type HostToolChecker,
@@ -791,8 +793,10 @@ function matchManagedToolRule(
   for (const behavior of ['deny', 'ask'] as const) {
     for (const rawRule of globalRules?.[behavior] ?? []) {
       const ruleText = rawRule.trim();
-      if (ruleText.includes('(')) continue;
-      if (ruleText !== toolName && ruleText !== '*') continue;
+      if (!ruleText) continue;
+      const parsed = permissionRuleValueFromString(ruleText);
+      if (parsed.ruleContent !== undefined) continue;
+      if (!toolNameMatchesRule(toolName, parsed.toolName)) continue;
       const decisionPoint = `managed.tool.${behavior}`;
       const reason = {
         message:

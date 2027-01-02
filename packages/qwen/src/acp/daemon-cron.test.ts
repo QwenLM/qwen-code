@@ -267,6 +267,44 @@ describe('DaemonCronPlugin', () => {
         decisionPoint: 'managed.tool.ask',
       },
     });
+
+    const managedWildcardDenyCtx = {
+      rulesForTool: {
+        toolLevel: { deny: {}, ask: {}, allow: {} },
+        toolDetailLevel: { deny: {}, ask: {}, allow: {} },
+      },
+      globalRules: { deny: [`${CRON_CREATE_TOOL_NAME}(*)`] },
+    } as unknown as Parameters<NonNullable<typeof checker>['check']>[1];
+    expect(
+      checker!.check(
+        { cron: '*/5 * * * *', prompt: 'ping', durable: false },
+        managedWildcardDenyCtx,
+      ),
+    ).toMatchObject({
+      kind: 'deny',
+      extra: {
+        decisionPoint: 'managed.tool.deny',
+        denialReason: {
+          attribution: { type: 'managedRule' },
+        },
+      },
+    });
+
+    const managedContentDenyCtx = {
+      rulesForTool: {
+        toolLevel: { deny: {}, ask: {}, allow: {} },
+        toolDetailLevel: { deny: {}, ask: {}, allow: {} },
+      },
+      globalRules: { deny: [`${CRON_CREATE_TOOL_NAME}(foo)`] },
+    } as unknown as Parameters<NonNullable<typeof checker>['check']>[1];
+    expect(
+      checker!.check(
+        { cron: '*/5 * * * *', prompt: 'ping', durable: false },
+        managedContentDenyCtx,
+      ),
+    ).toMatchObject({
+      kind: 'allow',
+    });
   });
 
   it('routes durable CronCreate through serve RPC without starting CronManager', async () => {

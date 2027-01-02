@@ -220,6 +220,10 @@ export function startWorkspaceScheduledTaskManager(
             err instanceof Error ? err.message : String(err)
           }\n`,
         );
+        if (!rehydratedForLegacy && readDaemonSchedulingMode() === undefined) {
+          rehydratedForLegacy = true;
+          opts.rehydrateWorkspace();
+        }
       })
       .finally(() => {
         probingCapabilities = false;
@@ -239,7 +243,7 @@ export function startWorkspaceScheduledTaskManager(
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
     getWorktreeRoot: opts.getWorktreeRoot,
     cleanupSession: opts.cleanupSession,
-    shouldPinBoundSessions: () => readDaemonSchedulingMode() === false,
+    shouldPinBoundSessions: () => readDaemonSchedulingMode() !== true,
     sharedBinding,
     onTasksRead: (tasks) => {
       probeCapabilityIfNeeded(tasks);

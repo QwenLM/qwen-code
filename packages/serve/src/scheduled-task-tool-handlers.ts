@@ -7,6 +7,7 @@
 import type { ScheduledTaskHandlers } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import type { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
+import type { ConversationRuntimeActivityGate } from './conversations/conversation-runtime-activity.js';
 import type * as ScheduledTaskRoutes from './routes/scheduled-tasks.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 
@@ -29,10 +30,30 @@ function scheduledTaskRpcError(
   return err;
 }
 
+export type ConversationRuntimeActivitySource =
+  | ConversationRuntimeActivityGate
+  | { locals?: Record<string, unknown> };
+
+function resolveConversationRuntimeActivity(
+  source: ConversationRuntimeActivitySource | undefined,
+): ConversationRuntimeActivityGate | undefined {
+  if (!source) return undefined;
+  if ('run' in source && typeof source.run === 'function') {
+    return source;
+  }
+  const locals = (source as { locals?: Record<string, unknown> }).locals;
+  return locals?.['conversationRuntimeActivity'] as
+    | ConversationRuntimeActivityGate
+    | undefined;
+}
+
 export function createScheduledTaskToolHandlersFactory(
   scheduledTaskRoutes: ScheduledTaskToolRoutes,
   getWorkspaceRegistry: () => WorkspaceRegistry | undefined,
   channelDeliveryAuthorizations: ChannelDeliveryAuthorizationStore,
+  getConversationRuntimeActivity?: () =>
+    | ConversationRuntimeActivitySource
+    | undefined,
 ) {
   return (
     workspaceCwd: string,
@@ -42,9 +63,9 @@ export function createScheduledTaskToolHandlersFactory(
   ): ScheduledTaskHandlers => {
     const assertWorkspaceAccess = (
       operation: 'create' | 'list' | 'delete',
-    ): void => {
+    ): ConversationRuntimeActivityGate | undefined => {
       const registry = getWorkspaceRegistry();
-      if (!registry) return;
+      if (!registry) return undefined;
       const entry = registry.getManagedEntryByWorkspaceCwd(workspaceCwd);
       const runtime =
         entry?.state === 'active' ? entry.current?.runtime : undefined;
@@ -62,22 +83,34 @@ export function createScheduledTaskToolHandlersFactory(
           'Scheduled tasks require a trusted workspace',
         );
       }
-      if (
-        operation === 'create' &&
-        runtime.provenance === 'live-conversation'
-      ) {
-        throw scheduledTaskRpcError(
-          400,
-          'live_session_creation_reserved',
-          'Generic scheduled tasks cannot create sessions in the Conversations workspace.',
+      if (runtime.provenance === 'live-conversation') {
+        const activity = resolveConversationRuntimeActivity(
+          getConversationRuntimeActivity?.(),
         );
+        if (!activity) {
+          throw scheduledTaskRpcError(
+            503,
+            'workspace_runtime_unavailable',
+            'The Conversations workspace runtime is unavailable',
+          );
+        }
+        if (operation === 'create') {
+          throw scheduledTaskRpcError(
+            400,
+            'live_session_creation_reserved',
+            'Generic scheduled tasks cannot create sessions in the Conversations workspace.',
+          );
+        }
+        return activity;
       }
+      return undefined;
     };
-    const buildTarget = () => ({
+    const buildTarget = (activity?: ConversationRuntimeActivityGate) => ({
       workspaceCwd,
       runtimeBaseDir,
       bridge: getBridge(),
       assertGenerationOpen,
+      ...(activity ? { activity } : {}),
       resolveLiveSessionOwner: (sessionId: string) => {
         const registry = getWorkspaceRegistry();
         return registry === undefined
@@ -85,30 +118,38 @@ export function createScheduledTaskToolHandlersFactory(
           : registry.resolveLiveSessionOwner(sessionId);
       },
     });
+    const runWithActivity = <T>(
+      activity: ConversationRuntimeActivityGate | undefined,
+      fn: () => Promise<T>,
+    ): Promise<T> => (activity ? activity.run(fn) : fn());
     return {
       create: async ({ cron, prompt, recurring, assertCallerPromptActive }) => {
-        assertWorkspaceAccess('create');
-        const task =
-          await scheduledTaskRoutes.createUnboundScheduledTaskFromTool(
-            buildTarget(),
+        const activity = assertWorkspaceAccess('create');
+        const task = await runWithActivity(activity, () =>
+          scheduledTaskRoutes.createUnboundScheduledTaskFromTool(
+            buildTarget(activity),
             { cron, prompt, recurring },
             { assertCallerPromptActive },
-          );
+          ),
+        );
         return { id: task.id, cron: task.cron, recurring: task.recurring };
       },
       list: async () => {
-        assertWorkspaceAccess('list');
-        return {
-          tasks:
-            await scheduledTaskRoutes.listScheduledTasksForTool(buildTarget()),
-        };
+        const activity = assertWorkspaceAccess('list');
+        return runWithActivity(activity, async () => ({
+          tasks: await scheduledTaskRoutes.listScheduledTasksForTool(
+            buildTarget(activity),
+          ),
+        }));
       },
       delete: async ({ id }) => {
-        assertWorkspaceAccess('delete');
-        return scheduledTaskRoutes.deleteScheduledTaskFromTool(
-          buildTarget(),
-          id,
-          channelDeliveryAuthorizations,
+        const activity = assertWorkspaceAccess('delete');
+        return runWithActivity(activity, () =>
+          scheduledTaskRoutes.deleteScheduledTaskFromTool(
+            buildTarget(activity),
+            id,
+            channelDeliveryAuthorizations,
+          ),
         );
       },
     };

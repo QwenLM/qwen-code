@@ -1860,10 +1860,7 @@ export class CronScheduler {
                   projectRoot,
                   owner.taskId,
                   stamp,
-                  {
-                    ...(owner.sessionId ? { sessionId: owner.sessionId } : {}),
-                    dispatchFailed: true,
-                  },
+                  { dispatchFailed: true },
                   owner.sessionId,
                   runIds.get(key),
                 ).catch(() => {});
@@ -3168,11 +3165,22 @@ export class CronScheduler {
                       this.fire(deliveryJob, this.onFire, 'scheduled', true);
                     }
                   } else if (!job.recurring) {
-                    await this.restoreConsumedOneShotNow(
+                    const restored = await this.restoreConsumedOneShotNow(
                       projectRoot,
                       job.id,
                       job.boundSessionId ?? null,
-                    ).catch(() => {});
+                    ).catch((error) => {
+                      debugLogger.warn(
+                        `Failed to restore stop-raced one-shot ${job.id}:`,
+                        error,
+                      );
+                      return false;
+                    });
+                    if (!restored) {
+                      debugLogger.warn(
+                        `Could not restore stop-raced one-shot ${job.id} (declined by deletion guard or task already changed)`,
+                      );
+                    }
                   } else if (final) {
                     const removedFinal = confirmedRemovedTasks.get(key);
                     if (removedFinal) {
@@ -3204,12 +3212,7 @@ export class CronScheduler {
                       projectRoot,
                       job.id,
                       stamp,
-                      {
-                        ...(job.boundSessionId
-                          ? { sessionId: job.boundSessionId }
-                          : {}),
-                        dispatchFailed: true,
-                      },
+                      { dispatchFailed: true },
                       job.boundSessionId ?? null,
                       runId,
                     ).catch(() => {});
@@ -3225,6 +3228,8 @@ export class CronScheduler {
                   key,
                   job,
                   prevLastFiredAt,
+                  stamp,
+                  runId,
                   removedFromJobs,
                 } of deferredDurableFires) {
                   this.pendingRemoval.delete(key);
@@ -3234,8 +3239,22 @@ export class CronScheduler {
                     this.restorablePerRunOneShots.delete(key);
                     continue;
                   }
-                  job.lastFiredAt = prevLastFiredAt;
-                  if (!job.recurring) {
+                  const live = this.jobs.get(key);
+                  const target = live ?? job;
+                  if (stamp === undefined || target.lastFiredAt === stamp) {
+                    target.lastFiredAt = prevLastFiredAt;
+                  }
+                  if (
+                    live &&
+                    live !== job &&
+                    (stamp === undefined || job.lastFiredAt === stamp)
+                  ) {
+                    job.lastFiredAt = prevLastFiredAt;
+                  }
+                  if (runId !== undefined && target.runId === runId) {
+                    target.runId = undefined;
+                  }
+                  if (!target.recurring) {
                     const snapshot = this.restorablePerRunOneShots.get(key);
                     if (snapshot) {
                       snapshot.task.lastFiredAt = prevLastFiredAt ?? null;
@@ -3243,7 +3262,7 @@ export class CronScheduler {
                   } else {
                     this.restorablePerRunOneShots.delete(key);
                   }
-                  if (removedFromJobs && !this.jobs.has(key)) {
+                  if (removedFromJobs && !live) {
                     this.jobs.set(key, job);
                     if (!job.recurring && this.#shouldFireDurable(job)) {
                       this.armedDurableOneShots.add(key);

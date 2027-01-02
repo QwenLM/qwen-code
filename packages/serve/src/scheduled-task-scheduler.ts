@@ -408,13 +408,19 @@ export function startDaemonScheduledTaskScheduler(
     };
     const restoreRemovedOnFailure = async (): Promise<void> => {
       if (job.recurring === false) {
-        await runInRuntime(() =>
+        const restored = await runInRuntime(() =>
           scheduler.restoreConsumedOneShot(job.id, originalBoundSessionId),
         ).catch((error) => {
           writeStderrLine(
             `qwen serve: scheduled task ${job.id} could not restore consumed one-shot: ${error instanceof Error ? error.message : String(error)}`,
           );
+          return undefined;
         });
+        if (restored === false) {
+          writeStderrLine(
+            `qwen serve: scheduled task ${job.id} could not restore consumed one-shot (declined by deletion guard or task already changed)`,
+          );
+        }
         return;
       }
       if (job.final && job.finalTask) {
@@ -525,13 +531,19 @@ export function startDaemonScheduledTaskScheduler(
       return;
     }
     if (job.recurring === false) {
-      await runInRuntime(() =>
+      const restored = await runInRuntime(() =>
         scheduler.restoreConsumedOneShot(job.id, originalBoundSessionId),
       ).catch((error) => {
         writeStderrLine(
           `qwen serve: scheduled task ${job.id} could not restore consumed one-shot: ${error instanceof Error ? error.message : String(error)}`,
         );
+        return undefined;
       });
+      if (restored === false) {
+        writeStderrLine(
+          `qwen serve: scheduled task ${job.id} could not restore consumed one-shot (declined by deletion guard or task already changed)`,
+        );
+      }
       return;
     }
     if (job.lastFiredAt !== undefined) {
@@ -540,10 +552,7 @@ export function startDaemonScheduledTaskScheduler(
         scheduler.annotateRunSession(
           job.id,
           job.lastFiredAt!,
-          {
-            ...(sessionId ? { sessionId } : {}),
-            dispatchFailed: true,
-          },
+          { dispatchFailed: true },
           targetOwner,
           job.runId,
         ),

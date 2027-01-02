@@ -514,12 +514,18 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
       scheduler.start((job) => fired.push(job));
 
       // Obstruct the tasks-file directory when the OS enforces Unix mode bits;
-      // wait for the scheduler's persist promise to settle.
+      // trigger a concurrent reload while the failing write is in flight so
+      // rollback must update the live map entry rather than an orphaned job.
       if (arePermissionBitsEnforced()) {
         const tasksDir = path.dirname(getLockFilePath(projectRoot));
         await fs.chmod(tasksDir, 0o555);
         try {
           scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+          await (
+            scheduler as unknown as {
+              loadFileTasks: (handleMissed: boolean) => Promise<void>;
+            }
+          ).loadFileTasks(false);
           await (
             scheduler as unknown as { pendingPersist: Promise<void> }
           ).pendingPersist.catch(() => {});
@@ -626,6 +632,7 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
           lastFiredAt: past,
           enabled: true,
           sessionId: 'sess-sm',
+          sessionMode: 'per_run',
         },
       ]);
 
@@ -646,7 +653,11 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
       const cu = after.find((t) => t.id === 'stopcu01');
       if (fired.every((j) => j.id !== 'stopcu01')) {
         const lastRun = cu?.runs?.at(-1);
-        expect(!lastRun || lastRun.sessionDispatchFailed === true).toBe(true);
+        expect(
+          !lastRun ||
+            (lastRun.sessionDispatchFailed === true &&
+              lastRun.sessionId === undefined),
+        ).toBe(true);
       }
     });
   });

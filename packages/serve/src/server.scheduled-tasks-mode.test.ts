@@ -10,10 +10,12 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { writeCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { ConversationRuntimeActivityGate } from './conversations/conversation-runtime-activity.js';
 import {
   rehydrateScheduledTaskSessions,
   startScheduledTaskKeepalive,
 } from './scheduled-task-keepalive.js';
+import { DaemonDrainingError } from './server/session-archive.js';
 import { startDaemonScheduledTaskScheduler } from './scheduled-task-scheduler.js';
 import { createScheduledTaskToolHandlersFactory } from './scheduled-task-tool-handlers.js';
 import { createKeepaliveStopTracker } from './scheduled-task-workspace-manager.js';
@@ -252,10 +254,35 @@ describe('createServeApp scheduled-task mode gating', () => {
       }),
     ).rejects.toMatchObject({ code: 'untrusted_workspace', status: 403 });
 
+    const liveConvWithoutGate = createScheduledTaskToolHandlersFactory(
+      mockRoutes,
+      () => makeRegistry({ trusted: true, provenance: 'live-conversation' }),
+      {} as never,
+    )(
+      '/tmp/live-conv',
+      '/tmp/rt',
+      () => undefined,
+      () => {},
+    );
+    await expect(
+      liveConvWithoutGate.list({ callerSessionId: 's1' }),
+    ).rejects.toMatchObject({
+      code: 'workspace_runtime_unavailable',
+      status: 503,
+    });
+    await expect(
+      liveConvWithoutGate.delete({ callerSessionId: 's1', id: 't1' }),
+    ).rejects.toMatchObject({
+      code: 'workspace_runtime_unavailable',
+      status: 503,
+    });
+
+    const activityGate = new ConversationRuntimeActivityGate();
     const liveConvHandlers = createScheduledTaskToolHandlersFactory(
       mockRoutes,
       () => makeRegistry({ trusted: true, provenance: 'live-conversation' }),
       {} as never,
+      () => activityGate,
     )(
       '/tmp/live-conv',
       '/tmp/rt',
@@ -278,8 +305,89 @@ describe('createServeApp scheduled-task mode gating', () => {
     await expect(
       liveConvHandlers.list({ callerSessionId: 's1' }),
     ).resolves.toEqual({ tasks: [] });
+    await expect(
+      liveConvHandlers.delete({ callerSessionId: 's1', id: 't1' }),
+    ).resolves.toEqual({ deleted: true });
+
+    await activityGate.sealAndWait();
+    await expect(
+      liveConvHandlers.list({ callerSessionId: 's1' }),
+    ).rejects.toBeInstanceOf(DaemonDrainingError);
+    await expect(
+      liveConvHandlers.delete({ callerSessionId: 's1', id: 't1' }),
+    ).rejects.toBeInstanceOf(DaemonDrainingError);
     expect(
       mockRoutes.createUnboundScheduledTaskFromTool,
     ).not.toHaveBeenCalled();
+  });
+
+  it('keeps legacy pinning and falls back to rehydrate when capability preheat fails', async () => {
+    const preheat = vi.fn(async () => {
+      throw new Error('child capacity exhausted');
+    });
+    const bridge = {
+      ...makeBridge(),
+      supportsDaemonScheduledTasks: vi.fn(() => undefined),
+      preheat,
+      onChannelCapabilities: vi.fn(() => () => {}),
+    };
+
+    const tmpRoot = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'serve-mode-fail-')),
+    );
+    const ws = path.join(tmpRoot, 'project');
+    const runtimeDir = path.join(tmpRoot, 'runtime');
+    await fs.mkdir(ws, { recursive: true });
+    await fs.mkdir(runtimeDir, { recursive: true });
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    try {
+      await Storage.runWithResolvedRuntimeBaseDir(runtimeDir, () =>
+        writeCronTasks(ws, [
+          {
+            id: 'leg00001',
+            cron: '* * * * *',
+            prompt: 'Legacy fallback on probe failure',
+            recurring: true,
+            createdAt: Date.now() - 60_000,
+            lastFiredAt: Date.now() - 60_000,
+            enabled: true,
+            sessionId: 'sess-leg',
+          },
+        ]),
+      );
+
+      const app = await Storage.runWithResolvedRuntimeBaseDir(runtimeDir, () =>
+        createServeApp(
+          {
+            hostname: '127.0.0.1',
+            port: 0,
+            mode: 'http-bridge',
+            workspace: ws,
+          },
+          undefined,
+          {
+            bridge,
+            manageScheduledTaskSessions: true,
+            primaryWorkspaceTrusted: true,
+          },
+        ),
+      );
+      createdApps.push(app);
+
+      await vi.waitFor(() => {
+        expect(preheat).toHaveBeenCalledTimes(1);
+        expect(rehydrateScheduledTaskSessions).toHaveBeenCalledTimes(1);
+      });
+      expect(startDaemonScheduledTaskScheduler).not.toHaveBeenCalled();
+
+      const keepaliveOpts = vi.mocked(startScheduledTaskKeepalive).mock
+        .calls[0]![0];
+      expect(keepaliveOpts.shouldPinBoundSessions?.()).toBe(true);
+    } finally {
+      stderrSpy.mockRestore();
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

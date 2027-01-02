@@ -650,9 +650,12 @@ describe('startDaemonScheduledTaskScheduler', () => {
     // Post-admission failed one-shot is NOT restored (at-most-once preserved).
     expect(after.find((t) => t.id === 'oneok001')).toBeUndefined();
 
-    // Pre-admission failed recurring run is marked sessionDispatchFailed.
+    // Pre-admission failed recurring run is marked sessionDispatchFailed
+    // without a sessionId so Web Shell raises attention instead of rendering a
+    // fallback session label.
     const failedRec = after.find((t) => t.id === 'recfail1');
     expect(failedRec?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
+    expect(failedRec?.runs?.at(-1)?.sessionId).toBeUndefined();
   });
 
   it('restores a per_run one-shot when fresh-session creation and fallback both fail before admission', async () => {
@@ -1072,5 +1075,64 @@ describe('startDaemonScheduledTaskScheduler', () => {
     expect(restored).toBeDefined();
     expect(restored?.enabled).toBe(false);
     expect(restored?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
+  });
+
+  it('logs to stderr when restoreConsumedOneShot resolves false on pre-admission failure', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'decl0001',
+          cron: '* * * * *',
+          prompt: 'Declined restore one-shot',
+          recurring: false,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-decl',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    fake.resident.add('sess-decl');
+    fake.bridge.sendPrompt = vi.fn(async () => {
+      throw new Error('pre-admission transport fail');
+    });
+
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    try {
+      const controller = startDaemonScheduledTaskScheduler({
+        workspaceCwd,
+        runtimeBaseDir,
+        bridge: fake.bridge,
+        restoreSession: (req) => fake.bridge.resumeSession(req),
+      });
+      await controller.ready;
+      vi.spyOn(
+        controller.scheduler,
+        'restoreConsumedOneShot',
+      ).mockResolvedValue(false);
+
+      await inRuntime(async () => {
+        controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+      });
+      await waitFor(
+        () =>
+          (fake.bridge.sendPrompt as ReturnType<typeof vi.fn>).mock.calls
+            .length === 1,
+      );
+      await controller.stopAndRelease();
+
+      const stderrOutput = stderrSpy.mock.calls
+        .map((call) => String(call[0]))
+        .join('');
+      expect(stderrOutput).toContain('decl0001');
+      expect(stderrOutput).toContain('could not restore consumed one-shot');
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 });
