@@ -291,6 +291,31 @@ public class JdbcSessionWorktreeStore
         }
     }
 
+    Row deliveryCheckout(ContextBinding project, String session, String planDigest) {
+        String tenant = project.getTenantId();
+        var rows = jdbc.query(SELECT + " JOIN ma_storage st ON st.tenant_id = w.tenant_id AND st.storage_id = w.storage_id"
+                        + " AND st.physical_id = w.physical_id AND st.storage_kind = 'LOCAL' AND st.fence_operation_id IS NULL"
+                        + " AND st.registration_state = 'REGISTERED' AND o.session_id = w.session_id"
+                        + " WHERE w.tenant_id = ? AND w.session_id = ? AND w.state = 'READY' AND o.state = 'READY'"
+                        + " AND o.delivery_state = 'DONE' FOR UPDATE",
+                (result, index) -> DigestUtils.sha256Hex(result.getString("plan_json")).equals(planDigest)
+                        ? row(result, index) : null, tenant, session);
+        if (rows.size() != 1 || rows.getFirst() == null) {
+            return null;
+        }
+        Row row = rows.getFirst();
+        Plan plan = row.plan();
+        if (!project.equals(plan.source()) || !row.worktreeId().equals(row.operationId()) || row.generation() < 1
+                || plan.isSsh() || row.identityJson() == null || !row.worktreeId().equals(plan.worktreeId())
+                || !tenant.equals(plan.tenantId()) || !row.workspaceId().equals(plan.workspaceId())
+                || !storageIdentity(plan.source(), true).equals(plan.storageIdentity())
+                || !guard.verifiedRootForRead(plan.source()).toString().equals(plan.root())) {
+            return null;
+        }
+        worktreeFiles.verify(plan, row.identityJson());
+        return row;
+    }
+
     public static Row find(JdbcTemplate jdbc, String tenant, String session) {
         List<Row> rows = jdbc.query(SELECT + " WHERE w.tenant_id = ? AND w.session_id = ?",
                 JdbcSessionWorktreeStore::row, tenant, session);

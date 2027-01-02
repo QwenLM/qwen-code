@@ -55,6 +55,7 @@ import {
   type WorkerGatewayRequester,
 } from './worker-gateway-client';
 import { FleetActivity, FleetResources } from './FleetResources';
+import { NodeCapabilities } from './NodeCapabilities';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
 import {
@@ -718,6 +719,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       setPairingOpen(false);
       setBindNode(node);
       setFromWizard(true);
+      setNodes((previous) => [
+        ...previous.filter((item) => item.nodeId !== node.nodeId),
+        node,
+      ]);
       void loadData();
       notifyPersonalWorkerCatalogRefresh();
     },
@@ -1180,6 +1185,12 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                         )}
 
                       {!isRevoked && renderFleet(node)}
+                      <NodeCapabilities
+                        connected={node.online}
+                        name={node.displayName}
+                        reported={node.capabilities}
+                        state={state}
+                      />
 
                       {(effectiveMode === 'files-only-server-disabled' ||
                         effectiveMode === 'files-only-node-disabled') && (
@@ -1499,6 +1510,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
         fromWizard={fromWizard}
         externalShellEnabled={externalShellEnabled}
         node={bindNode}
+        catalogNodes={loadError ? [] : nodes}
         client={client}
         onWorkspaceCreated={(workspace) => {
           setWorkspaces((prev) => [

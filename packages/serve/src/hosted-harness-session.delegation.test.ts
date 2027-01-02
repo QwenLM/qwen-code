@@ -24,13 +24,15 @@ import {
 } from './hosted-harness-session-suspension.test-helper.js';
 import { createHash, randomUUID } from 'node:crypto';
 import supertest from 'supertest';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { HOSTED_TOOL_APPROVAL_POLICY } from './hosted-tool-approval.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
 import { parseChildRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
 
 const TOOL = 'create_sub_session';
+const LIST = 'list_sub_sessions';
 const RUN = `${PROMPT_ID}:call-1`;
 const TARGET = {
   targetSessionId: '550e8400-e29b-41d4-a716-446655440001',
@@ -39,6 +41,12 @@ const TARGET = {
 
 describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
   useHostedTextSession();
+  beforeEach(() => {
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'activeHoldRuntimeSessionIds',
+    ).mockResolvedValue([]);
+  });
 
   type Server = Parameters<typeof supertest>[0];
   type Tool = NonNullable<
@@ -83,6 +91,26 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
       (await toolTurn.declarations(signal)).map((tool) => tool.name),
     );
 
+  const list = (
+    toolTurn: NonNullable<Tool>,
+    signal: AbortSignal,
+    promptId: string,
+  ) =>
+    toolTurn.execute(
+      [
+        {
+          name: LIST,
+          callId: 'check',
+          args: {},
+          isClientInitiated: false,
+          prompt_id: promptId,
+        },
+      ],
+      [{ functionCall: { id: 'check', name: LIST, args: {} } }],
+      'test-model',
+      signal,
+    );
+
   const create = async (server: Server, extra: object): Promise<string> =>
     (
       await headers(supertest(server).post('/session'))
@@ -114,23 +142,50 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
     mockBrokerBroker();
     const server = await app(true);
     let clientId = await create(server, { crossWorkspaceDelegation: true });
-    expect(await tools(server, clientId)).toContain(TOOL);
+    expect(await tools(server, clientId)).toEqual(
+      expect.arrayContaining([TOOL, LIST]),
+    );
     for (const allowed of [false, true]) {
       await load(server, {
         passiveManagedRuntimeRecovery: true,
         ...(allowed ? { crossWorkspaceDelegation: true } : {}),
       });
-      expect((await tools(server, clientId)).includes(TOOL)).toBe(allowed);
+      const offered = await tools(server, clientId);
+      expect(offered.includes(TOOL)).toBe(allowed);
+      expect(offered.includes(LIST)).toBe(allowed);
     }
     for (const value of [undefined, 'true', true]) {
       await detach(server, clientId);
       clientId = await load(server, { crossWorkspaceDelegation: value });
-      expect((await tools(server, clientId)).includes(TOOL)).toBe(
-        value === true,
-      );
+      const offered = await tools(server, clientId);
+      expect(offered.includes(TOOL)).toBe(value === true);
+      expect(offered.includes(LIST)).toBe(value === true);
     }
     await detach(server, clientId);
   }, 60_000);
+
+  it('refuses a cached declaration after a resident reload revokes delegation', async () => {
+    mockBrokerBroker();
+    const server = await app(true);
+    const clientId = await create(server, { crossWorkspaceDelegation: true });
+    const promptId = randomUUID();
+    const result = await turn(
+      server,
+      clientId,
+      async (toolTurn, signal) => {
+        const offered = await toolTurn.declarations(signal);
+        expect(offered.map((tool) => tool.name)).toContain(LIST);
+        await load(server, { passiveManagedRuntimeRecovery: true });
+        return list(toolTurn, signal, promptId);
+      },
+      promptId,
+    );
+    expect(result[0].functionResponse?.response?.['error']).toContain(
+      'unavailable',
+    );
+    expect(result[0].functionResponse?.response).not.toHaveProperty('tasks');
+    await detach(server, clientId);
+  });
 
   it('withdraws the tool when a load revokes the last grant during a Turn', async () => {
     mockBrokerBroker();
@@ -141,9 +196,9 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
     });
     const observed = await turn(server, clientId, async (toolTurn, signal) => {
       const offered = async () =>
-        (await toolTurn.declarations(signal)).some(
-          (tool) => tool.name === TOOL,
-        );
+        (await toolTurn.declarations(signal))
+          .map((tool) => tool.name)
+          .filter((name) => name === TOOL || name === 'wait_sub_sessions');
       const before = await offered();
       const reloaded = await load(server, {
         passiveManagedRuntimeRecovery: true,
@@ -152,9 +207,9 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
       return { before, reloaded, after: await offered() };
     });
     expect(observed).toEqual({
-      before: true,
+      before: [TOOL, 'wait_sub_sessions'],
       reloaded: clientId,
-      after: false,
+      after: [],
     });
     await detach(server, clientId);
   });
@@ -168,6 +223,7 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
     });
     const offered = await tools(server, clientId);
     expect(offered).toContain(TOOL);
+    expect(offered).toContain(LIST);
     for (const other of ['agent', 'workflow', 'send_message', 'team_create'])
       expect(offered).not.toContain(other);
     await detach(server, clientId);
@@ -177,7 +233,9 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
     mockBrokerBroker();
     const server = await app(true);
     const clientId = await create(server, { suppressChildAgents: true });
-    expect(await tools(server, clientId)).not.toContain(TOOL);
+    const initial = await tools(server, clientId);
+    expect(initial).not.toContain(TOOL);
+    expect(initial).not.toContain(LIST);
     for (const extra of [{ suppressChildAgents: true }, {}]) {
       await load(server, {
         passiveManagedRuntimeRecovery: true,
@@ -186,6 +244,7 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
       });
       const offered = await tools(server, clientId);
       expect(offered).toContain(TOOL);
+      expect(offered).toContain(LIST);
       for (const other of ['agent', 'workflow', 'team_create'])
         expect(offered).not.toContain(other);
     }
@@ -207,7 +266,7 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
     const args = local
       ? { isolation: 'worktree', prompt: 'Look.' }
       : { workspace: 'other', prompt: 'Look.', completion: 'sent' };
-    await turn(
+    const receipt = await turn(
       server,
       clientId,
       (toolTurn, signal) =>
@@ -227,10 +286,19 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
         ),
       PROMPT_ID,
     );
+    expect((await tools(server, clientId)).includes('wait_sub_sessions')).toBe(
+      local,
+    );
+    const taskId = String(
+      receipt[0].functionResponse?.response?.['output'],
+    ).match(/task_[a-f0-9]{64}/u)?.[0];
+    expect(taskId).toBeDefined();
     expect(state.delegationsDispatch).toHaveBeenCalledExactlyOnceWith(RUN);
     await detach(server, clientId);
     clientId = await load(server, { suppressChildAgents: true });
-    expect(await tools(server, clientId)).not.toContain(TOOL);
+    const offered = await tools(server, clientId);
+    expect(offered).not.toContain(TOOL);
+    expect(offered).not.toContain(LIST);
     const operation = async (body: object): Promise<number> =>
       (
         await headers(
@@ -268,6 +336,19 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
       stopReason: 'target_failed',
       run: { state: 'failed' },
     });
+    await detach(server, clientId);
+    clientId = await load(server, { crossWorkspaceDelegation: true });
+    const promptId = randomUUID();
+    const result = await turn(
+      server,
+      clientId,
+      (toolTurn, signal) => list(toolTurn, signal, promptId),
+      promptId,
+    );
+    expect(result[0].functionResponse?.response?.['tasks']).toEqual([
+      { taskId, status: 'failed' },
+    ]);
+    expect(state.delegationsDispatch).toHaveBeenCalledOnce();
     await detach(server, clientId);
   });
 
