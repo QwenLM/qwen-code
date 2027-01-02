@@ -267,6 +267,108 @@ it('does not let a Managed snapshot displace the latest ordinary-only snapshot',
   }
 });
 
+it('does not let a sessions-only snapshot displace the latest ordinary-only snapshot', async () => {
+  const { create, prune } = await fixture();
+  const ordinary = await create(1, 'global');
+  const mixed = await create(2, 'global', 'sessions');
+  const sessionsOnly = await create(3, 'sessions');
+  for (const bucketArgs of [
+    ['--keep-last', '1'],
+    ['--keep-daily', '1'],
+  ]) {
+    const report = await prune('--dry-run', ...bucketArgs);
+    expect(report.candidates).toEqual([]);
+    expect(report.kept).toEqual([sessionsOnly, mixed, ordinary]);
+  }
+});
+
+it('samples the preview clock after listing so snapshots published during listing pass', async () => {
+  const baseWarning =
+    'Data blocks were not checked. Logical bytes do not estimate reclaimable space or OSS billing. Candidates are not guaranteed safe to delete.';
+  let clock = 1000;
+  const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  try {
+    const row = {
+      snapshotId: 'b'.repeat(32),
+      createdAt: '1970-01-01T00:00:01.500Z',
+      sources: ['global'],
+      fileCount: 1,
+      logicalBytes: 1,
+    };
+    const report = await previewPrune(
+      {
+        listStats: async () => {
+          clock = 2000;
+          return spaceStats([row]);
+        },
+      },
+      { keepLast: 1 },
+    );
+    expect(report.candidates).toEqual([]);
+    expect(report.kept).toEqual([
+      { snapshotId: row.snapshotId, logicalBytes: 1 },
+    ]);
+    expect(report.warning).toBe(
+      `${baseWarning} Some snapshots have timestamps after the preview started (1 affected, first 1 shown: ${row.snapshotId}); verify their timestamps before relying on retention order.`,
+    );
+
+    clock = 1000;
+    const equalRow = {
+      ...row,
+      snapshotId: 'd'.repeat(32),
+      createdAt: '1970-01-01T00:00:01.000Z',
+    };
+    const equalReport = await previewPrune(
+      {
+        listStats: async () => {
+          clock = 2000;
+          return spaceStats([equalRow]);
+        },
+      },
+      { keepLast: 1 },
+    );
+    expect(equalReport.warning).toBe(baseWarning);
+    expect(equalReport.warning).not.toContain('after the preview started');
+
+    clock = 1000;
+    const earlier = {
+      ...row,
+      snapshotId: 'c'.repeat(32),
+      createdAt: '1970-01-01T00:00:00.500Z',
+    };
+    const normalReport = await previewPrune(
+      {
+        listStats: async () => {
+          clock = 2000;
+          return spaceStats([earlier]);
+        },
+      },
+      { keepLast: 1 },
+    );
+    expect(normalReport.warning).toBe(baseWarning);
+    expect(normalReport.warning).not.toContain(earlier.snapshotId);
+
+    clock = 1000;
+    const many = Array.from({ length: 12 }, (_, index) => ({
+      ...row,
+      snapshotId: (index + 1).toString(16).padStart(32, '0'),
+    }));
+    const capped = await previewPrune(
+      {
+        listStats: async () => {
+          clock = 2000;
+          return spaceStats(many);
+        },
+      },
+      { keepLast: 12 },
+    );
+    expect(capped.warning).toContain('(12 affected, first 10 shown:');
+    expect(capped.warning.match(/[0-9a-f]{32}/g)).toHaveLength(10);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it('orders same-millisecond ties by descending code-point ID independent of locale', async () => {
   const collator = new Intl.Collator('da-DK');
   const spy = vi

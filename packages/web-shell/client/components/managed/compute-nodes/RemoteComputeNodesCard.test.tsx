@@ -565,6 +565,8 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
 
   it('waits for this pairing, not a same-name node, then opens binding with the reported root', async () => {
     let checks = 0;
+    let pairedReady = false;
+    let resolveNodes: ((response: Response) => void) | undefined;
     const request = vi.fn(async (path: string) => {
       if (path.endsWith('/pairings/pair-1/node')) {
         checks++;
@@ -578,17 +580,26 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
             }),
           });
       }
-      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [makeNode()] });
+      if (path.endsWith('/nodes')) {
+        if (pairedReady) {
+          return new Promise<Response>((resolve) => {
+            resolveNodes = resolve;
+          });
+        }
+        return jsonResponse({ nodes: [makeNode()] });
+      }
       if (path.endsWith('/enrollment-tokens'))
         return jsonResponse({
           pairingId: 'pair-1',
           enrollmentToken: 'once',
           expiresAt: Date.now() + 1000,
         });
-      if (path.endsWith('/pairings/pair-1/node'))
+      if (path.endsWith('/pairings/pair-1/node')) {
+        pairedReady = true;
         return jsonResponse({
           node: makeNode({ nodeId: 'new', allowedRoots: ['/srv/new'] }),
         });
+      }
       return jsonResponse({ workspaces: [] });
     });
     await renderWithShell(
@@ -701,6 +712,27 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       portalRoot.querySelector<HTMLInputElement>('#worker-workspace-path')
         ?.value,
     ).toBe('/srv/new');
+    expect(
+      container.querySelector('[data-testid="compute-node-row-new"]'),
+    ).not.toBeNull();
+    expect(findButtonByText(portalRoot, 'Probe directory')!.disabled).toBe(
+      false,
+    );
+    expect(resolveNodes).toBeDefined();
+    await act(async () => {
+      resolveNodes!(
+        jsonResponse({
+          nodes: [
+            makeNode(),
+            makeNode({ nodeId: 'new', allowedRoots: ['/srv/new'] }),
+          ],
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(findButtonByText(portalRoot, 'Probe directory')!.disabled).toBe(
+      false,
+    );
   });
 
   const startEnrollment = async (request: WorkerGatewayRequester) => {

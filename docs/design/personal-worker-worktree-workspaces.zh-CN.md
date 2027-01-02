@@ -192,13 +192,13 @@ Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts�
 
 1. **输入校验**：
    - `baseRef`（默认 `"HEAD"`）：非空、`<= 256` 字符、不得以 `-` 开头、不含 `..`、空白、控制字符或 `~^:@{\`；针对 `layout.gitDir` 通过 `git rev-parse --verify --end-of-options "${baseRef}^{commit}"` 解析为 40 或 64 位十六进制 commit SHA（否则返回 `400 worktree_invalid_ref`）。
-   - `branchName`：遵循 `git check-ref-format refs/heads/<branchName>` 规则（`1..256` 字符、非 `HEAD`、不得以 `-` 开头、不含 `..`/`@{`/`\`/控制字符、不以 `.` 或 `.lock` 结尾）。当 `existingBranch` 缺省或为 `false` 时，校验 `git for-each-ref --format=%(refname) refs/heads/<branchName>` 为空（否则返回 `409 worktree_branch_conflict`）并执行 `worktree add -b <branchName> -- <targetPath> <baseCommit>`；当 `existingBranch: true` 时，校验 `refs/heads/<branchName>` 存在（否则返回 `400 worktree_invalid_ref`）且未被其他 worktree 检出（否则返回 `409 worktree_branch_conflict`）并执行 `worktree add -- <targetPath> <branchName>`。
+   - `branchName`：遵循 `git check-ref-format refs/heads/<branchName>` 规则（`1..256` 字符、非 `HEAD`、不得以 `-` 开头、不含 `..`/`@{`/`\`/控制字符、不以 `.` 或 `.lock` 结尾）。若 `refs/heads` 中存在仅大小写不同的条目则直接拒绝：大小写不敏感存储上 packed 与 loose 引用可能指向同一物理分支，`git branch -D` 会同时删除两者。该守卫对所有存储生效，因此大小写敏感存储也会保守拒绝这类组合。当 `existingBranch` 缺省或为 `false` 时，要求 `<ref>` 不在完整 `refs/heads` 列表中（否则返回 `409 worktree_branch_conflict`），用比较并交换创建引用（`update-ref <ref> <baseCommit> <zero-oid>`，并发出现的引用返回 `409`），再执行 `worktree add -- <targetPath> <branchName>`；若 add 失败，仅当该引用仍指向 `<baseCommit>` 时才删除（`update-ref -d <ref> <baseCommit>`），既不会误删已存在的不同大小写引用，也不会误删被并发推进的分支；当 `existingBranch: true` 时，要求 `<ref>` 在完整 `refs/heads` 列表中（否则返回 `400 worktree_invalid_ref`）且未被其他 worktree 检出（否则返回 `409 worktree_branch_conflict`）并执行 `worktree add -- <targetPath> <branchName>`。
 2. **受控执行**：
    - 并发上限：单 Worker `MAX_CONCURRENT_WORKTREE_OPS = 2`；超时 `45_000 ms`（适配 Orange Pi 等 ARM 节点大仓检出耗时）。
    - 执行前调用 `resolvePersonalWorkerGitLayout` 与 `scanPersonalWorkerGitConfig` 扫描。
    - 携带 `NO_EXEC_CONFIG`、`-c core.hooksPath=<devNull>` 与 `sanitizedGitEnv()`（`GIT_CONFIG_NOSYSTEM=1`、`GIT_CONFIG_GLOBAL=<devNull>`、`GIT_ATTR_NOSYSTEM=1`、`GIT_TERMINAL_PROMPT=0`、`GIT_ALLOW_PROTOCOL=""`、`GIT_NO_LAZY_FETCH=1`）执行 `git --git-dir=<commonDir> --no-pager ... worktree add ...`。
    - 创建后复验 `resolvePersonalWorkerGitLayout(canonicalTarget, allowedRoots)` 为指向 `commonDir` 的合法 `linked-worktree`，并计算 `markerId = workspaceIdentity(canonicalTarget).markerId`。
-   - Git 创建失败时，只对仍匹配本次 `markerId` 的空目录执行 `rmdir`。分支可能早已存在，或由其他进程创建。保留分支、非空目录和复验失败的检出，交由用户检查。
+   - 已尝试 add 后 Git 失败时，先用定向 `worktree remove --force --force` 移除预留路径上已登记的条目（被 SIGKILL 的 add 会留下 `locked initializing`，单个 `-f` 无法移除），再只对仍匹配本次 `markerId` 的空目录执行 `rmdir`。仅当本次创建的引用仍指向记录的 base commit 时才用比较并交换（`update-ref -d`）回滚；绝不触碰 CAS 创建失败的引用、已存在的不同大小写引用、被并发推进的分支、非空目录或复验失败的检出。
 3. **自动绑定为新 `pw_*`（默认 `isolationClass: "session"`）**：
    - Gateway 通过 `registerWorkspace` 核对 Worker 返回的路径和 `markerId`，并传递来源工作区 ID。
    - 由于 `canonicalTarget` 与主仓 `canonicalRoot` 不同，`computePhysicalKey` 与 `deriveWorkspaceId` 会派生全新的 `pw_*` 与独立 `ma_storage_owner`，从而在保持 `isolationClass: "session"` 独占安全的同时实现真正并行开发。
@@ -216,7 +216,7 @@ Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts�
 | `worktree_scope_invalid`                                   | 越出 `allowedRoots`、`markerId` 不匹配、`commonDir` 越界或存在软链逃逸                                                                                                     | **否（永不允许）**            |
 | `worktree_active_lease` / `workspace_conflict`             | Gateway `runtime_leases` 存在 `state = 'RUNNING'` 租约返回 `worktree_active_lease`，或 Java `retire()` 检测到活跃会话/绑定/槽位/未结算工具/活跃定时任务/子工作区返回 `409` | **否（永不允许）**            |
 | `worktree_git_busy`                                        | `<gitDir>` 存在 `index.lock`、`HEAD.lock`、`MERGE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`BISECT_LOG`、`rebase-merge`、`rebase-apply`、`sequencer` 或 `locked`          | **否（永不允许）**            |
-| `worktree_nested_repository`                               | 工作树内部存在嵌套 `.git` 仓库                                                                                                                                             | **否（永不允许）**            |
+| `worktree_nested_repository`                               | 工作树内部存在嵌套 `.git` 仓库或裸仓库布局（`HEAD` + `objects/` + `refs/`）                                                                                                | **否（永不允许）**            |
 | `worktree_submodule_unsupported`                           | 索引中存在子模块条目（`160000`）                                                                                                                                           | **否（永不允许）**            |
 | `workspace_git_unavailable`                                | 索引安全检查或嵌套仓库遍历未完成（含目录不可读、超时、超过 20,000 个目录）                                                                                                 | **否（永不允许）**            |
 | `worktree_dirty`                                           | 有暂存、未暂存、未跟踪或忽略的内容（`ignoredCount` 包括被忽略的 `.env`、本地 SQLite 等），索引含 skip-worktree/assume-unchanged 标记，或状态、标记、忽略列表读取不完整     | **是**（需用户显式二次确认）  |
@@ -233,7 +233,7 @@ Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts�
 
 **分支保留默认策略（D2）**：`deleteBranch` 默认 **`false`**，因此 `git worktree remove` 只删除工作目录与 `<commonDir>/worktrees/<name>`，已提交历史安全保留在主仓库的 `refs/heads/<branch>` 上。当选择 `deleteBranch: true` 且 `forceDeleteBranch !== true` 时，Worker 执行安全的仅已合并分支删除 `git branch -d -- <branch>`（未合并时返回 `branchDeleted: false, branchDeleteReason: "branch_not_merged"`）。仅当**同时**显式传入 `deleteBranch: true` 与 `forceDeleteBranch: true` 时，Worker 才会在 worktree 删除成功后执行 `git branch -D -- <branch>`。
 
-删除 worktree 会释放 git 对「分支仍被检出」的唯一保护，因此 Worker 拒绝删除任何被判定为仓库默认分支的目标——主仓当前 `HEAD` 分支、任一 `refs/remotes/*/HEAD` 指向的分支、仓库本地 `init.defaultBranch`（不读取全局设置），或仓库唯一的本地分支——返回 `branchDeleted: false, branchDeleteReason: "branch_is_default"`。当默认分支完全无法判定时（主仓处于游离 `HEAD` 且无远端 `HEAD`），以 `branchDeleteReason: "branch_retention_unknown"` 拒绝。
+删除 worktree 会释放 git 对「分支仍被检出」的唯一保护，因此 Worker 拒绝删除任何被判定为仓库默认分支的目标——主仓当前 `HEAD` 分支、任一 `refs/remotes/*/HEAD` 指向的分支、仓库本地 `init.defaultBranch`（不读取全局设置），或仓库唯一的本地分支——返回 `branchDeleted: false, branchDeleteReason: "branch_is_default"`。若 `refs/heads` 中存在仅大小写不同的另一条目，同样以 `branchDeleteReason: "branch_retention_unknown"` 拒绝，因为大小写不敏感存储上 `git branch -D` 会删除同一物理引用。当默认分支完全无法判定时（主仓处于游离 `HEAD` 且无远端 `HEAD`），也使用该原因拒绝。
 
 **已知限制（留待后续跟进）**：(1) `alreadyRemoved` 仅凭 `ENOENT` 判定，临时卸载的卷会被当作「目录已删除」；(2) 幂等路径执行 `git worktree prune` 时既无 `--expire` 也无逐目标校验，会连带清掉同一仓库中恰好目录缺席的其它 worktree；(3) `idempotencyKey` 只被接收与透传、不产生任何效果，因此 create 在响应丢失后重试会得到 `worktree_branch_conflict`，而不是返回已经建好的 worktree。
 

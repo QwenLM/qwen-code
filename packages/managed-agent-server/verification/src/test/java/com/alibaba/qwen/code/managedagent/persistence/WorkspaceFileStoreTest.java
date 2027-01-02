@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.adapters.workspace.ChildWorktreeGit;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.SessionWorktreeGit;
 import com.alibaba.qwen.code.managedagent.config.SshRuntimeSettings;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -35,6 +36,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -806,6 +808,66 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
             process.clearInvocations();
             jdbc.update("UPDATE ma_storage SET storage_kind = 'CSI'");
             assertThat(files.instructionFiles("tenant", workspace)).isNull();
+            process.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    void readsRuleFilesPageByPageAndTellsAnOldWorkerFromAnEmptyDirectory() {
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            Map<String, Object> first = Map.of("protocolVersion", 1, "operation", "instructions", "rules", true);
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                var request = ((Map<?, ?>) call.getArgument(2)).get("files");
+                if (request.equals(first)) {
+                    return Map.of("files", Map.of("protocolVersion", 1, "next", ".qwen/rules/b.md", "truncated", false,
+                            "rules", List.of(Map.of("name", ".qwen/rules/a.md", "text", "A"),
+                                    Map.of("name", ".qwen/rules/b.md", "skipped", "unreadable"))));
+                }
+                assertThat(request).isEqualTo(Map.of("protocolVersion", 1, "operation", "instructions", "rules", true,
+                        "after", ".qwen/rules/b.md"));
+                return Map.of("files", Map.of("protocolVersion", 1, "truncated", true,
+                        "rules", List.of(Map.of("name", ".qwen/rules/c.md", "text", "C"))));
+            });
+            assertThat(files.ruleFiles("tenant", workspace)).isEqualTo(new WorkspaceRules.RuleSet(
+                    List.of(new WorkspaceRules.RuleFile(".qwen/rules/a.md", "A"),
+                            new WorkspaceRules.RuleFile(".qwen/rules/c.md", "C")),
+                    List.of(new WorkspaceRules.SkippedRule(".qwen/rules/b.md", "unreadable")), true));
+
+            // Pages of one 30 KiB file each: 17 of them reach the limit of the whole set, not the one of the calls.
+            var index = new java.util.concurrent.atomic.AtomicInteger();
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {
+                String name = String.format(".qwen/rules/%02d.md", index.incrementAndGet());
+                Map<String, Object> page = new java.util.HashMap<>(Map.of("protocolVersion", 1, "truncated", false,
+                        "rules", List.of(Map.of("name", name, "text", "x".repeat(30 * 1024)))));
+                if (index.get() < 20) {
+                    page.put("next", name);
+                }
+                return Map.of("files", page);
+            });
+            var full = files.ruleFiles("tenant", workspace);
+            assertThat(full.files()).hasSize(17);
+            assertThat(full.skipped()).hasSize(3).allMatch(rule -> "limit_reached".equals(rule.reason()));
+            assertThat(full.truncated()).isFalse();
+
+            // An old worker does not know the flag and answers the instruction files of the root.
+            process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenReturn(Map.of("files",
+                    Map.of("protocolVersion", 1, "files", List.of(Map.of("name", "QWEN.md", "text", "q")))));
+            assertThat(files.ruleFiles("tenant", workspace)).isNull();
+
+            process.clearInvocations();
+            for (String kind : List.of("CSI", "EXTERNAL")) {
+                jdbc.update("UPDATE ma_storage SET storage_kind = ?", kind);
+                assertThat(files.ruleFiles("tenant", workspace)).isNull();
+            }
+            verifyNoInteractions(ssh);
+
+            jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL', registration_json = ?",
+                    "{\"nodeId\":\"mac\"}");
+            when(ssh.files(any(), any())).thenReturn(Map.of("files", Map.of("protocolVersion", 1, "truncated", false,
+                    "rules", List.of(Map.of("name", ".qwen/rules/a.md", "text", "A")))));
+            assertThat(files.ruleFiles("tenant", workspace).files())
+                    .containsExactly(new WorkspaceRules.RuleFile(".qwen/rules/a.md", "A"));
+            verify(ssh).files(any(), eq(first));
             process.verifyNoInteractions();
         }
     }

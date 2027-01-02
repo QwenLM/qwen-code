@@ -1,4 +1,5 @@
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import type { ComposerSubmitMetadata } from '../hooks/composer-submission';
 import { workspaceLabel } from './workspace';
 
 /**
@@ -96,10 +97,76 @@ function readSendOptions(args: string): {
   return { values, pos };
 }
 
-/** A linked send has no local workspace to complete, even for the same path. */
-export function getSendWorkspace(args: string): string | undefined | null {
-  const { values, error } = readSendOptions(args);
-  if (values['--daemon'] || error?.option === '--daemon') return null;
+function hasManagedWorkspaceToken(args: string): boolean {
+  let pos = 0;
+  for (;;) {
+    while (pos < args.length && /\s/.test(args[pos]!)) pos += 1;
+    if (pos >= args.length) return false;
+    const option = optionAt(args, pos);
+    if (!option) return false;
+    pos += option.length;
+    if (args[pos] === '=') {
+      pos += 1;
+    } else {
+      while (pos < args.length && /[^\S\n]/.test(args[pos]!)) pos += 1;
+    }
+    if (option === '--workspace' && /^['"]?\s*managed:/.test(args.slice(pos))) {
+      return true;
+    }
+    if (optionAt(args, pos)) continue;
+    const afterWhitespace =
+      pos + (args.slice(pos).match(/^\s*/)?.[0].length ?? 0);
+    if (afterWhitespace > pos && optionAt(args, afterWhitespace)) {
+      pos = afterWhitespace;
+      continue;
+    }
+    const read = readValue(args, pos);
+    if (!read) {
+      return args[pos] === '"' || args[pos] === "'"
+        ? /managed:/.test(args.slice(pos))
+        : false;
+    }
+    pos = read.end;
+  }
+}
+
+export function isManagedSend(args: string): boolean {
+  return hasManagedWorkspaceToken(args);
+}
+
+export function isReservedSendOptions(args: string): boolean {
+  return readSendOptions(args).error !== undefined || isManagedSend(args);
+}
+
+export function shouldRefuseManagedDraft(
+  text: string,
+  metadata: ComposerSubmitMetadata | undefined,
+  hiddenCommands: ReadonlySet<string>,
+): boolean {
+  const draft = (metadata?.draftText ?? text).trim();
+  return (
+    /^\/send(?:\s|$)/i.test(draft) &&
+    isReservedSendOptions(draft.slice('/send'.length)) &&
+    (draft !== text.trim() ||
+      text !== text.trimStart() ||
+      metadata?.codexTags !== undefined ||
+      hiddenCommands.has('send'))
+  );
+}
+
+/** Linked and Managed sends have no local workspace to complete. */
+export function getSendWorkspace(
+  args: string,
+  mode: 'submit' | 'complete' = 'submit',
+): string | undefined | null {
+  const { values, error, pos } = readSendOptions(args);
+  const pendingSessionId =
+    mode === 'complete' &&
+    error?.error === 'missing-value' &&
+    error.option === '--session-id' &&
+    pos === args.length;
+  if (values['--daemon'] || (error && !pendingSessionId) || isManagedSend(args))
+    return null;
   return values['--workspace'];
 }
 
@@ -131,6 +198,7 @@ export function resolveSendWorkspace(
   workspaces: readonly DaemonWorkspaceCapability[],
   value: string,
 ): string {
+  if (value.trim().startsWith('managed:')) return value;
   const exact = workspaces.find(
     (workspace) => workspace.cwd === value || workspace.id === value,
   );
