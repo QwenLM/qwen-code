@@ -178,7 +178,7 @@ export function TerminalToolbar({
     }
     if (preview) return;
     term.paste(text);
-    term.focus();
+    if (!touch) term.focus();
   }
 
   async function readClipboard() {
@@ -307,7 +307,7 @@ export function TerminalToolbar({
   return (
     <div
       className="max-h-[60%] overflow-auto border-b border-border bg-background px-2 py-1 text-xs text-foreground"
-      style={{ touchAction: 'pan-y' }}
+      style={touch ? { touchAction: 'pan-y' } : undefined}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {

@@ -268,6 +268,20 @@ it('blocks native paste and clipboard reads during composition', () => {
   });
 });
 
+it('does not refocus the terminal after an async touch paste', async () => {
+  touch();
+  const read = Promise.withResolvers<string>();
+  vi.stubGlobal('navigator', {
+    clipboard: { readText: () => read.promise, writeText: vi.fn() },
+  });
+  render();
+  term.focus.mockClear();
+  click('paste');
+  await act(async () => read.resolve('echo ok'));
+  expect(term.paste).toHaveBeenCalledExactlyOnceWith('echo ok');
+  expect(term.focus).not.toHaveBeenCalled();
+});
+
 it('blocks clipboard paste while search is open and invalidates pending reads', async () => {
   touch();
   const first = Promise.withResolvers<string>();
@@ -479,19 +493,37 @@ it('keeps a visible multiline paste preview when IME composition starts', async 
   expect(host.querySelector('pre')?.textContent).toBe('a\nb');
   const confirm = () =>
     host.querySelector<HTMLButtonElement>('[role="group"] button:last-child')!;
-  expect(confirm().disabled).toBe(false);
-  act(() => {
-    term.element.dispatchEvent(new CompositionEvent('compositionstart'));
+  const ctrlDisabled = () => ({
+    ctrl: host.querySelector<HTMLButtonElement>('[aria-label="Ctrl"]')!
+      .disabled,
+    ctrlC: host.querySelector<HTMLButtonElement>('[aria-label="Ctrl+C"]')!
+      .disabled,
   });
-  expect(host.querySelector('pre')?.textContent).toBe('a\nb');
-  expect(confirm().disabled).toBe(true);
-  expect(
-    host.querySelector<HTMLButtonElement>('[aria-label="Ctrl+C"]')!.disabled,
-  ).toBe(true);
-  act(() => {
-    term.element.dispatchEvent(new Event('blur'));
-  });
-  expect(confirm().disabled).toBe(false);
+  const textarea = document.createElement('textarea');
+  term.element.appendChild(textarea);
+  try {
+    expect(confirm().disabled).toBe(false);
+    act(() => {
+      textarea.dispatchEvent(new CompositionEvent('compositionstart'));
+    });
+    expect(host.querySelector('pre')?.textContent).toBe('a\nb');
+    expect(confirm().disabled).toBe(true);
+    expect(ctrlDisabled()).toEqual({ ctrl: true, ctrlC: true });
+    act(() => {
+      textarea.dispatchEvent(new Event('blur'));
+    });
+    expect(confirm().disabled).toBe(false);
+    act(() => {
+      textarea.dispatchEvent(new CompositionEvent('compositionstart'));
+    });
+    expect(confirm().disabled).toBe(true);
+    act(() => {
+      textarea.dispatchEvent(new CompositionEvent('compositionend'));
+    });
+    expect(confirm().disabled).toBe(false);
+  } finally {
+    textarea.remove();
+  }
 });
 
 it('keeps preview focus over search and returns to search when the preview closes', () => {
@@ -524,6 +556,31 @@ it('keeps preview focus over search and returns to search when the preview close
   expect(document.activeElement).toBe(reopened);
 });
 
+it('does not refocus touch search when the tab reactivates', () => {
+  touch();
+  click('search');
+  const search = host.querySelector('input')!;
+  expect(document.activeElement).toBe(search);
+  search.blur();
+  render('connected', false);
+  render();
+  expect(document.activeElement).not.toBe(search);
+});
+
+it('keeps touch preview cancel focused when the search shortcut is pressed again', () => {
+  touch();
+  stagePaste('a\nb');
+  click('search');
+  const cancel = host.querySelector<HTMLButtonElement>(
+    '[role="group"] button',
+  )!;
+  const input = host.querySelector('input')!;
+  expect(document.activeElement).toBe(cancel);
+  expect(key('f', false, false, { metaKey: true, code: 'KeyF' })).toBe(true);
+  expect(host.querySelector('input')).toBe(input);
+  expect(document.activeElement).toBe(cancel);
+});
+
 it('does not refocus search when the terminal is replaced after reopening search', () => {
   touch();
   click('search');
@@ -537,6 +594,9 @@ it('does not refocus search when the terminal is replaced after reopening search
 
 it('sizes touch toolbar actions, search and preview controls to the 44px target', () => {
   touch();
+  expect((host.firstElementChild as HTMLElement).style.touchAction).toBe(
+    'pan-y',
+  );
   expect(
     host
       .querySelector('[aria-label^="terminal.surface.copyPath"]')!
@@ -585,6 +645,9 @@ it('sizes touch toolbar actions, search and preview controls to the 44px target'
 });
 
 it('keeps toolbar controls compact on desktop', () => {
+  expect((host.firstElementChild as HTMLElement).style.touchAction ?? '').toBe(
+    '',
+  );
   for (const label of ['search', 'copy', 'paste', 'clear']) {
     const button = host.querySelector<HTMLButtonElement>(
       `[aria-label="terminal.surface.${label}"]`,
