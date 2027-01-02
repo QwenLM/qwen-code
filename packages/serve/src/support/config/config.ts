@@ -1611,6 +1611,12 @@ export async function loadCliConfig(
   // AUTO fall-through below is a built-in default, not a request, so an
   // untrusted folder must not claim it overrode something the caller never set.
   let approvalModeRequested = false;
+  // Whether the PROCESS chose the mode (`--approval-mode` / `--yolo`), as
+  // opposed to the settings file or a built-in default. Unattended ACP
+  // children and the reload fold need to tell an operator's explicit choice
+  // from a derived default (R1-3, R1-5).
+  const approvalModeFromArgv =
+    argv.approvalMode !== undefined || argv.yolo === true;
   if (argv.approvalMode) {
     approvalMode = parseApprovalModeValue(argv.approvalMode);
     approvalModeRequested = true;
@@ -1624,6 +1630,12 @@ export async function loadCliConfig(
     // Restricted modes strip permissions/allowlists and are meant to be
     // maximally restrictive, so they keep manual approval rather than the
     // AUTO default that normal sessions now get.
+    approvalMode = ApprovalMode.DEFAULT;
+  } else if (isAcpMode) {
+    // ACP hosts a client that answers `session/request_permission`. AUTO
+    // auto-approves in-workspace writes (and read-only shell) with no
+    // round-trip, which looks like YOLO to the client. Default to ask so
+    // restrictive ACP sessions actually emit permission requests.
     approvalMode = ApprovalMode.DEFAULT;
   } else if (isOneShot) {
     // A script has to choose AUTO: nobody is there to correct the classifier.
@@ -2601,6 +2613,7 @@ export async function loadCliConfig(
       ? Array.from(excludedMcpServers)
       : undefined,
     approvalMode,
+    approvalModeExplicitlyChosen: approvalModeFromArgv,
     sdkMayChooseApprovalDefault:
       approvalMode === ApprovalMode.AUTO &&
       !approvalModeRequested &&

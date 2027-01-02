@@ -73,6 +73,9 @@ export function applyRestoredSessionApprovalMode(
   if (recorded.mode !== ApprovalMode.PLAN) {
     try {
       config.setApprovalMode(recorded.mode, { fromSessionRestore: true });
+      // A recorded mode is an operator choice. Restoring it without the
+      // flag lets the next unattended child elevate DEFAULT to AUTO (R2-17).
+      config.markApprovalModeExplicitlyChosen?.();
     } catch (error) {
       warnRestoreFailure(config, recorded, error);
     }
@@ -103,10 +106,12 @@ export function applyRestoredSessionApprovalMode(
     } else {
       config.setApprovalMode(ApprovalMode.PLAN);
     }
+    config.markApprovalModeExplicitlyChosen?.();
   } catch (error) {
     warnRestoreFailure(config, recorded, error);
     try {
       config.setApprovalMode(ApprovalMode.PLAN);
+      config.markApprovalModeExplicitlyChosen?.();
     } catch (fallbackError) {
       warnRestoreFailure(config, recorded, fallbackError);
     }

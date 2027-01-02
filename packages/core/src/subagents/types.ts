@@ -92,9 +92,9 @@ export interface SubagentConfig {
   /**
    * Optional permission mode for this subagent.
    * Controls how tool calls are approved during execution.
-   * Valid values: 'default', 'plan', 'auto-edit', 'yolo', 'bubble'.
+   * Valid values: 'default', 'plan', 'auto-edit', 'auto', 'yolo', 'bubble'.
    * If omitted, the resolved mode depends on the parent's mode
-   * (permissive parent modes win; otherwise defaults to 'auto-edit').
+   * (permissive parent modes win; otherwise defaults to 'auto').
    *
    * `'bubble'` is a subagent-only mode (not a session-level ApprovalMode):
    * it runs like 'default' (tool calls require confirmation), but when the

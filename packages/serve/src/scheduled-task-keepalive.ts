@@ -31,6 +31,7 @@
 import * as fsSync from 'node:fs';
 import * as path from 'node:path';
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
+import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   readCronTasks,
   updateCronTasks,
@@ -43,6 +44,7 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { MAX_SESSION_RESTORE_TIMEOUT_MS } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { SystemOverloadedError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { scheduledTaskSessionName } from './routes/scheduled-tasks.js';
+import { resolveUnattendedAcpChildApprovalModeForWorkspace } from './unattended-acp-child-approval-mode.js';
 import {
   SCHEDULED_TASK_WEBHOOKS_FILE_NAME,
   SCHEDULED_TASK_WEBHOOK_DELIVERIES_FILE_NAME,
@@ -90,12 +92,14 @@ export interface KeepaliveBridge {
     workspaceCwd: string;
     sourceType?: string;
     sourceId?: string;
+    approvalMode?: ApprovalMode;
   }): Promise<unknown>;
   spawnOrAttach(req: {
     workspaceCwd: string;
     sessionScope?: 'single' | 'thread';
     sourceType?: string;
     sourceId?: string;
+    approvalMode?: string;
   }): Promise<{ sessionId: string }>;
   closeSession(sessionId: string): Promise<unknown>;
   /** Advance the in-memory session-catalog revision after a successful
@@ -117,6 +121,21 @@ export interface KeepaliveSessionResumeRequest {
   workspaceCwd: string;
   sourceType?: string;
   sourceId?: string;
+  approvalMode?: ApprovalMode;
+}
+
+function keepaliveResumeRequest(
+  sessionId: string,
+  boundWorkspace: string,
+  metadata: { sourceType?: string; sourceId?: string } = {},
+): KeepaliveSessionResumeRequest {
+  return {
+    sessionId,
+    workspaceCwd: boundWorkspace,
+    ...metadata,
+    approvalMode:
+      resolveUnattendedAcpChildApprovalModeForWorkspace(boundWorkspace),
+  };
 }
 
 export function beginKeepaliveSessionResume(
@@ -192,6 +211,8 @@ async function bindAndNameSessions(
         sessionScope: 'thread',
         sourceType: 'scheduled_task',
         sourceId: task.id,
+        approvalMode:
+          resolveUnattendedAcpChildApprovalModeForWorkspace(boundWorkspace),
       });
       // spawnOrAttach is not abortable — if the timeout fires first, the
       // raw promise may still resolve later with a live session. Attach a
@@ -390,11 +411,7 @@ export function startScheduledTaskKeepalive(
         }).readCreationMetadata(sessionId);
         const { completion: resume, deadline } = beginKeepaliveSessionResume(
           { resumeSession: restoreSession },
-          {
-            sessionId,
-            workspaceCwd: boundWorkspace,
-            ...metadata,
-          },
+          keepaliveResumeRequest(sessionId, boundWorkspace, metadata),
           reviveTimeoutMs,
         );
         // Clear the in-flight guard on the resume's TRUE settlement (not the
@@ -561,12 +578,7 @@ export function startScheduledTaskKeepalive(
 
 /** The slice of the bridge rehydration needs — narrowed for testability. */
 export interface RehydrateBridge {
-  resumeSession(req: {
-    sessionId: string;
-    workspaceCwd: string;
-    sourceType?: string;
-    sourceId?: string;
-  }): Promise<unknown>;
+  resumeSession(req: KeepaliveSessionResumeRequest): Promise<unknown>;
 }
 
 export interface RehydrateResult {
@@ -629,11 +641,9 @@ export async function rehydrateScheduledTaskSessions(deps: {
     const metadata = await new SessionService(boundWorkspace, {
       ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
     }).readCreationMetadata(sessionId);
-    const resume = restoreSession({
-      sessionId,
-      workspaceCwd: boundWorkspace,
-      ...metadata,
-    });
+    const resume = restoreSession(
+      keepaliveResumeRequest(sessionId, boundWorkspace, metadata),
+    );
     // resumeSession isn't abortable, so a timed-out resume keeps running
     // in the background. Swallow its eventual settlement up front so it can't
     // raise an unhandled rejection once we've stopped awaiting it below.

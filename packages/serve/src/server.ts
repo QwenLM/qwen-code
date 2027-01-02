@@ -5049,7 +5049,7 @@ export function createServeApp(
         liveReplayMode: undefined,
         compactedReplayMode: undefined,
         clientId: undefined,
-        approvalMode: undefined,
+        approvalMode: request.approvalMode,
         restoreSource: {
           sourceType: request.sourceType,
           sourceId: request.sourceId,

@@ -444,13 +444,17 @@ import {
 } from '../utils/conversation-directory-identity.js';
 import { OverlayDirectoryPin } from '@qwen-code/serve/support/utils/overlay-directory-pin.js';
 import type { ApprovalModeValue } from './session/types.js';
+import {
+  explicitProcessApprovalMode,
+  foldReloadApprovalMode,
+  hasExplicitProcessApprovalMode,
+} from './acp-agent-approval-reload.js';
 import { z } from 'zod';
 import type { CliArgs } from '../config/config.js';
 import {
   buildDisabledSkillNamesProvider,
   buildEnabledSkillNamesProvider,
   loadCliConfig,
-  parseApprovalModeValue,
   SessionIdConflictError,
 } from '../config/config.js';
 import { resolveSkillSettings } from '../config/skill-settings.js';
@@ -2290,37 +2294,6 @@ function readCoreSettingValues(
     }
   }
   return values;
-}
-
-/**
- * Folds a raw `tools.approvalMode` settings value into the mode
- * unrestricted live sessions must converge on. Parseable values are
- * normalized exactly the way boot accepts them (parseApprovalModeValue
- * trims, lowercases, and maps the legacy `auto_edit`/`autoedit` aliases), so
- * reload convergence agrees with the settings file for every boot-accepted
- * spelling. A MISSING or falsy key folds to AUTO — the same default
- * loadCliConfig derives in either case — so a key deletion reaches live
- * sessions on reload instead of pinning a stale privileged mode until daemon
- * restart.
- * A PRESENT but unparseable value returns undefined: boot rejects that file
- * outright (loadCliConfig has no catch around parseApprovalModeValue), so
- * folding it to AUTO would silently escalate the approval gate for every
- * live session; the reload loop keeps sessions on their current modes until
- * the file is corrected. Restricted (safe/bare) sessions ignore the file at
- * boot entirely; the reload loop converges them on DEFAULT separately.
- */
-function foldReloadApprovalMode(raw: unknown): ApprovalMode | undefined {
-  if (!raw) {
-    return ApprovalMode.AUTO;
-  }
-  if (typeof raw === 'string') {
-    try {
-      return parseApprovalModeValue(raw);
-    } catch {
-      // Present but unparseable: boot would reject the file (see above).
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -14537,6 +14510,13 @@ class QwenAgent implements Agent {
           throw err;
         }
         const current = config.getApprovalMode();
+        // The daemon applied a mode this session did not derive itself — a
+        // spawn/attach `approvalMode`, an operator `POST /session`, or a
+        // cross-workspace join. Record the choice where it is made: a
+        // same-mode application leaves no trace in `approvalModeRevision`,
+        // and unattended children must not read "nobody chose this" from it
+        // (R1-5).
+        config.markApprovalModeExplicitlyChosen?.();
         if ((current === 'plan') !== (previous === 'plan')) {
           session.clearActiveTodoPlanRevision();
         }
@@ -17224,17 +17204,21 @@ class QwenAgent implements Agent {
           reloadedSessionWorkflow,
         );
 
-        // Fold a missing key to the fresh-session default (AUTO for
-        // unrestricted sessions; restricted sessions converge on DEFAULT per
-        // session below) so a key deletion reaches live sessions too. A
-        // present-but-invalid value folds to undefined instead: boot rejects
-        // that file, so reload must not converge live sessions on it either
-        // (folding it to AUTO would silently escalate the approval gate),
+        // Fold a missing key to the fresh-session default (DEFAULT for ACP;
+        // restricted sessions also converge on DEFAULT per session below) so
+        // a key deletion reaches live sessions too. When the process mode was
+        // chosen explicitly on argv, a missing key means the file has no
+        // opinion and live sessions must keep their argv-derived mode (R1-3).
+        // A present-but-invalid value folds to undefined instead: boot rejects
+        // that file, so reload must not converge live sessions on it either,
         // and the undefined is never recorded as converged.
+        const rawReloadApprovalMode = newMerged.tools?.approvalMode;
         const reloadedApprovalMode = foldReloadApprovalMode(
-          newMerged.tools?.approvalMode,
+          rawReloadApprovalMode,
+          hasExplicitProcessApprovalMode(this.argv),
+          explicitProcessApprovalMode(this.argv),
         );
-        if (reloadedApprovalMode === undefined) {
+        if (reloadedApprovalMode === undefined && rawReloadApprovalMode) {
           debugLogger.warn(
             'reload: tools.approvalMode holds a value boot would reject; live sessions keep their current modes until the file is corrected',
           );
@@ -17394,17 +17378,27 @@ class QwenAgent implements Agent {
             // recorded, so no session converges on a value boot would
             // reject. Restricted sessions ignore the file at boot
             // (loadCliConfig pins them to DEFAULT), so reload must converge
-            // them on DEFAULT too — pushing the file value (or the AUTO fold
-            // of a missing key) into a safe-mode session would silently
-            // strip its approval restriction.
+            // them on DEFAULT too — pushing the file value into a safe-mode
+            // session would silently strip its approval restriction.
             // Session-agent sessions are pinned to DEFAULT too: every write
             // they make asks in the chat session (Config refuses other modes).
+            const previousMode = config.getApprovalMode();
+            // A missing file key is "no opinion". An argv-chosen process
+            // mode still restores after a temporary pin is deleted; a
+            // session that recorded its own mode (spawn/attach or
+            // session/set_mode) keeps that mode instead of folding to
+            // DEFAULT, which would park an unattended auto child.
+            const keepRecordedChoice =
+              !rawReloadApprovalMode &&
+              config.isApprovalModeExplicitlyChosen?.() === true &&
+              !hasExplicitProcessApprovalMode(this.argv);
             const reloadedSessionMode =
               isRestrictedApprovalModeConfig(config) ||
               config.isSessionAgentSession?.() === true
                 ? ApprovalMode.DEFAULT
-                : reloadedApprovalMode;
-            const previousMode = config.getApprovalMode();
+                : keepRecordedChoice
+                  ? previousMode
+                  : reloadedApprovalMode;
             const convergedMode = this.sessionApprovalModeConverged.get(id);
             if (
               reloadedSessionMode !== undefined &&

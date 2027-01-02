@@ -97,6 +97,13 @@ export type CreateSubSessionParams = {
     | 'max';
   /** Optional named group for a scheduled-task run session. */
   groupId?: string;
+  /**
+   * Optional approval mode applied at spawn. Canonical `session/set_mode`
+   * ids only; aliases such as `auto_edit` are rejected at the bridge.
+   * Unattended scheduled-task fires pass an explicit mode so the child
+   * does not inherit an ask-everything default nobody can answer.
+   */
+  approvalMode?: 'plan' | 'default' | 'auto-edit' | 'auto' | 'yolo';
   /** Optional display name for the sub-session in the session list. */
   name?: string;
   /**

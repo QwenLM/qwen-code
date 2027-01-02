@@ -119,6 +119,7 @@ import {
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from '../support/runtime/scheduled-task-run.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
+import { resolveUnattendedAcpChildApprovalModeForWorkspace } from '../unattended-acp-child-approval-mode.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 // The per-file create cap, shared with the scheduler's MAX_JOBS. The scheduler
@@ -143,6 +144,7 @@ export interface ScheduledTasksSessionBridge {
     parentSessionId?: string;
     sourceType?: string;
     sourceId?: string;
+    approvalMode?: string;
   }): Promise<{ sessionId: string; modelApplied?: boolean }>;
   sendPrompt?(
     sessionId: string,
@@ -701,6 +703,9 @@ export async function dispatchTaskToFreshSession(
       parentSessionId: task.sessionId,
       sourceType: SCHEDULED_TASK_RUN_SOURCE_TYPE,
       sourceId: scheduledTaskRunSourceId(task.id),
+      approvalMode: resolveUnattendedAcpChildApprovalModeForWorkspace(
+        target.workspaceCwd,
+      ),
     }),
   );
   try {
@@ -1571,6 +1576,8 @@ function registerScheduledTaskCrudRoutes(
               sessionScope: 'thread',
               sourceType: 'scheduled_task',
               sourceId: taskId,
+              approvalMode:
+                resolveUnattendedAcpChildApprovalModeForWorkspace(workspaceCwd),
             }),
           );
           boundSessionId = session.sessionId;

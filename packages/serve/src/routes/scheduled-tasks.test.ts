@@ -43,6 +43,7 @@ import type {
 import { removeTasksForSessions } from '../scheduled-task-session-lifecycle.js';
 import { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
+import { isolateScheduledTasksSettingsHome } from './scheduled-tasks.test-helpers.js';
 
 const stderrLines = vi.hoisted(() => [] as string[]);
 
@@ -77,6 +78,7 @@ interface StubBridge {
     parentSessionId?: string;
     sourceType?: string;
     sourceId?: string;
+    approvalMode?: string;
   }): Promise<{ sessionId: string; modelApplied?: boolean }>;
   sendPrompt(
     sessionId: string,
@@ -124,6 +126,7 @@ interface StubBridge {
   spawnSources: Array<{ sourceType?: string; sourceId?: string }>;
   spawnParents: Array<string | undefined>;
   spawnModels: Array<string | undefined>;
+  spawnApprovalModes: Array<string | undefined>;
   prompts: Array<{ sessionId: string; text: string }>;
   closed: string[];
   closeOptions: Array<CloseSessionOpts | undefined>;
@@ -146,6 +149,7 @@ function makeStubBridge(): StubBridge {
     spawnSources: [],
     spawnParents: [],
     spawnModels: [],
+    spawnApprovalModes: [],
     prompts: [],
     closed: [],
     closeOptions: [],
@@ -165,6 +169,7 @@ function makeStubBridge(): StubBridge {
       bridge.spawnScopes.push(req.sessionScope);
       bridge.spawnParents.push(req.parentSessionId);
       bridge.spawnModels.push(req.modelServiceId);
+      bridge.spawnApprovalModes.push(req.approvalMode);
       bridge.spawnSources.push({
         ...(req.sourceType !== undefined ? { sourceType: req.sourceType } : {}),
         ...(req.sourceId !== undefined ? { sourceId: req.sourceId } : {}),
@@ -248,6 +253,7 @@ interface Harness {
   bridge: StubBridge;
   cleanupSession: ReturnType<typeof vi.fn>;
   channelDeliveryAuthorizations: ChannelDeliveryAuthorizationStore;
+  restoreEnv: () => void;
 }
 
 async function makeHarness(
@@ -257,6 +263,8 @@ async function makeHarness(
   const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'sched-route-'));
   const workspace = path.join(scratch, 'workspace');
   await fsp.mkdir(workspace, { recursive: true });
+  await fsp.mkdir(path.join(scratch, 'qwen-home'), { recursive: true });
+  const restoreEnv = isolateScheduledTasksSettingsHome(scratch);
   // The durable tasks file lands under the runtime base dir, not the real
   // ~/.qwen — redirect it into the scratch dir for the duration of the test.
   Storage.setRuntimeBaseDir(scratch);
@@ -302,11 +310,13 @@ async function makeHarness(
     bridge,
     cleanupSession,
     channelDeliveryAuthorizations,
+    restoreEnv,
   };
 }
 
 async function teardown(h: Harness): Promise<void> {
   Storage.setRuntimeBaseDir(null);
+  h.restoreEnv();
   await fsp.rm(h.scratch, { recursive: true, force: true });
 }
 
@@ -713,6 +723,8 @@ describe('scheduled-tasks routes', () => {
     const childSessionId = h.bridge.spawned[1]!;
     expect(childSessionId).not.toBe(controllerSessionId);
     expect(h.bridge.spawnParents[1]).toBe(controllerSessionId);
+    expect(h.bridge.spawnApprovalModes[0]).toBe('auto');
+    expect(h.bridge.spawnApprovalModes[1]).toBe('auto');
     expect(h.bridge.spawnSources[1]).toEqual({
       sourceType: 'default',
       sourceId: `scheduled_task_run:${created.body.id}`,
@@ -1969,6 +1981,7 @@ describe('scheduled-tasks routes', () => {
     const id = created.body.id as string;
     const spawnOrAttach = h.bridge.spawnOrAttach.bind(h.bridge);
     vi.spyOn(h.bridge, 'spawnOrAttach').mockImplementationOnce(async (req) => {
+      expect(req.approvalMode).toBe('auto');
       const child = await spawnOrAttach(req);
       expect(await readCronTasks(h.workspace)).toEqual([]);
       expect(await removeCronTasks(h.workspace, [id])).toBe(0);

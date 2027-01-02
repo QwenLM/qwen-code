@@ -2767,6 +2767,9 @@ describe('Session', () => {
           workspace: '/x',
           workspaceGeneration: 'generation-x',
           requiresYolo: true,
+          // Same-workspace children keep the caller's live mode. The fixture
+          // boots DEFAULT, so the child is not elevated to auto (R2-1).
+          approvalMode: 'default',
           callerSessionId: 'test-session-id',
         },
       );

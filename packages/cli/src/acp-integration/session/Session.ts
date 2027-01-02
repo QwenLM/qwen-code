@@ -403,6 +403,7 @@ import {
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from '../../runtime/scheduled-task-run.js';
+import { resolveSessionUnattendedChildApprovalMode } from './session-approval-mode.js';
 // Single source of truth shared with the daemon-side answerer (BridgeClient),
 // so a rename can't desync caller and answerer into a silent -32601 latch.
 import {
@@ -3643,10 +3644,18 @@ export class Session implements SessionContext {
     this.config.setSubSessionQuerier(createSubSessionQuerier(request));
     this.config.setSubSessionSpawner(
       async (req) => {
-        const resp = await request(
-          SERVE_CONTROL_EXT_METHODS.createSubSession,
-          subSessionCreateParams(req),
-        );
+        const resp = await request(SERVE_CONTROL_EXT_METHODS.createSubSession, {
+          ...subSessionCreateParams(req),
+          // Same-workspace children keep the caller's live mode. Elevating
+          // an implicit DEFAULT to AUTO makes a later follow-up from that
+          // caller fail `approval_mode_incompatible`, and the attached host
+          // never sees the child's writes (R2-1). Cron fires stay on the
+          // unattended resolver below. Follow-ups name `sessionId`; the
+          // bridge rejects that combined with `approvalMode`.
+          ...(req.sessionId === undefined
+            ? { approvalMode: this.config.getApprovalMode() }
+            : {}),
+        });
         if (typeof resp['sessionId'] !== 'string' || !resp['sessionId']) {
           throw new Error(
             'create_sub_session: bridge returned non-string sessionId',
@@ -10510,6 +10519,8 @@ export class Session implements SessionContext {
             job.name ?? job.taskPrompt ?? job.prompt,
             triggeredAt,
           ),
+          // Honor pin / elevate implicit DEFAULT for unattended cron fire.
+          approvalMode: resolveSessionUnattendedChildApprovalMode(this.config),
           ...(job.id
             ? {
                 sourceType: SCHEDULED_TASK_RUN_SOURCE_TYPE,
@@ -12718,7 +12729,10 @@ export class Session implements SessionContext {
         `Unknown approval mode: ${params.modeId}`,
       );
     }
+    // Record the choice only after the apply succeeds. A trust-gate
+    // rejection must not leave the flag set (R2-5).
     this.#applyApprovalMode(approvalMode);
+    this.config.markApprovalModeExplicitlyChosen?.();
   }
 
   #applyApprovalMode(approvalMode: ApprovalMode): void {

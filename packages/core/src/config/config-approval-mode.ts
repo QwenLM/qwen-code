@@ -68,6 +68,8 @@ export interface DerivedApprovalModeConfigOptions {
 export interface DerivedApprovalModeConfigHandle {
   config: Config;
   cleanup: () => void;
+  /** Re-acquire the AUTO dangerous-rule strip lease for a turn (idempotent). */
+  acquireAutoApprovalOverride: () => void;
 }
 
 interface ApprovalModeConfigState {
@@ -354,5 +356,13 @@ export function deriveApprovalModeConfig(
     acquireAutoOverride();
   }
 
-  return { config: derived, cleanup: releaseAutoOverride };
+  return {
+    config: derived,
+    cleanup: releaseAutoOverride,
+    acquireAutoApprovalOverride: () => {
+      if (getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO) {
+        acquireAutoOverride();
+      }
+    },
+  };
 }

@@ -249,10 +249,20 @@ export function makeFakeBridge(opts?: {
       modelServiceId?: string;
       parentSessionId?: string;
       automaticMemory?: 'default' | 'off';
+      approvalMode?: string;
     }) => {
       spawns.push(req);
+      const sessionId = `sub-${++n}`;
+      // A real bridge boots the child on the mode the spawn asked for, and
+      // reports it back through the context status. The launcher reads that
+      // reported mode when it joins caller and target, so the fake must apply
+      // the requested mode or a cross-workspace test cannot see what the
+      // launcher forwarded.
+      if (req.approvalMode !== undefined) {
+        approvalModes.set(sessionId, req.approvalMode);
+      }
       return {
-        sessionId: `sub-${++n}`,
+        sessionId,
         startupConfigApplied: req.startupConfig,
         ...(req.modelServiceId !== undefined && opts?.modelApplied !== undefined
           ? { modelApplied: opts.modelApplied }

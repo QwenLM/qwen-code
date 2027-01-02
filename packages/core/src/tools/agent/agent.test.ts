@@ -2813,11 +2813,11 @@ describe('AgentTool', () => {
           vi.mocked(config.isTrustedFolder).mockReturnValue(true);
           const check = grant(wt, false);
           await run(fix(wt));
-          expect(childConfig().getApprovalMode()).toBe(AUTO_EDIT);
+          expect(childConfig().getApprovalMode()).toBe(AUTO);
           check.mockResolvedValue(true);
           await run(fix(wt));
           expect(check).toHaveBeenCalledOnce();
-          expect(childConfig(1).getApprovalMode()).toBe(AUTO_EDIT);
+          expect(childConfig(1).getApprovalMode()).toBe(AUTO);
         },
       );
 
@@ -2833,7 +2833,7 @@ describe('AgentTool', () => {
           vi.mocked(config.isTrustedFolder).mockReturnValue(true);
           const check = grant(wt, true);
           await run(fix(other));
-          expect(childConfig().getApprovalMode()).toBe(AUTO_EDIT);
+          expect(childConfig().getApprovalMode()).toBe(AUTO);
           Object.assign(config, { getPrePlanMode: () => DEFAULT });
           vi.mocked(config.getApprovalMode).mockReturnValue(PLAN);
           await run(fix(wt));
@@ -2857,7 +2857,7 @@ describe('AgentTool', () => {
               new AbortController().signal,
             ),
           );
-          expect(childConfig(1).getApprovalMode()).toBe(AUTO_EDIT);
+          expect(childConfig(1).getApprovalMode()).toBe(AUTO);
         },
       );
 
@@ -2869,7 +2869,7 @@ describe('AgentTool', () => {
           const check = grant(wt, true);
           builtin({ isBuiltin: false });
           await run(fix(wt));
-          expect(childConfig().getApprovalMode()).toBe(AUTO_EDIT);
+          expect(childConfig().getApprovalMode()).toBe(AUTO);
           expect(check).not.toHaveBeenCalled();
         },
       );
@@ -2935,9 +2935,9 @@ describe('AgentTool', () => {
             writeMeta.mockRestore();
             expect(meta).toMatchObject({
               resumeBlockedReason: expect.stringMatching(/never continued/),
-              resolvedApprovalMode: AUTO_EDIT,
+              resolvedApprovalMode: AUTO,
               persistedCliFlags: expect.objectContaining({
-                approvalMode: AUTO_EDIT,
+                approvalMode: AUTO,
               }),
             });
             const live = backgroundFixAt(wt)!;
@@ -3132,11 +3132,11 @@ describe('AgentTool', () => {
           vi.mocked(config.isTrustedFolder).mockReturnValue(true);
           const check = grant(wt, true);
           await run(review(wt));
-          expect(childConfig().getApprovalMode()).toBe(AUTO_EDIT);
+          expect(childConfig().getApprovalMode()).toBe(AUTO);
           // A background agent asks no one; it must not reach YOLO through
           // a foreground agent it starts in the worktree.
           await runIn(fix(wt), 'background-parent');
-          expect(childConfig(1).getApprovalMode()).toBe(AUTO_EDIT);
+          expect(childConfig(1).getApprovalMode()).toBe(AUTO);
           expect(check).not.toHaveBeenCalled();
         },
       );
@@ -4417,7 +4417,7 @@ describe('AgentTool', () => {
       expect(mockHookSystem.fireSubagentStartEvent).toHaveBeenCalledWith(
         expect.stringContaining('file-search-'),
         'file-search',
-        PermissionMode.AutoEdit,
+        PermissionMode.Auto,
         // The composed foreground signal, not the caller's.
         expect.any(AbortSignal),
       );
@@ -4484,7 +4484,7 @@ describe('AgentTool', () => {
       '/test/transcript',
       'Task completed successfully',
       stopHookActive,
-      PermissionMode.AutoEdit,
+      PermissionMode.Auto,
       expect.any(AbortSignal),
     ];
 
@@ -5334,8 +5334,8 @@ describe('AgentTool', () => {
       ['codex', AUTO, 'yolo', YOLO],
       ['codex', AUTO, 'default', DEFAULT],
       ['codex', YOLO, 'default', YOLO],
-      ['acp', DEFAULT, undefined, AUTO_EDIT],
-      [undefined, DEFAULT, undefined, AUTO_EDIT],
+      ['acp', DEFAULT, undefined, AUTO],
+      [undefined, DEFAULT, undefined, AUTO],
     ] as const)(
       'resolves %s parent=%s override=%s to %s at the child runtime',
       async (kind, parentMode, approvalMode, expectedMode) => {
@@ -5796,41 +5796,12 @@ describe('AgentTool', () => {
         expect(mockRegistry.complete).toHaveBeenCalled();
         expect(mockSubagentDispose).toHaveBeenCalledOnce();
       });
-    const classifiedWork = {
-      description: 'Run classified work',
-      prompt: 'Inspect the helper',
-    };
 
     it('does not retain an agent whose frontmatter hooks are globally registered', async () => {
       loadAs({ hooks: { PreToolUse: [] } });
       await launch({ description: 'Start hooked monitor' });
       await untilDisposedAfterCompletion();
       expect(mockRegistry.registerResidentAgent).not.toHaveBeenCalled();
-    });
-
-    it('does not retain an agent that needs a child-only AUTO permission lease', async () => {
-      const releaseExecution = holdExecute(mockAgent);
-      loadAs({ approvalMode: 'auto' });
-      await launch(classifiedWork);
-      vi.mocked(config.getApprovalMode).mockReturnValue(AUTO);
-      releaseExecution();
-      await untilDisposedAfterCompletion();
-      expect(mockRegistry.registerResidentAgent).not.toHaveBeenCalled();
-    });
-
-    it('disposes an idle AUTO resident if the parent leaves AUTO mode', async () => {
-      vi.mocked(config.getApprovalMode).mockReturnValue(AUTO);
-      loadAs({ approvalMode: 'auto' });
-      await launch(classifiedWork);
-      await untilCompleted();
-      const idle = resident();
-      expect(idle).toBeDefined();
-      expect(mockSubagentDispose).not.toHaveBeenCalled();
-
-      vi.mocked(config.getApprovalMode).mockReturnValue(DEFAULT);
-      expect(idle?.continue('Continue')).toBe('fallback');
-      expect(mockRegistry.unregisterResidentAgent).toHaveBeenCalled();
-      expect(mockSubagentDispose).toHaveBeenCalledOnce();
     });
 
     it.each([
@@ -6026,7 +5997,7 @@ describe('AgentTool', () => {
         ),
         'Monitor done',
         false,
-        PermissionMode.AutoEdit,
+        PermissionMode.Auto,
         undefined,
       );
       expect(mockAgent.execute).not.toHaveBeenCalled();
@@ -6126,7 +6097,7 @@ describe('AgentTool', () => {
           ),
           'Monitor done',
           false,
-          PermissionMode.AutoEdit,
+          PermissionMode.Auto,
           expect.any(AbortSignal),
         );
       });
@@ -6448,7 +6419,7 @@ describe('AgentTool', () => {
           agentType: 'file-search',
           description: 'Search files',
           persistedCliFlags: expect.objectContaining({
-            approvalMode: 'auto-edit',
+            approvalMode: 'auto',
             bare: false,
             sandbox: null,
             screenReader: false,
@@ -7201,8 +7172,9 @@ describe('resolveSubagentApprovalMode', () => {
     'should allow agent-declared mode to override plan parent': [
       [PLAN, 'auto-edit', true, P.AutoEdit],
     ],
-    'should default to auto-edit when parent is default and folder is trusted':
-      [[DEFAULT, undefined, true, P.AutoEdit]],
+    'should default to auto when parent is default and folder is trusted': [
+      [DEFAULT, undefined, true, P.Auto],
+    ],
     'should default to parent mode when parent is default and folder is untrusted':
       [[DEFAULT, undefined, false, P.Default]],
     // `bubble` needs confirmation like `default`, so it is Default in any

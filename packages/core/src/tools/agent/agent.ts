@@ -378,9 +378,9 @@ function runInBackgroundDescription(teamEnabled: boolean): string {
  * Resolves the effective permission mode for a sub-agent.
  *
  * Rules (matching claw-code):
- * - Permissive parent modes (yolo, auto-edit) always win
+ * - Permissive parent modes (yolo, auto-edit, auto) always win
  * - Otherwise, the agent definition's mode applies if set
- * - Default fallback is auto-edit (sub-agents need autonomy)
+ * - Default fallback in a trusted folder is Auto (classifier-mediated)
  */
 export function resolveSubagentApprovalMode(
   parentApprovalMode: ApprovalMode,
@@ -431,12 +431,12 @@ export function resolveSubagentApprovalMode(
   }
 
   // Default: match parent mode. In plan mode, stay in plan.
-  // In default mode in trusted folders, auto-edit for autonomy.
+  // In default mode in trusted folders, use Auto (classifier-mediated) for autonomy.
   if (parentApprovalMode === ApprovalMode.PLAN) {
     return PermissionMode.Plan;
   }
   if (isTrustedFolder) {
-    return PermissionMode.AutoEdit;
+    return PermissionMode.Auto;
   }
   return approvalModeToPermissionMode(parentApprovalMode);
 }
@@ -593,6 +593,7 @@ export async function rebuildToolRegistryOnOverride(
 export interface ApprovalModeOverrideHandle {
   config: Config;
   cleanup: () => void;
+  acquireAutoApprovalOverride: () => void;
 }
 
 export interface ApprovalModeOverrideOptions {
@@ -674,7 +675,11 @@ export async function createApprovalModeOverride(
   mode: ApprovalMode,
   options: ApprovalModeOverrideOptions = {},
 ): Promise<ApprovalModeOverrideHandle> {
-  const { config: override, cleanup } = deriveApprovalModeConfig(base, mode, {
+  const {
+    config: override,
+    cleanup,
+    acquireAutoApprovalOverride,
+  } = deriveApprovalModeConfig(base, mode, {
     hooks: options.externalExecutor
       ? {
           acquireAutoApprovalOverride: () => false,
@@ -690,7 +695,11 @@ export async function createApprovalModeOverride(
     installSessionWorkflowRevisionWriteThrough(override, base);
     applyPersistedCliFlagOverrides(override, options.persistedCliFlags);
     await rebuildToolRegistryOnOverride(override, base);
-    return { config: override, cleanup };
+    return {
+      config: override,
+      cleanup,
+      acquireAutoApprovalOverride,
+    };
   } catch (error) {
     cleanup();
     throw error;
@@ -3859,12 +3868,17 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           worktreeConfig,
         );
       }
-      const { config: agentConfig, cleanup } = await createApprovalModeOverride(
+      const {
+        config: agentConfig,
+        cleanup,
+        acquireAutoApprovalOverride,
+      } = await createApprovalModeOverride(
         executionConfig,
         resolvedApprovalMode,
         { externalExecutor: subagentConfig.executor !== undefined },
       );
       restoreParentPM = cleanup;
+      // Hold the AUTO rule-strip lease per turn only (re-acquired on hot continue).
       if (unattendedFixes) markUnattendedFixConfig(agentConfig);
 
       // Date.now() alone collides when two parallel background agents of the
@@ -4377,7 +4391,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           this.params.isolation !== 'worktree' &&
           (!subagentConfig.hooks ||
             Object.keys(subagentConfig.hooks).length === 0);
+        // External executors never acquire the parent's AUTO rule-strip lease (R1-7).
         const needsAutoPermissionLease = () =>
+          subagentConfig.executor === undefined &&
           agentConfig.getApprovalMode() === ApprovalMode.AUTO &&
           this.config.getApprovalMode() !== ApprovalMode.AUTO;
         let runtimeDisposed = false;
@@ -4440,6 +4456,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           let shouldFireStartHook = fireStartHook;
           turnRunning = true;
           try {
+            if (needsAutoPermissionLease()) {
+              acquireAutoApprovalOverride();
+            }
             while (true) {
               if (shouldFireStartHook) {
                 // The resident chat's system instruction was rendered on its
@@ -4566,8 +4585,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               }
 
               if (terminateMode === AgentTerminateMode.GOAL) {
-                keepResident =
-                  residentRegistered && !needsAutoPermissionLease();
+                keepResident = residentRegistered;
                 if (!keepResident) {
                   registry.unregisterResidentAgent(
                     hookOpts.agentId,
@@ -4754,10 +4772,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             if (!canStayResident || disposeRequested || runtimeDisposed) {
               return 'fallback';
             }
-            if (needsAutoPermissionLease()) {
-              requestRuntimeDisposal();
-              return 'fallback';
-            }
 
             const currentEntry = registry.get(hookOpts.agentId);
             if (!registry.canStartBackgroundAgent(currentEntry?.model)) {
@@ -4829,7 +4843,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           },
           dispose: requestRuntimeDisposal,
         };
-        if (canStayResident && !needsAutoPermissionLease()) {
+        if (canStayResident) {
           registry.registerResidentAgent(hookOpts.agentId, residentController);
           residentRegistered = true;
         }

@@ -162,7 +162,7 @@ it('describes what core puts on the wire as the protocol does', () => {
   expectTypeOf<SubSessionSpawnRequest>().toEqualTypeOf<
     Omit<
       subSessions.CreateSubSessionParams,
-      'callerSessionId' | 'groupId' | 'sourceType' | 'sourceId'
+      'callerSessionId' | 'groupId' | 'sourceType' | 'sourceId' | 'approvalMode'
     >
   >();
   expectTypeOf<SubSessionSpawnResult>().toEqualTypeOf<subSessions.CreateSubSessionResult>();

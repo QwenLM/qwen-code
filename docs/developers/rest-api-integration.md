@@ -390,16 +390,32 @@ unanswered request keeps holding a slot in the session's prompt queue until you
 cancel or close the session. Arm your own deadline if the flow needs one.
 
 The mode is the child's own Qwen setting `tools.approvalMode`, resolved from the
-daemon host's and the `--workspace` directory's settings; the daemon pins
-nothing at spawn. Its default is `auto`, which approves one class of tool calls
-without asking — those publish no `permission_request` at all — and still asks
-for the rest. An untrusted workspace folder is forced down to `default` (ask),
-which is why one deployment sees these events and another sees none, and
+daemon host's and the `--workspace` directory's settings. Attended ACP / `--acp`
+children boot **Ask Permissions** (`default`) when that key is unset, so writes
+and non-read-only shell emit `permission_request`. The interactive TUI still
+defaults to `auto` in a trusted folder unless the key is pinned; one-shot
+(`qwen -p`) and ACP children use Ask Permissions when the key is unset. An
+untrusted or undecided folder is forced down to Ask Permissions. Unattended
+scheduled-task children honor an operator pin (`plan` / `default` / `auto` / …)
+and only elevate the implicit ACP ask-default to `auto`. A `default` pin — or
+safe mode, including `--safe-mode` — leaves a fire on ask: with no permission
+timeout it blocks until cancelled, so set `--permission-response-timeout-ms` if
+nobody will answer. Bare mode is not part of that promise: `QWEN_CODE_SIMPLE`
+is scrubbed from ACP children. Model-facing `create_sub_session` does not
+re-read that pin: a same-workspace child inherits the caller's live mode, so a
+default caller still emits `permission_request` for writes. A cross-workspace
+child boots from that workspace's own policy and is then narrowed (or refused
+as `approval_mode_incompatible`). Even an AUTO child still asks for
+`permissions.ask` matches and for restricted or protected writes outside the
+workspace; ordinary temp and scratch writes are allowed, and other local writes
+outside the workspace go to the classifier. For an untrusted
+workspace folder the unattended resolver derives `auto` as usual, the child's
+trust gate rejects it, and the spawn fails rather than running on ask. That is
+why one deployment sees these events and another sees none, and
 `GET /capabilities` reports the vote-mediation policy rather than the approval
 mode, so preflight will not tell you which posture you are in. If your
 integration depends on approval gating, pin `tools.approvalMode` explicitly and
-decide up front how it answers: auto-approval can already be in effect without
-anyone having chosen it.
+decide up front how it answers.
 
 Answer on the session-scoped route: it reaches the owning workspace whenever
 exactly one live runtime owns the session, and never falls back to the primary

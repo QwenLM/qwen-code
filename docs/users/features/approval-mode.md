@@ -4,13 +4,13 @@ Qwen Code offers five distinct permission modes that allow you to flexibly contr
 
 ## Permission Modes Comparison
 
-| Mode                 | File Editing                | Shell Commands              | Best For                                                                                               | Risk Level |
-| -------------------- | --------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------ | ---------- |
-| **Plan**​            | ❌ Read-only analysis only  | ❌ Not executed             | • Code exploration <br>• Planning complex changes <br>• Safe code review                               | Lowest     |
-| **Ask Permissions**​ | ✅ Manual approval required | ✅ Manual approval required | • New/unfamiliar codebases <br>• Critical systems <br>• Team collaboration <br>• Learning and teaching | Low        |
-| **Auto-Edit**​       | ✅ Auto-approved            | ❌ Manual approval required | • Daily development tasks <br>• Refactoring and code improvements <br>• Safe automation                | Medium     |
-| **Auto**​            | ✅ Classifier-evaluated     | ✅ Classifier-evaluated     | • Long autonomous sessions <br>• When Auto-Edit is too cautious but YOLO is too risky                  | Medium     |
-| **YOLO**​            | ✅ Auto-approved            | ✅ Auto-approved            | • Trusted personal projects <br>• Automated scripts/CI/CD <br>• Batch processing tasks                 | Highest    |
+| Mode                 | File Editing                | Shell Commands                                     | Best For                                                                                               | Risk Level |
+| -------------------- | --------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ---------- |
+| **Plan**​            | ❌ Read-only analysis only  | ❌ Not executed                                    | • Code exploration <br>• Planning complex changes <br>• Safe code review                               | Lowest     |
+| **Ask Permissions**​ | ✅ Manual approval required | ✅ Manual for writes; read-only shell auto-allowed | • New/unfamiliar codebases <br>• Critical systems <br>• Team collaboration <br>• Learning and teaching | Low        |
+| **Auto-Edit**​       | ✅ Auto-approved            | ✅ Manual for writes; read-only shell auto-allowed | • Daily development tasks <br>• Refactoring and code improvements <br>• Safe automation                | Medium     |
+| **Auto**​            | ✅ Classifier-evaluated     | ✅ Classifier-evaluated                            | • Long autonomous sessions <br>• When Auto-Edit is too cautious but YOLO is too risky                  | Medium     |
+| **YOLO**​            | ✅ Auto-approved            | ✅ Auto-approved                                   | • Trusted personal projects <br>• Automated scripts/CI/CD <br>• Batch processing tasks                 | Highest    |
 
 > [!NOTE]
 >
@@ -20,7 +20,8 @@ Qwen Code offers five distinct permission modes that allow you to flexibly contr
 
 - **Start in Plan Mode**: Great for understanding before making changes
 - **Auto Mode (default in interactive sessions)**: The default out-of-the-box experience — an LLM classifier auto-approves safe actions and blocks risky ones, minimizing interruptions while keeping a safety net
-- **Switch to Ask Permissions**: When you want manual approval for every file edit and shell command
+- **Ask Permissions (default for `qwen --acp` when `tools.approvalMode` is unset, and for one-shot runs)**: ACP sessions boot here so hosts receive `session/request_permission` for writes and non-read-only shell; a `tools.approvalMode` pin, `session/set_mode`, or `--approval-mode` can select another mode. One-shot runs (`qwen -p`) also start here unless a mode is pinned.
+- **Switch to Ask Permissions**: When you want manual approval for every file edit and non-read-only shell command
 - **Switch to Auto-Edit**: When you're making lots of safe code changes
 - **Use YOLO sparingly**: Only for trusted automation in controlled environments
 
@@ -110,7 +111,7 @@ How should we handle database migration?
 
 ## 2. Use Ask Permissions Mode for Controlled Interaction
 
-Ask Permissions Mode is the standard way to work with Qwen Code. In this mode, you maintain full control over all potentially risky operations - Qwen Code will ask for your approval before making any file changes or executing shell commands.
+Ask Permissions Mode is the standard way to work with Qwen Code. In this mode, you maintain full control over potentially risky operations - Qwen Code asks for approval before making file changes or running shell commands that are not read-only.
 
 Shell commands that only read, such as `ls` or `git status`, run without a prompt as long as they read only what the file tools may read without approval, such as files in the workspace. A command asks first when it names any other path, such as `cat ~/.ssh/config`, or a path that Qwen Code cannot resolve for certain, such as `cat "$FILE"` or `cat src/../notes.txt`. It also asks when an option follows links or reads a list of files, or when a command such as `grep` or `git log` gets an option that Qwen Code does not know. The same applies to the commands that `monitor` runs and to `!{...}` in [custom commands](./commands.md). To skip the prompt, add a rule for the command, such as `Shell(tail *)`, to `permissions.allow`; it covers whatever the command reads.
 
@@ -130,7 +131,7 @@ You can switch into Ask Permissions Mode during a session using **Shift+Tab**�
 
 **Start a new session in Ask Permissions Mode**
 
-Interactive sessions in trusted folders default to Auto Mode. The built-in default is Ask Permissions Mode in one-shot runs (`qwen -p`, a positional prompt or piped input), in untrusted folders and when using `--bare` or `--safe-mode`.
+Interactive sessions in trusted folders default to Auto Mode. The built-in default is Ask Permissions Mode in one-shot runs (`qwen -p`, a positional prompt or piped input), in untrusted folders, when using `--bare` or `--safe-mode`, and for `qwen --acp` (so ACP hosts receive `session/request_permission`).
 
 To [set Ask Permissions Mode as the default](#configure-ask-permissions-mode-as-default), set `tools.approvalMode` to `"default"` in `~/.qwen/settings.json` for your user account or in `.qwen/settings.json` for the current project. To select it for a single launch, pass `--approval-mode default`. To switch the current session, use:
 
@@ -138,17 +139,25 @@ To [set Ask Permissions Mode as the default](#configure-ask-permissions-mode-as-
 /approval-mode default
 ```
 
+Or start explicitly:
+
+```
+qwen --approval-mode default
+```
+
 **Run "headless" queries in Ask Permissions Mode**
 
 Headless runs with text input start in Ask Permissions unless a mode was chosen with `--approval-mode` or `tools.approvalMode`. Nobody can approve a call there, so a call that would ask is declined and the run goes on. Shell commands that only read inside the workspace, such as `git status`, run without a rule. Other commands and file edits need an allow rule or a [`PermissionRequest` hook](./hooks.md#permissionrequest) that approves them. Qwen Code can still save to its own managed memory. See [Tool approval in one-shot runs](./headless.md#tool-approval-in-one-shot-runs).
 
-With both `--input-format stream-json` and `--output-format stream-json`, the host can respond to approval requests through the protocol. Updated TypeScript and Python SDKs request Ask Permissions as their session default on supported CLI versions. An explicit approval mode from the SDK options, a CLI flag, or `tools.approvalMode` takes precedence.
+With both `--input-format stream-json` and `--output-format stream-json`, approval requests arrive as `control_request` messages with the `can_use_tool` subtype and must be answered with a `control_response` — not ACP's `session/request_permission` — so a handler written for ACP will not fire on this transport. Updated TypeScript and Python SDKs request Ask Permissions as their session default on supported CLI versions. An explicit approval mode from the SDK options, a CLI flag, or `tools.approvalMode` takes precedence.
 
 To run in Ask Permissions Mode when a settings file chooses another mode:
 
 ```
 qwen --approval-mode default --prompt "Analyze this code for potential bugs"
 ```
+
+ACP hosts that want Auto after boot can call `session/set_mode` with `auto` / `auto-edit` / `yolo`, or launch with `--approval-mode`.
 
 ### Example: Safely implementing a feature
 
@@ -182,7 +191,7 @@ Add this to `~/.qwen/settings.json` for your user default or to `.qwen/settings.
 
 ## 3. Auto Edits Mode
 
-Auto-Edit Mode instructs Qwen Code to automatically approve file edits while requiring manual approval for shell commands, ideal for accelerating development workflows while maintaining system safety.
+Auto-Edit Mode instructs Qwen Code to automatically approve file edits while requiring manual approval for shell commands that are not read-only, ideal for accelerating development workflows while maintaining system safety.
 
 Auto-approved edit tools include `edit`, `write_file`, and `notebook_edit`.
 

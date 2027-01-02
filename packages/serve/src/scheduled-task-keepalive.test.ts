@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   readCronTasks,
@@ -22,6 +23,7 @@ import {
 } from './scheduled-task-keepalive.js';
 import { registerScheduledTaskDelivery } from './routes/scheduled-tasks.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
+import { isolateScheduledTasksSettingsHome } from './routes/scheduled-tasks.test-helpers.js';
 
 function task(over: Partial<DurableCronTask>): DurableCronTask {
   return {
@@ -40,6 +42,7 @@ describe('scheduled-task keepalive', () => {
   let workspace: string;
   let beats: string[];
   let loads: string[];
+  let restoreSettingsHome: () => void;
   const bridge = {
     recordHeartbeat: (id: string) => {
       beats.push(id);
@@ -65,6 +68,8 @@ describe('scheduled-task keepalive', () => {
     scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'sched-keepalive-'));
     workspace = path.join(scratch, 'workspace');
     await fsp.mkdir(workspace, { recursive: true });
+    await fsp.mkdir(path.join(scratch, 'qwen-home'), { recursive: true });
+    restoreSettingsHome = isolateScheduledTasksSettingsHome(scratch);
     Storage.setRuntimeBaseDir(scratch);
     beats = [];
     loads = [];
@@ -72,6 +77,7 @@ describe('scheduled-task keepalive', () => {
 
   afterEach(async () => {
     Storage.setRuntimeBaseDir(null);
+    restoreSettingsHome();
     await fsp.rm(scratch, { recursive: true, force: true });
   });
 
@@ -326,6 +332,7 @@ describe('scheduled-task keepalive', () => {
         workspaceCwd: workspace,
         sourceType: 'scheduled_task',
         sourceId: 'a',
+        approvalMode: ApprovalMode.AUTO,
       },
     ]);
     readMetadata.mockRestore();
@@ -511,6 +518,7 @@ describe('scheduled-task keepalive', () => {
       expect(restoreSession).toHaveBeenCalledWith({
         sessionId: 'sess-1',
         workspaceCwd: workspace,
+        approvalMode: ApprovalMode.AUTO,
       });
       expect(resumeSession).not.toHaveBeenCalled();
     } finally {
@@ -629,6 +637,7 @@ describe('scheduled-task keepalive', () => {
     expect(restoreSession).toHaveBeenCalledWith({
       sessionId: 'sess-1',
       workspaceCwd: workspace,
+      approvalMode: ApprovalMode.AUTO,
     });
     expect(resumeSession).not.toHaveBeenCalled();
   });
@@ -876,6 +885,7 @@ describe('scheduled-task keepalive', () => {
       sessionScope: 'thread',
       sourceType: 'scheduled_task',
       sourceId: 'unbound-1',
+      approvalMode: 'auto',
     });
     expect(names).toHaveLength(1);
     expect(names[0]![0]).toBe('new-sess-1');

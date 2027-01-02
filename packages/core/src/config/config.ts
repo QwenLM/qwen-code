@@ -1272,6 +1272,8 @@ export interface ConfigParameters {
   /** @deprecated Use `memoryFileCount`; retained until a future major release. */
   geminiMdFileCount?: number;
   approvalMode?: ApprovalMode;
+  /** True when boot approval mode came from an explicit CLI flag. */
+  approvalModeExplicitlyChosen?: boolean;
   contextFileName?: string | string[];
   accessibility?: AccessibilitySettings;
   showResponseTokensPerSecond?: boolean;
@@ -2677,6 +2679,7 @@ export class Config {
   private conditionalRulesRegistry: ConditionalRulesRegistry | undefined;
   private readonly contextRuleExcludes: string[];
   private approvalMode: ApprovalMode;
+  private approvalModeExplicitlyChosen: boolean;
   private prePlanMode?: ApprovalMode;
   private planExecutionMode?: ApprovalMode;
   private approvalModeRevision = 0;
@@ -3203,6 +3206,8 @@ export class Config {
       params.memoryFileCount ?? params.geminiMdFileCount ?? 0;
     this.contextRuleExcludes = params.contextRuleExcludes ?? [];
     this.approvalMode = params.approvalMode ?? ApprovalMode.AUTO;
+    this.approvalModeExplicitlyChosen =
+      params.approvalModeExplicitlyChosen ?? false;
     this.accessibility = params.accessibility ?? {};
     this.showResponseTokensPerSecond =
       params.showResponseTokensPerSecond ?? false;
@@ -10132,6 +10137,16 @@ export class Config {
 
   getApprovalModeRevision(): number {
     return this.approvalModeRevision;
+  }
+
+  /** Whether an operator explicitly chose the live approval mode (flag or set_mode). */
+  isApprovalModeExplicitlyChosen(): boolean {
+    return this.approvalModeExplicitlyChosen;
+  }
+
+  /** Record that an operator-facing path chose the live approval mode. */
+  markApprovalModeExplicitlyChosen(): void {
+    this.approvalModeExplicitlyChosen = true;
   }
 
   private updateAutoModePermissionRules(
