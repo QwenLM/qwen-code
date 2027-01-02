@@ -516,6 +516,7 @@ function portableRecord(
     subtype,
     provenance: record.provenance,
     deliveredTurn: record.deliveredTurn,
+    teammateTurn: record.teammateTurn,
     message:
       record.message &&
       portableMessage(record.message, record.cwd, refs, remap),
