@@ -104,8 +104,11 @@ describe('timed wait parsing and duration formatting', () => {
   it.each([
     'sleep 5   ',
     'sleep 5 \t\r\n',
+    'sleep 5  # reason',
+    'sleep 5\t# reason',
     'sleep 5 # reason\n',
     'sleep 5 # reason\r\n',
+    'sleep 5 #\n',
   ])('accepts trailing whitespace and comments in %j', (command) => {
     expect(parseTimedWaitCommand(command)).toEqual({
       core: 'sleep 5',
@@ -119,6 +122,8 @@ describe('timed wait parsing and duration formatting', () => {
     'sleep 5 | cat',
     'sleep 5 &',
     'sleep 5 # intentional-sleep: wait\necho ok',
+    'sleep 5 # reason\n\n',
+    'sleep 5\r',
     'sleep 5#not-comment',
     'sleep $DELAY',
     'sleep 9999999999999991',
@@ -227,14 +232,14 @@ describe('timed wait parsing and duration formatting', () => {
 describe('completed timed wait presentation in ToolGroup and TurnExecution', () => {
   it('shows a clock icon, reason and measured duration for a single completed timed wait', () => {
     const el = mount(
-      <ToolGroup tools={[makeWaitTool({ durationMs: 20_000 })]} />,
+      <ToolGroup tools={[makeWaitTool({ durationMs: 23_000 })]} />,
     );
     const summary = el.querySelector('button[class*="chatSummary"]');
     expect(summary?.querySelector('svg.lucide-clock')).not.toBeNull();
     expect(summary?.textContent).toContain(
       'Wait 20s for GitHub PR creation rate limit',
     );
-    expect(summary?.textContent).toContain('20s');
+    expect(summary?.textContent).toContain('23s');
     expect(summary?.textContent).not.toContain('intentional-sleep');
   });
 

@@ -61,6 +61,14 @@ function render(
   return container;
 }
 
+function waitFacts() {
+  const facts = container.querySelector('[data-timed-wait-card] dl');
+  return Array.from(facts?.querySelectorAll('dt') ?? [], (label) => [
+    label.textContent,
+    label.nextElementSibling?.textContent,
+  ]);
+}
+
 function result(overrides: Record<string, unknown> = {}) {
   return {
     type: 'shell_result',
@@ -716,21 +724,25 @@ describe('shell result presentation', () => {
     ).not.toBeNull();
   });
 
-  it('falls back when a timed wait reports non-zero live output metrics', () => {
-    render(
-      tool('', {
-        status: 'in_progress',
-        args: {
-          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
-          description: 'Wait 20s for rate limit',
-        },
-        rawOutput: { ansiOutput: [], totalLines: 2, totalBytes: 10 },
-      }),
-    );
-    expect(container.querySelector('[data-timed-wait-card]')).toBeNull();
-    expect(container.textContent).toContain('Output lines');
-    expect(container.textContent).toContain('2');
-  });
+  it.each([
+    ['totalLines', 'Output lines', 7],
+    ['totalBytes', 'Output bytes', 43],
+  ] as const)(
+    'falls back for a timed wait with only %s',
+    (field, label, value) => {
+      render(
+        tool('', {
+          status: 'in_progress',
+          args: { command: 'sleep 20' },
+          rawOutput: { ansiOutput: [], [field]: value },
+        }),
+      );
+      expect(container.querySelector('[data-timed-wait-card]')).toBeNull();
+      const card = container.querySelector('[data-shell-command-card]');
+      expect(card?.querySelector('dt')?.textContent).toBe(label);
+      expect(card?.querySelector('dt + dd')?.textContent).toBe(String(value));
+    },
+  );
 
   it('omits live progress when startTime is missing on a running timed wait', () => {
     render(
@@ -745,8 +757,7 @@ describe('shell result presentation', () => {
     );
     expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
     expect(container.querySelector('[data-timed-wait-progress]')).toBeNull();
-    expect(container.textContent).toContain('Planned');
-    expect(container.textContent).toContain('20s');
+    expect(waitFacts()).toEqual([['Planned', '20s']]);
     expect(container.textContent).not.toContain('Waiting for output');
   });
 
@@ -754,39 +765,22 @@ describe('shell result presentation', () => {
     render(
       tool('', {
         status: 'completed',
-        durationMs: 20_000,
+        durationMs: 23_000,
         args: {
           command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
           description: 'Wait 20s for rate limit',
         },
-        rawOutput: {
-          type: 'shell_result',
-          version: 1,
-          text: '',
-          outcome: 'completed',
-          directory: '/repo',
-          output: '',
-          exitCode: 0,
-          signal: null,
-          pid: 1234,
-          error: null,
-          truncated: false,
-          notices: [],
-          outputFiles: [],
-        },
+        rawOutput: result({ output: '', text: '' }),
       }),
     );
-    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
-    expect(container.textContent).toContain('Completed');
-    expect(
-      container.querySelector('[class*="shellStatus"]')?.textContent,
-    ).toContain('Completed');
-    expect(
-      container.querySelector('[class*="shellStatus"]')?.textContent,
-    ).not.toContain('20s');
-    expect(container.textContent).toContain('Planned');
-    expect(container.textContent).toContain('Actual');
-    expect(container.textContent).toContain('20s');
+    const card = container.querySelector('[data-timed-wait-card]');
+    expect(card?.querySelector('[class*="shellStatus"]')?.textContent).toBe(
+      'Completed',
+    );
+    expect(waitFacts()).toEqual([
+      ['Planned', '20s'],
+      ['Actual', '23s'],
+    ]);
     expect(container.textContent).not.toContain('No output');
     expect(container.textContent).not.toContain('Use default');
     const details = [...container.querySelectorAll('details')];
@@ -821,18 +815,17 @@ describe('shell result presentation', () => {
         },
       }),
     );
-    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
-    expect(container.textContent).toContain('Cancelled');
-    expect(
-      container.querySelector('[class*="shellStatus"]')?.textContent,
-    ).toContain('Cancelled');
-    expect(
-      container.querySelector('[class*="shellStatus"]')?.textContent,
-    ).not.toContain('7s');
-    expect(container.textContent).toContain('1m 5s');
-    expect(container.textContent).toContain('7s');
-    expect(container.textContent).not.toContain('No output');
-    expect(container.querySelector('[class*="shellFailure"]')).toBeNull();
+    const card = container.querySelector('[data-timed-wait-card]');
+    expect(card).not.toBeNull();
+    expect(card?.querySelector('[class*="shellStatus"]')?.textContent).toBe(
+      'Cancelled',
+    );
+    expect(waitFacts()).toEqual([
+      ['Planned', '1m 5s'],
+      ['Actual', '7s'],
+    ]);
+    expect(card?.textContent).not.toContain('No output');
+    expect(card?.querySelector('[class*="shellFailure"]')).toBeNull();
   });
 
   it('falls back to the standard shell card when a timed wait produces output', () => {
@@ -920,6 +913,28 @@ describe('shell result presentation', () => {
     },
   );
 
+  it.each([true, false])(
+    'runs the shared clock only for interactive waits (documentMode=%s)',
+    (documentMode) => {
+      const clock = vi.spyOn(globalThis, 'setInterval');
+      try {
+        render(
+          tool('', {
+            status: 'in_progress',
+            startTime: Date.now() - 5_000,
+            args: { command: 'sleep 20' },
+          }),
+          documentMode,
+        );
+        expect(clock.mock.calls.some(([, ms]) => ms === 1000)).toBe(
+          !documentMode,
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
   it('keeps an active timed wait static in document export mode', () => {
     render(
       tool('', {
@@ -955,10 +970,13 @@ describe('shell result presentation', () => {
       }),
       true,
     );
-    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
-    expect(container.textContent).toContain('Planned');
-    expect(container.textContent).toContain('20s');
-    expect(container.textContent).not.toContain('No output');
-    expect(container.querySelector('details')?.hasAttribute('open')).toBe(true);
+    const card = container.querySelector('[data-timed-wait-card]');
+    expect(card).not.toBeNull();
+    expect(waitFacts()).toEqual([
+      ['Planned', '20s'],
+      ['Actual', '20s'],
+    ]);
+    expect(card?.textContent).not.toContain('No output');
+    expect(card?.querySelector('details')?.hasAttribute('open')).toBe(true);
   });
 });
