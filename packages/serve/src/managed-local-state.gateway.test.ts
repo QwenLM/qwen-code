@@ -102,6 +102,19 @@ describe.skipIf(process.platform === 'win32')(
       }
     });
 
+    it('rejects an invalid migration target before updating instance state', async () => {
+      const local = await openManagedLocalState(directory);
+      try {
+        const before = await readManagedLocalStateFile(directory);
+        await expect(
+          local.syncBundledGateway('https://gateway.example.test', worker),
+        ).rejects.toThrow();
+        expect(await readManagedLocalStateFile(directory)).toEqual(before);
+      } finally {
+        await local.release();
+      }
+    });
+
     it('recovers a port change persisted before startup failed, including older port-only state', async () => {
       const initial = await openManagedLocalState(directory, {
         gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },

@@ -26,9 +26,9 @@ import lockfile from 'proper-lockfile';
 import { z } from 'zod';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getServeHost } from './host.js';
-import { isLoopbackBind } from './loopback-binds.js';
 import type { ManagedLocalDatabaseConfig } from './managed-local-database.js';
 import {
+  isBundledGatewayOrigin,
   matchesBundledOrigin,
   type ManagedLocalPersonalWorker,
 } from './managed-local-personal-worker.js';
@@ -239,16 +239,7 @@ const gatewayPorts = z
   })
   .partial()
   .strict();
-const gatewayOrigin = z.string().refine((value) => {
-  if (!URL.canParse(value)) return false;
-  const url = new URL(value);
-  return (
-    url.protocol === 'http:' &&
-    url.port !== '0' &&
-    isLoopbackBind(url.hostname) &&
-    url.origin === value
-  );
-});
+const gatewayOrigin = z.string().refine(isBundledGatewayOrigin);
 const bundledGateway = z
   .object({
     origin: gatewayOrigin,
@@ -1255,7 +1246,7 @@ async function resolveOwnedOriginToRepoint(
     return undefined;
   }
   if (paired.href !== `${paired.origin}/`) return undefined;
-  if (!gatewayOrigin.safeParse(paired.origin).success) return undefined;
+  if (!isBundledGatewayOrigin(paired.origin)) return undefined;
   const matches = ownsPairing
     ? matchesBundledOrigin(paired, new URL(fromOrigin))
     : paired.origin === fromOrigin;
@@ -1289,11 +1280,9 @@ async function readStaleBundledPairing(
     (activeHost === 'localhost' &&
       (pairedHost === '127.0.0.1' || pairedHost === '[::1]'));
   if (
-    paired.protocol !== 'http:' ||
     !hostAllowed ||
-    !isLoopbackBind(paired.hostname) ||
     paired.href !== `${paired.origin}/` ||
-    !gatewayOrigin.safeParse(paired.origin).success ||
+    !isBundledGatewayOrigin(paired.origin) ||
     (paired.port || '80') === (active.port || '80')
   ) {
     return undefined;
@@ -1487,6 +1476,7 @@ export async function openManagedLocalState(
       directory: canonical,
       state,
       async syncBundledGateway(origin, worker, ownsPairing) {
+        gatewayOrigin.parse(origin);
         const last = state.bundledGateway;
         if (last?.origin === origin && !last.previousOrigin) return;
         let currentPrevious: string | undefined =

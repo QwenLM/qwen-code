@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { isLoopbackBind } from './loopback-binds.js';
 
 // Allow two 20s polls or three 15s stream heartbeats before losing confidence.
 const GATEWAY_ACK_TTL_MS = 45_000;
@@ -38,6 +39,17 @@ function normalizedBundledHost(hostname: string): string {
   const mapped = canonicalMappedIpv4Host(hostname);
   if (mapped) return mapped;
   return hostname.toLowerCase();
+}
+
+export function isBundledGatewayOrigin(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.protocol === 'http:' &&
+    url.port !== '0' &&
+    isLoopbackBind(url.hostname) &&
+    url.origin === value
+  );
 }
 
 /**
@@ -585,6 +597,12 @@ export class ManagedLocalPersonalWorker {
     previousOrigin: string,
     nextPublicUrl: string,
   ): Promise<boolean> {
+    if (
+      !isBundledGatewayOrigin(previousOrigin) ||
+      !isBundledGatewayOrigin(nextPublicUrl)
+    ) {
+      return false;
+    }
     return this.serialize(async () => {
       this.checkDirectory();
       const file = lstatSync(this.config, { throwIfNoEntry: false });

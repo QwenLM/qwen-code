@@ -698,6 +698,18 @@ if (action === 'connect') {
     },
   );
 
+  it.each([
+    ['https://gateway.example.test', 'http://127.0.0.1:54999'],
+    ['http://gateway.example.test', 'http://127.0.0.1:54999'],
+    ['http://127.0.0.1:54321', 'https://gateway.example.test'],
+    ['http://127.0.0.1:54321', 'http://127.0.0.1:0'],
+  ])('rejects an invalid bundled migration from %s to %s', async (from, to) => {
+    await worker.pair({ ...input, serverUrl: from });
+    const before = readFileSync(file('config.json'), 'utf8');
+    expect(await worker.repointBundledGateway(from, to)).toBe(false);
+    expect(readFileSync(file('config.json'), 'utf8')).toBe(before);
+  });
+
   it('repoints a paired loopback bundled gateway URL on port reallocation without touching external gateways', async () => {
     await worker.pair({ ...input, serverUrl: 'http://127.0.0.1:54321' });
     expect(
