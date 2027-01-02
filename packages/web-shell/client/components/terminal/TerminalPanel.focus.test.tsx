@@ -118,7 +118,8 @@ describe('TerminalPanel', () => {
     terminal.focus.mockClear();
     act(() => focus.current?.());
     expect(terminal.focus).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(section);
+    expect(section.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.tagName).toBe('BUTTON');
     outside.remove();
   });
 });

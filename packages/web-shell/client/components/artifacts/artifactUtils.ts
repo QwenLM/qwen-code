@@ -452,13 +452,13 @@ export function workspaceFileName(
 }
 
 export function normalizePath(value: string | undefined): string {
-  const normalized = (value ?? '')
-    .replaceAll('\\', '/')
-    .replace(/^\.\//, '')
-    .replace(/\/+$/, '');
-  const isAbsolute = normalized.startsWith('/');
+  return normalizePosixPath((value ?? '').replaceAll('\\', '/'));
+}
+
+export function normalizePosixPath(value: string): string {
+  const isAbsolute = value.startsWith('/');
   const parts: string[] = [];
-  for (const part of normalized.split('/')) {
+  for (const part of value.split('/')) {
     if (!part || part === '.') continue;
     if (part === '..') {
       if (parts.length > 0 && parts.at(-1) !== '..') {

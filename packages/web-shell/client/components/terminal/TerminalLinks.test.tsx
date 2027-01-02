@@ -86,6 +86,9 @@ it('shows the workspace interpretation and opens the current selection only', ()
 it.each([
   ['/work/src/a.ts:9', '/work', 'src/a.ts', { line: 9 }],
   ['C:\\work\\a.ts', 'C:\\work', 'a.ts', undefined],
+  ['src\\a.ts', 'C:\\work', 'src/a.ts', undefined],
+  ['src\\a.ts:12', '\\\\server\\share\\repo', 'src/a.ts', { line: 12 }],
+  ['127.ts:12', '/work', '127.ts', { line: 12 }],
   ['c:\\repo\\src\\a.ts', 'C:\\Repo', 'src/a.ts', undefined],
   ['README.md', '/work', 'README.md', undefined],
   ['src/Makefile', '/work', 'src/Makefile', undefined],
@@ -244,6 +247,7 @@ it.each([
   window.location.href,
   'http://127.0.0.1:4171',
   '//example.org/a.ts',
+  '\\\\server\\share.ts:12',
   'http://bad:99999',
   'src/\u202efile.ts',
   'localhost:5173',
@@ -267,6 +271,54 @@ it.each([
 
 it('keeps POSIX containment case-sensitive', () => {
   expect(render('/work/Repo/a.ts', { cwd: '/work/repo' })).toBeNull();
+});
+
+it('rejects drive-relative targets under Windows and UNC roots', () => {
+  expect(render('C:123', { cwd: 'C:\\work' })).toBeNull();
+  expect(render('C:12:34', { cwd: 'C:\\work' })).toBeNull();
+  expect(render('C:foo\\a.ts', { cwd: 'C:\\work' })).toBeNull();
+  expect(render('C:123', { cwd: '\\\\server\\share\\repo' })).toBeNull();
+});
+
+it('keeps POSIX single-letter filenames with line suffixes', () => {
+  const button = render('x:12')!;
+  expect(button.textContent).toContain('/work/x:12');
+  button.click();
+  expect(openFile).toHaveBeenCalledExactlyOnceWith('x', { line: 12 });
+});
+
+it('keeps public 127-prefixed hostnames allowed for remote workspaces', () => {
+  const url = 'http://127.example.com:3000';
+  render(url, { remote: true })!.click();
+  expect(openWeb).toHaveBeenCalledExactlyOnceWith(`${url}/`);
+});
+
+it('formats Windows and UNC file labels with matching separators', () => {
+  const win = render('src\\a.ts:12', { cwd: 'C:\\work' })!;
+  expect(win.textContent).toContain('C:\\work\\src\\a.ts:12');
+  const unc = render('src\\a.ts', { cwd: '\\\\server\\share\\repo' })!;
+  expect(unc.textContent).toContain('\\\\server\\share\\repo\\src\\a.ts');
+});
+
+it.each([
+  'localhost.localdomain:4171',
+  'ip6-localhost:4171',
+  'localhost4.localdomain4:4171',
+])('rejects the protected daemon origin through local alias %s', (host) => {
+  expect(render(`http://${host}`)).toBeNull();
+});
+
+it.each([
+  ['src/foo\\bar.ts:12', '/work', 'src/foo\\bar.ts'],
+  ['/work\\/src/foo\\bar.ts:12', '/work\\', 'src/foo\\bar.ts'],
+  ['\\a.ts:12', '/work', '\\a.ts'],
+])('preserves POSIX backslashes in %s', (text, cwd, path) => {
+  const button = render(text, { cwd })!;
+  expect(button.textContent).toContain(`${cwd}/${path}:12`);
+  button.click();
+  expect(openFile).toHaveBeenCalledExactlyOnceWith(path, {
+    line: 12,
+  });
 });
 
 it('keeps public HTTPS query and fragment for a remote workspace', () => {

@@ -53,11 +53,6 @@ export function isSafeTerminalCommand(text: string): boolean {
   return !!text.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text);
 }
 
-function clearTerminalSelection(term: Terminal) {
-  term.clearSelection();
-  term.select?.(0, 0, 0);
-}
-
 export function terminalAiComposer(
   composer: TableComposer | undefined,
   {
@@ -317,23 +312,49 @@ export function TerminalSelection({
   >(undefined);
   const [copied, flash] = useCopiedFlash();
   const sectionRef = useRef<HTMLElement>(null);
-  const hadSelection = useRef(false);
+  const copyButtonRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
+    let hadSelection = false;
     const update = () => {
       const next = term.getSelection();
+      const cleared = hadSelection && !next && !term.hasSelection();
+      hadSelection = !!next;
       if (!next && sectionRef.current?.contains(document.activeElement))
         term.focus();
+      // xterm's clearSelection leaves its last reported coordinates cached.
+      if (cleared) term.select(0, 0, 0);
       setSelection(next);
       setBlocked(undefined);
     };
     update();
     const listener = term.onSelectionChange(update);
-    return () => listener.dispose();
+    const terminalElement = term.element;
+    const focusActions = (event: KeyboardEvent) => {
+      const copy = copyButtonRef.current;
+      if (
+        !copy ||
+        event.target !== term.textarea ||
+        event.defaultPrevented ||
+        event.key !== 'Tab' ||
+        event.shiftKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        event.isComposing
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      copy.focus();
+    };
+    // Capture Tab before xterm can send it to the shell.
+    terminalElement?.addEventListener('keydown', focusActions, true);
+    return () => {
+      listener.dispose();
+      terminalElement?.removeEventListener('keydown', focusActions, true);
+    };
   }, [term]);
-  useLayoutEffect(() => {
-    if (selection && !hadSelection.current) sectionRef.current?.focus();
-    hadSelection.current = !!selection;
-  }, [selection]);
   if (!selection) return null;
   const excerpt = selection.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, '');
   function add(ask: boolean) {
@@ -362,7 +383,7 @@ export function TerminalSelection({
       prefix + (ask ? m['terminal.ai.prompt'] + '\n' : '') + quote + '\n',
       { position: 'end', suppressSessionSuggestion: true },
     );
-    clearTerminalSelection(term);
+    term.clearSelection();
     const focus = () => {
       if (composer.isCurrent() && composer.editor.current === editor)
         editor.focus();
@@ -387,7 +408,6 @@ export function TerminalSelection({
   return (
     <section
       ref={sectionRef}
-      tabIndex={-1}
       aria-label={
         composer ? m['terminal.ai.warning'] : t('artifact.selectionMenuLabel')
       }
@@ -396,33 +416,10 @@ export function TerminalSelection({
         event.stopPropagation();
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.preventDefault();
-          clearTerminalSelection(term);
+          term.clearSelection();
           setSelection('');
           setBlocked(undefined);
           term.focus();
-          return;
-        }
-        const terminalKey =
-          !event.ctrlKey &&
-          !event.metaKey &&
-          !event.altKey &&
-          !event.nativeEvent.isComposing &&
-          event.target === sectionRef.current &&
-          (event.key.length === 1 ||
-            [
-              'Backspace',
-              'Delete',
-              'ArrowLeft',
-              'ArrowRight',
-              'ArrowUp',
-              'ArrowDown',
-              'Home',
-              'End',
-            ].includes(event.key));
-        if (terminalKey) {
-          event.preventDefault();
-          term.focus();
-          term.input?.(event.key, true);
         }
       }}
     >
@@ -437,6 +434,7 @@ export function TerminalSelection({
       )}
       <div className="flex flex-wrap gap-1">
         <Button
+          ref={copyButtonRef}
           type="button"
           variant="outline"
           size="sm"

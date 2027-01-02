@@ -58,7 +58,7 @@ function render(status = 'connected', active = true, renderedTerm = term) {
         touch={mobile}
         active={active}
         status={status}
-        scopeRef={{ current: host }}
+        scopeRef={{ current: document.body }}
       >
         State
       </TerminalToolbar>,
@@ -84,6 +84,7 @@ function key(
   ctrlKey = false,
   shiftKey = false,
   init: KeyboardEventInit = {},
+  target?: EventTarget,
 ) {
   const event = new KeyboardEvent('keydown', {
     key,
@@ -95,14 +96,22 @@ function key(
     ...init,
   });
   act(() => {
-    (host.querySelector('input') ?? host).dispatchEvent(event);
+    (target ?? host.querySelector('input') ?? host).dispatchEvent(event);
   });
   return event.defaultPrevented;
+}
+function stagePaste(text: string) {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: { getData: () => text },
+  });
+  act(() => term.element.dispatchEvent(event));
 }
 beforeEach(() => {
   mobile = false;
   vi.clearAllMocks();
   selectionListener = undefined;
+  document.body.append(term.element);
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -111,6 +120,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  term.element.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -316,25 +327,63 @@ it('closes search from its X without discarding a visible preview', () => {
   expect(host.querySelector('input')).toBeNull();
 });
 
-it('keeps preview Cancel focused when the desktop search shortcut reopens search', () => {
+it('keeps desktop search focused when the shortcut reopens search with a staged preview', () => {
   const paste = new Event('paste', { bubbles: true, cancelable: true });
   Object.defineProperty(paste, 'clipboardData', {
     value: { getData: () => 'a\nb' },
   });
   act(() => term.element.dispatchEvent(paste));
-  const cancel = host.querySelector<HTMLButtonElement>(
-    '[role="group"] button',
-  )!;
   click('search');
-  expect(host.querySelector('input')).not.toBeNull();
-  expect(document.activeElement).toBe(cancel);
+  const input = host.querySelector('input')!;
+  expect(document.activeElement).toBe(input);
   const selectSpy = vi.spyOn(HTMLInputElement.prototype, 'select');
   try {
     expect(key('f', false, false, { metaKey: true, code: 'KeyF' })).toBe(true);
-    expect(selectSpy).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(cancel);
+    expect(selectSpy).toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(host.querySelector('pre')?.textContent).toBe('a\nb');
   } finally {
     selectSpy.mockRestore();
+  }
+});
+
+it('keeps desktop paste available during a composition event', async () => {
+  const read = Promise.withResolvers<string>();
+  const readText = vi.fn(() => read.promise);
+  vi.stubGlobal('navigator', {
+    clipboard: { readText, writeText: vi.fn() },
+  });
+  act(() => {
+    term.element.dispatchEvent(new CompositionEvent('compositionstart'));
+  });
+  expect(
+    host.querySelector<HTMLButtonElement>(
+      '[aria-label="terminal.surface.paste"]',
+    )!.disabled,
+  ).toBe(false);
+  click('paste');
+  await act(async () => read.resolve('hello'));
+  expect(term.paste).toHaveBeenCalledWith('hello');
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'line1\nline2' },
+  });
+  act(() => term.element.dispatchEvent(paste));
+  expect(host.querySelector('pre')?.textContent).toBe('line1\nline2');
+});
+
+it('prevents mousedown from moving focus off touch keys and the Ctrl toggle', () => {
+  touch();
+  for (const label of ['Esc', 'Ctrl']) {
+    const button = host.querySelector<HTMLButtonElement>(
+      `button[aria-label="${label}"]`,
+    )!;
+    const event = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => button.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
   }
 });
 
@@ -663,6 +712,14 @@ it('previews even a trailing newline, dismisses on disconnect and never replays 
   expect(term.paste).toHaveBeenCalledExactlyOnceWith('echo hello\r');
 });
 
+it('replaces a staged multiline paste with newer multiline text', () => {
+  stagePaste('echo first\r');
+  expect(host.querySelector('pre')?.textContent).toBe('echo first\r');
+  stagePaste('echo corrected\r');
+  expect(host.querySelector('pre')?.textContent).toBe('echo corrected\r');
+  expect(term.paste).not.toHaveBeenCalled();
+});
+
 it('copies via the execCommand fallback and returns focus to the terminal', async () => {
   vi.stubGlobal('navigator', {});
   const originalExec = document.execCommand;
@@ -738,9 +795,35 @@ it('toggles the find row from the find button without dismissing a preview', () 
   click('search');
   expect(host.querySelector('input')).toBeNull();
   expect(host.querySelector('pre')).not.toBeNull();
+  click('search');
+  expect(host.querySelector('input')).not.toBeNull();
+  expect(document.activeElement).toBe(host.querySelector('input'));
+  expect(host.querySelector('pre')).not.toBeNull();
 });
 
-it('ignores Cmd+V and handles shortcuts from the find input and non-Latin layouts', async () => {
+it('focuses search input when opened while a paste preview is staged', () => {
+  stagePaste('echo hello\r');
+  expect(host.querySelector('pre')).not.toBeNull();
+  expect(document.activeElement).toBe(
+    host.querySelector('[role="group"] button'),
+  );
+  expect(key('F', true, true)).toBe(true);
+  expect(host.querySelector('pre')?.textContent).toBe('echo hello\r');
+  expect(document.activeElement).toBe(host.querySelector('input'));
+});
+
+it('closes Find on Escape without discarding a staged paste', () => {
+  stagePaste('echo hello\r');
+  expect(key('F', true, true)).toBe(true);
+  expect(key('Escape')).toBe(true);
+  expect(host.querySelector('input')).toBeNull();
+  expect(host.querySelector('pre')?.textContent).toBe('echo hello\r');
+  expect(document.activeElement).toBe(
+    host.querySelector('[role="group"] button'),
+  );
+});
+
+it('leaves Cmd+V and editable-field copy native while copying from the terminal', async () => {
   const readText = vi.fn();
   const writeText = vi.fn(async () => {});
   vi.stubGlobal('navigator', { clipboard: { readText, writeText } });
@@ -751,8 +834,68 @@ it('ignores Cmd+V and handles shortcuts from the find input and non-Latin layout
   expect(document.activeElement).toBe(input);
   expect(key('f', false, false, { metaKey: true, code: 'KeyF' })).toBe(true);
   expect(host.querySelector('input')).toBe(input);
-  expect(key('с', true, true, { code: 'KeyC' })).toBe(true);
+
+  writeText.mockClear();
+  term.focus.mockClear();
+  expect(key('c', false, false, { metaKey: true, code: 'KeyC' })).toBe(false);
+  expect(key('с', true, true, { code: 'KeyC' })).toBe(false);
   await act(async () => {});
-  expect(writeText).toHaveBeenCalledWith('selected text');
-  expect(term.focus).toHaveBeenCalled();
+  expect(writeText).not.toHaveBeenCalled();
+  expect(term.focus).not.toHaveBeenCalled();
+
+  const textarea = document.createElement('textarea');
+  term.element.appendChild(textarea);
+  try {
+    expect(
+      key('c', false, false, { metaKey: true, code: 'KeyC' }, textarea),
+    ).toBe(true);
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledWith('selected text');
+    expect(term.focus).toHaveBeenCalled();
+
+    writeText.mockClear();
+    expect(key('с', true, true, { code: 'KeyC' }, textarea)).toBe(true);
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledWith('selected text');
+  } finally {
+    textarea.remove();
+  }
+});
+
+it('restarts the copy feedback timeout when the same message repeats', async () => {
+  vi.useFakeTimers();
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  const copyPath = host.querySelector<HTMLButtonElement>(
+    'button[aria-label^="terminal.surface.copyPath:"]',
+  )!;
+  await act(async () => copyPath.click());
+  expect(host.textContent).toContain('terminal.surface.copied');
+  act(() => vi.advanceTimersByTime(1500));
+  await act(async () => copyPath.click());
+  act(() => vi.advanceTimersByTime(600));
+  expect(host.textContent).toContain('terminal.surface.copied');
+  act(() => vi.advanceTimersByTime(1500));
+  expect(host.textContent).not.toContain('terminal.surface.copied');
+});
+
+it('keeps focus in Find when a pending copy finishes', async () => {
+  const textarea = document.createElement('textarea');
+  term.element.appendChild(textarea);
+  term.focus.mockImplementation(() => textarea.focus());
+  const write = Promise.withResolvers<void>();
+  vi.stubGlobal('navigator', { clipboard: { writeText: () => write.promise } });
+  try {
+    select();
+    click('copy');
+    click('search');
+    const find = host.querySelector('input');
+    expect(document.activeElement).toBe(find);
+    await act(async () => write.resolve());
+    expect(document.activeElement).toBe(find);
+    expect(host.textContent).toContain('terminal.surface.copied');
+  } finally {
+    textarea.remove();
+    term.focus.mockReset();
+  }
 });

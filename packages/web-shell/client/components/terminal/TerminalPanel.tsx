@@ -176,15 +176,12 @@ export function TerminalPanel({
     | 'exited'
   >('connecting');
   const [exitCode, setExitCode] = useState('?');
-  const [attempt, setAttempt] = useState(0);
-  const [runtimeAttempt, setRuntimeAttempt] = useState(0);
-  const capacityOnRetryRef = useRef<'busy' | 'limit' | undefined>(undefined);
   const [term, setTerm] = useState<Terminal | null>(null);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t, language } = useI18n();
   const availability = useDaemonAvailabilityController();
-  const runtime = useTerminalRuntime(enabled, runtimeAttempt);
+  const runtime = useTerminalRuntime(enabled);
   const [touch] = useState(isCoarsePointerDevice);
   const panelRef = useRef<HTMLDivElement | null>(null);
   useVisualViewportInset(panelRef, touch && active);
@@ -200,6 +197,9 @@ export function TerminalPanel({
       if (overlay?.firstElementChild) {
         const target =
           overlay.querySelector<HTMLElement>('textarea') ??
+          overlay.querySelector<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ) ??
           (overlay.firstElementChild as HTMLElement | null);
         target?.focus();
         return;
@@ -212,6 +212,7 @@ export function TerminalPanel({
     typeof document !== 'undefined' &&
     (overlayRef.current?.contains(document.activeElement) ?? false);
   const wsRef = useRef<WebSocket | null>(null);
+  const retryRef = useRef<(() => void) | null>(null);
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;
   const liveRef = useRef(onLive);
@@ -248,6 +249,7 @@ export function TerminalPanel({
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let reconnectDelay = RECONNECT_INITIAL_MS;
+    let connectionAttempt = 0;
     let releaseRequested = false;
     let releaseFallbackStarted = false;
 
@@ -315,9 +317,6 @@ export function TerminalPanel({
     });
     surfaceRef.current = surface;
     setTerm(surface.terminal);
-    const retryCapacity = capacityOnRetryRef.current;
-    capacityOnRetryRef.current = undefined;
-    setCapacity(retryCapacity);
     setStatus('connecting');
 
     const initialTerm = surface.terminal;
@@ -349,7 +348,7 @@ export function TerminalPanel({
     const resumeController = new AbortController();
     let waitingForDaemon = false;
     function connect() {
-      if (disposed || releaseRequested) return;
+      if (disposed || releaseRequested || wsRef.current) return;
       if (availability && availability.getSnapshot() !== 'available') {
         if (waitingForDaemon) return;
         waitingForDaemon = true;
@@ -368,8 +367,10 @@ export function TerminalPanel({
         buildWsUrl(baseUrl, terminalId, cwd, false),
         protocols.length > 0 ? protocols : undefined,
       );
+      const attempt = ++connectionAttempt;
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
+      setStatus('connecting');
 
       let awaitingFirstFrame = false;
       ws.onopen = () => {
@@ -432,7 +433,8 @@ export function TerminalPanel({
         surface.abortRestore();
         surface.writeReconnectNotice();
         if (availability) await availability.check();
-        if (disposed || releaseRequested) return;
+        if (disposed || releaseRequested || attempt !== connectionAttempt)
+          return;
         if (availability && availability.getSnapshot() !== 'available') {
           reconnectDelay = RECONNECT_INITIAL_MS;
           connect();
@@ -446,14 +448,23 @@ export function TerminalPanel({
       };
     }
 
-    const handleOnline = () => {
-      if (disposed || releaseRequested) return;
+    const reconnectNow = () => {
       if (reconnectTimer !== undefined) {
         clearTimeout(reconnectTimer);
         reconnectTimer = undefined;
-        reconnectDelay = RECONNECT_INITIAL_MS;
-        connect();
       }
+      reconnectDelay = RECONNECT_INITIAL_MS;
+      connect();
+    };
+    retryRef.current = () => {
+      if (availability && availability.getSnapshot() !== 'available') {
+        void availability.check(true);
+        return;
+      }
+      reconnectNow();
+    };
+    const handleOnline = () => {
+      if (reconnectTimer !== undefined) reconnectNow();
     };
     const hasWindowOnline =
       typeof window !== 'undefined' &&
@@ -508,9 +519,10 @@ export function TerminalPanel({
       }
       surfaceRef.current = null;
       wsRef.current = null;
+      retryRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, runtime, availability, terminalId, cwd, baseUrl, attempt]);
+  }, [enabled, runtime, availability, terminalId, cwd, baseUrl]);
 
   useEffect(() => {
     const surface = surfaceRef.current;
@@ -543,7 +555,7 @@ export function TerminalPanel({
     ) {
       surfaceRef.current?.focus();
     }
-  }, [active, bridge, bridge?.command, term, touch]);
+  }, [active, bridge, bridge?.command, term, links, touch]);
 
   return (
     <div
@@ -583,15 +595,10 @@ export function TerminalPanel({
                 variant="outline"
                 className={touch ? 'h-[44px] min-w-[44px]' : undefined}
                 onClick={() => {
-                  if (
-                    availability &&
-                    availability.getSnapshot() !== 'available'
-                  ) {
-                    void availability.check(true);
-                    if (status === 'reconnecting') return;
-                  }
-                  if (capacity === 'busy') capacityOnRetryRef.current = 'busy';
-                  setAttempt((n) => n + 1);
+                  setCapacity((current) =>
+                    current === 'busy' ? current : undefined,
+                  );
+                  retryRef.current?.();
                 }}
               >
                 {t('common.retry')}
@@ -629,7 +636,7 @@ export function TerminalPanel({
         <Button
           size="xs"
           className={touch ? 'h-[44px] min-w-[44px]' : undefined}
-          onClick={() => setRuntimeAttempt((n) => n + 1)}
+          onClick={() => window.location.reload()}
         >
           {t('common.retry')}
         </Button>
@@ -648,6 +655,7 @@ export function TerminalPanel({
       )}
       <div
         data-terminal-viewport
+        data-vaul-no-drag=""
         style={{
           flex: 1,
           position: 'relative',

@@ -8,7 +8,16 @@ import java.util.Set;
  * whose access to the destination a creation must confirm.
  */
 public record DelegationOrigin(String sessionId, String childRunId,
-        Set<String> otherPeople) {
+        Set<String> otherPeople, Binding binding) {
+    public record Binding(String sourcePromptId, String sourceMode, long sourceRevision,
+            String targetWorkspaceId, String targetSessionId, String targetMode,
+            long targetRevision, boolean targetPlan) {}
+
+    /** Ledger-only identity; not sufficient for admission. */
+    public DelegationOrigin(String sessionId, String childRunId, Set<String> otherPeople) {
+        this(sessionId, childRunId, otherPeople, null);
+    }
+
     public DelegationOrigin {
         otherPeople = Set.copyOf(otherPeople);
     }

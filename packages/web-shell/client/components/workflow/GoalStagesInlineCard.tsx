@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonSessionArtifact,
   DaemonSessionTaskStatus,
@@ -15,6 +15,7 @@ import {
 import type { ACPToolCall, TodoItem } from '../../adapters/types';
 import { useI18n } from '../../i18n';
 import { canResumeGoal } from '../../utils/goalGate';
+import { focusIfFocusLost } from '../../utils/goalFocus';
 import { goalStatusTone } from '../GoalStatusStrip';
 import { artifactDisplayName } from '../artifacts/artifactUtils';
 import { GoalStageFlowGraph } from './GoalStageFlowGraph';
@@ -71,6 +72,7 @@ export function GoalStagesInlineCard({
 }: GoalStagesInlineCardProps) {
   const { t } = useI18n();
   const cardRef = useRef<HTMLElement>(null);
+  const restoreFocusAfterDismissRef = useRef(false);
   const [collapsed, setCollapsed] = useState(false);
 
   const goal = goalContext.snapshot?.goal ?? null;
@@ -101,6 +103,17 @@ export function GoalStagesInlineCard({
   const showConfirmationBanner = Boolean(
     primaryPendingStage || goalBlockedUnacknowledged,
   );
+  useEffect(() => {
+    if (!restoreFocusAfterDismissRef.current || showConfirmationBanner) return;
+    restoreFocusAfterDismissRef.current = false;
+    focusIfFocusLost(() => {
+      cardRef.current
+        ?.querySelector<HTMLElement>(
+          '[data-testid="goal-stages-inline-toggle"]',
+        )
+        ?.focus();
+    });
+  }, [showConfirmationBanner]);
   const hasAttention = Boolean(
     showConfirmationBanner ||
       projection.attentionTodos.length > 0 ||
@@ -134,6 +147,12 @@ export function GoalStagesInlineCard({
   const confirmStageId = primaryPendingStage?.todo.id ?? selectedTodoId ?? '';
   const confirmPendingAction =
     primaryPendingStage?.pendingAction ?? goal?.lastReason;
+  const dismissStageId = primaryPendingStage?.todo.id ?? '';
+  const dismissPendingAction = primaryPendingStage?.pendingAction;
+  const canConfirmContinue = Boolean(
+    goalContext.onConfirmContinue && !goalContext.readOnly,
+  );
+  const canDismissConfirmation = Boolean(goalContext.onDismissConfirmation);
   const bannerMessage =
     primaryPendingStage?.pendingAction ?? goal?.lastReason ?? t('goal.blocked');
   const bannerDeliverables = primaryPendingStage?.artifacts ?? [];
@@ -142,6 +161,10 @@ export function GoalStagesInlineCard({
     : goal
       ? goalStatusTone(goal.status)
       : 'idle';
+  const handleDismissConfirmation = () => {
+    restoreFocusAfterDismissRef.current = true;
+    goalContext.onDismissConfirmation?.(dismissStageId, dismissPendingAction);
+  };
 
   return (
     <section
@@ -248,7 +271,7 @@ export function GoalStagesInlineCard({
         </div>
       </header>
 
-      {showConfirmationBanner && (
+      {!collapsed && showConfirmationBanner && (
         <div
           className={styles.confirmationBanner}
           role="status"
@@ -288,22 +311,37 @@ export function GoalStagesInlineCard({
               </div>
             )}
           </div>
-          {goalContext.onConfirmContinue && !goalContext.readOnly && (
-            <button
-              type="button"
-              className={styles.confirmButton}
-              data-plan-interactive
-              data-testid="goal-stages-inline-confirm"
-              disabled={goalContext.busy}
-              onClick={() =>
-                goalContext.onConfirmContinue?.(
-                  confirmStageId,
-                  confirmPendingAction,
-                )
-              }
-            >
-              {t('workflow.goal.confirmContinue')}
-            </button>
+          {(canDismissConfirmation || canConfirmContinue) && (
+            <div className={styles.confirmationActions}>
+              {canDismissConfirmation && (
+                <button
+                  type="button"
+                  className={styles.dismissButton}
+                  data-plan-interactive
+                  data-testid="goal-stages-inline-dismiss"
+                  onClick={handleDismissConfirmation}
+                >
+                  {t('workflow.goal.dismissConfirmation')}
+                </button>
+              )}
+              {canConfirmContinue && (
+                <button
+                  type="button"
+                  className={styles.confirmButton}
+                  data-plan-interactive
+                  data-testid="goal-stages-inline-confirm"
+                  disabled={goalContext.busy}
+                  onClick={() =>
+                    goalContext.onConfirmContinue?.(
+                      confirmStageId,
+                      confirmPendingAction,
+                    )
+                  }
+                >
+                  {t('workflow.goal.confirmContinue')}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

@@ -13,6 +13,7 @@ import {
   useState,
 } from 'react';
 import type { WebShellTheme } from '../themeContext';
+import { writeUiPreference } from '../config/desktop-ui-preferences';
 import {
   APPEARANCE_KEY,
   MODE_KEY,
@@ -39,8 +40,7 @@ function notifyAppearanceChange(detail: AppearanceChange) {
 
 function store(key: string, value?: string) {
   try {
-    if (value === undefined) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, value);
+    writeUiPreference(key, value ?? null);
   } catch {
     // Keep the choice for the current page when storage is blocked.
   }

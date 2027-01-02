@@ -8,12 +8,15 @@ import type { Terminal } from '@xterm/xterm';
 import type { DaemonCapabilities } from '@qwen-code/sdk/daemon';
 import type { DaemonFileScope } from '../artifacts/daemon-workspace-files';
 import { resolveArtifactWorkspaceOwner } from '../artifacts/artifact-workspace-target';
-import { isLocalDaemon, isLoopbackHostname } from '../../config/daemon';
+import { isLocalDaemon } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { isDesktopShell } from '../../utils/externalOpen';
 import { workspaceRelativeChangePath } from '../artifacts/workspace-file-changes';
 import { isLoopbackPreviewUrl } from '../preview/preview-bridge';
-import { parseWebPreviewUrl } from '../preview/web-preview';
+import {
+  isLoopbackPreviewHost,
+  parseWebPreviewUrl,
+} from '../preview/web-preview';
 import { Button } from '../ui/button';
 
 export interface FilePreviewLocation {
@@ -73,26 +76,9 @@ export function terminalLinks(
   };
 }
 
-const SUPPRESSED_REMOTE_HOSTS = new Set([
-  '0.0.0.0',
-  'host.docker.internal',
-  'ip6-localhost',
-  'ip6-loopback',
-  'localhost.localdomain',
-  'localhost4',
-  'localhost4.localdomain4',
-  'localhost6',
-  'localhost6.localdomain6',
-]);
-
 function isSuppressedRemoteHost(hostname: string) {
   const host = hostname.toLowerCase().replace(/\.+$/, '');
-  return (
-    isLoopbackHostname(host) ||
-    SUPPRESSED_REMOTE_HOSTS.has(host) ||
-    host.endsWith('.localhost') ||
-    host === '::1'
-  );
+  return isLoopbackPreviewHost(host) || host === '::1';
 }
 
 function isBareHostTarget(raw: string) {
@@ -132,16 +118,22 @@ function target(
     return { label: url.href, web: true, open: () => openWeb(url.href) };
   }
   const root = fileRoot ?? cwd;
-  if (!openFile || !/^(?:[a-z]:[\\/]|\/)/i.test(root)) return;
+  if (!openFile || !/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(root)) return;
+  const windowsSeparators = !/^\/(?!\/)/.test(root);
+  if (windowsSeparators && /^[a-zA-Z]:(?![\\/])/.test(text)) return;
   const match =
     /^((?:[a-z]:[\\/])?[\p{L}\p{N}_.@+$\\/[\]-]+?)(?::([1-9]\d{0,8})(?::([1-9]\d{0,8}))?)?$/iu.exec(
       text,
     );
   if (!match) return;
   const [, raw, line, column] = match;
+  const file = windowsSeparators ? raw.replaceAll('\\', '/') : raw;
   if (
-    /^(?:\\|\/\/)|[\\/]$/.test(raw) ||
-    (!line && !/[\\/]|\.[\p{L}\p{N}]+$/u.test(raw)) ||
+    file.startsWith('//') ||
+    raw.startsWith('\\\\') ||
+    file.endsWith('/') ||
+    (windowsSeparators && raw.startsWith('\\')) ||
+    (!line && !/\/|\.[\p{L}\p{N}]+$/u.test(file)) ||
     isBareHostTarget(raw) ||
     (/[[\]]/.test(raw) && !/\.[\p{L}\p{N}]+$/u.test(raw))
   )
@@ -151,8 +143,12 @@ function target(
   const location = line
     ? { line: Number(line), column: column ? Number(column) : undefined }
     : undefined;
+  const labelRoot = root.replace(windowsSeparators ? /[\\/]$/ : /\/$/, '');
+  const label = windowsSeparators
+    ? `${labelRoot.replaceAll('/', '\\')}\\${path.replaceAll('/', '\\')}`
+    : `${labelRoot}/${path}`;
   return {
-    label: `${root.replace(/[\\/]$/, '')}/${path}${text.slice(raw.length)}`,
+    label: `${label}${text.slice(raw.length)}`,
     web: false,
     open: () => openFile(path, location),
   };

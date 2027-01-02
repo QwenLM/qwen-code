@@ -85,6 +85,36 @@ describe('TerminalPanel', () => {
     });
   });
 
+  it('restores terminal focus when a link-only overlay unmounts', async () => {
+    terminal.getSelection.mockReturnValue('src/a.ts:4');
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          links={{
+            baseUrl: 'http://localhost',
+            cwd: '/workspace',
+            remote: false,
+            openFile: vi.fn(),
+          }}
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    const preview = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('/workspace/src/a.ts:4'),
+    );
+    expect(preview).toBeDefined();
+    act(() => preview!.focus());
+    expect(document.activeElement).toBe(preview);
+    terminal.focus.mockClear();
+    act(() => {
+      root.render(<TerminalPanel terminalId="terminal:one" cwd="/workspace" />);
+    });
+    expect(terminal.focus).toHaveBeenCalled();
+  });
+
   it('releases a terminal closed before its runtime loads without attaching', async () => {
     act(() => root.render(<TerminalPanel terminalId="terminal:one" />));
     expect(FakeWebSocket.instances).toHaveLength(0);
@@ -390,6 +420,30 @@ describe('TerminalPanel', () => {
         delete (window as { visualViewport?: unknown }).visualViewport;
       }
     }
+  });
+
+  it('uses 44px touch targets for the reconnecting retry action', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    const ws = await render();
+    act(() => ws.open());
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+      ws.closeWith(1006);
+    });
+    expect(
+      container
+        .querySelector('[data-terminal-status]')
+        ?.getAttribute('data-terminal-status'),
+    ).toBe('reconnecting');
+    const retry = container.querySelector<HTMLButtonElement>('button')!;
+    expect(retry.classList.contains('h-[44px]')).toBe(true);
+    expect(retry.classList.contains('min-w-[44px]')).toBe(true);
   });
 
   it('uses 44px touch targets for the restart action', async () => {
@@ -999,7 +1053,7 @@ describe('TerminalPanel', () => {
     expect(url.pathname).toBe('/qwen/terminal');
   });
 
-  it('retries once with the original ID and ignores the old socket', async () => {
+  it('retries with the original ID and keeps the previous screen until replay finishes', async () => {
     const ws = await render();
     const status = () =>
       container
@@ -1011,19 +1065,62 @@ describe('TerminalPanel', () => {
     ws.send.mockClear();
     act(() => terminal.onData.mock.calls[0]![0]('early'));
     expect(ws.send).not.toHaveBeenCalled();
+    const snapshot =
+      '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}';
+    act(() => {
+      ws.message(snapshot);
+      ws.message(new TextEncoder().encode('previous output').buffer);
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    const previous = terminalInstances[1]!;
+    const host = container.querySelector('[data-terminal-container]')!;
+    const previousScreen = host.firstElementChild;
+    expect(status()).toBe('connected');
     act(() => ws.closeWith(1006));
     expect(status()).toBe('reconnecting');
-    act(() => container.querySelector('button')!.click());
+    const retry = container.querySelector<HTMLButtonElement>('button')!;
+    expect(retry.classList.contains('h-[44px]')).toBe(false);
+    expect(retry.classList.contains('min-w-[44px]')).toBe(false);
+    act(() => retry.click());
     const next = FakeWebSocket.instances[1]!;
     expect(next.url).toBe(ws.url);
     act(() => {
       next.open();
       ws.message('\x00{"type":"exit","exitCode":5}');
       ws.closeWith(1006);
+      next.message(snapshot);
+      next.message(new TextEncoder().encode('replayed output').buffer);
     });
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(status()).toBe('restoring');
     expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(host.firstElementChild).toBe(previousScreen);
+    expect(previous.dispose).not.toHaveBeenCalled();
+    act(() => terminalInstances[2]!.write.mock.calls[0]![1]!());
+    expect(previous.dispose).toHaveBeenCalledOnce();
+    expect(host.firstElementChild).not.toBe(previousScreen);
+    expect(status()).toBe('connected');
+  });
+
+  it('ignores a daemon check from a connection replaced by manual retry', async () => {
+    availabilityMock.enabled = true;
+    const ws = await render();
+    const oldCheck = Promise.withResolvers<void>();
+    availabilityMock.controller.check.mockReturnValueOnce(oldCheck.promise);
+    act(() => ws.closeWith(1006));
+    act(() => container.querySelector('button')!.click());
+    const retried = FakeWebSocket.instances[1]!;
+    expect(retried.url).toBe(ws.url);
+
+    await act(async () => retried.closeWith(1006));
+    await act(async () => oldCheck.resolve());
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    await act(async () => FakeWebSocket.instances[2]!.closeWith(1006));
+    await act(async () => vi.advanceTimersByTimeAsync(999));
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(FakeWebSocket.instances).toHaveLength(4);
   });
 
   it('keeps a replayed exit visible and offers explicit restart', async () => {
@@ -1282,6 +1379,7 @@ describe('TerminalPanel', () => {
     const rootElement = container.querySelector('[data-web-terminal]');
     expect(section).not.toBeNull();
     expect(section?.closest('[data-terminal-viewport]')).toBe(viewport);
+    expect(viewport?.hasAttribute('data-vaul-no-drag')).toBe(true);
     expect(viewport).not.toBe(rootElement);
     expect(
       viewport?.contains(container.querySelector('[data-terminal-status]')),
@@ -1407,13 +1505,16 @@ describe('TerminalPanel', () => {
     expect(container.querySelector('input')).toBeNull();
   });
 
-  it('routes terminal copy shortcuts from the focused selection row', async () => {
+  it('routes terminal copy shortcuts from a focused selection action', async () => {
     const bridge = stageBridge('');
     bridge.command = undefined;
     await render(true, bridge);
-    const row = container.querySelector('[data-terminal-ai] section')!;
-    expect(row).not.toBeNull();
-    expect(document.activeElement).toBe(row);
+    const copy = container.querySelector<HTMLButtonElement>(
+      '[data-terminal-ai] section button',
+    )!;
+    expect(copy).not.toBeNull();
+    copy.focus();
+    expect(document.activeElement).toBe(copy);
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     terminal.getSelection.mockClear();
@@ -1425,12 +1526,12 @@ describe('TerminalPanel', () => {
       bubbles: true,
       cancelable: true,
     });
-    act(() => row.dispatchEvent(event));
+    act(() => copy.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
     expect(terminal.getSelection).toHaveBeenCalled();
     await act(async () => {});
     expect(writeText).toHaveBeenCalledWith('selected\r\nonly');
-    expect(document.activeElement).toBe(row);
+    expect(document.activeElement).toBe(copy);
     expect(terminal.focus).not.toHaveBeenCalled();
     const findEvent = new KeyboardEvent('keydown', {
       key: 'f',
@@ -1439,7 +1540,7 @@ describe('TerminalPanel', () => {
       bubbles: true,
       cancelable: true,
     });
-    act(() => row.dispatchEvent(findEvent));
+    act(() => copy.dispatchEvent(findEvent));
     expect(findEvent.defaultPrevented).toBe(true);
     expect(container.querySelector('input')).not.toBeNull();
   });

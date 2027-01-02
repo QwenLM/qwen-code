@@ -1,5 +1,5 @@
 import type { TurnOutputFileChange } from './TurnOutputs';
-import { normalizePath } from './artifactUtils';
+import { normalizePath, normalizePosixPath } from './artifactUtils';
 
 export function fileChangeOwnerSessionId(
   sessionId: string,
@@ -26,10 +26,15 @@ export function workspaceRelativeChangePath(
   filePath: string,
   workspaceCwd: string,
 ): string | undefined {
+  const normalizeSeparators = /^\/(?!\/)/.test(workspaceCwd)
+    ? normalizePosixPath
+    : normalizePath;
   const normalize = (value: string) => {
     const drive = /^[a-zA-Z]:[\\/]/.test(value) ? value.slice(0, 2) : '';
     const rest = drive ? value.slice(2) : value;
-    return drive + (normalizePath(rest) || (drive || rest === '/' ? '/' : ''));
+    return (
+      drive + (normalizeSeparators(rest) || (drive || rest === '/' ? '/' : ''))
+    );
   };
   const root = normalize(workspaceCwd);
   const file = normalize(filePath);
@@ -42,11 +47,20 @@ export function workspaceRelativeChangePath(
   )
     return undefined;
   if (file.startsWith('/') || /^[a-zA-Z]:\//.test(file)) {
+    const rootIsUnc =
+      workspaceCwd.startsWith('\\\\') || workspaceCwd.startsWith('//');
+    const fileIsUnc = filePath.startsWith('\\\\') || filePath.startsWith('//');
+    if (rootIsUnc && !fileIsUnc) return undefined;
     const prefix = root.endsWith('/') ? root : `${root}/`;
-    const windowsDrive = /^[a-zA-Z]:\//.test(root) && /^[a-zA-Z]:\//.test(file);
-    const contained = windowsDrive
-      ? file.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
-      : file.startsWith(prefix);
+    const windowsRoot = !/^\/(?!\/)/.test(workspaceCwd);
+    const windowsFile =
+      /^[a-zA-Z]:[\\/]/.test(filePath) ||
+      filePath.startsWith('\\\\') ||
+      filePath.startsWith('//');
+    const contained =
+      windowsRoot && windowsFile
+        ? file.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
+        : file.startsWith(prefix);
     return contained && file.length > prefix.length
       ? file.slice(prefix.length)
       : undefined;
