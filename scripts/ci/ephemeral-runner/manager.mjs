@@ -31,6 +31,30 @@ const releasedLockTokens = new Set();
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
+function jitPermissionDetail(error) {
+  if (
+    error.status !== 403 ||
+    error.retryAt !== undefined ||
+    error.limitMessage ||
+    error.remaining === 0 ||
+    error.retry !== undefined
+  )
+    return undefined;
+  // Copy only an allowlisted reason into the journal, never the response.
+  const detail = /^gh:[ \t]+([^\r\n]+)/m.exec(error.stderr ?? '')?.[1];
+  return [
+    'You must have repository read permissions or have the repository runners fine-grained permission',
+    'You must have repository read permissions or have the repository Administration permission',
+    'Resource not accessible by integration',
+    'Resource not accessible by personal access token',
+  ].find(
+    (reason) =>
+      detail === reason ||
+      detail?.startsWith(reason + '.') ||
+      detail?.startsWith(reason + ' (HTTP 403)'),
+  );
+}
+
 function quotaRefused(error) {
   // Image pulls can fail during create. A repository path containing
   // "storage-opt" is not a diagnostic about the daemon's quota support.
@@ -2421,6 +2445,10 @@ export function createManager(config, dependencies = {}) {
         await assertStillOwner();
       } catch (caught) {
         ownershipError = caught;
+      }
+      const detail = jitPermissionDetail(error);
+      if (detail) {
+        error.message = `GitHub runner registration permission denied (HTTP 403): ${detail}`;
       }
       // No registration was created. A list request during cooldown would
       // strand the preflight intent as an ambiguous lost JIT response.

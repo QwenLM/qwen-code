@@ -19,6 +19,7 @@ import {
 } from './manager.mjs';
 
 import './manager-quota-cases.mjs';
+import './manager.registration-retry-cases.mjs';
 import './manager-job-cases.mjs';
 import './manager-drain-cases.mjs';
 import './manager-pool-cases.mjs';

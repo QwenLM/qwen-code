@@ -311,6 +311,8 @@ Confirmed rate-limit signals on a JIT failure whose status could still have
 created a registration (3xx/408/5xx) retain a rejected cleanup anchor instead
 of falling into the uncertain/lost-JIT fail-closed path. Shared retry deadlines
 add up to 5 s of bounded post-reset wake jitter. Shutdown interrupts the wait.
+For a JIT registration 403 without a rate-limit signal, the journal names
+recognized GitHub permission errors. It never includes arbitrary response text.
 The pool reserves two requests per slot
 for reconciliation before requesting JIT or checking health. This estimate
 cannot account for other clients or guarantee enough pages for cleanup.
