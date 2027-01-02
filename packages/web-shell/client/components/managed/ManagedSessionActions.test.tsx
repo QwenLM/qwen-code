@@ -295,7 +295,7 @@ describe('Managed session actions sidebar trigger', () => {
 
     await act(async () => click(triggerRef.current!));
     const menu = portal.querySelector<HTMLElement>('[role="menu"]')!;
-    expect(menu.className).toContain('min-w-48');
+    expect(menu.className).toContain('min-w-32');
     const wrapper = menu.closest<HTMLElement>(
       '[data-radix-popper-content-wrapper]',
     );
@@ -323,6 +323,13 @@ describe('Managed session actions sidebar trigger', () => {
       '[data-managed-lifecycle-menu-status="failed"]',
     )!;
     expect(alert.getAttribute('role')).toBe('alert');
+    // Foreground text keeps the light-theme alert above AA contrast; the icon
+    // alone carries the destructive hue.
+    expect(alert.className).toContain('text-foreground');
+    expect(alert.className).not.toContain('text-destructive');
+    expect(alert.querySelector('svg')?.getAttribute('class')).toContain(
+      'text-destructive',
+    );
     expect(alert.textContent).toContain('Closing this session failed.');
     expect(alert.textContent).toContain('workspace_busy');
 

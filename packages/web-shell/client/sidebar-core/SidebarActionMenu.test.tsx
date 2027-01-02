@@ -88,7 +88,7 @@ describe('SidebarActionMenu', () => {
     ]);
 
     const menu = screen.getByRole('menu');
-    expect(menu.className).toContain('min-w-48');
+    expect(menu.className).toContain('min-w-32');
     expect(menu.className).toContain('max-w-80');
     expect(menu.style.zIndex).toBe(SIDEBAR_ACTION_MENU_PORTAL_STYLE.zIndex);
 
@@ -199,6 +199,7 @@ describe('SidebarActionMenu', () => {
           id: 'export',
           icon: null,
           label: 'Export',
+          description: 'Offline reading; scripts blocked.',
           disabled: true,
           disabledTitle: 'Preparing export…',
           subActionGroups: [
@@ -217,6 +218,8 @@ describe('SidebarActionMenu', () => {
     ]);
     const item = screen.getByRole('menuitem', { name: 'Export', exact: true });
     expect(item.querySelector('svg')).toBeNull();
+    // The description is not rendered while disabled, so no dangling IDREF.
+    expect(item.getAttribute('aria-describedby')).toBeNull();
     expect(
       item.querySelector('[data-web-shell-action-disabled-reason]')
         ?.textContent,

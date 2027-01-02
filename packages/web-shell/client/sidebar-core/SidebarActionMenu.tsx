@@ -32,7 +32,7 @@ export const SIDEBAR_ACTION_MENU_PORTAL_STYLE: CSSProperties = {
   zIndex: 'calc(var(--web-shell-popover-z-index, 1000) + 1)',
 };
 
-export const SIDEBAR_ACTION_MENU_CONTENT_CLASS = 'w-auto min-w-48 max-w-80';
+export const SIDEBAR_ACTION_MENU_CONTENT_CLASS = 'w-auto min-w-32 max-w-80';
 
 export interface SidebarActionMenuGroupObject {
   readonly key?: string;
