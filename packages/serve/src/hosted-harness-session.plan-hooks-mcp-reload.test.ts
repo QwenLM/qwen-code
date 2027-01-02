@@ -36,7 +36,7 @@ import supertest from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import { HOSTED_PUBLIC_PLAN_REFUSAL } from './hosted-plan-mode.js';
+import { hostedPublicPlanRefusal } from './hosted-plan-mode.js';
 import { HostedApprovalWaiters } from './hosted-tool-approval.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
 
@@ -159,7 +159,7 @@ describe('Hosted Harness Plan mode reload and parking with Hooks and MCP', () =>
       expect(turn2Decls).not.toContain('write_file');
       expect(hasMcpTool(turn2Decls)).toBe(false);
       expect(JSON.stringify(turn2WriteRefusal)).toContain(
-        HOSTED_PUBLIC_PLAN_REFUSAL,
+        hostedPublicPlanRefusal(config !== 'hooks'),
       );
       expect(turn2PostDecls).toContain('write_file');
       expect(hasMcpTool(turn2PostDecls)).toBe(hasMcp);
@@ -279,6 +279,7 @@ describe('Hosted Harness Plan mode reload and parking with Hooks and MCP', () =>
       );
       expect(postExitRuns).toHaveLength(1);
       expect(postExitRuns[0].toolInput).toEqual({ plan: parkedPlan });
+      expect(postExitRuns[0].permissionMode).toBe('yolo');
     },
     PLAN_TEST_TIMEOUT_MS,
   );
@@ -292,9 +293,11 @@ describe('Hosted Harness Plan mode reload and parking with Hooks and MCP', () =>
       const { executedTools } = mockWorkspaceAndMcp();
       mockHooks();
 
+      let activationPlanInstructions = '';
       state.model.mockImplementationOnce(async ({ toolTurn, signal }) => {
         const turn = toolTurn!;
         await turn.declarations(signal);
+        activationPlanInstructions = turn.planModeInstructions();
         await runTool(turn, signal, 'exit_plan_mode', 'c-act-exit', {
           plan: 'Live approve on activation Hook owner.',
         });
@@ -335,6 +338,7 @@ describe('Hosted Harness Plan mode reload and parking with Hooks and MCP', () =>
 
       await resolveAction(server, clientId, actionId, 'allow');
       await waitForTurnSettled(server, clientId);
+      expect(activationPlanInstructions).not.toContain('ask_user_question');
       expect(executedTools.map((c) => c.toolName)).toEqual(['write_file']);
     },
     PLAN_TEST_TIMEOUT_MS,

@@ -141,6 +141,7 @@ import {
   MAX_CONCURRENT_MONITORS,
   MonitorRegistry,
 } from '../services/monitorRegistry.js';
+import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import type {
   ToolCallConfirmationDetails,
   ToolExecuteConfirmationDetails,
@@ -209,6 +210,10 @@ describe('MonitorTool', () => {
       getTargetDir: vi.fn().mockReturnValue('/test/dir'),
       getShellExecutionSandbox: vi.fn().mockReturnValue(undefined),
       getMonitorRegistry: vi.fn().mockReturnValue(monitorRegistry),
+      getBackgroundShellRegistry: vi
+        .fn()
+        .mockReturnValue(new BackgroundShellRegistry()),
+      getJsonSchema: vi.fn(),
       getPermissionManager: vi.fn().mockReturnValue(undefined),
       getWorkspaceContext: vi.fn().mockReturnValue({
         isPathWithinWorkspace: mockIsPathWithinWorkspace,

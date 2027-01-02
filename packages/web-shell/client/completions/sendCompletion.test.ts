@@ -71,6 +71,44 @@ describe('send argument completion', () => {
     ).toBeNull();
   });
 
+  it('keeps the status row out of the way once a query is typed', () => {
+    const managedComplete = createSendArgumentCompleter({
+      workspaces: [{ value: 'web', label: 'web', cwd: '/work/web' }],
+      managed: [],
+      managedStatus: 'Loading Managed workspaces…',
+      currentWorkspaceCwd: '/work/web',
+      resolveWorkspace: (value) => value,
+      sessionsFor: () => undefined,
+      optionDetail: () => '',
+    });
+    const result = managedComplete('/send --workspace ');
+    expect(
+      result?.items.some(
+        (item) => item.id === 'managed-status' && item.disabled,
+      ),
+    ).toBe(true);
+    expect(managedComplete('/send --workspace zzz')).toBeNull();
+  });
+
+  it('filters Managed targets while the workspace value is typed', () => {
+    const managedComplete = createSendArgumentCompleter({
+      workspaces: [{ value: 'web', label: 'web', cwd: '/work/web' }],
+      managed: [{ value: 'managed:docs', label: 'Managed · Docs · docs' }],
+      currentWorkspaceCwd: '/work/web',
+      resolveWorkspace: (value) => value,
+      sessionsFor: () => undefined,
+      optionDetail: () => '',
+    });
+    expect(
+      managedComplete('/send --workspace managed:do')?.items.map(
+        (item) => item.apply,
+      ),
+    ).toEqual(['/send --workspace managed:docs ']);
+    expect(
+      managedComplete('/send --workspace managed:docs --session-id'),
+    ).toBeNull();
+  });
+
   it('offers the options first, and nothing once the message starts', () => {
     expect(applies('/send ')).toEqual([
       '/send --workspace ',

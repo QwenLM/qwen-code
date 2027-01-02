@@ -353,6 +353,72 @@ export function hasShellBraceExpansion(text: string): boolean {
   return false;
 }
 
+const JQ_SAFE_SHORT_FLAGS = /^-[crRsSnMeCaj0]+$/;
+const JQ_SAFE_LONG_FLAGS = new Set([
+  '--compact-output',
+  '--raw-output',
+  '--raw-output0',
+  '--raw-input',
+  '--slurp',
+  '--sort-keys',
+  '--null-input',
+  '--exit-status',
+  '--monochrome-output',
+  '--color-output',
+  '--ascii-output',
+  '--join-output',
+  '--tab',
+  '--unbuffered',
+  '--seq',
+  '--stream',
+  '--stream-errors',
+]);
+const JQ_UNSAFE_FILTER = /\b(?:env|import|include)\b|\$ENV\b/;
+
+/**
+ * Classifies `jq` invocations conservatively. Rejects flags that read external
+ * files/modules (`-f`, `--from-file`, `--argfile`, `--rawfile`, `--slurpfile`,
+ * `-L`, `--library-path`), unknown options, and filters referencing `env`,
+ * `$ENV`, `import`, or `include`.
+ */
+export function classifyJqCommandSafety(args: string[]): SedScriptSafety {
+  let filterIndex = -1;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') {
+      filterIndex = i + 1;
+      break;
+    }
+    if (arg === '--indent') {
+      const value = args[++i];
+      if (!value || !/^\d+$/.test(value)) return 'unknown';
+      continue;
+    }
+    if (arg === '--arg' || arg === '--argjson') {
+      if (i + 2 >= args.length) return 'unknown';
+      i += 2;
+      continue;
+    }
+    if (JQ_SAFE_SHORT_FLAGS.test(arg) || JQ_SAFE_LONG_FLAGS.has(arg)) {
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      return 'unknown';
+    }
+    filterIndex = i;
+    break;
+  }
+  if (filterIndex < 0 || filterIndex >= args.length) return 'unknown';
+  for (let i = filterIndex + 1; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') break;
+    if (arg.length > 1 && arg.startsWith('-')) return 'unknown';
+  }
+  const filter = args[filterIndex]!;
+  if (JQ_UNSAFE_FILTER.test(filter)) return 'unknown';
+  return 'read-only';
+}
+
 export function hasShellPatternExpansion(text: string): boolean {
   return /[[*?]/.test(text) || hasShellBraceExpansion(text);
 }

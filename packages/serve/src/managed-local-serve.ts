@@ -76,7 +76,10 @@ import { buildManagedLocalExternalShellSpringProperties } from './managed-local-
 import {
   assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
+  describeDisabledDefaultWorkerGatewayNotice,
+  inspectManagedLocalDataDirectoryPreflight,
   isManagedWorkerGatewayEntry,
+  ownsBundledGatewayPairing,
   resolveManagedLocalWorkerGatewayConfig,
   startManagedLocalWorkerGateway,
   type ManagedLocalWorkerGatewayHandle,
@@ -233,11 +236,18 @@ function withGitCeilingDirectories(
 const WORKER_GATEWAY_CONFIG_ENV_PREFIX = 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY';
 const WORKER_GATEWAY_RUNTIME_ENV_PREFIX = 'QWEN_MANAGED_WORKER_GATEWAY';
 
-function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
+function isManagedLocalWorkerGatewayConfigEnvKey(name: string): boolean {
   const normalized = name.replace(/\./g, '_').toUpperCase();
   return (
     normalized === WORKER_GATEWAY_CONFIG_ENV_PREFIX ||
-    normalized.startsWith(`${WORKER_GATEWAY_CONFIG_ENV_PREFIX}_`) ||
+    normalized.startsWith(`${WORKER_GATEWAY_CONFIG_ENV_PREFIX}_`)
+  );
+}
+
+function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
+  const normalized = name.replace(/\./g, '_').toUpperCase();
+  return (
+    isManagedLocalWorkerGatewayConfigEnvKey(name) ||
     normalized.startsWith(`${WORKER_GATEWAY_RUNTIME_ENV_PREFIX}_`)
   );
 }
@@ -634,19 +644,32 @@ export async function runManagedLocalServe(
   // Pin this decision across execve: channel loading can later populate
   // process.env from a workspace file, and execve loses that provenance.
   const deploymentEnv = process.env;
+  const workerGatewayOperatorEnv: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(deploymentEnv)) {
+    if (
+      isManagedLocalWorkerGatewayConfigEnvKey(name) &&
+      value !== undefined &&
+      !isDelegationFileSourced(name)
+    ) {
+      // On Windows, process.env is case-insensitive while a plain object is
+      // not; normalize config keys to uppercase so lookups match win32 env.
+      const key = process.platform === 'win32' ? name.toUpperCase() : name;
+      workerGatewayOperatorEnv[key] = value;
+    }
+  }
   const crossWorkspaceDelegationEnabled =
     deploymentEnv[DELEGATION_ENV] === 'true' &&
     !isDelegationFileSourced(DELEGATION_ENV);
   const worktreeDelegationEnabled =
     deploymentEnv[WORKTREE_DELEGATION_ENV] === 'true' &&
     !isDelegationFileSourced(WORKTREE_DELEGATION_ENV);
-  const profile = resolveManagedLocalSecurityProfile(
+  let profile = resolveManagedLocalSecurityProfile(
     deploymentEnv,
     validated.hostname,
     options.team,
     options.channelSelection !== undefined,
   );
-  const expectedLoopbackAddress =
+  let expectedLoopbackAddress =
     profile === undefined
       ? undefined
       : validated.hostname === '[::1]'
@@ -728,6 +751,10 @@ export async function runManagedLocalServe(
       QWEN_SERVE_PROCESS_STARTED_AT: `${process.pid}:${inheritedProcessStartedAt}`,
     };
     scrubFileSourcedDelegation(recoveryEnv);
+    for (const key of Object.keys(recoveryEnv)) {
+      if (isManagedLocalWorkerGatewayEnvKey(key)) delete recoveryEnv[key];
+    }
+    Object.assign(recoveryEnv, workerGatewayOperatorEnv);
     recoveryEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
     recoveryEnv[WORKTREE_DELEGATION_ENV] = String(worktreeDelegationEnabled);
     for (const key of [
@@ -765,28 +792,59 @@ export async function runManagedLocalServe(
     validated.dataDirectory,
     options.team,
   );
+  const preflightDirInvalid = Boolean(
+    inspectManagedLocalDataDirectoryPreflight(dataDirectoryForPreflight),
+  );
+  // Restoring the persisted profile before the preflight keeps the implied
+  // default off for this directory and re-applies the admission rules that a
+  // restart from an environment without the variable would otherwise skip.
+  const preflightState = preflightDirInvalid
+    ? undefined
+    : await readManagedLocalStateFile(dataDirectoryForPreflight);
+  const persistedProfile = preflightState?.securityProfile;
+  if (profile === undefined && persistedProfile === 'trusted-local') {
+    const literalLoopback =
+      validated.hostname === '127.0.0.1' ||
+      validated.hostname === '::1' ||
+      validated.hostname === '[::1]';
+    if (!literalLoopback || channelsRequested) {
+      throw new Error(
+        'trusted-local requires a literal loopback front door without Channels.',
+      );
+    }
+    profile = 'trusted-local';
+    expectedLoopbackAddress =
+      validated.hostname === '[::1]' ? '::1' : validated.hostname;
+  }
   const workerGatewayPreflight = resolveManagedLocalWorkerGatewayConfig(
-    { dataDirectory: dataDirectoryForPreflight },
-    process.env,
+    {
+      dataDirectory: dataDirectoryForPreflight,
+      defaultEnabled: profile === undefined,
+      ...(preflightDirInvalid ? { dbPath: ':memory:' } : {}),
+    },
+    workerGatewayOperatorEnv,
   );
   if (profile && workerGatewayPreflight.mode !== 'disabled') {
     throw new Error('trusted-local does not support Worker Gateway.');
   }
-  if (workerGatewayPreflight.mode === 'spawn') {
-    const persistedState = await readManagedLocalStateFile(
-      dataDirectoryForPreflight,
-    );
+  if (
+    workerGatewayPreflight.mode === 'spawn' &&
+    !preflightDirInvalid &&
+    (workerGatewayPreflight.publicPort > 0 ||
+      workerGatewayPreflight.providerPort > 0 ||
+      workerGatewayPreflight.proxyPort > 0)
+  ) {
     const reservedPorts = new Map<number, string>([
       [options.port, 'Managed local public port'],
     ]);
-    if (persistedState) {
+    if (preflightState) {
       reservedPorts.set(
-        persistedState.javaPort,
+        preflightState.javaPort,
         'Managed local Java control plane port',
       );
-      if (channelsRequested && persistedState.internalPort !== undefined) {
+      if (channelsRequested && preflightState.internalPort !== undefined) {
         reservedPorts.set(
-          persistedState.internalPort,
+          preflightState.internalPort,
           'Managed local channel internal port',
         );
       }
@@ -827,7 +885,20 @@ export async function runManagedLocalServe(
   );
   const local = await openManagedLocalState(validated.dataDirectory, {
     ...(options.team ? { team: true } : {}),
+    ...(profile === 'trusted-local'
+      ? { securityProfile: 'trusted-local' as const }
+      : {}),
     serverJarPath: runtime.serverJar,
+    ...(options.port > 0 ? { frontDoorPort: options.port } : {}),
+    ...(workerGatewayPreflight.mode === 'spawn'
+      ? {
+          gatewayPorts: {
+            publicPort: workerGatewayPreflight.publicPort,
+            providerPort: workerGatewayPreflight.providerPort,
+            proxyPort: workerGatewayPreflight.proxyPort,
+          },
+        }
+      : {}),
     ...(channelsRequested ? { requireInternalPort: true } : {}),
     ...(database.engine === 'mysql'
       ? { database, redactedSecrets: databaseSecrets }
@@ -837,6 +908,25 @@ export async function runManagedLocalServe(
       : {}),
   });
   const { state, directory } = local;
+  // The preflight restore covers the normal path; this covers a state file that
+  // was written by a concurrent instance between preflight and open.
+  if (profile === undefined && state.securityProfile === 'trusted-local') {
+    const literalLoopback =
+      validated.hostname === '127.0.0.1' ||
+      validated.hostname === '::1' ||
+      validated.hostname === '[::1]';
+    if (!literalLoopback || channelsRequested) {
+      // This branch can only fire when a concurrent writer replaced state.json
+      // between preflight and open; release the launcher lock before failing.
+      await local.release();
+      throw new Error(
+        'trusted-local requires a literal loopback front door without Channels.',
+      );
+    }
+    profile = 'trusted-local';
+    expectedLoopbackAddress =
+      validated.hostname === '[::1]' ? '::1' : validated.hostname;
+  }
   const channelInternalPort = channelsRequested
     ? state.internalPort
     : undefined;
@@ -943,15 +1033,16 @@ export async function runManagedLocalServe(
       // adapter cleanly deregisters its channel row on SIGTERM.
       await cleanup(async () => pendingChannelStartup);
       await cleanup(async () => managedChannels?.stopAll());
+      // Let any in-flight startup metadata write (such as syncBundledGateway)
+      // settle before closing personalWorker or stopping the gateway.
+      await cleanup(async () => pendingStartupMetaWrite);
       await cleanup(async () => personalWorker?.close());
       await cleanup(async () => pendingWorkerGatewayStartup);
       await cleanup(async () => workerGateway?.stop());
-      // Wait for any in-flight extraction, cache-fallback cleanup, startup
-      // metadata write, or background CDS training to finish before releasing
-      // the data-directory lock.
+      // Wait for any in-flight extraction, cache-fallback cleanup, or
+      // background CDS training to finish before releasing the lock.
       await cleanup(async () => javaLaunchPreparation);
       await cleanup(async () => pendingFallbackCleanup);
-      await cleanup(async () => pendingStartupMetaWrite);
       await cleanup(async () => cdsTraining?.cancel());
       // Stop the Hosted Harness before the Java control plane so open work
       // long-poll requests close immediately instead of stalling Tomcat
@@ -1072,15 +1163,30 @@ export async function runManagedLocalServe(
   };
 
   try {
-    const launcherBaseEnv: NodeJS.ProcessEnv = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([name]) => !isManagedLocalWorkerGatewayEnvKey(name),
-      ),
-    );
+    const launcherBaseEnv: NodeJS.ProcessEnv = {};
+    for (const [name, value] of Object.entries(process.env)) {
+      if (!isManagedLocalWorkerGatewayEnvKey(name)) {
+        launcherBaseEnv[name] = value;
+      }
+    }
     const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
-      { dataDirectory: directory },
-      process.env,
+      {
+        dataDirectory: directory,
+        defaultEnabled: profile === undefined,
+        defaultPorts: state.workerGatewayPorts,
+      },
+      workerGatewayOperatorEnv,
     );
+    if (profile && workerGatewayConfig.mode !== 'disabled') {
+      throw new Error('trusted-local does not support Worker Gateway.');
+    }
+    if (profile === undefined) {
+      const notice = describeDisabledDefaultWorkerGatewayNotice(
+        workerGatewayConfig,
+        workerGatewayOperatorEnv,
+      );
+      if (notice) writeStderrLine(notice);
+    }
     if (workerGatewayConfig.mode === 'spawn') {
       const reservedPorts = new Map<number, string>([
         [options.port, 'Managed local public port'],
@@ -1302,6 +1408,20 @@ export async function runManagedLocalServe(
             javaOperatorToken: state.brokerToken,
           }
         : undefined;
+    const spawnedGatewayOrigins = (): string[] => {
+      if (workerGatewayConfig.mode !== 'spawn') return [];
+      const origins = [new URL(workerGatewayConfig.publicUrl).origin];
+      const host = workerGatewayConfig.publicHost
+        .replace(/^\[|\]$/g, '')
+        .toLowerCase();
+      if (host === '::' || host === '::0' || host === '0:0:0:0:0:0:0:0') {
+        const ipv6Origin = new URL(
+          `http://[::1]:${workerGatewayConfig.publicPort}`,
+        ).origin;
+        if (!origins.includes(ipv6Origin)) origins.push(ipv6Origin);
+      }
+      return origins;
+    };
     const workerGatewayStartupPromise = startManagedLocalWorkerGateway(
       managedSpawn ?? workerGatewayConfig,
       {
@@ -1331,6 +1451,9 @@ export async function runManagedLocalServe(
           const detail = `worker-gateway exited unexpectedly (${sig ?? code}). See ${workerGatewayLogPath}`;
           appendLifecycleLog(workerGatewayLogPath, detail);
           writeStderrLine(`qwen serve --managed: ${detail}`);
+          for (const origin of spawnedGatewayOrigins()) {
+            void personalWorker?.stopIfPairedTo(origin).catch(() => {});
+          }
         },
       },
     );
@@ -1392,8 +1515,11 @@ export async function runManagedLocalServe(
       javaEnv['SPRING_CONFIG_IMPORT'] =
         'classpath:managed-s1-admission.properties';
       javaEnv[MANAGED_SECURITY_PROFILE_KEY] = profile;
-      if (options.team)
+      if (options.team && state.schemaVersion === 2) {
         javaEnv['QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED'] = 'true';
+        javaEnv['QWEN_MANAGED_AGENT_LOCAL_ADMIN_ACTOR_ID'] =
+          state.team.adminActorId;
+      }
       javaEnv['QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION'] = 'v1';
     }
     const aotEnabled = shouldEnableManagedLocalAot(
@@ -1727,11 +1853,35 @@ export async function runManagedLocalServe(
     const hostCliVersion = await getServeHost()
       .getVersion()
       .catch(() => undefined);
+    if (closing) throw new Error('Managed startup interrupted.');
     const normalizedHostCliVersion = normalizeHostVersion(hostCliVersion);
     const resolveHostCliVersion = () =>
       readCliEntryPackageVersion(runtime.cliEntry) ??
       normalizedHostCliVersion ??
       normalizeHostVersion(runtimeMetadata.cliVersion);
+    const isBundledGatewayAlive = () =>
+      workerGateway?.isProcessAlive() === true;
+    const getActiveGatewayOrigin = (): string | null => {
+      const spawnedAlive =
+        workerGatewayConfig.mode !== 'spawn' || isBundledGatewayAlive();
+      if (workerGatewayConfig.mode === 'disabled' || !spawnedAlive) return null;
+      return new URL(workerGatewayConfig.publicUrl).origin;
+    };
+    const getInactiveGatewayOrigins = (): string[] => {
+      const activeOrigin = getActiveGatewayOrigin();
+      const spawnedAlive =
+        workerGatewayConfig.mode !== 'spawn' || isBundledGatewayAlive();
+      return [
+        state.bundledGateway?.origin,
+        state.bundledGateway?.previousOrigin,
+        ...(!state.bundledGateway && state.workerGatewayPorts?.publicPort
+          ? [`http://127.0.0.1:${state.workerGatewayPorts.publicPort}`]
+          : []),
+        ...(!spawnedAlive ? spawnedGatewayOrigins() : []),
+      ].filter(
+        (origin): origin is string => !!origin && origin !== activeOrigin,
+      );
+    };
     personalWorker = new ManagedLocalPersonalWorker(
       directory,
       runtime.cliEntry,
@@ -1746,11 +1896,72 @@ export async function runManagedLocalServe(
           }
         : undefined,
       resolveHostCliVersion,
+      {
+        origins: spawnedGatewayOrigins(),
+        isAlive: isBundledGatewayAlive,
+        getActiveOrigin: getActiveGatewayOrigin,
+        getInactiveOrigins: getInactiveGatewayOrigins,
+      },
     );
+    if (managedSpawn) {
+      if (!isBundledGatewayAlive()) {
+        writeStderrLine(
+          'qwen serve --managed: bundled Worker Gateway exited before pairing sync. Its origins stay paused.',
+        );
+      } else {
+        const activeWorker = personalWorker;
+        const ownsPairing = managedSpawn.managementToken
+          ? async (nodeId: string) => {
+              if (!isBundledGatewayAlive()) {
+                throw new Error(
+                  'Bundled Worker Gateway exited before node lookup.',
+                );
+              }
+              const owned = await ownsBundledGatewayPairing(
+                {
+                  publicUrl: managedSpawn.publicUrl,
+                  managementToken: managedSpawn.managementToken!,
+                  tenantId,
+                  actorId,
+                },
+                nodeId,
+              );
+              if (!isBundledGatewayAlive()) {
+                throw new Error(
+                  'Bundled Worker Gateway exited during node lookup.',
+                );
+              }
+              return owned;
+            }
+          : undefined;
+        const trackedSync = Promise.resolve().then(() =>
+          local.syncBundledGateway?.(
+            managedSpawn.publicUrl,
+            activeWorker,
+            ownsPairing,
+          ),
+        );
+        pendingStartupMetaWrite = trackedSync.catch(() => {});
+        try {
+          await trackedSync;
+        } catch {
+          // The unmigrated origin stays recorded, so inactiveOrigins pauses the
+          // stale pairing while pairings to independent gateways still resume.
+          writeStderrLine(
+            'qwen serve --managed: could not update personal worker gateway address. Its old origin stays paused.',
+          );
+        } finally {
+          pendingStartupMetaWrite = undefined;
+        }
+        if (closing) throw new Error('Managed startup interrupted.');
+      }
+    }
     const management =
       workerGatewayConfig.mode === 'external'
         ? workerGatewayConfig
-        : managedSpawn;
+        : managedSpawn && isBundledGatewayAlive()
+          ? managedSpawn
+          : undefined;
     const managementSupported = Boolean(
       management?.managementToken &&
         management.publicUrl &&
@@ -1771,6 +1982,11 @@ export async function runManagedLocalServe(
             workerManagement: {
               publicUrl: management!.publicUrl,
               managementToken: management!.managementToken,
+              ...(managedSpawn && management === managedSpawn
+                ? {
+                    isAlive: isBundledGatewayAlive,
+                  }
+                : {}),
               ...(workerGatewayConfig.mode === 'external' &&
               externalWorkspaceShellEnabled
                 ? { capabilitySyncSignal: shutdownAbort.signal }
@@ -1867,6 +2083,7 @@ export async function runManagedLocalServe(
       );
       const restartEnv: NodeJS.ProcessEnv = {
         ...launcherBaseEnv,
+        ...workerGatewayOperatorEnv,
         ...Object.fromEntries(scrubbedDatabaseEnv),
       };
       scrubFileSourcedDelegation(restartEnv);
@@ -2054,7 +2271,11 @@ export async function runManagedLocalServe(
       await frontDoor.close();
       throw failure ?? new Error('Managed startup interrupted.');
     }
-    void personalWorker.resume().catch(() => {
+    // null indicates no live gateway is active: recorded inactiveOrigins stay
+    // paused while pairings to operator-managed gateways can still resume.
+    const activeOrigin = getActiveGatewayOrigin();
+    const inactiveOrigins = getInactiveGatewayOrigins();
+    void personalWorker.resume(inactiveOrigins, activeOrigin).catch(() => {
       writeStderrLine(
         'qwen serve --managed: could not resume personal worker.',
       );

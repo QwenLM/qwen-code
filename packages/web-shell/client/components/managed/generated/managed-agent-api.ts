@@ -721,7 +721,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. */
+        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. The Session may be ACTIVE, CLOSING or DELETING: a close or delete that waits for a lost Worker finishes after the confirmation. A stop in progress returns 503 runtime_broker_busy, and a Worker that its provider still reports as running returns 409 external_owner_recovery_worker_running without changing anything. */
         post: operations["confirmWebShellExternalSessionReattach"];
         delete?: never;
         options?: never;
@@ -4759,7 +4759,7 @@ export interface components {
             cursor?: string | null;
             limit?: number | null;
         };
-        /** @description A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no itemId or contentPartId, and that later deltas may name other Parts. Reload the transcript and resume after its lastSequence. A turn.recovery_blocked event means that the Turn stopped and waits for recovery. It is not terminal, and data.code is the errorCode of the Turn at that point. It is sent once for a block, not again for each recheck that finds the same block. A later event of the Turn other than stream.reconciled shows that the Turn went on or, if terminal, that it ended. The Session recovery query gives the current state and the allowed actions. */
+        /** @description A committed event, replayed with the versions and identity it was accepted with. A stream.reconciled event is the exception: it means that Harness recovery retracted earlier deltas of its Turn, which now have empty text and no itemId or contentPartId, and that later deltas may name other Parts. Reload the transcript and resume after its lastSequence. A turn.recovery_blocked event means that the Turn stopped and waits for recovery. It is not terminal, and data.code is the errorCode of the Turn at that point. It is sent once for a block, not again for each recheck that finds the same block. A later event of the Turn other than stream.reconciled shows that the Turn went on or, if terminal, that it ended. A turnId that starts with wake_ names a Turn that the Harness started itself, for example for a loop or for a finished background task. data.source of its turn.started event names what started it: loop, automation, monitor, child_agent, workflow, session_delegation, session_message or pr_event. Such a Turn has no Turn resource and no tool events, its text arrives once per model round, and it has events only if its reply has text. The Session recovery query gives the current state and the allowed actions. */
         WebShellEvent: {
             /** @default 1 */
             schemaVersion?: number;
@@ -5342,6 +5342,12 @@ export interface components {
             pendingQuestion?: boolean;
             /** @description GitHub pull requests bound to the Session, projected from durable Session records. */
             prs?: components["schemas"]["WebShellSessionPr"][];
+            /** @description Prompts admitted but not yet started for this Session. Absent when zero or when the Session is not ACTIVE. */
+            queuedMessageCount?: number;
+            /** @description True while a background shell, monitor, child agent or workflow record is in any non-terminal task state (not completed, failed, cancelled or recovery_blocked). Absent when false or when the Session is not ACTIVE. */
+            hasRunningBackgroundTasks?: boolean;
+            /** @description Visible public child Sessions this actor may open. Absent when zero. */
+            childSessionCount?: number;
         };
         WebShellSessionApproval: {
             /** @description Execution approval can change during a Turn when true. Missing means idle-only; Plan changes remain idle-only. */
@@ -5967,6 +5973,13 @@ export interface components {
             /** Format: int64 */
             completedAt?: number | null;
             errorCode?: string | null;
+            /** @description Consecutive failed attempts of an active, not recovery-blocked, not action-parked Turn. This is consecutive_failures, not the cumulative retry_count pacing counter reported by the status resource. */
+            retryCount?: number | null;
+            /**
+             * Format: int64
+             * @description Epoch milliseconds of the next retry while the Turn backs off. Absent once that moment has passed; the retry may already be in flight.
+             */
+            retryAfter?: number | null;
         };
         /** @description Durable Turn input or cancellation admission. The operation identifies the saved command and remains stable across idempotent retries. */
         WebShellTurnAdmission: {

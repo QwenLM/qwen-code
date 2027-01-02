@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
-import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
@@ -120,8 +119,7 @@ final class RuntimeToolAcknowledgements {
         var original = session.getSession();
         var authority = binding.getRequest().getScope().getLifecycleAuthority();
         if (external && authority != null) {
-            original = new RuntimeSession(original.getHarnessSessionId(), original.getRuntimeSessionId(),
-                    original.getTurnKind(), original.getScope().withLifecycleAuthority(authority));
+            original = original.withLifecycleAuthority(authority);
         }
         if (measured) {
             if (RuntimeToolMeasurements.locallySettledWithoutDiagnostics(

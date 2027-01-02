@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOpera
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSummaryMetrics;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
@@ -184,6 +185,10 @@ public interface SessionQueryStore {
     /** The latest Turn of each given Session, in one round trip. */
     public Map<String, TurnSummary> findLatestTurns(String tenantId,
             List<String> sessionIds);
+
+    /** Batched summary counters for the given Sessions, in one round trip. */
+    public Map<String, SessionSummaryMetrics> findSessionSummaryMetrics(
+            String tenantId, String actorId, List<String> sessionIds);
 
     /**
      * A page of a Session's Turns, newest first: by creation time, then by

@@ -17,6 +17,7 @@ import {
   statSync,
 } from 'node:fs';
 import path from 'node:path';
+import { isDelegationFileSourced } from './managed-local-delegation-env.js';
 import {
   assertExternalWorkspaceShellApprovalMode,
   buildManagedLocalExternalShellJavaEnv,
@@ -77,6 +78,13 @@ interface GatewaySpawnOptions {
 
 export interface ManagedLocalWorkerGatewayInput extends GatewaySpawnOptions {
   readonly enabled?: boolean;
+  readonly defaultEnabled?: boolean;
+  readonly defaultPorts?: Partial<
+    Pick<
+      ManagedLocalWorkerGatewaySpawnConfig,
+      'publicPort' | 'providerPort' | 'proxyPort'
+    >
+  >;
   readonly externalShell?: boolean;
   readonly url?: string;
   readonly providerUrl?: string;
@@ -104,6 +112,11 @@ export interface ManagedLocalWorkerGatewayInput extends GatewaySpawnOptions {
 export interface ManagedLocalWorkerGatewayDisabledConfig {
   readonly mode: 'disabled';
   readonly enabled: false;
+  /**
+   * Set only when an implicit bundled default could not start. Explicit opt-in
+   * still throws, and callers surface this as the reason for the notice.
+   */
+  readonly defaultUnavailable?: 'entry' | 'sqlite' | 'probe';
 }
 
 export interface ManagedLocalWorkerGatewayExternalConfig {
@@ -180,6 +193,7 @@ export interface ManagedLocalWorkerGatewayHandle {
   readonly providerUrl?: string;
   readonly proxyOrigin?: string;
   readonly pid?: number;
+  isProcessAlive: () => boolean;
   probeHealth: () => Promise<WorkerGatewayHealthResult>;
   getStatus: () => ManagedLocalWorkerGatewayStatus;
   stop: () => Promise<void>;
@@ -330,6 +344,7 @@ function isWildcardBindHost(host: string): boolean {
   return (
     normalized === '0.0.0.0' ||
     normalized === '::' ||
+    normalized === '::0' ||
     normalized === '0:0:0:0:0:0:0:0'
   );
 }
@@ -340,7 +355,7 @@ function bindAddressesCollide(
   hostB: string,
   portB: number,
 ): boolean {
-  if (portA !== portB) {
+  if (!portA || portA !== portB) {
     return false;
   }
   const a = hostA.replace(/^\[|\]$/g, '').toLowerCase();
@@ -744,12 +759,163 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
   return returnPath;
 }
 
+const BUNDLED_DEFAULT_SUPPRESSOR_ENV_KEYS = [
+  MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry,
+  MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.publicHost,
+  MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerHost,
+  MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyHost,
+] as const;
+
+function hasBundledWorkerGatewayDefaultSuppressor(
+  env: NodeJS.ProcessEnv,
+): boolean {
+  return (
+    !readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]) &&
+    BUNDLED_DEFAULT_SUPPRESSOR_ENV_KEYS.some((key) =>
+      Boolean(readTrimmed(env[key])),
+    )
+  );
+}
+
+const MAX_PAIRING_OWNERSHIP_RESPONSE_BYTES = 1024 * 1024;
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('Worker gateway node lookup response exceeded limit.');
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Worker gateway node lookup response exceeded limit.');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export async function ownsBundledGatewayPairing(
+  params: {
+    publicUrl: string;
+    managementToken: string;
+    tenantId: string;
+    actorId: string;
+  },
+  nodeId: string,
+): Promise<boolean> {
+  const response = await fetch(
+    `${params.publicUrl}/v1/personal-workers/nodes?includeRevoked=true`,
+    {
+      headers: {
+        'X-Qwen-Management-Token': params.managementToken,
+        'X-Qwen-Tenant-Id': params.tenantId,
+        'X-Qwen-Actor-Id': params.actorId,
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5_000),
+    },
+  );
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`Worker gateway node lookup failed (${response.status}).`);
+  }
+  const text = await readBoundedResponseText(
+    response,
+    MAX_PAIRING_OWNERSHIP_RESPONSE_BYTES,
+  );
+  const body = JSON.parse(text) as {
+    nodes?: Array<{ nodeId?: unknown }>;
+  };
+  if (!Array.isArray(body?.nodes)) {
+    throw new Error('Invalid worker gateway node lookup response.');
+  }
+  return body.nodes.some((node) => node?.nodeId === nodeId);
+}
+
+export function inspectManagedLocalDataDirectoryPreflight(
+  directory: string,
+): 'symlink' | 'not_directory' | 'invalid' | undefined {
+  if (!directory) return undefined;
+  if (directory.includes('\0')) return 'invalid';
+  let cursor = path.resolve(directory);
+  let leaf = true;
+  for (;;) {
+    try {
+      const stat = lstatSync(cursor, { throwIfNoEntry: false });
+      if (stat) {
+        if (stat.isSymbolicLink()) {
+          if (leaf) return 'symlink';
+          try {
+            const target = statSync(cursor);
+            return target.isDirectory() ? undefined : 'not_directory';
+          } catch {
+            return 'not_directory';
+          }
+        }
+        return stat.isDirectory() ? undefined : 'not_directory';
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return undefined;
+    cursor = parent;
+    leaf = false;
+  }
+}
+
+export function scrubFileSourcedWorkerGatewayEnv(env: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(env)) {
+    const normalized = key.replace(/\./g, '_').toUpperCase();
+    if (
+      (normalized === 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY' ||
+        normalized.startsWith('QWEN_MANAGED_LOCAL_WORKER_GATEWAY_')) &&
+      isDelegationFileSourced(key)
+    ) {
+      delete env[key];
+    }
+  }
+}
+
+export function describeDisabledDefaultWorkerGatewayNotice(
+  config: ManagedLocalWorkerGatewayConfig,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  if (config.mode !== 'disabled') return undefined;
+  if (config.defaultUnavailable === 'sqlite') {
+    return 'qwen serve --managed: built-in Worker Gateway is disabled because this runtime lacks node:sqlite (Node.js >= 22.13). Set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.';
+  }
+  if (config.defaultUnavailable === 'probe') {
+    return 'qwen serve --managed: built-in Worker Gateway is disabled because the node:sqlite probe could not run (spawn failure or signal), not because SQLite is known to be missing. Set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.';
+  }
+  if (config.defaultUnavailable === 'entry') {
+    return 'qwen serve --managed: built-in Worker Gateway is disabled because the bundled worker-gateway entry was not found. Build the workspace or set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.';
+  }
+  if (hasBundledWorkerGatewayDefaultSuppressor(env)) {
+    return 'qwen serve --managed: built-in Worker Gateway is disabled because custom entry or bind host settings require explicit QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true.';
+  }
+  return undefined;
+}
+
 /**
- * Pure, side-effect-free option resolver for the optional Managed Local
- * `worker-gateway` integration. Returns `{ mode: 'disabled', enabled: false }`
- * unless explicitly opted in via `input` or the provided `env` map. Performs a
- * read-only entry-file and SQLite dbPath validation for spawn mode against
- * `cwd`, matching the child process working directory.
+ * Only personal Managed Local launches opt into the bundled default. Validate
+ * the entry and SQLite path relative to the gateway child's working directory.
  */
 export function resolveManagedLocalWorkerGatewayConfig(
   input: ManagedLocalWorkerGatewayInput = {},
@@ -850,7 +1016,18 @@ export function resolveManagedLocalWorkerGatewayConfig(
     };
   }
 
-  if (enabled !== true) {
+  // Implicit default only starts the bundled loopback gateway so ambient
+  // custom entry paths or non-loopback bind hosts still require explicit opt-in.
+  const useBundledDefault =
+    input.defaultEnabled &&
+    !input.entryPath &&
+    !input.command &&
+    !input.args &&
+    !input.publicHost &&
+    !input.providerHost &&
+    !input.proxyHost &&
+    !BUNDLED_DEFAULT_SUPPRESSOR_ENV_KEYS.some((key) => readTrimmed(env[key]));
+  if (enabled !== true && !useBundledDefault) {
     if (externalShell) {
       throw new Error(
         `External workspace Shell (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell}=true) requires the worker gateway to be enabled (set ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled}=true or ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url}).`,
@@ -865,6 +1042,8 @@ export function resolveManagedLocalWorkerGatewayConfig(
     );
   }
 
+  // Only implicit startup defers missing ports to the locked instance state.
+  const allocatePorts = enabled === undefined && useBundledDefault;
   const publicHost = normalizeHost(
     input.publicHost,
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.publicHost],
@@ -873,7 +1052,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
   const publicPort = parsePort(
     input.publicPort,
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.publicPort],
-    DEFAULT_WORKER_GATEWAY_PUBLIC_PORT,
+    allocatePorts
+      ? (input.defaultPorts?.publicPort ?? 0)
+      : DEFAULT_WORKER_GATEWAY_PUBLIC_PORT,
     'worker gateway publicPort',
   );
   const providerHost = normalizeHost(
@@ -884,7 +1065,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
   const providerPort = parsePort(
     input.providerPort,
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerPort],
-    DEFAULT_WORKER_GATEWAY_PROVIDER_PORT,
+    allocatePorts
+      ? (input.defaultPorts?.providerPort ?? 0)
+      : DEFAULT_WORKER_GATEWAY_PROVIDER_PORT,
     'worker gateway providerPort',
   );
   const proxyHost = normalizeHost(
@@ -895,7 +1078,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
   const proxyPort = parsePort(
     input.proxyPort,
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyPort],
-    DEFAULT_WORKER_GATEWAY_PROXY_PORT,
+    allocatePorts
+      ? (input.defaultPorts?.proxyPort ?? 0)
+      : DEFAULT_WORKER_GATEWAY_PROXY_PORT,
     'worker gateway proxyPort',
   );
 
@@ -951,6 +1136,12 @@ export function resolveManagedLocalWorkerGatewayConfig(
         ? [entryPath]
         : [];
   if (input.command === undefined && args.length === 0) {
+    // An implicit bundled default must never stop `serve --managed` from
+    // starting on a checkout or install without the gateway bundle, unless
+    // externalShell explicitly requires the gateway.
+    if (useBundledDefault && enabled !== true && !externalShell) {
+      return { mode: 'disabled', enabled: false, defaultUnavailable: 'entry' };
+    }
     throw new Error(
       `Spawn mode requires entryPath, command/args, or ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry} pointing to worker-gateway CLI.`,
     );
@@ -979,7 +1170,25 @@ export function resolveManagedLocalWorkerGatewayConfig(
   }
   const officialEntry = isOfficialWorkerGatewayCommand(command, args);
   if (officialEntry) {
-    assertWorkerGatewaySqliteSupport(command);
+    try {
+      assertWorkerGatewaySqliteSupport(command);
+    } catch (error) {
+      // Node 22.0-22.12 and locked-down runtimes cannot run the bundled
+      // gateway; keep the daemon usable instead of failing every startup,
+      // unless externalShell explicitly requires the gateway.
+      if (useBundledDefault && enabled !== true && !externalShell) {
+        return {
+          mode: 'disabled',
+          enabled: false,
+          defaultUnavailable:
+            error instanceof WorkerGatewaySqliteProbeError &&
+            error.kind === 'absent'
+              ? 'sqlite'
+              : 'probe',
+        };
+      }
+      throw error;
+    }
   }
   const effectiveManagementToken =
     managementToken ??
@@ -1144,19 +1353,81 @@ function isOfficialWorkerGatewayCommand(
 }
 
 let verifiedSqliteInterpreter: string | undefined;
+// A failure is memoized too: the implicit default resolves twice per startup,
+// and a transient first failure followed by a success would leave the port
+// allocation skipped while the second resolve asks for spawn ports.
+let failedSqliteProbe:
+  | {
+      command: string;
+      kind: 'absent' | 'probe';
+      message: string;
+      cause?: unknown;
+    }
+  | undefined;
+
+export class WorkerGatewaySqliteProbeError extends Error {
+  constructor(
+    readonly kind: 'absent' | 'probe',
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
+    this.name = 'WorkerGatewaySqliteProbeError';
+  }
+}
+
+/** Test-only: the memo is process-global and would hide later probe results. */
+export function resetWorkerGatewaySqliteProbeForTesting(): void {
+  verifiedSqliteInterpreter = undefined;
+  failedSqliteProbe = undefined;
+}
 
 function assertWorkerGatewaySqliteSupport(command: string): void {
   // Startup and restart resolve the same config repeatedly. The child may use
   // a different interpreter or run without the parent's experimental flags.
   if (verifiedSqliteInterpreter === command) return;
+  if (failedSqliteProbe?.command === command) {
+    throw new WorkerGatewaySqliteProbeError(
+      failedSqliteProbe.kind,
+      failedSqliteProbe.message,
+      failedSqliteProbe.cause === undefined
+        ? undefined
+        : { cause: failedSqliteProbe.cause },
+    );
+  }
+  const fail = (
+    kind: 'absent' | 'probe',
+    message: string,
+    cause?: unknown,
+  ): never => {
+    failedSqliteProbe = { command, kind, message, cause };
+    throw new WorkerGatewaySqliteProbeError(
+      kind,
+      message,
+      cause === undefined ? undefined : { cause },
+    );
+  };
   const result = spawnSync(
     command,
     ['--input-type=module', '-e', "import { DatabaseSync } from 'node:sqlite'"],
     { env: {}, stdio: 'ignore', timeout: 5_000 },
   );
-  if (result.error) throw result.error;
+  if (result.error) {
+    fail(
+      'probe',
+      `Could not run the node:sqlite probe: ${result.error.message}`,
+      result.error,
+    );
+  }
+  if (result.status === null) {
+    fail(
+      'probe',
+      `The node:sqlite probe was terminated by ${result.signal ?? 'a signal'}.`,
+    );
+  }
   if (result.status !== 0) {
-    throw new Error(
+    fail(
+      'absent',
       'The bundled worker gateway requires node:sqlite. Use Node.js 22.13 or newer with SQLite enabled.',
     );
   }
@@ -1194,6 +1465,7 @@ export function assertWorkerGatewaySpawnPortsAvailable(
     ['providerPort', config.providerPort],
     ['proxyPort', config.proxyPort],
   ] as const) {
+    if (port === 0) continue;
     const conflict = reservedPorts.get(port);
     if (conflict) {
       throw new Error(
@@ -1207,6 +1479,9 @@ export function buildManagedLocalWorkerGatewaySpawnEnv(
   config: ManagedLocalWorkerGatewaySpawnConfig,
   baseEnv: NodeJS.ProcessEnv = {},
 ): NodeJS.ProcessEnv {
+  if (!config.publicPort || !config.providerPort || !config.proxyPort) {
+    throw new Error('Worker gateway ports have not been allocated.');
+  }
   const sanitizedBaseEnv = Object.fromEntries(
     Object.entries(baseEnv).filter(
       ([name]) =>
@@ -1546,11 +1821,18 @@ export async function startManagedLocalWorkerGateway(
   config: ManagedLocalWorkerGatewayConfig,
   options: StartManagedLocalWorkerGatewayOptions = {},
 ): Promise<ManagedLocalWorkerGatewayHandle> {
+  if (
+    config.mode === 'spawn' &&
+    (!config.publicPort || !config.providerPort || !config.proxyPort)
+  ) {
+    throw new Error('Worker gateway ports have not been allocated.');
+  }
   if (config.mode === 'disabled') {
     return {
       enabled: false,
       mode: 'disabled',
       config,
+      isProcessAlive: () => false,
       probeHealth: async () => ({
         ok: false,
         url: '',
@@ -1614,6 +1896,7 @@ export async function startManagedLocalWorkerGateway(
       publicUrl: config.publicUrl,
       providerUrl: config.providerUrl,
       proxyOrigin: config.proxyOrigin,
+      isProcessAlive: () => true,
       probeHealth,
       getStatus: () => ({
         enabled: true,
@@ -1762,11 +2045,18 @@ export async function startManagedLocalWorkerGateway(
       failStartupIfActive();
       resolve();
     });
+    let unexpectedExitNotified = false;
+    const notifyUnexpectedExit = () => {
+      if (unexpectedExitNotified || spawnError || stopping) return;
+      unexpectedExitNotified = true;
+      options.onUnexpectedExit?.(exitCode, exitSignal);
+    };
     child.once('exit', (code, signal) => {
       exited = true;
       exitCode = code;
       exitSignal = signal;
       healthy = false;
+      notifyUnexpectedExit();
       resolve();
     });
     // 'exit' can fire before the final stderr chunks are delivered; wait for
@@ -1778,9 +2068,7 @@ export async function startManagedLocalWorkerGateway(
         exitSignal = signal;
         healthy = false;
       }
-      if (!spawnError && !stopping) {
-        options.onUnexpectedExit?.(exitCode, exitSignal);
-      }
+      notifyUnexpectedExit();
       failStartupIfActive();
       resolve();
     });
@@ -1802,7 +2090,7 @@ export async function startManagedLocalWorkerGateway(
   };
 
   const probeHealth = async (): Promise<WorkerGatewayHealthResult> => {
-    if (exited) {
+    if (exited || stopping || spawnError) {
       healthy = false;
       return {
         ok: false,
@@ -1816,7 +2104,7 @@ export async function startManagedLocalWorkerGateway(
       timeoutMs: healthTimeoutMs,
       fetchImpl,
     });
-    if (exited || spawnError) {
+    if (exited || stopping || spawnError) {
       healthy = false;
       return {
         ok: false,
@@ -1957,6 +2245,7 @@ export async function startManagedLocalWorkerGateway(
     providerUrl: config.providerUrl,
     proxyOrigin: config.proxyOrigin,
     pid: child.pid,
+    isProcessAlive: () => !exited && !stopping && !spawnError,
     probeHealth,
     getStatus: () => ({
       enabled: true,
