@@ -314,6 +314,13 @@ describe('TerminalPanel', () => {
     );
     expect(preview).toBeDefined();
     expect(preview!.closest('[data-vaul-no-drag]')).not.toBeNull();
+    const enter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => preview!.dispatchEvent(enter));
+    expect(enter.defaultPrevented).toBe(false);
     act(() => preview!.click());
     expect(openFile).toHaveBeenCalledExactlyOnceWith('src/a.ts', {
       line: 4,

@@ -377,6 +377,36 @@ describe('artifactUtils', () => {
     ).toBe(true);
   });
 
+  it('does not strip single-slash absolute paths against a UNC root', () => {
+    expect(
+      stripWorkspacePath('/server/share/repo/A.ts', '\\\\server\\share\\repo'),
+    ).toBe('/server/share/repo/A.ts');
+    expect(
+      isSamePath(
+        '/server/share/repo/A.ts',
+        '\\\\server\\share\\repo\\a.ts',
+        '\\\\server\\share\\repo',
+      ),
+    ).toBe(false);
+  });
+
+  it('does not conflate a workspace root with a same-named child', () => {
+    expect(
+      isSamePath(
+        '/workspace/project',
+        '/workspace/project',
+        '/workspace/project',
+      ),
+    ).toBe(true);
+    expect(
+      isSamePath(
+        '/workspace/project/project',
+        '/workspace/project',
+        '/workspace/project',
+      ),
+    ).toBe(false);
+  });
+
   it('prefers the artifact type from metadata', () => {
     const artifact = {
       kind: 'other',

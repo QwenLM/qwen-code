@@ -54,7 +54,25 @@ export function syncFanoutParams(origins: readonly string[]): void {
   window.history.replaceState(window.history.state, '', url);
 }
 
-const LOOPBACK_HOSTNAME_ALIASES = new Set([
+function isIpv4LoopbackHostname(hostname: string): boolean {
+  const ipv4 = hostname.split('.');
+  return (
+    ipv4.length === 4 &&
+    ipv4[0] === '127' &&
+    ipv4.slice(1).every((part) => /^\d+$/u.test(part) && Number(part) <= 255)
+  );
+}
+
+export function isLoopbackHostname(hostname: string): boolean {
+  return (
+    hostname === 'localhost' ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    isIpv4LoopbackHostname(hostname)
+  );
+}
+
+const PREVIEW_LOOPBACK_HOST_ALIASES = new Set([
   '0.0.0.0',
   '[::1]',
   'host.docker.internal',
@@ -68,20 +86,13 @@ const LOOPBACK_HOSTNAME_ALIASES = new Set([
   'localhost6.localdomain6',
 ]);
 
-export function isLoopbackHostname(hostname: string): boolean {
+export function isLoopbackPreviewHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.+$/u, '');
-  if (
-    LOOPBACK_HOSTNAME_ALIASES.has(host) ||
-    host === '::1' ||
-    host.endsWith('.localhost')
-  ) {
-    return true;
-  }
-  const ipv4 = host.split('.');
   return (
-    ipv4.length === 4 &&
-    ipv4[0] === '127' &&
-    ipv4.slice(1).every((part) => /^\d+$/u.test(part) && Number(part) <= 255)
+    PREVIEW_LOOPBACK_HOST_ALIASES.has(host) ||
+    host === '::1' ||
+    host.endsWith('.localhost') ||
+    isIpv4LoopbackHostname(host)
   );
 }
 

@@ -1,4 +1,4 @@
-import { isLoopbackHostname } from '../../config/daemon';
+import { isLoopbackPreviewHostname } from '../../config/daemon';
 
 export interface WebPreviewState {
   url: string;
@@ -6,13 +6,13 @@ export interface WebPreviewState {
 }
 
 export function isLoopbackPreviewHost(hostname: string): boolean {
-  return isLoopbackHostname(hostname);
+  return isLoopbackPreviewHostname(hostname);
 }
 
 function protectedOrigin(url: URL): string {
   const normalized = new URL(url);
   normalized.hostname = normalized.hostname.replace(/\.$/, '');
-  if (isLoopbackHostname(normalized.hostname)) {
+  if (isLoopbackPreviewHostname(normalized.hostname)) {
     normalized.hostname = 'localhost';
   }
   return normalized.origin;

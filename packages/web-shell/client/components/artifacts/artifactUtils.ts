@@ -492,6 +492,10 @@ export function stripWorkspacePath(
   const normalizedPath = normalizeInput(path);
   const normalizedCwd = workspaceCwd ? normalizeInput(workspaceCwd) : '';
   if (!normalizedCwd) return normalizedPath;
+  const rootIsUnc =
+    workspaceCwd?.startsWith('\\\\') || workspaceCwd?.startsWith('//');
+  const pathIsUnc = path.startsWith('\\\\') || path.startsWith('//');
+  if (rootIsUnc && !pathIsUnc) return normalizedPath;
   const samePath = windows
     ? normalizedPath.toLowerCase() === normalizedCwd.toLowerCase()
     : normalizedPath === normalizedCwd;
@@ -506,17 +510,39 @@ export function stripWorkspacePath(
   return contained ? normalizedPath.slice(prefix.length) : normalizedPath;
 }
 
+function isSameNormalizedPath(
+  left: string,
+  right: string,
+  windows: boolean,
+): boolean {
+  return windows ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
 export function isSamePath(
   left: string | undefined,
   right: string | undefined,
   workspaceCwd?: string,
 ): boolean {
+  const windows = workspaceUsesWindowsPaths(workspaceCwd);
+  if (workspaceCwd) {
+    const normalizeInput = windows ? normalizePath : normalizePosixPath;
+    const normalizedCwd = normalizeInput(workspaceCwd);
+    const leftRoot = isSameNormalizedPath(
+      normalizeInput(left ?? ''),
+      normalizedCwd,
+      windows,
+    );
+    const rightRoot = isSameNormalizedPath(
+      normalizeInput(right ?? ''),
+      normalizedCwd,
+      windows,
+    );
+    if (leftRoot !== rightRoot) return false;
+  }
   const normalizedLeft = stripWorkspacePath(left ?? '', workspaceCwd);
   const normalizedRight = stripWorkspacePath(right ?? '', workspaceCwd);
   if (!normalizedLeft) return false;
-  return workspaceUsesWindowsPaths(workspaceCwd)
-    ? normalizedLeft.toLowerCase() === normalizedRight.toLowerCase()
-    : normalizedLeft === normalizedRight;
+  return isSameNormalizedPath(normalizedLeft, normalizedRight, windows);
 }
 
 const ARTIFACT_PREVIEW_CSP =
@@ -937,7 +963,11 @@ export async function runArtifactLibrarySessionJump(
 }
 
 export function fileExtensionLabel(value: string): string {
-  const name = normalizePath(value).split('/').filter(Boolean).at(-1) ?? value;
+  const normalized = /^[a-zA-Z]:[\\/]|^\\\\|^\/\//.test(value)
+    ? normalizePath(value)
+    : value;
+  const name =
+    normalized.replace(/\/+$/, '').split('/').filter(Boolean).at(-1) ?? value;
   const extension = name.includes('.')
     ? name.split('.').pop()?.toLowerCase()
     : '';

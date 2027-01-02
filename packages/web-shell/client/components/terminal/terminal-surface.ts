@@ -57,6 +57,7 @@ interface TerminalHost {
   term: Terminal;
   fit: FitAddon;
   host: HTMLDivElement;
+  tooltip: HTMLDivElement;
 }
 
 /**
@@ -84,6 +85,7 @@ export class TerminalSurface {
     | { replay: boolean; handlesPrimaryDa: boolean; exited: boolean }
     | undefined;
   private restoring: TerminalHost | undefined;
+  private currentHost: TerminalHost | undefined;
   private disposed = false;
   private endedFlag = false;
 
@@ -98,6 +100,7 @@ export class TerminalSurface {
     const created = this.createTerminal();
     this.term = created.term;
     this.fitAddon = created.fit;
+    this.currentHost = created;
     this.container.replaceChildren(created.host);
     this.input = this.listen(this.term);
     this.resizeObserver = new ResizeObserver(() => {
@@ -178,6 +181,7 @@ export class TerminalSurface {
     const tooltip = document.createElement('div');
     tooltip.setAttribute('data-terminal-link-preview', '');
     tooltip.setAttribute('role', 'tooltip');
+    tooltip.setAttribute('aria-live', 'polite');
     tooltip.hidden = true;
     Object.assign(tooltip.style, {
       position: 'fixed',
@@ -198,6 +202,28 @@ export class TerminalSurface {
     const hideTooltip = () => {
       tooltip.hidden = true;
     };
+    const showTooltip = (event: MouseEvent, text: string) => {
+      if (!text) {
+        hideTooltip();
+        return;
+      }
+      tooltip.textContent = text;
+      tooltip.hidden = false;
+      tooltip.style.left = '0px';
+      tooltip.style.top = '0px';
+      const rect = tooltip.getBoundingClientRect();
+      const margin = 4;
+      const maxLeft = Math.max(
+        margin,
+        (window.innerWidth || 0) - rect.width - margin,
+      );
+      const maxTop = Math.max(
+        margin,
+        (window.innerHeight || 0) - rect.height - margin,
+      );
+      tooltip.style.left = `${Math.min(Math.max(margin, event.clientX + 12), maxLeft)}px`;
+      tooltip.style.top = `${Math.min(Math.max(margin, event.clientY + 12), maxTop)}px`;
+    };
     const term = new Terminal({
       allowProposedApi: true,
       cursorBlink: true,
@@ -206,16 +232,11 @@ export class TerminalSurface {
       theme: this.term?.options.theme ?? xtermTheme(this.theme),
       // OSC 8 can hide a different destination behind the selected text.
       linkHandler: {
-        activate() {},
+        activate(event, text) {
+          showTooltip(event, text);
+        },
         hover(event, text) {
-          if (!text) {
-            hideTooltip();
-            return;
-          }
-          tooltip.textContent = text;
-          tooltip.hidden = false;
-          tooltip.style.left = `${event.clientX + 12}px`;
-          tooltip.style.top = `${event.clientY + 12}px`;
+          showTooltip(event, text);
         },
         leave: hideTooltip,
       },
@@ -226,8 +247,8 @@ export class TerminalSurface {
     term.loadAddon(fit);
     term.parser.registerCsiHandler({ final: 'c' }, () => handlesPrimaryDa);
     term.open(host);
-    host.appendChild(tooltip);
-    return { term, fit, host };
+    document.body.append(tooltip);
+    return { term, fit, host, tooltip };
   }
 
   private listen(term: Terminal) {
@@ -314,6 +335,7 @@ export class TerminalSurface {
   /** Dispose a pending replay successor, e.g. on an unexpected close. */
   abortRestore(): void {
     this.restoring?.term.dispose();
+    this.restoring?.tooltip.remove();
     this.restoring = undefined;
   }
 
@@ -426,6 +448,8 @@ export class TerminalSurface {
       this.fitAddon = next.fit;
       this.input = liveInput ?? this.listen(next.term);
       this.restoring = undefined;
+      this.currentHost?.tooltip.remove();
+      this.currentHost = next;
       this.container.replaceChildren(next.host);
       current.dispose();
       next.fit.fit();
@@ -445,7 +469,10 @@ export class TerminalSurface {
     this.unsubscribeFontScale();
     this.input.dispose();
     this.restoring?.term.dispose();
+    this.restoring?.tooltip.remove();
     this.term?.dispose();
+    this.currentHost?.tooltip.remove();
+    this.currentHost = undefined;
     this.container.replaceChildren();
     this.term = null;
     this.fitAddon = null;

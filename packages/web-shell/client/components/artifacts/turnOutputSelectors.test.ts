@@ -900,6 +900,75 @@ describe('turnOutputSelectors', () => {
     });
   });
 
+  it('keeps POSIX literal backslash filenames distinct for artifacts and diffs', () => {
+    const messages = [
+      userMessage('u1', 'edit both files'),
+      toolGroup('tg1', [
+        {
+          callId: 'write-1',
+          toolName: 'write_file',
+          status: 'completed',
+          args: { file_path: 'src/foo\\bar.ts', content: 'a' },
+        },
+        {
+          callId: 'write-2',
+          toolName: 'write_file',
+          status: 'completed',
+          args: { file_path: 'src/foo/bar.ts', content: 'b' },
+        },
+      ]),
+    ];
+    const artifactsByTurn = new Map([
+      [
+        'u1',
+        [
+          {
+            id: 'a1',
+            workspacePath: 'src/foo/bar.ts',
+          },
+        ] as DaemonSessionArtifact[],
+      ],
+    ]);
+    const changes = getFileChangesByTurn(
+      messages,
+      artifactsByTurn,
+      '/project',
+    ).get('u1');
+    expect(changes).toHaveLength(2);
+    expect(
+      changes?.find((change) => change.path === 'src/foo\\bar.ts')?.isArtifact,
+    ).toBe(false);
+    expect(
+      changes?.find((change) => change.path === 'src/foo/bar.ts')?.isArtifact,
+    ).toBe(true);
+  });
+
+  it('merges Windows file changes that differ only by case', () => {
+    const messages = [
+      userMessage('u1', 'edit file twice'),
+      toolGroup('tg1', [
+        {
+          callId: 'write-1',
+          toolName: 'write_file',
+          status: 'completed',
+          args: { file_path: 'C:\\PROJECT\\SRC\\a.ts', content: 'a' },
+        },
+        {
+          callId: 'write-2',
+          toolName: 'write_file',
+          status: 'completed',
+          args: { file_path: 'c:\\project\\src\\a.ts', content: 'b' },
+        },
+      ]),
+    ];
+    const changes = getFileChangesByTurn(
+      messages,
+      new Map(),
+      'C:\\project',
+    ).get('u1');
+    expect(changes).toHaveLength(1);
+  });
+
   it('extracts write_file changes from args content', () => {
     const messages = [
       userMessage('u1', 'write file'),

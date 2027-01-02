@@ -14,6 +14,7 @@ import {
   isSamePath,
   isWebPreviewSnapshotArtifact,
   normalizePath,
+  normalizePosixPath,
   stripWorkspacePath,
 } from './artifactUtils';
 
@@ -464,8 +465,8 @@ export function getFileChangesByTurn(
     const artifactPaths = new Set(
       (artifactsByTurn.get(currentTurnId) ?? [])
         .flatMap((artifact) => [
-          normalizePath(artifact.workspacePath),
-          normalizePath(artifact.linkedSource?.workspacePath),
+          artifact.workspacePath,
+          artifact.linkedSource?.workspacePath,
         ])
         .filter((path): path is string => Boolean(path)),
     );
@@ -600,7 +601,7 @@ function collectFileChanges(
   if (change) {
     const list = byTurn.get(turnId);
     if (list) {
-      upsertFileChange(list, change);
+      upsertFileChange(list, change, workspaceCwd);
     } else {
       byTurn.set(turnId, [change]);
     }
@@ -620,7 +621,6 @@ function getFileChange(
   if (toolName !== 'write_file' && toolName !== 'edit') return null;
   const filePath = getToolFilePath(tool);
   if (!filePath) return null;
-  const normalizedPath = normalizePath(filePath);
   const status = inferFileChangeStatus(tool);
   const diffs = getFileChangeDiffs(tool);
   const lineStats = getFileChangeLineStats(diffs);
@@ -629,7 +629,7 @@ function getFileChange(
     status,
     toolCallId: tool.callId,
     isArtifact: Array.from(artifactPaths).some((artifactPath) =>
-      isSameWorkspacePath(normalizedPath, artifactPath, workspaceCwd),
+      isSameWorkspacePath(filePath, artifactPath, workspaceCwd),
     ),
     ...(lineStats
       ? { additions: lineStats.additions, deletions: lineStats.deletions }
@@ -788,10 +788,10 @@ function getScheduledTaskTitle(prompt: string) {
 function upsertFileChange(
   list: TurnOutputFileChange[],
   change: TurnOutputFileChange,
+  workspaceCwd?: string,
 ) {
-  const normalizedChangePath = normalizePath(change.path);
-  const index = list.findIndex(
-    (existing) => normalizePath(existing.path) === normalizedChangePath,
+  const index = list.findIndex((existing) =>
+    isSameWorkspacePath(existing.path, change.path, workspaceCwd),
   );
   if (index < 0) {
     list.push(change);
@@ -887,6 +887,29 @@ function isSameWorkspacePathOrChild(
 ) {
   if (isSamePath(parent, child, workspaceCwd)) {
     return true;
+  }
+  if (workspaceCwd) {
+    const windows = !/^\/(?!\/)/.test(workspaceCwd);
+    const normalize = windows ? normalizePath : normalizePosixPath;
+    const rootIsUnc =
+      workspaceCwd.startsWith('\\\\') || workspaceCwd.startsWith('//');
+    const foreignAbsolute = (value: string) =>
+      (value.startsWith('/') && !value.startsWith('//')) ||
+      /^[a-zA-Z]:[\\/]/.test(value);
+    if (rootIsUnc && (foreignAbsolute(parent) || foreignAbsolute(child))) {
+      return false;
+    }
+    const normalizedRoot = normalize(workspaceCwd);
+    const normalizedParentFull = normalize(parent);
+    const normalizedChildFull = normalize(child);
+    const sameRoot = windows
+      ? normalizedParentFull.toLowerCase() === normalizedRoot.toLowerCase()
+      : normalizedParentFull === normalizedRoot;
+    if (sameRoot) return true;
+    const sameChildRoot = windows
+      ? normalizedChildFull.toLowerCase() === normalizedRoot.toLowerCase()
+      : normalizedChildFull === normalizedRoot;
+    if (sameChildRoot) return true;
   }
   const normalizedParent = stripWorkspacePath(parent, workspaceCwd);
   const normalizedChild = stripWorkspacePath(child, workspaceCwd);

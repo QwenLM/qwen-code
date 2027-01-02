@@ -496,7 +496,14 @@ export function TerminalSelection({
         const target = event.target;
         const onButton =
           target instanceof HTMLElement && target.closest('button') !== null;
-        if (onButton && event.key === ' ') return;
+        const onLinkAction =
+          target instanceof HTMLElement &&
+          target.closest('[data-terminal-link-action]') !== null;
+        if (
+          onButton &&
+          (event.key === ' ' || (event.key === 'Enter' && onLinkAction))
+        )
+          return;
         if (forwardTerminalKey(term, event.nativeEvent)) {
           event.preventDefault();
           event.stopPropagation();

@@ -222,14 +222,26 @@ describe('TerminalSurface font-scale synchronization', () => {
         new MouseEvent('mousemove', { clientX: 12, clientY: 34 }),
         linkText,
       );
-      const tooltip = rootEl.querySelector<HTMLElement>(
+      const tooltips = document.querySelectorAll<HTMLElement>(
         '[data-terminal-link-preview]',
       );
-      expect(tooltip).not.toBeNull();
-      expect(tooltip!.hidden).toBe(false);
-      expect(tooltip!.textContent).toBe(linkText);
+      expect(tooltips).toHaveLength(1);
+      const tooltip = tooltips[0]!;
+      expect(tooltip.parentElement).toBe(document.body);
+      expect(tooltip.hidden).toBe(false);
+      expect(tooltip.textContent).toBe(linkText);
+      handler.hover?.(
+        new MouseEvent('mousemove', { clientX: 99999, clientY: 99999 }),
+        linkText,
+      );
+      expect(parseFloat(tooltip.style.left)).toBeLessThanOrEqual(
+        window.innerWidth - 4,
+      );
+      expect(parseFloat(tooltip.style.top)).toBeLessThanOrEqual(
+        window.innerHeight - 4,
+      );
       handler.leave?.(new MouseEvent('mouseleave'), linkText);
-      expect(tooltip!.hidden).toBe(true);
+      expect(tooltip.hidden).toBe(true);
     };
     applyFontScaleToElement(rootEl, 'standard', 1);
     surface = createSurface({ deferWrites: true });

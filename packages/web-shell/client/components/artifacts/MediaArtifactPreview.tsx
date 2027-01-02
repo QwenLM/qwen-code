@@ -13,7 +13,10 @@ import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
 import styles from './ArtifactPanel.module.css';
 
 export function fileName(value: string) {
-  const parts = normalizePath(value).split('/').filter(Boolean);
+  const normalized = /^[a-zA-Z]:[\\/]|^\\\\|^\/\//.test(value)
+    ? normalizePath(value)
+    : value;
+  const parts = normalized.replace(/\/+$/, '').split('/').filter(Boolean);
   return parts.at(-1) ?? value;
 }
 
