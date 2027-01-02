@@ -671,6 +671,8 @@ export interface ChatCompressionEvent extends BaseTelemetryEvent {
   compression_output_token_count?: number;
   cache_sharing_attempted?: boolean;
   cache_sharing_used?: boolean;
+  staged_attempted?: boolean;
+  staged_used?: boolean;
 }
 
 export function makeChatCompressionEvent({
@@ -680,6 +682,8 @@ export function makeChatCompressionEvent({
   compression_output_token_count,
   cache_sharing_attempted,
   cache_sharing_used,
+  staged_attempted,
+  staged_used,
 }: Omit<ChatCompressionEvent, CommonFields>): ChatCompressionEvent {
   return {
     'event.name': 'chat_compression',
@@ -696,6 +700,8 @@ export function makeChatCompressionEvent({
       ? { cache_sharing_attempted }
       : {}),
     ...(cache_sharing_used !== undefined ? { cache_sharing_used } : {}),
+    ...(staged_attempted !== undefined ? { staged_attempted } : {}),
+    ...(staged_used !== undefined ? { staged_used } : {}),
   };
 }
 
