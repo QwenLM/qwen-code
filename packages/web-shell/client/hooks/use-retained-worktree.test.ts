@@ -192,6 +192,7 @@ it.each(['resolve', 'reject'])(
 
 it('requires manual recovery after a catalog page fails', async () => {
   const s = fixture();
+  const result = s.result;
   const error = new Error('catalog unavailable');
   s.client.listWorkspaceSessionsPage
     .mockResolvedValueOnce({ sessions: [], nextCursor: 'next' })
@@ -204,6 +205,7 @@ it('requires manual recovery after a catalog page fails', async () => {
     s.send();
   });
   expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+  expect(result.current?.failureKind).toBe('retryable');
   expect(s.actions.restoreWorktreeSession).not.toHaveBeenCalled();
   expect(s.submit).not.toHaveBeenCalled();
   expect(s.commit).not.toHaveBeenCalled();
@@ -225,6 +227,10 @@ it.each(['unknown', 'checkout', 'missing'])(
     await act(async () => {
       s.send();
     });
+    if (failure === 'missing')
+      expect(s.result.current?.failureKind).toBe('snapshot-missing');
+    if (failure === 'unknown')
+      expect(s.result.current?.failureKind).toBe('retryable');
     await act(async () => {
       s.send();
     });
@@ -341,6 +347,7 @@ it('only allows an explicit retry after manual restore fails', async () => {
   await act(async () => result.current!.restore());
   expect(failed).toHaveBeenCalledWith(error, 'restore');
   expect(result.current?.busy).toBe(false);
+  expect(result.current?.failureKind).toBe('retryable');
   await act(async () => {
     send();
   });
@@ -358,4 +365,5 @@ it('reports a load failure after a returned client as an open failure', async ()
   expect(failed).toHaveBeenCalledExactlyOnceWith(error, 'open');
   expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
   expect(result.current?.busy).toBe(false);
+  expect(result.current?.failureKind).toBe('open');
 });

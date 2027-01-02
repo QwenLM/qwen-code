@@ -10,7 +10,10 @@ import type {
   DaemonSessionClient,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { WorktreeSnapshotUnavailableError } from '../daemon/session/worktree-restore-error.js';
+import {
+  isWorktreeRestoreUnavailableError,
+  WorktreeSnapshotUnavailableError,
+} from '../daemon/session/worktree-restore-error.js';
 import {
   canSendAfterRestore,
   matchesRestoredCheckout,
@@ -27,6 +30,10 @@ import type { WebShellLanguage } from '../i18n-language.js';
 type Target = NonNullable<DaemonConnectionState['retainedWorktree']>;
 
 export type RetainedWorktreeFailureStage = 'restore' | 'open' | 'send';
+export type RetainedWorktreeFailureKind =
+  | 'retryable'
+  | 'snapshot-missing'
+  | 'open';
 
 export const retainedWorktreeHint: Record<WebShellLanguage, string> = {
   en: 'This worktree was reclaimed. Restore its snapshot to continue.',
@@ -67,6 +74,9 @@ export function useRetainedWorktree(
   const pending = useRef(new Set<string>());
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const attempted = useRef<Target | undefined>(undefined);
+  const failure = useRef<
+    { target: Target; kind: RetainedWorktreeFailureKind } | undefined
+  >(undefined);
   const owner = useRef(0);
   const handoff = useRef<
     | {
@@ -182,6 +192,7 @@ export function useRetainedWorktree(
         sessionContext: { kind: 'workspace', cwd: targetWorkspaceCwd },
         restoredSession,
       });
+      if (failure.current?.target === target) failure.current = undefined;
       if (args && sameVisit()) {
         handoff.current = {
           session: restoredSession,
@@ -196,6 +207,15 @@ export function useRetainedWorktree(
       if (args && !snapshot && (!active() || !args[4]?.isCurrentDraft?.()))
         return;
       attempted.current = target;
+      failure.current = {
+        target,
+        kind:
+          failureStage === 'open'
+            ? 'open'
+            : isWorktreeRestoreUnavailableError(error)
+              ? 'snapshot-missing'
+              : 'retryable',
+      };
       onFailure(error, failureStage);
     } finally {
       pending.current.delete(key);
@@ -212,5 +232,7 @@ export function useRetainedWorktree(
     canRestore,
     busy: busy.has(key),
     manualOnly: attempted.current === target,
+    failureKind:
+      failure.current?.target === target ? failure.current.kind : undefined,
   };
 }

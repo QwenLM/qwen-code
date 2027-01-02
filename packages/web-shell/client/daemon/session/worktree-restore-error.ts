@@ -20,6 +20,16 @@ export class WorktreeSnapshotUnavailableError extends Error {
   }
 }
 
+export function isWorktreeRestoreUnavailableError(error: unknown): boolean {
+  return (
+    error instanceof WorktreeSnapshotUnavailableError ||
+    (error instanceof DaemonHttpError &&
+      error.status === 409 &&
+      isRecord(error.body) &&
+      error.body['code'] === 'worktree_restore_unavailable')
+  );
+}
+
 const RESTORE_INTEGRITY_MESSAGE_KEYS: Record<
   WorktreeRestoreIntegrityCode,
   string
@@ -53,7 +63,7 @@ export function formatWorktreeRestoreFailure(
   t: Translator,
   error: unknown,
 ): string {
-  if (error instanceof WorktreeSnapshotUnavailableError) {
+  if (isWorktreeRestoreUnavailableError(error)) {
     return t('worktreeRestore.unavailable');
   }
   if (
@@ -72,8 +82,6 @@ export function formatWorktreeRestoreFailure(
   }
   const code = error.body['code'];
   switch (`${error.status}:${code}`) {
-    case '409:worktree_restore_unavailable':
-      return t('worktreeRestore.unavailable');
     case '409:worktree_restore_active':
     case '409:restore_in_progress':
     case '409:worktree_reset_active':
