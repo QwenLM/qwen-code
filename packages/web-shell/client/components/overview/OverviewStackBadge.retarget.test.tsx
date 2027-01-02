@@ -567,6 +567,7 @@ describe('overview stack retarget', () => {
     'caller',
     'workspace',
     'head',
+    'target-head',
     'unmount',
   ])('drops the queued request after a change to %s', async (change) => {
     const { first, sessions } = await openSecondTarget();
@@ -581,6 +582,12 @@ describe('overview stack retarget', () => {
     if (change === 'archived') next[2]!.isArchived = true;
     if (change === 'head') {
       next[0]!.prs![0]!.activity = {
+        observedAt: '2027-01-01T00:00:03.000Z',
+        headSha: 'abcdef1',
+      };
+    }
+    if (change === 'target-head') {
+      next[2]!.prs![0]!.activity = {
         observedAt: '2027-01-01T00:00:03.000Z',
         headSha: 'abcdef1',
       };
