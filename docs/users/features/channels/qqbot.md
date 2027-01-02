@@ -239,6 +239,7 @@ Token refresh continues across WebSocket reconnects — the channel never goes o
 ## Tips
 
 - **Use Markdown freely** — Unlike WeChat, QQ renders Markdown natively. Bold, code blocks, lists, and links all work.
+- **Streamed reply attribution** — When a failed send hands an earlier labeled prefix to a later turn for delivery, the recovered message keeps that prefix's sender or task label.
 - **Keep responses under 2000 characters** — Longer responses are automatically split into chunks. Adding a length hint to your instructions helps the agent stay concise.
 - **Sandbox for testing** — Set `"sandbox": true` to use the sandbox API during development. No production messages will be affected.
 - **Restrict access** — Use `privatePolicy: "allowlist"` for a fixed set of QQ users, or `"pairing"` to approve new users from the CLI. See [DM Pairing](./overview#dm-pairing) for details.
