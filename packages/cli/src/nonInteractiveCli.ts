@@ -1207,7 +1207,7 @@ export async function runNonInteractive(
         };
       };
     }
-    const localQueue: LocalQueueItem[] = [];
+    let localQueue: LocalQueueItem[] = [];
     // The Mods' own prompts wait for the session to be idle, as the queue's
     // other items do.
     const pullModPrompts = () => {
@@ -3191,13 +3191,19 @@ export async function runNonInteractive(
           // Drain-turns count toward getMaxSessionTurns() for symmetry with the main
           // loop — otherwise a looping cron or a model that keeps replying to
           // notifications could exceed the cap silently in headless runs.
-          const drainBatch = async (start: number) => {
+          const drainBatch = async (start: number): Promise<boolean> => {
             // Batch contiguous ready items of the same type. Cron prompts
             // run individually for their own preprocessing and approvals.
             const first = localQueue[start]!;
             const targetType = first.sendMessageType;
+            // A cancellation the model requested only goes to the SDK.
+            const stoppedByModel = first.taskNotice?.stoppedByModel;
             let end = start + 1;
-            if (targetType !== SendMessageType.Cron && !first.modPrompt) {
+            if (
+              targetType !== SendMessageType.Cron &&
+              !first.modPrompt &&
+              !stoppedByModel
+            ) {
               while (
                 end < localQueue.length &&
                 localQueue[end]!.sendMessageType === targetType &&
@@ -3207,11 +3213,23 @@ export async function runNonInteractive(
                 end++;
               }
             }
-            const batch = localQueue
-              .splice(start, end - start)
-              .filter((item) => !item.cancelSignal?.aborted);
+            const batch: LocalQueueItem[] = [];
+            localQueue = localQueue.filter((item, index) => {
+              // Include earlier events with their terminal notice, even if
+              // events from another work chain sit between them.
+              const compatibleEvent =
+                targetType === SendMessageType.Notification &&
+                !stoppedByModel &&
+                isMonitorEvent(item) &&
+                item.todoWorkChainId === first.todoWorkChainId;
+              if (!compatibleEvent && (index < start || index >= end)) {
+                return true;
+              }
+              if (!item.cancelSignal?.aborted) batch.push(item);
+              return false;
+            });
 
-            if (batch.length === 0) return;
+            if (batch.length === 0) return false;
 
             for (const queueItem of batch) {
               emitNotificationToSdk(queueItem);
@@ -3219,7 +3237,7 @@ export async function runNonInteractive(
             if (batch[0]?.modPrompt) emitModPromptToSdk(batch[0].modPrompt);
 
             const forModel = batch.filter((i) => !i.taskNotice?.stoppedByModel);
-            if (forModel.length === 0) return;
+            if (forModel.length === 0) return false;
             const item = {
               displayText: forModel.map((i) => i.displayText).join('; '),
               modelText: forModel.map((i) => i.modelText).join('\n\n'),
@@ -3357,6 +3375,7 @@ export async function runNonInteractive(
             await itemTurn?.complete(
               result.reason === 'duplicate_provider_call' ? 'error' : undefined,
             );
+            return forModel.every(isMonitorEvent);
           };
 
           // Single-flight drain: concurrent callers wait for the running drain so
@@ -3377,19 +3396,19 @@ export async function runNonInteractive(
                 // call captured the terminal contract — no point running
                 // more queued prompts that can't influence the result.
                 if (structuredSubmission !== undefined) return;
-                const onlyEvents = localQueue.every(isMonitorEvent);
                 // Without a pause, a monitor that keeps printing would leave
                 // no time in which the run only waits, and never be overdue.
-                if (
-                  onlyEvents &&
-                  Date.now() < nextEventTurnAt &&
-                  tasks?.hasRunningMonitor()
-                ) {
-                  return;
-                }
-                const start = localQueue.findIndex(isReadyForModel);
+                const eventsReady =
+                  Date.now() >= nextEventTurnAt ||
+                  (!tasks?.hasRunningMonitor() &&
+                    localQueue.every(isMonitorEvent));
+                const start = localQueue.findIndex(
+                  (item) =>
+                    isReadyForModel(item) &&
+                    (eventsReady || !isMonitorEvent(item)),
+                );
                 if (start < 0) return;
-                await drainBatch(start);
+                const onlyEvents = await drainBatch(start);
                 if (onlyEvents) {
                   nextEventTurnAt =
                     Date.now() + INTERIM_MONITOR_MIN_TURN_INTERVAL_MS;

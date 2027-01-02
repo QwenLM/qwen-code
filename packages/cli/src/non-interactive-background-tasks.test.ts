@@ -92,7 +92,11 @@ describe('background tasks of a one-shot run', () => {
   /** A monitor that holds an unfinished line until it is stopped. */
   function startMonitor(
     monitorId: string,
-    options: { idleTimeoutMs?: number; ownerAgentId?: string } = {},
+    options: {
+      idleTimeoutMs?: number;
+      ownerAgentId?: string;
+      todoWorkChainId?: string;
+    } = {},
   ) {
     const abortController = new AbortController();
     abortController.signal.addEventListener('abort', () =>
@@ -811,6 +815,49 @@ describe('background tasks of a one-shot run', () => {
       ]);
       expect(stdout()).toBe('The answer.\nA remark.\nAnother remark.\n');
       expect(stderr()).not.toContain('Stopped monitor');
+    });
+
+    it('batches interleaved monitor events and reports completion during the cooldown', async () => {
+      onAnswer = () => {
+        startMonitor('mon_a', { todoWorkChainId: 'hook' });
+        startMonitor('mon_b', { todoWorkChainId: 'prompt' });
+      };
+      replies = Array.from({ length: 12 }, () => 'Reply.');
+      const eventsByTurn = () =>
+        notices().map((notice) =>
+          Array.from(
+            notice.matchAll(/<result>([^<]+)<\/result>/g),
+            ([, result]) => result,
+          ),
+        );
+      const exitCode = run();
+      await until(() => stdout() === 'Reply.\n');
+
+      monitors.emitEvent('mon_a', 'a1');
+      await until(() => notices().length === 1, 100);
+      monitors.emitEvent('mon_a', 'a2');
+      monitors.emitEvent('mon_b', 'b1');
+      monitors.emitEvent('mon_a', 'a3');
+      monitors.emitEvent('mon_b', 'b2');
+      await pass(9_000);
+      const duringCooldown = eventsByTurn();
+      await pass(1_100);
+      const afterCooldown = eventsByTurn();
+
+      monitors.emitEvent('mon_a', 'a4');
+      monitors.complete('mon_b', 0);
+      await pass(100);
+      const afterCompletion = eventsByTurn().slice(afterCooldown.length);
+
+      monitors.complete('mon_a', 0);
+      await until(() => exitCode() !== undefined, 100);
+      expect(exitCode()).toBe(0);
+      expect({ duringCooldown, afterCooldown, afterCompletion }).toEqual({
+        duringCooldown: [['a1']],
+        afterCooldown: [['a1'], ['a2', 'a3']],
+        afterCompletion: [['b1', 'b2', 'Exited with code 0']],
+      });
+      expect(eventsByTurn().at(-1)).toEqual(['a4', 'Exited with code 0']);
     });
 
     it('stops a silent monitor after 10 minutes with one final notice', async () => {
