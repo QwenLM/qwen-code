@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, forwardRef, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
+import { buildComposerPrompt } from '../utils/composerTag';
 import { I18nProvider } from '../i18n';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -201,7 +202,7 @@ function renderPane(extra: Record<string, unknown> = {}) {
     );
   });
 }
-async function submit(text: string) {
+async function submit(text: string, metadata?: Record<string, unknown>) {
   let accepted: boolean | void;
   const commit = vi.fn();
   await act(async () => {
@@ -210,6 +211,7 @@ async function submit(text: string) {
       undefined,
       undefined,
       commit,
+      metadata,
     );
     await Promise.resolve();
   });
@@ -229,6 +231,8 @@ describe('ChatPane /send managed:', () => {
     '/SEND --workspace managed:docs secret',
     '/send --workspace "managed:docs secret',
     '/send --workspace local --workspace managed:docs secret',
+    '/send --session-id= --workspace managed:docs secret',
+    '/send --session-id\n--workspace managed:docs secret',
   ])(
     'reserves malformed managed drafts even without a host callback: %s',
     async (draft) => {
@@ -238,6 +242,17 @@ describe('ChatPane /send managed:', () => {
       expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
     },
   );
+
+  it('refuses a tagged Managed draft using real top-tag serialization', async () => {
+    const draft = '/send --workspace managed:docs tagged pane must stay';
+    const tag = { id: 'g1', serialized: '<generated-ui-context />' };
+    const serialized = buildComposerPrompt(draft, [tag]);
+    renderPane();
+    const r = await submit(serialized, { draftText: draft, draftTags: [tag] });
+    expect(r.accepted).toBe(false);
+    expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
+    expect(r.commit).not.toHaveBeenCalled();
+  });
 
   it('refuses a Managed /send while streaming without sending or queueing', async () => {
     streamingStateValue = 'streaming';

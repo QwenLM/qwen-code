@@ -139,6 +139,13 @@ export function createSendArgumentCompleter(
       pending = option;
     }
 
+    if (
+      unquote(typed).trim().startsWith('managed:') ||
+      used.get('--workspace')?.startsWith('managed:')
+    ) {
+      return null;
+    }
+
     let choices: readonly SendCompletionChoice[] | undefined;
     if (pending && (pending === '--daemon' || used.has('--daemon')))
       return null;

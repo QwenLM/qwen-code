@@ -113,6 +113,12 @@ function hasManagedWorkspaceToken(args: string): boolean {
       return true;
     }
     if (optionAt(args, pos)) continue;
+    const afterWhitespace =
+      pos + (args.slice(pos).match(/^\s*/)?.[0].length ?? 0);
+    if (afterWhitespace > pos && optionAt(args, afterWhitespace)) {
+      pos = afterWhitespace;
+      continue;
+    }
     const read = readValue(args, pos);
     if (!read) {
       return args[pos] === '"' || args[pos] === "'"
@@ -125,6 +131,28 @@ function hasManagedWorkspaceToken(args: string): boolean {
 
 export function isManagedSend(args: string): boolean {
   return hasManagedWorkspaceToken(args);
+}
+
+export function isManagedSendDraft(text: string | undefined): boolean {
+  if (text === undefined) return false;
+  const source = text.trim();
+  const match = /^\/([^\s/]+)(?=\s|$)/.exec(source);
+  return (
+    match?.[1]?.toLowerCase() === 'send' &&
+    isManagedSend(source.slice(match[0].length))
+  );
+}
+
+export function shouldRefuseManagedDraft(
+  text: string,
+  draftText: string | undefined,
+  hiddenCommands: ReadonlySet<string>,
+): boolean {
+  const source = (draftText ?? text).trim();
+  return (
+    isManagedSendDraft(source) &&
+    (source !== text.trim() || hiddenCommands.has('send'))
+  );
 }
 
 /** Linked and Managed sends have no local workspace to complete. */

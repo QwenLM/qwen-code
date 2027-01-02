@@ -10,6 +10,8 @@ describe('parseSendCommand', () => {
   it.each([
     '--session-id --workspace managed:docs run',
     '--session-id a --session-id b --workspace managed:docs run',
+    '--session-id= --workspace managed:docs run',
+    '--session-id\n--workspace managed:docs run',
     '--workspace="managed:docs" run',
   ])(
     'finds a later Managed --workspace even after an earlier option error: %s',

@@ -1458,7 +1458,12 @@ export function ChatPane({
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
       const slashMatch = trimmed.match(SLASH_COMMAND_PATTERN);
       const slashCommand = slashMatch?.[1]?.toLowerCase();
-      const sendArgs = slashMatch ? trimmed.slice(slashMatch[0].length) : '';
+      const draftForSend = (metadata?.draftText ?? trimmed).trim();
+      const draftMatch = draftForSend.match(SLASH_COMMAND_PATTERN);
+      const sendArgs =
+        draftMatch?.[1]?.toLowerCase() === 'send'
+          ? draftForSend.slice(draftMatch[0].length)
+          : undefined;
       if (
         slashCommand &&
         isBackendSlashCommandBlocked(slashCommand, backendCaps)
@@ -1488,7 +1493,7 @@ export function ChatPane({
       }
       // Embedded panes share neither the main composer's caller session nor
       // its binding context; never forward a Managed target to the model.
-      if (slashCommand === 'send' && isManagedSend(sendArgs)) {
+      if (sendArgs !== undefined && isManagedSend(sendArgs)) {
         const message = t('managed.unavailable');
         reportError(new Error(message), message);
         return false;

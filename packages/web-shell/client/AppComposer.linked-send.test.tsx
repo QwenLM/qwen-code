@@ -12,7 +12,10 @@ import {
   sessionCatalogController,
   testState,
 } from './test/app-fixture';
+import { act } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WebShellComposerTag } from './customization';
+import { buildComposerPrompt } from './utils/composerTag';
 import { bindManagedBootProvider } from './daemon/managed-send-binding';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
 
@@ -29,6 +32,8 @@ describe('App /send managed:', () => {
     '/send --workspace managed:../docs review',
     '/send --session-id --workspace managed:docs review',
     '/send --session-id a --session-id b --workspace managed:docs review',
+    '/send --session-id= --workspace managed:docs review',
+    '/send --session-id\n--workspace managed:docs review',
   ])('keeps reserved drafts on legacy servers: %s', async (draft) => {
     mockConnection.capabilities.features = [];
     mockWorkspace.client.sendToSubSession.mockReset();
@@ -42,6 +47,43 @@ describe('App /send managed:', () => {
     expect(mockWorkspace.client.sendToSubSession).not.toHaveBeenCalled();
     expect(editorCommit).not.toHaveBeenCalled();
     expect(testState.prompt).toBe(draft);
+  });
+
+  it('refuses a Managed send before hiddenSlashCommands forwarding', async () => {
+    mockConnection.capabilities.features = [];
+    const draft = '/send --workspace managed:docs hidden must stay';
+    const { container } = renderApp({ hiddenSlashCommands: ['send'] });
+    await flush();
+    testState.prompt = draft;
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe(draft);
+  });
+
+  it('refuses a tagged Managed draft using real top-tag serialization', async () => {
+    mockConnection.capabilities.features = [];
+    const draft = '/send --workspace managed:docs tagged must stay';
+    const tag: WebShellComposerTag = {
+      id: 'g1',
+      serialized: '<generated-ui-context />',
+    };
+    const serialized = buildComposerPrompt(draft, [tag]);
+    renderApp();
+    await flush();
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        serialized,
+        undefined,
+        undefined,
+        editorCommit,
+        { draftText: draft, draftTags: [tag] } as never,
+      );
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
   });
 
   it('preserves legacy model routing for ordinary message text', async () => {

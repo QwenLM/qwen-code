@@ -907,6 +907,7 @@ import {
   getSendWorkspace,
   isManagedSend,
   parseSendCommand,
+  shouldRefuseManagedDraft,
   resolveSendWorkspace,
   type SendCommand,
 } from './utils/sendCommand';
@@ -23909,6 +23910,10 @@ export function App({
           clearComposerOnPromptStart || onSync !== undefined;
         return clearComposerOnPromptStart ? false : true;
       };
+      if (shouldRefuseManagedDraft(text, metadata?.draftText, hiddenCommands)) {
+        pushToast('error', t('managed.unavailable'));
+        return false;
+      }
       if (text.startsWith('/')) {
         const match = text.match(SLASH_COMMAND_PATTERN);
         if (match) {

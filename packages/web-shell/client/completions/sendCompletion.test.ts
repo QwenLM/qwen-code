@@ -32,6 +32,23 @@ const applies = (line: string) =>
   complete(line)?.items.map((item) => item.apply) ?? null;
 
 describe('send argument completion', () => {
+  it('never replaces a typed Managed target with a colliding local label', () => {
+    const managedComplete = createSendArgumentCompleter({
+      workspaces: [
+        { value: 'local', label: 'managed:docs', cwd: '/work/local' },
+      ],
+      currentWorkspaceCwd: '/work/local',
+      resolveWorkspace: (value) =>
+        value === 'managed:docs' ? '/work/local' : value,
+      sessionsFor: () => [{ value: 's1', label: 'Local session' }],
+      optionDetail: () => '',
+    });
+    expect(managedComplete('/send --workspace managed:docs')).toBeNull();
+    expect(
+      managedComplete('/send --workspace managed:docs --session-id '),
+    ).toBeNull();
+  });
+
   it('offers the options first, and nothing once the message starts', () => {
     expect(applies('/send ')).toEqual([
       '/send --workspace ',
