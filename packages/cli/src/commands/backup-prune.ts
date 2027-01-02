@@ -89,7 +89,7 @@ export async function previewPrune(
   if (keepMonthly !== undefined)
     trackers.push(createBucketTracker(keepMonthly, utcMonthKey));
   const latest = new Map<string, number>();
-  let publishedDuringListing = false;
+  const skewedIds: string[] = [];
   const kept = [];
   const candidates = [];
   // listStats orders oldest first. Walk backwards to protect all latest ties
@@ -102,7 +102,7 @@ export async function previewPrune(
       throw new PreviewPolicyError(
         `Unexpected backup creation time (${snapshotId})`,
       );
-    if (time > startedAt) publishedDuringListing = true;
+    if (time > startedAt) skewedIds.push(snapshotId);
     const managed = sources.includes('managed' satisfies BackupSource);
     if (
       sources.some((source) => !knownSources.has(source)) ||
@@ -136,8 +136,8 @@ export async function previewPrune(
     dataBlocksVerified: false as const,
     warning:
       'Data blocks were not checked. Logical bytes do not estimate reclaimable space or OSS billing. Candidates are not guaranteed safe to delete.' +
-      (publishedDuringListing
-        ? ' Some snapshots have timestamps after the preview started (published during listing or writer clock skew); verify their timestamps before relying on retention order.'
+      (skewedIds.length > 0
+        ? ` Some snapshots have timestamps after the preview started (${skewedIds.length} affected, first ${Math.min(skewedIds.length, 10)} shown: ${skewedIds.slice(0, 10).join(', ')}); verify their timestamps before relying on retention order.`
         : ''),
   };
 }
