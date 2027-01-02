@@ -365,7 +365,7 @@ describe('GitHubPrScheduler', () => {
   });
 
   it('rejects session updates after run returns while dispatch is being saved', async () => {
-    const late = deferred<unknown>();
+    const late = deferred();
     scheduler = await GitHubPrScheduler.recover({
       file,
       maxConcurrentTasks: 1,
@@ -373,7 +373,7 @@ describe('GitHubPrScheduler', () => {
       async run(_task, _signal, onSession) {
         setImmediate(() => {
           void onSession('late').then(
-            (value) => late.resolve(value),
+            () => late.resolve(),
             (error: unknown) => late.reject(error),
           );
         });
