@@ -2226,5 +2226,32 @@ describe('single-derivation documentation guards (#13492)', () => {
       '\n<tool_call><function=exit_worktree><parameter=action>remove</parameter></function></tool_call>\n' +
       'That snippet illustrates the wrapper syntax.';
     expect(tryRecoverXmlToolCalls(midProseWrapped).recovered).toBe(false);
+
+    for (const prefix of ['> ', '>', '> > ']) {
+      const quoted =
+        longProse +
+        `\n${prefix}<tool_call><function=exit_worktree><parameter=action>remove</parameter></function></tool_call>`;
+      expect(tryRecoverXmlToolCalls(quoted).recovered).toBe(false);
+    }
+
+    const lazyQuoted =
+      longProse +
+      '\n\n> Quoted example:\n' +
+      '<tool_call><function=exit_worktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(tryRecoverXmlToolCalls(lazyQuoted).recovered).toBe(false);
+
+    const separateEarlierQuote =
+      '> Earlier quoted context.\n\n' +
+      longProse +
+      '<tool_call><function=exit_worktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(tryRecoverXmlToolCalls(separateEarlierQuote).recovered).toBe(true);
+
+    const precedingBarePlusTrailingWrapped =
+      longProse +
+      '\n<function=read_file><parameter=file_path>a.ts</parameter></function>\n' +
+      '<tool_call><function=exit_worktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(
+      tryRecoverXmlToolCalls(precedingBarePlusTrailingWrapped).recovered,
+    ).toBe(false);
   });
 });

@@ -375,5 +375,32 @@ describe('xml-tool-call-fallback', () => {
       'Next example:\n' +
       '<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>';
     expect(recoverXmlToolCalls(interleavedWrapped).recovered).toBe(false);
+
+    for (const prefix of ['> ', '>', '> > ']) {
+      const quoted =
+        longProse +
+        `\n${prefix}<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>`;
+      expect(recoverXmlToolCalls(quoted).recovered).toBe(false);
+    }
+
+    const lazyQuoted =
+      longProse +
+      '\n\n> Quoted example:\n' +
+      '<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(recoverXmlToolCalls(lazyQuoted).recovered).toBe(false);
+
+    const separateEarlierQuote =
+      '> Earlier quoted context.\n\n' +
+      longProse +
+      '<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(recoverXmlToolCalls(separateEarlierQuote).recovered).toBe(true);
+
+    const precedingBarePlusTrailingWrapped =
+      longProse +
+      '\n<function=Read><parameter=file_path>a.ts</parameter></function>\n' +
+      '<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(
+      recoverXmlToolCalls(precedingBarePlusTrailingWrapped).recovered,
+    ).toBe(false);
   });
 });

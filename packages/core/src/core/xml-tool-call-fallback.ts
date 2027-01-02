@@ -1050,6 +1050,20 @@ function stripEmptiedWrappers(
   return { text: current, wrapperSpans: mergeSpans(strippedWrappers) };
 }
 
+function isInBlockquote(text: string, pos: number): boolean {
+  let lineStart = text.lastIndexOf('\n', pos - 1) + 1;
+  for (;;) {
+    const lineEnd = text.indexOf('\n', lineStart);
+    const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
+    if (/^ {0,3}>/.test(line)) return true;
+    if (lineStart === 0) return false;
+    const prevEnd = lineStart - 1;
+    const prevStart = text.lastIndexOf('\n', prevEnd - 1) + 1;
+    if (text.slice(prevStart, prevEnd).trim().length === 0) return false;
+    lineStart = prevStart;
+  }
+}
+
 function isTrailingWrappedSequence(
   text: string,
   removedRanges: ReadonlyArray<readonly [number, number]>,
@@ -1062,6 +1076,9 @@ function isTrailingWrappedSequence(
     }
   }
   for (let i = 0; i < wrapperSpans.length; i++) {
+    if (isInBlockquote(text, wrapperSpans[i][0])) {
+      return false;
+    }
     const nextStart =
       i + 1 < wrapperSpans.length ? wrapperSpans[i + 1][0] : text.length;
     if (/\S/.test(text.slice(wrapperSpans[i][1], nextStart))) {
