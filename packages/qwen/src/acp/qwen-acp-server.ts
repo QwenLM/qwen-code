@@ -2041,7 +2041,11 @@ export class QwenAcpServer extends AcpServer {
     let reason: unknown = 'not exactly one configured model matches it';
     try {
       const { availableModels } = await buildSessionModelsData(config);
-      const modelId = findRecordedModel(availableModels, recordedModel);
+      const modelId = await findRecordedModel(
+        availableModels,
+        recordedModel,
+        config,
+      );
       if (modelId) {
         await this.unstable_setSessionModel({
           sessionId,

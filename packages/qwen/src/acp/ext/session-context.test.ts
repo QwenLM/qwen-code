@@ -558,7 +558,7 @@ describe('findRecordedModel', () => {
         >,
     });
     const { availableModels } = await buildSessionModelsData(config);
-    return findRecordedModel(availableModels, recorded);
+    return findRecordedModel(availableModels, recorded, config);
   }
 
   it.each([

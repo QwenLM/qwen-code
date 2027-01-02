@@ -158,6 +158,36 @@ function serializeFunctionResponse(
   return { content: '', isError };
 }
 
+function toolUseBlock(
+  call: NonNullable<LegacyPart['functionCall']>,
+  id: string,
+): HarnessContentBlock {
+  const input = call.args && typeof call.args === 'object' ? call.args : {};
+  return {
+    type: 'tool_use',
+    id,
+    name: mapLegacyToolName(call.name),
+    input: mapLegacyToolInput(call.name, input),
+  };
+}
+
+function toolResultBlock(
+  callId: string,
+  response: Record<string, unknown> | undefined,
+  toolCallResult?: Record<string, unknown>,
+): HarnessContentBlock {
+  const { content, isError } = serializeFunctionResponse(
+    response,
+    toolCallResult,
+  );
+  return {
+    type: 'tool_result',
+    tool_use_id: callId,
+    content,
+    ...(isError ? { is_error: true } : {}),
+  };
+}
+
 function extractSlashCommandOutputText(
   systemPayload: Record<string, unknown> | undefined,
 ): string {
@@ -266,7 +296,7 @@ export function convertLegacySession(
   options: {
     readonly fallbackCwd: string;
     readonly fallbackTimestampIso?: string;
-    readonly omitRuntimeConfig?: boolean;
+    readonly deferModelRestore?: boolean;
   },
 ): HarnessTranscriptEntry[] {
   const sessionCwd = parsed.cwd || options.fallbackCwd;
@@ -289,6 +319,7 @@ export function convertLegacySession(
     compressedHistory: readonly LegacyContent[],
     timestampIso: string,
   ) => {
+    const pendingCalls = new Map<string, { name: string; uuid: string }>();
     for (let i = 0; i < compressedHistory.length; i++) {
       const contentItem = compressedHistory[i];
       const syntheticUuid = `${boundaryRec.uuid}-compact-${i}`;
@@ -296,7 +327,19 @@ export function convertLegacySession(
         contentItem.role !== 'model' && contentItem.role !== 'assistant';
 
       if (isUserRole) {
-        const blocks = convertUserParts(contentItem.parts);
+        let sourceToolAssistantUUID: string | undefined;
+        const blocks = (contentItem.parts ?? []).flatMap((part) => {
+          if (!part.functionResponse) return convertUserParts([part]);
+          const { id, name, response } = part.functionResponse;
+          const callId =
+            id || [...pendingCalls].find(([, call]) => call.name === name)?.[0];
+          if (!callId) return [];
+          const call = pendingCalls.get(callId);
+          if (!call) return [];
+          pendingCalls.delete(callId);
+          sourceToolAssistantUUID ??= call.uuid;
+          return [toolResultBlock(callId, response)];
+        });
         if (blocks.length === 0) continue;
         entries.push({
           uuid: syntheticUuid,
@@ -309,16 +352,28 @@ export function convertLegacySession(
           timestamp: timestampIso,
           ...(i === 0 ? { isCompactSummary: true } : {}),
           type: 'user',
+          ...(sourceToolAssistantUUID ? { sourceToolAssistantUUID } : {}),
           message: { role: 'user', content: blocks },
         });
         lastEmittedUuid = syntheticUuid;
       } else {
         const blocks: HarnessContentBlock[] = [];
-        for (const p of contentItem.parts ?? []) {
+        for (const [partIndex, p] of (contentItem.parts ?? []).entries()) {
           if (p.thought && typeof p.text === 'string' && p.text.length > 0) {
             blocks.push({ type: 'thinking', thinking: p.text, signature: '' });
           } else if (typeof p.text === 'string' && p.text.length > 0) {
             blocks.push({ type: 'text', text: p.text });
+          } else if (
+            p.functionCall &&
+            typeof p.functionCall.name === 'string'
+          ) {
+            const id =
+              p.functionCall.id || `legacy_call_${syntheticUuid}_${partIndex}`;
+            pendingCalls.set(id, {
+              name: p.functionCall.name,
+              uuid: syntheticUuid,
+            });
+            blocks.push(toolUseBlock(p.functionCall, id));
           }
         }
         if (blocks.length === 0) continue;
@@ -337,7 +392,9 @@ export function convertLegacySession(
             type: 'message',
             role: 'assistant',
             model: parsed.model?.modelId ?? 'unknown',
-            stop_reason: 'end_turn',
+            stop_reason: blocks.some((block) => block.type === 'tool_use')
+              ? 'tool_use'
+              : 'end_turn',
             stop_sequence: null,
             content: blocks,
             container: null,
@@ -414,22 +471,12 @@ export function convertLegacySession(
         } else if (p.functionCall && typeof p.functionCall.name === 'string') {
           hasToolUse = true;
           const callId = p.functionCall.id || `legacy_call_${rec.uuid}_${i}`;
-          const mappedName = mapLegacyToolName(p.functionCall.name);
           callToAssistantUuid.set(callId, rec.uuid);
           const queue = pendingCallsByToolName.get(p.functionCall.name) ?? [];
           queue.push({ id: callId, assistantUuid: rec.uuid });
           pendingCallsByToolName.set(p.functionCall.name, queue);
 
-          const rawInput =
-            p.functionCall.args && typeof p.functionCall.args === 'object'
-              ? p.functionCall.args
-              : {};
-          blocks.push({
-            type: 'tool_use',
-            id: callId,
-            name: mappedName,
-            input: mapLegacyToolInput(p.functionCall.name, rawInput),
-          });
+          blocks.push(toolUseBlock(p.functionCall, callId));
         }
       }
       if (blocks.length === 0) {
@@ -500,16 +547,13 @@ export function convertLegacySession(
           sourceToolAssistantUUID = callToAssistantUuid.get(callId);
         }
 
-        const { content, isError } = serializeFunctionResponse(
-          p.functionResponse.response,
-          rec.toolCallResult,
+        blocks.push(
+          toolResultBlock(
+            callId,
+            p.functionResponse.response,
+            rec.toolCallResult,
+          ),
         );
-        blocks.push({
-          type: 'tool_result',
-          tool_use_id: callId,
-          content,
-          ...(isError ? { is_error: true } : {}),
-        });
       }
 
       if (blocks.length === 0 && rec.toolCallResult) {
@@ -518,16 +562,7 @@ export function convertLegacySession(
             ? rec.toolCallResult['callId']
             : `legacy_result_${rec.uuid}`;
         sourceToolAssistantUUID = callToAssistantUuid.get(callId);
-        const { content, isError } = serializeFunctionResponse(
-          undefined,
-          rec.toolCallResult,
-        );
-        blocks.push({
-          type: 'tool_result',
-          tool_use_id: callId,
-          content,
-          ...(isError ? { is_error: true } : {}),
-        });
+        blocks.push(toolResultBlock(callId, undefined, rec.toolCallResult));
       }
 
       if (blocks.length === 0) {
@@ -806,7 +841,7 @@ export function convertLegacySession(
     });
   }
 
-  if (parsed.model && !options.omitRuntimeConfig) {
+  if (parsed.model && !options.deferModelRestore) {
     entries.push({
       type: 'runtime-config',
       sessionId: parsed.sessionId,
@@ -855,6 +890,17 @@ export function convertLegacySession(
       sessionId: parsed.sessionId,
       leafUuid: lastEmittedUuid,
       explicit: false,
+      timestamp: Date.parse(fallbackIso),
+    });
+  }
+
+  if (options.deferModelRestore && entries.length > 0) {
+    // An empty runtime model keeps the startup model and stops the kernel
+    // from treating the last assistant's legacy model name as a model key.
+    entries.push({
+      type: 'runtime-config',
+      sessionId: parsed.sessionId,
+      model: '',
       timestamp: Date.parse(fallbackIso),
     });
   }
@@ -973,7 +1019,7 @@ export function materializeLegacySession(options: {
    * For a caller that selects the model itself. A 0.x model id can equal the
    * kernel's `<provider>/<model>` of another service, as `openai/gpt-4o` does.
    */
-  readonly omitRuntimeConfig?: boolean;
+  readonly deferModelRestore?: boolean;
 }): MaterializeResult {
   if (fs.existsSync(options.dstPath)) {
     if (options.legacySubagentsDir) {
@@ -1000,7 +1046,7 @@ export function materializeLegacySession(options: {
   const entries = convertLegacySession(parsed, {
     fallbackCwd: options.fallbackCwd,
     fallbackTimestampIso: srcStat.mtime.toISOString(),
-    omitRuntimeConfig: options.omitRuntimeConfig,
+    deferModelRestore: options.deferModelRestore,
   });
   if (entries.length === 0) {
     return { status: 'skipped-empty', entryCount: 0 };

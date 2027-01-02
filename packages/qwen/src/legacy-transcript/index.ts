@@ -368,7 +368,7 @@ export function materializeLegacySessionById(
     legacySubagentsDir: dirs.legacySubagentsDir,
     harnessProjectDir: dirs.harnessProjectDir,
     fallbackCwd: cwd,
-    omitRuntimeConfig: true,
+    deferModelRestore: true,
   });
   if (status === 'skipped-managed') return { status: 'managed' };
   return status === 'migrated'

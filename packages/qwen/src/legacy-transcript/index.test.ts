@@ -535,7 +535,9 @@ describe('prepareLegacyTranscripts & on-demand catalog', () => {
       });
       const converted = fs.readFileSync(dstPath, 'utf8');
       expect(converted).toContain('hello');
-      expect(converted).not.toContain('runtime-config');
+      expect(converted).toContain(
+        `"type":"runtime-config","sessionId":"${id}","model":""`,
+      );
       expect(fs.readFileSync(srcPath, 'utf8')).toBe(before);
 
       expect(convert()).toEqual({ status: 'none' });
