@@ -2894,6 +2894,7 @@ ${v.url}`
     'コードレビューの成果物は、読み取り可能なワークスペース内のファイルである必要があります。',
   'sideTask.title': 'サイドタスク',
   'sideTask.description': 'サイドタスクを表示または作成',
+  'sideTask.listLoadFailed': 'アクティブなサイドタスクを読み込めませんでした',
   'sideTask.new': '新規',
   'sideTask.create': '新しいサイドタスク',
   'sideTask.archiveCompleted': 'アーカイブが完了しました',
@@ -2954,6 +2955,31 @@ ${v.url}`
   'terminal.tabs.confirm':
     '次のターミナルを終了して閉じますか？実行中のコマンドが停止する場合があります。続行するにはパネルを折りたたんでください。',
   'terminal.tabs.duplicateTitle': '同じ名前のターミナルが既に存在します。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'terminal.surface.connecting': '接続中…',
+        'terminal.surface.reconnecting': '再接続中…',
+        'terminal.surface.restoring': '復元中…',
+        'terminal.surface.connected': '接続済み',
+        'terminal.surface.failed': 'ターミナルエラー',
+        'terminal.surface.restart': '再起動',
+        'terminal.surface.cwd': '起動ディレクトリ',
+        'terminal.surface.copyPath': '起動ディレクトリをコピー',
+        'terminal.surface.search': 'ターミナルを検索',
+        'terminal.surface.previous': '前の一致',
+        'terminal.surface.next': '次の一致',
+        'terminal.surface.case': '大文字と小文字を区別',
+        'terminal.surface.regex': '正規表現',
+        'terminal.surface.invalid': '無効な正規表現',
+        'terminal.surface.clear': '画面をクリア',
+        'terminal.surface.copy': '選択範囲をコピー',
+        'terminal.surface.paste': '貼り付け',
+        'terminal.surface.preview':
+          '複数行でコマンドが実行される可能性があります。貼り付けますか？',
+        'terminal.surface.clipboard': 'クリップボードを使用できません',
+        'terminal.surface.copied': 'コピーしました',
+      }),
   'terminal.open': 'ターミナルを開く',
   'terminal.notice.exited': (v) =>
     `プロセスが終了しました。終了コード ${v?.exitCode ?? '?'}`,

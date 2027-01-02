@@ -229,6 +229,9 @@ describe('SqliteGatewayStore', () => {
 
     const legacy = new DatabaseSync(dbPath);
     legacy.exec('ALTER TABLE runtime_leases DROP COLUMN files_drain');
+    legacy.exec(
+      'ALTER TABLE personal_workspaces DROP COLUMN source_workspace_id',
+    );
     legacy.close();
     // Reopen fresh instance from the same SQLite file.
     const store2 = new SqliteGatewayStore(dbPath);
@@ -245,6 +248,15 @@ describe('SqliteGatewayStore', () => {
       const reopenedWs = store2.findWorkspaceById('tenant-1', 'pw_ws1');
       expect(reopenedWs?.canonicalRoot).toBe('/Users/alice/My Project');
       expect(reopenedWs?.virtualMountRoot).toBe('/personal/pw_ws1');
+      expect(reopenedWs?.sourceWorkspaceId).toBeUndefined();
+      store2.upsertWorkspace({
+        ...reopenedWs!,
+        sourceWorkspaceId: 'pw_source',
+      });
+      store2.upsertWorkspace(reopenedWs!);
+      expect(
+        store2.findWorkspaceById('tenant-1', 'pw_ws1')?.sourceWorkspaceId,
+      ).toBe('pw_source');
 
       const reopenedLease = store2.findLeaseByHandle('handle-1');
       expect(reopenedLease?.leaseId).toBe('lease-1');

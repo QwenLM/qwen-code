@@ -55,6 +55,7 @@ import {
   type WorkerGatewayRequester,
 } from './worker-gateway-client';
 import { FleetActivity, FleetResources } from './FleetResources';
+import { NodeCapabilities } from './NodeCapabilities';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
 import {
@@ -1184,6 +1185,12 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                         )}
 
                       {!isRevoked && renderFleet(node)}
+                      <NodeCapabilities
+                        connected={node.online}
+                        name={node.displayName}
+                        reported={node.capabilities}
+                        state={state}
+                      />
 
                       {(effectiveMode === 'files-only-server-disabled' ||
                         effectiveMode === 'files-only-node-disabled') && (

@@ -12,17 +12,33 @@ import {
   sessionCatalogController,
   testState,
 } from './test/app-fixture';
+import {
+  mountReplyQuoteHarness,
+  restoreComposerPointerDevice,
+  unmountComposerMount,
+} from './test/composerHarness';
+import type { WebShellComposerTag } from './customization';
+import { buildComposerPrompt } from './utils/composerTag';
 import { act } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bindManagedBootProvider } from './daemon/managed-send-binding';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
 
 describe('App /send managed:', () => {
+  beforeEach(() => {
+    mockConnection.capabilities.features = ['session_sub_session_send'];
+    mockSessionActions.sendPrompt.mockClear();
+    editorCommit.mockClear();
+  });
   it.each([
     '/SEND --workspace managed:docs review',
     '/send --workspace "managed:docs review',
     '/send --workspace local --workspace managed:docs review',
     '/send --workspace managed:../docs review',
+    '/send --session-id --workspace managed:docs review',
+    '/send --session-id a --session-id b --workspace managed:docs review',
+    '/send --session-id= --workspace managed:docs review',
+    '/send --session-id\n--workspace managed:docs review',
     '/send --workspace MANAGED:docs review',
     '/send --workspace --daemon managed:docs review',
     '/SEND --workspace --daemon managed:docs review',
@@ -38,6 +54,146 @@ describe('App /send managed:', () => {
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(rawEnqueuePrompt).not.toHaveBeenCalled();
     expect(mockWorkspace.client.sendToSubSession).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe(draft);
+  });
+
+  it('refuses a Managed send before hiddenSlashCommands forwarding', async () => {
+    mockConnection.capabilities.features = [];
+    const draft = '/send --workspace managed:docs hidden must stay';
+    const { container } = renderApp({ hiddenSlashCommands: ['send'] });
+    await flush();
+    testState.prompt = draft;
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe(draft);
+  });
+
+  it('refuses a tagged Managed draft using real top-tag serialization', async () => {
+    mockConnection.capabilities.features = [];
+    const draft = '/send --workspace managed:docs tagged must stay';
+    const tag: WebShellComposerTag = {
+      id: 'g1',
+      serialized: '<generated-ui-context />',
+    };
+    const serialized = buildComposerPrompt(draft, [tag]);
+    renderApp();
+    await flush();
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        serialized,
+        undefined,
+        undefined,
+        editorCommit,
+        { draftText: draft, draftTags: [tag] } as never,
+      );
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '/send --session-id\nfoo --workspace managed:docs run',
+    '/send --workspace\n"managed:docs" run',
+  ])(
+    'keeps newline-broken option drafts off the legacy model: %s',
+    async (draft) => {
+      mockConnection.capabilities.features = [];
+      const { container } = renderApp();
+      await flush();
+      testState.prompt = draft;
+      await clickSubmit(container);
+      await flush();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(editorCommit).not.toHaveBeenCalled();
+      expect(testState.prompt).toBe(draft);
+    },
+  );
+
+  it('refuses an untrimmed Managed slash draft passed directly to onSubmit', async () => {
+    mockConnection.capabilities.features = [];
+    renderApp();
+    await flush();
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        '\n/send --workspace managed:docs untrimmed',
+        undefined,
+        undefined,
+        editorCommit,
+      );
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['features:[]', []],
+    ['features:send', ['session_sub_session_send']],
+  ])(
+    'keeps mixed-case malformed Managed send off model with %s',
+    async (_label, features) => {
+      mockConnection.capabilities.features = features as string[];
+      const draft = '/SeNd --session-id\nfoo --workspace managed:docs run';
+      const { container } = renderApp();
+      await flush();
+      testState.prompt = draft;
+      await clickSubmit(container);
+      await flush();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(editorCommit).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps uppercase newline-quoted Managed send off model on legacy server', async () => {
+    mockConnection.capabilities.features = [];
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/SEND --workspace\n"managed:docs" run';
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+  });
+
+  it('keeps newline-broken Managed send off hidden-command forwarding', async () => {
+    mockConnection.capabilities.features = [];
+    const { container } = renderApp({ hiddenSlashCommands: ['send'] });
+    await flush();
+    testState.prompt = '/send --workspace\n"managed:docs" run';
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+  });
+
+  it('keeps untrimmed newline-broken Managed send off model', async () => {
+    mockConnection.capabilities.features = [];
+    renderApp();
+    await flush();
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        '\n/send --session-id\nfoo --workspace managed:docs run',
+        undefined,
+        undefined,
+        editorCommit,
+      );
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(editorCommit).not.toHaveBeenCalled();
+  });
+
+  it('keeps legacy linked sends on runSendCommand refusal when linked support is missing', async () => {
+    mockConnection.capabilities.features = [];
+    const draft = '/send --daemon peer --workspace shared hello';
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = draft;
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(editorCommit).not.toHaveBeenCalled();
     expect(testState.prompt).toBe(draft);
   });

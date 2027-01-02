@@ -5,6 +5,10 @@ import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
 } from './vision-timeout-command.js';
+import {
+  canRetrySideTaskCatalog,
+  isLocalOverloadPaused,
+} from './components/artifacts/side-task-retry-guard';
 import { UsageNavigation } from './components/artifacts/UsageHistory';
 import { useUsageNavigation } from './components/artifacts/useUsageNavigation';
 import { useWorkspaceFileChanges } from './components/artifacts/useWorkspaceFileChanges';
@@ -453,6 +457,7 @@ import {
   ChatContextHeader,
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
+import { canOfferOverviewStackRetarget } from './components/overview/retarget-eligibility';
 import {
   renderSessionPrHeaderStatus,
   useHeaderPrSession,
@@ -905,7 +910,9 @@ import { buildSessionTasksQuery } from './daemon/session/in-flight-dedup';
 import { managedSendBinding } from './daemon/managed-send-binding';
 import {
   getSendWorkspace,
+  isReservedSendOptions,
   parseSendCommand,
+  shouldRefuseManagedDraft,
   resolveSendWorkspace,
   type SendCommand,
 } from './utils/sendCommand';
@@ -3289,6 +3296,7 @@ interface SideTaskCatalogState {
   parentSessionId?: string;
   items: SideTaskListItem[];
   loaded: boolean;
+  failedGeneration?: number;
 }
 
 export function canArchiveSideTaskSummary(
@@ -6571,6 +6579,20 @@ export function App({
     },
     [],
   );
+  const restartTerminalTab = useCallback((oldId: string) => {
+    const id = `terminal:${randomUUID()}`;
+    releaseWebTerminal(oldId);
+    setArtifactPanelTabs((tabs) =>
+      tabs.map((tab) =>
+        tab.kind === 'terminal' && tab.id === oldId
+          ? { ...tab, id, initialized: true, unavailable: false }
+          : tab,
+      ),
+    );
+    setActiveArtifactPanelTabId((current) =>
+      current === oldId ? id : current,
+    );
+  }, []);
   const sideTaskCreationPromisesRef = useRef(
     new Map<string, Promise<{ sessionId: string; displayName?: string }>>(),
   );
@@ -6907,7 +6929,7 @@ export function App({
         if (!requestIsCurrent()) return;
         setSideTaskCatalog((catalog) =>
           catalog.parentSessionId === parentSessionId
-            ? { ...catalog, loaded: true }
+            ? { ...catalog, loaded: true, failedGeneration: requestGeneration }
             : catalog,
         );
       });
@@ -13228,12 +13250,6 @@ export function App({
         pushToast('error', t('send.managedInvalid'));
         return false;
       }
-      const managedSubSessionBinding =
-        managed && !linked && !command.sessionId ? managedBinding : undefined;
-      if (managed && !managedSubSessionBinding) {
-        pushToast('error', t('managed.unavailable'));
-        return false;
-      }
       const workspaceCwd =
         linked || managed
           ? command.workspace
@@ -13245,6 +13261,12 @@ export function App({
         (linked || workspaceCwd !== lockedWorkspaceCwd)
       ) {
         pushToast('error', t('send.workspaceLocked'));
+        return false;
+      }
+      const managedSubSessionBinding =
+        managed && !linked && !command.sessionId ? managedBinding : undefined;
+      if (managed && !managedSubSessionBinding) {
+        pushToast('error', t('managed.unavailable'));
         return false;
       }
       if (linked && !sendDaemonAvailable) {
@@ -24883,7 +24905,7 @@ export function App({
               return false;
             }
             if (cmd !== 'send') {
-              pushToast('error', t('managed.unavailable'));
+              pushToast('error', t('send.lowercaseCommand'));
               return false;
             }
             const parsed = parseSendCommand(text.slice(match[0].length));
@@ -27659,6 +27681,10 @@ export function App({
       if (refuseStaleLocalFile(metadata?.inputAnnotations)) return false;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
+      if (shouldRefuseManagedDraft(text, metadata, hiddenCommands)) {
+        pushToast('error', t('managed.unavailable'));
+        return false;
+      }
       const shellSubmission =
         metadata?.shellMode === true ||
         (command ? startsWithShellBang(command.text) : false);
@@ -27677,9 +27703,12 @@ export function App({
     [
       collaborationAvailable,
       handleEditorSubmit,
+      hiddenCommands,
+      pushToast,
       refuseStaleLocalFile,
       sendCommandAvailable,
       submitAgentChat,
+      t,
     ],
   );
   restoredSubmitRef.current = submitComposerInput;
@@ -28760,6 +28789,7 @@ export function App({
     onSelectTab: selectArtifactPanelTab,
     onCloseTab: closeArtifactPanelTab,
     onTerminalUnavailable: setTerminalUnavailable,
+    onRestartTerminal: webTerminalAvailable ? restartTerminalTab : undefined,
     onTerminalLive: confirmTerminalLive,
     onOpenTerminal: webTerminalAvailable
       ? () =>
@@ -28833,10 +28863,31 @@ export function App({
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,
+    sideTaskListError:
+      sideTaskCatalog.parentSessionId === connection.sessionId &&
+      sideTaskCatalog.failedGeneration !== undefined
+        ? {
+            retrying: !sideTaskCatalog.loaded,
+            retry: () => {
+              if (
+                !canRetrySideTaskCatalog({
+                  overloadPaused: overloadPausedRef.current,
+                  managedMode: managedModeRef.current,
+                  requestGeneration:
+                    sideTaskCatalogRequestGenerationRef.current,
+                  failedGeneration: sideTaskCatalog.failedGeneration,
+                })
+              )
+                return;
+              sideTaskCatalogRequestGenerationRef.current += 1;
+              refreshSideTaskCatalog();
+            },
+          }
+        : undefined,
     sideTaskArchiveLoadFailed,
     sideTaskArchiveRetrying: archivedSideTaskCatalog.retrying,
     onRetrySideTaskArchive: retrySideTaskArchive,
-    overloadPaused: overloadPaused && !managedMode,
+    overloadPaused: isLocalOverloadPaused(overloadPaused, managedMode),
     onCreateSideTask: createEmptySideTask,
     onOpenSideTask: openSideTask,
     onArchiveSideTasks: sideTaskArchiveAvailable ? archiveSideTasks : undefined,
@@ -29474,6 +29525,23 @@ export function App({
       case 'sessions':
         return (
           <SessionOverviewPanel
+            onSendStackRetarget={
+              canOfferOverviewStackRetarget({
+                sendAvailable: sendCommandAvailable,
+                managedMode,
+                sessionWriteBlocked,
+                sidebarSwitchingSession: Boolean(sidebarSwitchingSessionId),
+                missingSessionState: missingSession,
+                connectionStatus: connection.status,
+                runtimeStopped: Boolean(connection.runtimeStopped),
+                goalBlocked: isGoalGateBlocked(),
+                lockedWorkspaceTrusted:
+                  !lockedWorkspaceCapability ||
+                  lockedWorkspaceCapability.trusted === true,
+              })
+                ? sendStackSync
+                : undefined
+            }
             onOpenSession={handleOpenSessionFromOverview}
             onOpenSessionInPanel={openSubSessionInPanel}
             // Split view cannot exist below the breakpoint; the
@@ -30985,7 +31053,7 @@ export function App({
                       client={workspace.client} session={retargetSession} queuedPrompts={queuedPrompts}
                       sessionWriteBlocked={sessionWriteBlocked} sidebarSwitchingSessionId={sidebarSwitchingSessionId}
                       showMissingSessionState={showMissingSessionState} connection={connection}
-                      connectionRef={connectionRef} canSync={canSync} queueBlocked={Boolean(onSubmitBeforeRef.current)}
+                      connectionRef={connectionRef} canSync={canSync} workspaces={workspaces} lockedWorkspaceCwd={lockedWorkspaceCwd} queueBlocked={Boolean(onSubmitBeforeRef.current)}
                       streamingStateRef={streamingStateRef} sessionHasActivePromptRef={sessionHasActivePromptRef}
                       enqueuePrompt={rawEnqueuePrompt} sendPrompt={sendPrompt}
                       sentKeys={retargetSentKeys} setSentKeys={setRetargetSentKeys}

@@ -22,6 +22,8 @@ public class ManagedLocalWorkspaceSessionsController {
     static final String QUERY = PREFIX + "query";
     static final String READ = PREFIX + "read";
     static final String SHARE = PREFIX + "share";
+    static final String CHAT_CONTEXT = PREFIX + "chat-context";
+    static final String CHAT_COMMIT = PREFIX + "chat-commit";
     private final ManagedLocalWorkspaceSessions sessions;
     private final ManagedAgentService service;
     private final BrokerSecurity security;
@@ -83,8 +85,34 @@ public class ManagedLocalWorkspaceSessionsController {
                 || !(body.get("shared") instanceof Boolean shared)) {
             throw invalidRequest();
         }
-        sessions.share(caller, workspace, session, shared);
-        return Map.of("shared", shared);
+        return sessions.share(caller, workspace, session, shared);
+    }
+
+    @PostMapping(value = CHAT_CONTEXT, consumes = "application/json")
+    public Map<String, Object> chatContext(TenantContext caller, @RequestBody Map<String, Object> body) {
+        String workspace = authorize(caller, body);
+        if (body.size() != 2 || !(body.get("sessionId") instanceof String session)) {
+            throw invalidRequest();
+        }
+        return sessions.chatContext(caller, workspace, session);
+    }
+
+    @PostMapping(value = CHAT_COMMIT, consumes = "application/json")
+    public Map<String, Boolean> chatCommit(TenantContext caller, @RequestBody Map<String, Object> body) {
+        String workspace = authorize(caller, body);
+        if (body.size() != 5 || !(body.get("sessionId") instanceof String session)
+                || !(body.get("version") instanceof String version) || !version.matches("[0-9a-f]{64}")
+                || !(body.get("input") instanceof String input) || !validText(input, 4000)
+                || !(body.get("reply") instanceof String reply) || !validText(reply, 16000)) {
+            throw invalidRequest();
+        }
+        sessions.chatCommit(caller, workspace, session, version, input, reply);
+        return Map.of("saved", true);
+    }
+
+    private static boolean validText(String text, int limit) {
+        return text.length() <= limit && !text.isBlank() && text.codePoints().noneMatch(point ->
+                point >= Character.MIN_SURROGATE && point <= Character.MAX_SURROGATE);
     }
 
     private String authorize(TenantContext caller, Map<String, Object> body) {
