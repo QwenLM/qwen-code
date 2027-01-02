@@ -80,6 +80,15 @@ it('shares actual non-memory system layers and never serializes bodies in usage'
   const config = fixture([], 'instruction-private');
   const item = await readContextUsageItem(config, { category: 'systemPrompt' });
   expect(item?.itemKey).toBe('base');
+  const contentBytes = new TextEncoder().encode(item?.content ?? '').length;
+  expect(item).toMatchObject({
+    category: 'systemPrompt',
+    itemKey: 'base',
+    format: 'markdown',
+    byteLength: contentBytes,
+    totalBytes: contentBytes,
+    truncated: false,
+  });
   expect(item?.content).toContain('base-private');
   expect(item?.content).toContain('appended-private');
   expect(item?.content).toContain(

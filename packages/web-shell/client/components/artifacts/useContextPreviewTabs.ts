@@ -38,9 +38,12 @@ export function bindSecondaryContextUsageActions(
 ): DaemonSessionActions {
   return {
     ...sessionActions,
-    getContextUsageItem: sessionActions.getContextUsageItem
-      ? (opts) => client.sessionContextUsageItem(sessionId, opts)
-      : undefined,
+    get getContextUsageItem() {
+      return sessionActions.getContextUsageItem
+        ? (opts: Parameters<ReadItem>[0]) =>
+            client.sessionContextUsageItem(sessionId, opts)
+        : undefined;
+    },
     getContextUsage: (opts) => client.sessionContextUsage(sessionId, opts),
   };
 }

@@ -135,6 +135,10 @@ describe('useContextPreviewTabs', () => {
       'pane',
       client,
     );
+    Object.assign(withoutCapability, { getContextUsageItem: liveRead });
+    expect(boundWithout.getContextUsageItem).toBeDefined();
+    Object.assign(withoutCapability, { getContextUsageItem: undefined });
+    expect(boundWithout.getContextUsageItem).toBeUndefined();
     await boundWith.getContextUsageItem!({
       category: 'systemPrompt',
       itemKey: 'base',
