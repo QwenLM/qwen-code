@@ -22,6 +22,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import {
   useActions,
@@ -57,6 +58,7 @@ import {
   markStandaloneSessionCatalogDeleted,
 } from '../session-catalog/session-catalog-store';
 import {
+  type CellContext,
   type ColumnDef,
   type PaginationState,
   type RowSelectionState,
@@ -160,6 +162,13 @@ import {
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
 import { OverviewStackBadge } from './overview/OverviewStackBadge';
+import {
+  canSendOverviewStackRetargetToWorkspace,
+  canUseWorkspaceMutation,
+  isPrimaryWorkspace,
+  isRegisteredTrustedWorkspace,
+} from './overview/retarget-eligibility';
+import { OverviewRetargetProvider } from './overview/OverviewRetarget';
 import {
   overviewViewport,
   OverviewWithSideSession,
@@ -290,6 +299,7 @@ interface SessionOverviewPanelProps {
     options?: { historyMode?: 'replace'; onRestoreAccepted?: () => void },
   ) => void | Promise<void>;
   parentScope?: SubSessionsOverviewProps['parentScope'];
+  onSendStackRetarget?: (id: string, prompt: string) => Promise<void>;
   onOpenSessionInPanel?: (
     target: SubSessionOpenTarget,
     options?: SubSessionOpenOptions,
@@ -315,8 +325,38 @@ interface SessionOverviewPanelProps {
   onInspectDaemonResource?: (target: DaemonResourceInspectTarget) => void;
 }
 
+type TitleCellContext = CellContext<OverviewDisplayRow, unknown>;
+type RenderTitle = (context: TitleCellContext) => ReactNode;
+
+// TanStack renders the cell function as a React component. Keep its identity
+// stable so a catalog refresh doesn't remount the focused stack popover.
+function OverviewTitleCell(context: TitleCellContext) {
+  const { renderTitle } = context.column.columnDef.meta as {
+    renderTitle: RenderTitle;
+  };
+  return renderTitle(context);
+}
+
+function titleColumn({
+  header,
+  renderTitle,
+  meta,
+}: {
+  header: string;
+  renderTitle: RenderTitle;
+  meta: DataTableColumnMeta<OverviewDisplayRow>;
+}): ColumnDef<OverviewDisplayRow> {
+  return {
+    id: 'title',
+    header,
+    cell: OverviewTitleCell,
+    meta: { ...meta, renderTitle },
+  };
+}
+
 function SessionOverviewPanelInner({
   parentScope,
+  onSendStackRetarget,
   onOpenSession,
   onOpenSessionInPanel,
   onOpenSplit,
@@ -1119,32 +1159,35 @@ function SessionOverviewPanelInner({
   );
 
   const isPrimaryCard = useCallback(
-    (card: SessionCard) => {
-      const workspaceEntry = registeredWorkspaces?.find(
-        (entry) => entry.cwd === card.workspaceCwd,
-      );
-      if (workspaceEntry && !workspaceEntry.trusted) return false;
-      if (workspaceEntry?.primary) return true;
-      return (
-        !workspaceEntry &&
-        !workspaceCatalogAdvertised &&
-        card.workspaceCwd === primaryCwd
-      );
-    },
+    (card: SessionCard) =>
+      isPrimaryWorkspace(
+        registeredWorkspaces,
+        workspaceCatalogAdvertised,
+        primaryCwd,
+        card.workspaceCwd,
+      ),
     [primaryCwd, registeredWorkspaces, workspaceCatalogAdvertised],
   );
   const isRegisteredTrustedCard = useCallback(
     (card: SessionCard) =>
-      registeredWorkspaces?.some(
-        (entry) => entry.cwd === card.workspaceCwd && entry.trusted,
-      ) === true,
+      isRegisteredTrustedWorkspace(registeredWorkspaces, card.workspaceCwd),
     [registeredWorkspaces],
   );
   const canUseSessionMutation = useCallback(
     (card: SessionCard) =>
-      isPrimaryCard(card) ||
-      (isRegisteredTrustedCard(card) && workspaceQualifiedRestCoreEnabled),
-    [isPrimaryCard, isRegisteredTrustedCard, workspaceQualifiedRestCoreEnabled],
+      canUseWorkspaceMutation({
+        registeredWorkspaces,
+        workspaceCatalogAdvertised,
+        primaryCwd,
+        workspaceQualifiedRestCoreEnabled,
+        workspaceCwd: card.workspaceCwd,
+      }),
+    [
+      primaryCwd,
+      registeredWorkspaces,
+      workspaceCatalogAdvertised,
+      workspaceQualifiedRestCoreEnabled,
+    ],
   );
   const isLockedTrustedCard = useCallback(
     (card: SessionCard) =>
@@ -2349,10 +2392,9 @@ function SessionOverviewPanelInner({
           stopRowClick: true,
         } satisfies DataTableColumnMeta,
       },
-      {
-        id: 'title',
+      titleColumn({
         header: t('sessionsOverview.titleColumn'),
-        cell: ({ row }) => {
+        renderTitle: ({ row }) => {
           const {
             card,
             depth,
@@ -2669,8 +2711,8 @@ function SessionOverviewPanelInner({
           width: sideSession.sideBySideActive ? 220 : 260,
           fluidWeight: 80,
           truncate: (row) => editingIdentity !== getSessionIdentity(row.card),
-        } satisfies DataTableColumnMeta<OverviewDisplayRow>,
-      },
+        },
+      }),
       {
         id: 'status',
         header: t('sessionsOverview.statusColumn'),
@@ -4260,21 +4302,39 @@ function SessionOverviewPanelInner({
   );
 
   return (
-    <OverviewWithSideSession
-      preserveList={overviewView === 'supervisor'}
-      sideSession={sideSession}
-      host={sideSessionHost}
-      displayRows={overviewView === 'supervisor' ? [] : sideDisplayRows}
-      cardsById={cardsById}
-      sessionByIdentity={sessionByIdentity}
-      registeredWorkspaces={registeredWorkspaces}
-      scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
-      panelRef={panelRef}
-      onOpenFullScreen={openSessionFullScreen}
-      onOpenInNewTab={openInNewTab}
+    <OverviewRetargetProvider
+      callerId={connection.sessionId}
+      workspaceCwd={connection.workspaceCwd}
+      sessions={mergedSessions}
+      send={
+        canSendOverviewStackRetargetToWorkspace({
+          connectionWorkspaceCwd: connection.workspaceCwd,
+          overviewWorkspaceCwd: workspaceCwd,
+          registeredWorkspaces,
+          workspaceCatalogAdvertised,
+          primaryCwd,
+          workspaceQualifiedRestCoreEnabled,
+        })
+          ? onSendStackRetarget
+          : undefined
+      }
     >
-      {overviewContent}
-    </OverviewWithSideSession>
+      <OverviewWithSideSession
+        preserveList={overviewView === 'supervisor'}
+        sideSession={sideSession}
+        host={sideSessionHost}
+        displayRows={overviewView === 'supervisor' ? [] : sideDisplayRows}
+        cardsById={cardsById}
+        sessionByIdentity={sessionByIdentity}
+        registeredWorkspaces={registeredWorkspaces}
+        scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
+        panelRef={panelRef}
+        onOpenFullScreen={openSessionFullScreen}
+        onOpenInNewTab={openInNewTab}
+      >
+        {overviewContent}
+      </OverviewWithSideSession>
+    </OverviewRetargetProvider>
   );
 }
 

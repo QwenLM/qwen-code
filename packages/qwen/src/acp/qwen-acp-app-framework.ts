@@ -7,6 +7,13 @@
 import type { AppPlugin } from '@qwen-code/cli';
 import type { AcpServer, AcpServerParams } from '@qwen-code/cli/acp';
 import { AcpAppFramework } from '@qwen-code/cli/framework';
+import type {
+  ModelProvider,
+  PluginManager,
+  PluginManagerHost,
+} from '@qwen-code/core';
+import { withEnvOpenAIProviders } from '../framework-factory.js';
+import { createQwenPluginManager } from '../legacy-extensions-plugin-manager.js';
 import { withHistoryOwners } from '../legacy-transcript/history-owner.js';
 import {
   PRIVATE_PARENT_CAPABILITY_ENV,
@@ -55,6 +62,18 @@ export class QwenAcpAppFramework extends AcpAppFramework {
             },
       ),
     );
+  }
+
+  protected override createModelProviders(): readonly ModelProvider[] {
+    return withEnvOpenAIProviders(
+      super.createModelProviders(),
+      this.settingsService,
+      this.modelTransportManager!.get(),
+    );
+  }
+
+  override createPluginManager(host: PluginManagerHost): PluginManager {
+    return createQwenPluginManager(host);
   }
 
   protected override createAppPlugins(): readonly AppPlugin[] {

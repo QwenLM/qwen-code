@@ -169,6 +169,7 @@ describe('SessionPanel', () => {
     render();
     expect(seen.workspace).toEqual([]);
     expect(seen.session.at(-1)?.['workspaceGeneration']).toBeUndefined();
+    expect(seen.pane.at(-1)?.['readOnly']).toBe(true);
     expect(seen.pane.at(-1)?.['onRightPanelOpen']).toBeTypeOf('function');
     expect(seen.pane.at(-1)?.['openLink']).toBe(openSessionHref);
     expect(seen.pane.at(-1)?.['notifications']).toBe(pageNotifications);

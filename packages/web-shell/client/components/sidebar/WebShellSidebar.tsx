@@ -7092,9 +7092,6 @@ export function WebShellSidebar({
     projectFeaturesEnabled &&
     canOpenSessionsOverview &&
     footerItems.has('sessionsOverview');
-  const showRestoreShortcut =
-    showOverview &&
-    connection.capabilities?.features?.includes('session_worktree_restore_v1');
   const renderSessionRow = useCallback(
     (
       session: DaemonSessionSummary,
@@ -7762,13 +7759,15 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
-              {trailingTag && (
-                <SessionBackgroundTag
-                  variant={trailingTag}
-                  iconOnly={Boolean(mobileOpen)}
-                />
-              )}
               <SessionRowMeta
+                backgroundTag={
+                  trailingTag && (
+                    <SessionBackgroundTag
+                      variant={trailingTag}
+                      iconOnly={Boolean(mobileOpen)}
+                    />
+                  )
+                }
                 details={details}
                 useActionSheet={useActionSheet}
                 reserveActionsWidth={reserveActionsWidth}
@@ -7977,22 +7976,13 @@ export function WebShellSidebar({
                   </>
                 }
               />
-              <SidebarWorktreeSleepStatus
-                worktree={removedWorktree}
-                showRestoreShortcut={Boolean(showRestoreShortcut)}
-                detailsReadOnly={detailsReadOnly}
-                label={label}
-                onOpenOverview={() => openNavigation(onOpenSessions)}
-              />
+              <SidebarWorktreeSleepStatus worktree={removedWorktree} />
             </>
           )}
         </SessionRowContainer>,
       );
     },
     [
-      showRestoreShortcut,
-      openNavigation,
-      onOpenSessions,
       buildSessionActions,
       sessionDragProps,
       editingRecent,

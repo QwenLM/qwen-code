@@ -20,11 +20,23 @@ describe('createCommandDeclarations', () => {
     vi.restoreAllMocks();
   });
 
-  it('lists serve, daemon and the channel placeholder', () => {
+  it('lists serve, daemon, channel, and legacy local management placeholders', () => {
     expect(terminalCommands().map((command) => command.name())).toEqual([
       'serve',
       'daemon',
       'channel',
+      'sessions',
+      'extensions',
+      'worker',
+      'review',
+      'autofix-pr',
+      'auth',
+      'attach',
+      'backup',
+      'batch',
+      'board',
+      'memory',
+      'sandbox',
     ]);
   });
 
@@ -33,6 +45,12 @@ describe('createCommandDeclarations', () => {
     ['channel', ['daemon-worker'], 'npm i -g @qwen-code/qwen-code@0'],
     ['serve', ['--port', '8080'], 'Put `serve` first'],
     ['daemon', ['--help'], 'Put `daemon` first'],
+    ['sessions', ['list'], 'qwen --list-sessions'],
+    ['extensions', ['list'], 'qwen plugins'],
+    ['extension', ['list'], 'qwen plugins'],
+    ['worker', ['status'], '`qwen worker` is not supported'],
+    ['review', ['parse-args'], '`qwen review` is not supported'],
+    ['backup', ['status'], '`qwen backup` is not supported'],
   ])('`qwen %s %s` explains itself and exits 1', async (name, args, text) => {
     const stderr = vi
       .spyOn(process.stderr, 'write')

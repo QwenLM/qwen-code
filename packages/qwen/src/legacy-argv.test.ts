@@ -348,4 +348,27 @@ describe('translateLegacyArgv', () => {
     expect(acp('--', '--acp')).toBe(false);
     expect(acp('mcp', 'add', '--acp')).toBe(false);
   });
+
+  it('leaves options after intercepted 0.x local management subcommands untouched', () => {
+    expect(translated('sessions', 'list', '-s')).toEqual([
+      'sessions',
+      'list',
+      '-s',
+    ]);
+    expect(translated('extensions', 'list', '-y')).toEqual([
+      'extensions',
+      'list',
+      '-y',
+    ]);
+    expect(translated('worker', 'status', '-s')).toEqual([
+      'worker',
+      'status',
+      '-s',
+    ]);
+    expect(translated('review', 'parse-args', '-y')).toEqual([
+      'review',
+      'parse-args',
+      '-y',
+    ]);
+  });
 });

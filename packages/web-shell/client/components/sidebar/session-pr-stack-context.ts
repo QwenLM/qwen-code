@@ -18,6 +18,7 @@ import type {
 import {
   isDelivery,
   isStackTrunkBranch,
+  prBindingIdentity,
   prRepoKey,
   stackBranchInferenceSuppressed,
 } from './session-stack';
@@ -595,6 +596,10 @@ const rememberedSessionsByWorkspace = new Map<
   Map<string, DaemonSessionSummary>
 >();
 
+function prSnapshotIdentity(pr: { number: number; url: string }): string {
+  return prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+}
+
 function mergeRememberedSessions(
   sessions: readonly DaemonSessionSummary[],
 ): readonly DaemonSessionSummary[] {
@@ -605,9 +610,43 @@ function mergeRememberedSessions(
     remembered = new Map();
     rememberedSessionsByWorkspace.set(workspaceCwd, remembered);
   }
+  const liveSessionIds = new Set<string>();
+  const liveDeliveryPrIdentities = new Set<string>();
   for (const session of sessions) {
+    liveSessionIds.add(session.sessionId);
     remembered.delete(session.sessionId);
-    if (session.prs?.length) remembered.set(session.sessionId, session);
+    if (session.prs?.length) {
+      remembered.set(session.sessionId, session);
+      if (session.workspaceCwd === workspaceCwd) {
+        for (const pr of session.prs) {
+          if (isDelivery(pr)) {
+            liveDeliveryPrIdentities.add(prSnapshotIdentity(pr));
+          }
+        }
+      }
+    }
+  }
+  if (liveDeliveryPrIdentities.size > 0) {
+    for (const [sessionId, session] of remembered) {
+      if (
+        liveSessionIds.has(sessionId) ||
+        session.workspaceCwd !== workspaceCwd
+      ) {
+        continue;
+      }
+      const prs = session.prs ?? [];
+      const currentPrs = prs.filter(
+        (pr) =>
+          !isDelivery(pr) ||
+          !liveDeliveryPrIdentities.has(prSnapshotIdentity(pr)),
+      );
+      if (currentPrs.length === prs.length) continue;
+      if (currentPrs.length) {
+        remembered.set(sessionId, { ...session, prs: currentPrs });
+      } else {
+        remembered.delete(sessionId);
+      }
+    }
   }
   while (remembered.size > MAX_REMEMBERED_SESSIONS_PER_WORKSPACE) {
     const oldest = remembered.keys().next().value;

@@ -283,6 +283,15 @@ public class ManagedAgentService implements UserMessagePolicy {
         this.sessionWorktrees = value;
     }
 
+    void verifyLocalStackCommits(String tenantId, String actorId, WorkspaceSelection selection,
+            ContextBinding project, DelegationOrigin.LocalStack stack) {
+        if (sessionWorktrees == null) {
+            throw new ManagedAgentException(409, "delegation_base_unavailable",
+                    "Session worktrees are unavailable.");
+        }
+        sessionWorktrees.verifyStackCommits(tenantId, actorId, selection, project, stack);
+    }
+
     @Autowired(required = false)
     public void setSessionPrStore(ManagedSessionPrStore value) {
         this.sessionPrStore = value;
@@ -1059,7 +1068,18 @@ public class ManagedAgentService implements UserMessagePolicy {
             semantic.put("extensionPins", extensionPins);
         }
         if (worktree != null) {
-            semantic.put("worktree", worktree.baseRef() == null ? Map.of() : Map.of("baseRef", worktree.baseRef()));
+            if (delegation != null && delegation.localStack() != null) {
+                Map<String, Object> stacked = new LinkedHashMap<>();
+                if (delegation.localStack().baseSessionId() != null) {
+                    stacked.put("baseSessionId", delegation.localStack().baseSessionId());
+                }
+                if (delegation.localStack().requestedDependsOn() != null) {
+                    stacked.put("dependsOnSessionIds", delegation.localStack().requestedDependsOn());
+                }
+                semantic.put("worktree", stacked);
+            } else {
+                semantic.put("worktree", worktree.baseRef() == null ? Map.of() : Map.of("baseRef", worktree.baseRef()));
+            }
         }
         if (sessionId != null) {
             semantic.put("sessionId", sessionId);
@@ -1178,7 +1198,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         SessionWorktreeStore.Plan worktreePlan = worktree == null ? null
                 : delegation == null ? sessionWorktrees.preflight(tenantId, actorId, selection, worktree)
-                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree, delegation.localProject());
+                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree, delegation.localProject(),
+                        delegation.localStack());
         ExtensionPackages.Selection extensionSelection = null;
         if (extensionPins != null) {
             if (extensionPackages == null) {

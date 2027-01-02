@@ -883,6 +883,8 @@ export interface DaemonBrand {
 /** Capabilities envelope returned from `GET /capabilities`. */
 export interface DaemonCapabilities {
   v: 1;
+  /** Public generation shared with this daemon's Managed boot response. */
+  managedSubSessionBinding?: string;
   /** The default local home has no project store yet. */
   firstTaskAvailable?: true;
   /**
@@ -1966,6 +1968,8 @@ export interface DaemonForkSessionResult {
  * (`POST /session/:id/sub-sessions`, capability `session_sub_session_send`).
  */
 export interface SendToSubSessionRequest {
+  /** Expected instance for a managed:<workspaceId> selected via a provider. */
+  managedSubSessionBinding?: string;
   /** Reuse on retries of one Managed send. 1–256 visible ASCII characters. */
   idempotencyKey?: string;
   prompt: string;
