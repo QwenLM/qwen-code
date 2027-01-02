@@ -61,13 +61,16 @@ export function terminalSupportsSynchronizedOutput(
     termProgram === 'WezTerm' ||
     termProgram === 'iTerm.app' ||
     termProgram === 'WarpTerminal' ||
-    termProgram === 'ghostty'
+    termProgram === 'ghostty' ||
+    termProgram === 'witty'
   ) {
     return true;
   }
 
   const term = env['TERM'];
-  return Boolean(env['KITTY_WINDOW_ID'] || term?.includes('kitty'));
+  return Boolean(
+    env['KITTY_WINDOW_ID'] || term?.includes('kitty') || term === 'xterm-witty',
+  );
 }
 
 export function installSynchronizedOutput(

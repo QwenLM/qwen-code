@@ -101,6 +101,20 @@ describe('sendNotification', () => {
     });
   });
 
+  it('sends ghostty OSC 777 notification for witty', () => {
+    vi.mocked(mockedDetectTerminal).mockReturnValue('witty');
+    const result = sendNotification(
+      { message: 'test', title: 'Title' },
+      terminal,
+      true,
+    );
+    expect(result).toBe('witty');
+    expect(terminal.notifyGhostty).toHaveBeenCalledWith({
+      message: 'test',
+      title: 'Title',
+    });
+  });
+
   it('falls back to bell for Apple_Terminal', () => {
     vi.mocked(mockedDetectTerminal).mockReturnValue('Apple_Terminal');
     const result = sendNotification({ message: 'test' }, terminal, true);

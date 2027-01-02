@@ -13,6 +13,7 @@
  *   iTerm.app → OSC 9 (native notification)
  *   kitty     → OSC 99 (desktop notification protocol)
  *   ghostty   → OSC 777 (notify)
+ *   witty     → OSC 777 (notify)
  *   others    → terminal bell fallback
  *
  * When disabled, no notification is sent.
@@ -69,6 +70,9 @@ export function sendNotification(
       case 'ghostty':
         terminal.notifyGhostty({ ...opts, title });
         return 'ghostty';
+      case 'witty':
+        terminal.notifyGhostty({ ...opts, title });
+        return 'witty';
       case 'Apple_Terminal':
       default:
         terminal.notifyBell();

@@ -37,6 +37,7 @@ export type TerminalType =
   | 'iTerm.app'
   | 'kitty'
   | 'ghostty'
+  | 'witty'
   | 'Apple_Terminal'
   | 'unknown';
 
@@ -58,6 +59,8 @@ export function detectTerminal(): TerminalType {
       return 'kitty';
     case 'ghostty':
       return 'ghostty';
+    case 'witty':
+      return 'witty';
     case 'Apple_Terminal':
       return 'Apple_Terminal';
     default:
@@ -68,6 +71,9 @@ export function detectTerminal(): TerminalType {
   //    TERM_PROGRAM is absent (SSH sessions, multiplexers)
   if (process.env['TERM'] === 'xterm-ghostty') {
     return 'ghostty';
+  }
+  if (process.env['TERM'] === 'xterm-witty') {
+    return 'witty';
   }
   if (process.env['TERM']?.includes('kitty')) {
     return 'kitty';

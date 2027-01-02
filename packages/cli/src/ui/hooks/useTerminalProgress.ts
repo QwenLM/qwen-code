@@ -16,7 +16,7 @@ import {
 
 /**
  * OSC 9;4 progress sequences for terminal tab/title bar progress.
- * Supported terminals: iTerm2 3.6.6+, Ghostty 1.2.0+, ConEmu,
+ * Supported terminals: iTerm2 3.6.6+, Ghostty 1.2.0+, Witty, ConEmu,
  * Windows Terminal 1.6+.
  * @see https://iterm2.com/documentation-escape-codes.html
  * @see https://learn.microsoft.com/en-us/windows/terminal/tutorials/progress-bar-sequences
@@ -31,6 +31,7 @@ function isProgressBarSupported(): boolean {
   const term = detectTerminal();
   if (term === 'iTerm.app') return true;
   if (term === 'ghostty') return true;
+  if (term === 'witty') return true;
   if (process.env['ConEmuPID']) return true;
   if (process.env['WT_SESSION']) return true;
   return false;
