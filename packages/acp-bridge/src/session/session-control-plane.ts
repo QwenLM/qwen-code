@@ -296,6 +296,7 @@ import {
   WorkspaceChangePartiallyAppliedError,
   type BridgeChannelUnavailableReason,
 } from '../bridgeErrors.js';
+import { createSessionRestoreBudget } from './session-restore-budget.js';
 import {
   resolveSessionRestoreTimeoutMs,
   restoreRetryAfterSeconds,
@@ -9688,17 +9689,24 @@ export function createSessionControlPlane(
         resolveSettlement();
       }
     };
+    const restoreBudget = createSessionRestoreBudget(
+      req.sessionId,
+      action,
+      sessionRestoreTimeoutMs,
+    );
     const promise = (async (): Promise<BridgeRestoredSession> => {
       const engine = executionEngines
-        ? await selectExecutionEngine({
-            operation: action,
-            request: Object.freeze({ ...req, workspaceCwd: workspaceKey }),
-            daemonOwnedStandalone: daemonOwnedStandaloneRestore,
-          })
+        ? await restoreBudget.waitFor('engine_selection', () =>
+            selectExecutionEngine({
+              operation: action,
+              request: Object.freeze({ ...req, workspaceCwd: workspaceKey }),
+              daemonOwnedStandalone: daemonOwnedStandaloneRestore,
+            }),
+          )
         : undefined;
       assertExpectedEngine(engine);
       pendingRestoreEvents.set(req.sessionId, restoreEvents);
-      const acquired = await harness.acquireShardForFreshSession(engine);
+      const acquired = await restoreBudget.acquireShard(harness, engine);
       let restoreChannel: ChannelInfo;
       try {
         restoreChannel = getChannelInfo(acquired.channel);
@@ -9709,7 +9717,9 @@ export function createSessionControlPlane(
         }
         if (engine !== undefined) assertFreshSessionsAvailable(engine);
         ci = restoreChannel;
-        await runtimeMcpShards.synchronize(restoreChannel);
+        await restoreBudget.waitFor('channel_readiness', () =>
+          runtimeMcpShards.synchronize(restoreChannel),
+        );
         restoreChannel.pendingRestoreIds.add(req.sessionId);
       } finally {
         acquired.releaseReservation();
@@ -9735,8 +9745,9 @@ export function createSessionControlPlane(
         | SessionPromptReconciliationResult
         | undefined;
       let restoreAskUserQuestionHint = false;
-      // Before the restore deadline starts; this never throws.
-      await deliverRememberedUserLanguage(restoreChannel);
+      await restoreBudget.waitFor('language_delivery', () =>
+        deliverRememberedUserLanguage(restoreChannel),
+      );
       const restoreInitialCwd =
         engine !== 'managed' ? req.initialCwd : undefined;
       const initialCwdMeta = restoreInitialCwd
@@ -9764,6 +9775,7 @@ export function createSessionControlPlane(
           ).catch(() => undefined)
         : undefined;
       try {
+        const remainingRestoreMs = restoreBudget.remainingForDispatch();
         const rawRestore = telemetry.withSpan(
           'session.restore',
           {
@@ -9922,7 +9934,7 @@ export function createSessionControlPlane(
                 sessionRestoreTimeoutMs,
               ),
             );
-          }, sessionRestoreTimeoutMs);
+          }, remainingRestoreMs);
           timer.unref();
           void observedRestore.then(
             (value) => {
@@ -10431,11 +10443,11 @@ export function createSessionControlPlane(
           resolveSettlement();
         }
       },
-      () => {
+      (error: unknown) => {
         if (restoreLifecycle.phase === 'active') {
           telemetry.event('session.restore.public_result', {
             'qwen-code.daemon.session_restore.action': action,
-            'qwen-code.daemon.session_restore.result': 'failure',
+            ...restoreBudget.reportFailure(error),
             'qwen-code.daemon.session_restore.timeout_ms':
               sessionRestoreTimeoutMs,
             ...(ci ? { 'qwen-code.daemon.acp_channel.id': ci.id } : {}),

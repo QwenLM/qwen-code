@@ -747,7 +747,7 @@ if [ -n "${QWEN_CI_AFFECTED_WORKSPACES:-}" ]; then
     fi
     standalone_rc=0
     if [ "$needs_standalone" -eq 1 ] && [ -z "${QWEN_CI_SKIP_STANDALONE_RUNTIMES:-}" ]; then
-      NODE_OPTIONS="$base_node_options" npm run test:standalone:runtimes:ci
+      NODE_OPTIONS="$base_node_options" NODE_USE_ENV_PROXY=1 npm run test:standalone:runtimes:ci
       standalone_rc=$?
     fi
     scripts_rc=0
@@ -843,7 +843,7 @@ unset SIDE_LANE_LOG
   standalone_rc=0
   # A sharded run skips it on every shard but one.
   if [ -z "${QWEN_CI_SKIP_STANDALONE_RUNTIMES:-}" ]; then
-    NODE_OPTIONS="$base_node_options" npm run test:standalone:runtimes:ci
+    NODE_OPTIONS="$base_node_options" NODE_USE_ENV_PROXY=1 npm run test:standalone:runtimes:ci
     standalone_rc=$?
   fi
   if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then

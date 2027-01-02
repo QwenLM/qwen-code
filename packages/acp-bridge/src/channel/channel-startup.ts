@@ -163,7 +163,10 @@ export function createChannelStartup({
       engine === undefined ? channelFactory : executionEngines![engine];
     const privateParentCapability = randomBytes(32).toString('base64url');
     const acpChannelId = randomUUID();
-    const startupStartedAt = Date.now();
+    // A cold spawn must not spend the initialize budget. Bound both phases
+    // together as well, in case a stalled event loop delays the spawn timer.
+    const spawnBudgetMs = initTimeoutMs;
+    const startupDeadlineAt = performance.now() + spawnBudgetMs + initTimeoutMs;
     const startupAbort = new AbortController();
     const startup: ChannelFactoryStartupContext = {};
     let startupSucceeded = false;
@@ -192,7 +195,7 @@ export function createChannelStartup({
       try {
         channel = await withTimeout(
           factoryPromise,
-          initTimeoutMs,
+          spawnBudgetMs,
           'channel factory',
         );
       } catch (error) {
@@ -323,10 +326,14 @@ export function createChannelStartup({
             'qwen-code.daemon.acp_channel.id': acpChannelId,
           },
           async () => {
-            const remainingBeforeStagingMs = Math.max(
-              1,
-              initTimeoutMs - (Date.now() - startupStartedAt),
+            // Staging and the handshake share the second phase's deadline.
+            const initializeStartedAt = performance.now();
+            const initializeDeadlineAt = Math.min(
+              startupDeadlineAt,
+              initializeStartedAt + initTimeoutMs,
             );
+            const remainingInitializeMs = (now: number) =>
+              Math.max(1, Math.floor(initializeDeadlineAt - now));
             const sameHostStaging = getSameHostStaging
               ? await withTimeout(
                   raceChannelUnavailable(
@@ -334,13 +341,12 @@ export function createChannelStartup({
                     getSameHostStaging(),
                     'during initialize',
                   ),
-                  remainingBeforeStagingMs,
+                  remainingInitializeMs(initializeStartedAt),
                   'initialize',
                 )
               : undefined;
-            const remainingStartupMs = Math.max(
-              1,
-              initTimeoutMs - (Date.now() - startupStartedAt),
+            const initializeBudgetMs = remainingInitializeMs(
+              getSameHostStaging ? performance.now() : initializeStartedAt,
             );
             const response = await withTimeout(
               raceChannelUnavailable(
@@ -355,7 +361,7 @@ export function createChannelStartup({
                 ),
                 'during initialize',
               ),
-              remainingStartupMs,
+              initializeBudgetMs,
               'initialize',
             );
             const capabilities = negotiateChannelCapabilities(
@@ -376,7 +382,7 @@ export function createChannelStartup({
               const attributes = getChannelStartupProfileAttributes(
                 response,
                 Date.now(),
-                initTimeoutMs,
+                initializeBudgetMs,
               );
               if (attributes && telemetry.setActiveSpanAttributes) {
                 telemetry.setActiveSpanAttributes(attributes);

@@ -35,9 +35,12 @@ const SHELLCHECK_JOBS = shellcheckJobs();
 // cgroup quotas inside containers (such as ecs-qwen-ephemeral 4 vCPU / 8 GiB
 // slots on a many-vCPU host) and OOM-kills the container (#21028). Bound
 // workers with cgroup-aware availableParallelism(), capped at 8 (~3.3 GiB
-// peak RSS) and floored at 1 because Prettier treats 0 as unset.
-export const prettierWorkers = (cpus = availableParallelism()) =>
-  Math.max(1, Math.min(cpus, 8));
+// peak RSS) locally and at the four-CPU pool budget in CI. Floor at 1
+// because Prettier treats 0 as unset.
+export const prettierWorkers = (
+  cpus = availableParallelism(),
+  ci = Boolean(process.env['CI']),
+) => Math.max(1, Math.min(cpus, ci ? 4 : 8));
 const PRETTIER_WORKERS = prettierWorkers();
 const ACTIONLINT_SHA256 = {
   linux_amd64:

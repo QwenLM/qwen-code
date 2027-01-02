@@ -959,7 +959,9 @@ describe('prettier lane', () => {
 
   it('bounds Prettier workers to avoid host-CPU OOMs inside cgroup containers', async () => {
     const { prettierWorkers } = await import('../lint.js');
-    expect(prettierWorkers(64)).toBe(8);
+    expect(prettierWorkers(64, false)).toBe(8);
+    expect(prettierWorkers(64, true)).toBe(4);
+    expect(prettierWorkers(2, true)).toBe(2);
     expect(prettierWorkers(4)).toBe(4);
     expect(prettierWorkers(1)).toBe(1);
     expect(prettierWorkers(0)).toBe(1);

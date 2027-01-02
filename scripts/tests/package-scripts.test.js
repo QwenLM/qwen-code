@@ -1425,6 +1425,9 @@ describe('package scripts', () => {
     expect(lanes).toContain(
       'run_lane_suites "${main_workspaces[@]/#/--workspace=}"',
     );
+    expect(lanes).toContain(
+      'NODE_USE_ENV_PROXY=1 npm run test:standalone:runtimes:ci',
+    );
     expect(lanes).toContain('run_lane_suites "${side_workspaces[@]}"');
     expect(lanes).toContain(
       'npm run test:ci "$@" -- "${suite_args[@]}" 2>&1 | tee "$log"',
@@ -1545,6 +1548,9 @@ describe('package scripts', () => {
             '  printf "%s" "$STUB_WORKSPACES"; exit "$STUB_PKG_GET_RC"',
             'fi',
             'echo "npm $* heap=$NODE_OPTIONS workers=$VITEST_MAX_FORKS/$VITEST_MAX_THREADS" >> "$STUB_CALLS"',
+            'if [ "$1 $2" = "run test:standalone:runtimes:ci" ]; then',
+            '  printf "%s" "$NODE_USE_ENV_PROXY" > "$STUB_CALLS.standalone-proxy"',
+            'elif [ -n "$NODE_USE_ENV_PROXY" ]; then exit 8; fi',
             // The main lane's suites and the side lane's workspaces each wait
             // for the other to start, so a side lane run before or after the
             // main lane, rather than beside it, fails here.
@@ -1641,6 +1647,7 @@ describe('package scripts', () => {
               // The script sets the heap cap itself where it wants one; the
               // other commands run with no NODE_OPTIONS, not the caller's.
               NODE_OPTIONS: '',
+              NODE_USE_ENV_PROXY: '',
               VITEST_MAX_FORKS: forks,
               VITEST_MAX_THREADS: threads,
               // In CI this suite runs inside the side lane, whose own log
@@ -1690,6 +1697,12 @@ describe('package scripts', () => {
         // The two lanes run at once, so only the side lane's order is fixed.
         const passing = run('passing');
         expect(passing.rc).toBe('0');
+        expect(
+          readFileSync(
+            path.join(dir, 'passing.calls.standalone-proxy'),
+            'utf8',
+          ),
+        ).toBe('1');
         expect([...passing.calls].sort()).toEqual(
           [mainSuites, sideWorkspaces, standalone, scriptsUnit].sort(),
         );
