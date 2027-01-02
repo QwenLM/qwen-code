@@ -260,10 +260,9 @@ export async function relaunchAppInChildProcess(
           options?.onUpdateRelaunch
         ) {
           updateOnExitRequested = false;
-          void Promise.resolve(options.onUpdateRelaunch(false)).then(
-            (updatedExitCode) => resolve(updatedExitCode),
-            reject,
-          );
+          // A synchronous update error must also reach relaunchOnExitCode.
+          const update = options.onUpdateRelaunch;
+          resolve(Promise.resolve().then(() => update(false)));
           return;
         }
         resolve(exitCode);

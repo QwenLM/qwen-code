@@ -46,7 +46,7 @@ import {
 import { startInteractiveUI } from './ui/startInteractiveUI.js';
 import { clearCiEnv } from './test-utils/ci-env.js';
 import type { CliArgs } from './config/config.js';
-import { type LoadedSettings } from './config/settings.js';
+import { type LoadedSettings, SettingScope } from './config/settings.js';
 import { appEvents, AppEvent } from './utils/events.js';
 import { exitAfterStdout } from './utils/flush-stdout.js';
 import { MODEL_CATALOG_REFRESH_ENV } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
@@ -119,6 +119,39 @@ const userSettings = {
   settings: {},
   originalSettings: {},
 };
+const hook = { type: 'command', command: 'check', timeout: 1500 };
+const hookSettings = { hooks: { PreToolUse: [{ hooks: [hook] }] } };
+const userWithHook = {
+  ...userSettings,
+  settings: hookSettings,
+  originalSettings: hookSettings,
+  rawJson: JSON.stringify(hookSettings),
+};
+const timeoutKey = 'hooks.PreToolUse[0].hooks[0].timeout';
+
+function settingsWithHook() {
+  return {
+    user: userWithHook,
+    errors: [],
+    merged: { advanced: {}, security: { auth: {} }, ui: {} },
+    setValue: vi.fn(),
+    forScope: (scope: SettingScope) =>
+      scope === SettingScope.User ? userWithHook : userSettings,
+    migrationWarnings: [],
+    getSystemHooks: () => undefined,
+    getUserHooks: () => undefined,
+    getProjectHooks: () => undefined,
+  } as unknown as LoadedSettings;
+}
+
+function expectOneHookWarning() {
+  expect(
+    mockWriteStderrLine.mock.calls.filter(([line]) =>
+      line.includes(timeoutKey),
+    ),
+  ).toHaveLength(1);
+}
+
 process.env['HOME'] = llmTestHome;
 
 afterAll(() => {
@@ -1387,22 +1420,11 @@ describe('llm.tsx main function', () => {
     vi.mocked(parseArguments).mockResolvedValue({
       listExtensions: true,
     } as unknown as CliArgs);
-    vi.mocked(loadSettings).mockReturnValue({
-      user: userSettings,
-      errors: [],
-      merged: {
-        advanced: {},
-        security: { auth: {} },
-        ui: {},
-      },
-      setValue: vi.fn(),
-      forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
-      migrationWarnings: [],
-      getSystemHooks: () => undefined,
-      getUserHooks: () => undefined,
-      getProjectHooks: () => undefined,
-    } as never);
-    mockHandleListExtensions.mockResolvedValue(undefined);
+    vi.mocked(loadSettings).mockReturnValue(settingsWithHook());
+    mockWriteStderrLine.mockClear();
+    mockHandleListExtensions.mockImplementationOnce(async () => {
+      expectOneHookWarning();
+    });
 
     try {
       await main();
@@ -1410,6 +1432,7 @@ describe('llm.tsx main function', () => {
       if (!(e instanceof MockProcessExitError)) throw e;
     }
 
+    expectOneHookWarning();
     expect(mockHandleListExtensions).toHaveBeenCalledOnce();
     expect(processExitSpy).toHaveBeenCalledWith(0);
     expect(loadSandboxConfig).not.toHaveBeenCalled();
@@ -1662,6 +1685,9 @@ describe('llm.tsx main function', () => {
   // emits a relaunch exit code, so it keeps the execve optimization like any
   // other one-shot prompt.
   describe('relaunch routing', () => {
+    const canExecve =
+      typeof process.execve === 'function' &&
+      !['win32', 'os400'].includes(process.platform);
     // 'in-process': no relaunch at all; otherwise the replaceProcess flag
     // passed to the supervised relaunch.
     const rows: Array<{
@@ -1674,12 +1700,12 @@ describe('llm.tsx main function', () => {
       {
         label: 'plain one-shot prompt',
         argv: { prompt: 'summarize this repository' },
-        expected: 'in-process',
+        expected: canExecve ? 'in-process' : true,
       },
       {
         label: 'headless slash-command prompt',
         argv: { prompt: '/update' },
-        expected: 'in-process',
+        expected: canExecve ? 'in-process' : true,
       },
       {
         label: 'acp mode',
@@ -1689,7 +1715,7 @@ describe('llm.tsx main function', () => {
       {
         label: 'interactive prompt (-i)',
         argv: { prompt: 'hi', promptInteractive: 'follow-up' },
-        expected: 'in-process',
+        expected: canExecve ? 'in-process' : false,
       },
       {
         label: 'file input',
@@ -1717,7 +1743,7 @@ describe('llm.tsx main function', () => {
         // going through a supervising parent.
         label: 'plain interactive launch (no prompt)',
         argv: {},
-        expected: 'in-process',
+        expected: canExecve ? 'in-process' : false,
       },
       {
         // Modules loaded before .env / settings.env were applied read the old
@@ -1764,7 +1790,7 @@ describe('llm.tsx main function', () => {
         vi.mocked(parseArguments).mockResolvedValue(argv as CliArgs);
         vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
         vi.mocked(loadSettings).mockReturnValue({
-          user: userSettings,
+          user: userWithHook,
           errors: [],
           merged: {
             advanced: {},
@@ -1775,27 +1801,41 @@ describe('llm.tsx main function', () => {
               : undefined,
           },
           setValue: vi.fn(),
-          forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
-          migrationWarnings: [],
+          forScope: (scope: string) =>
+            scope === SettingScope.User ? userWithHook : userSettings,
+          migrationWarnings: ['migrated settings'],
           getSystemHooks: () => undefined,
           getUserHooks: () => undefined,
           getProjectHooks: () => undefined,
         } as never);
 
         let route: 'in-process' | boolean | undefined;
+        const key = 'QWEN_CODE_PRIVATE_REPORTED_MIGRATIONS';
+        let marker: string | undefined;
+        const stopAtHandoff = (env?: Readonly<Record<string, string>>) => {
+          marker = env?.[key];
+          expect(marker).toMatch(/^[\w-]{43},[\w-]{43}$/);
+          expectOneHookWarning();
+          throw new Error('stop after routing check');
+        };
         vi.mocked(relaunchAppInChildProcess).mockImplementation(
           async (_memoryArgs, _extraArgs, options) => {
             route = options?.replaceProcess;
-            throw new Error('stop after routing check');
+            stopAtHandoff(options?.childEnv);
           },
         );
-        vi.mocked(superviseInProcess).mockImplementation(() => {
+        vi.mocked(superviseInProcess).mockImplementation((_, env) => {
           route = 'in-process';
-          throw new Error('stop after routing check');
+          stopAtHandoff(env);
         });
 
+        mockWriteStderrLine.mockClear();
         try {
           await expect(main()).rejects.toThrow('stop after routing check');
+          expect(route).toBe(expected);
+          vi.stubEnv(key, marker);
+          await expect(main()).rejects.toThrow('stop after routing check');
+          expect(process.env[key]).toBeUndefined();
         } finally {
           vi.mocked(hasLoadedEnvironmentValues).mockReturnValue(false);
           vi.unstubAllEnvs();
@@ -1806,6 +1846,10 @@ describe('llm.tsx main function', () => {
           }
         }
 
+        expect(mockWriteStderrLine).toHaveBeenCalledWith(
+          'Warning: migrated settings',
+        );
+        expectOneHookWarning();
         expect(route).toBe(expected);
       },
     );
@@ -2236,7 +2280,7 @@ describe('llm.tsx main function', () => {
     });
   });
 
-  it('writes non-interactive warnings discovered during config initialization', async () => {
+  it('writes a hook timeout warning once and still surfaces late config warnings', async () => {
     const originalNoRelaunch = process.env['QWEN_CODE_NO_RELAUNCH'];
     const originalIsTTY = Object.getOwnPropertyDescriptor(
       process.stdin,
@@ -2321,21 +2365,7 @@ describe('llm.tsx main function', () => {
     vi.mocked(parseArguments).mockResolvedValue({
       extensions: [],
     } as unknown as CliArgs);
-    vi.mocked(loadSettings).mockReturnValue({
-      user: userSettings,
-      errors: [],
-      merged: {
-        advanced: {},
-        security: { auth: {} },
-        ui: {},
-      },
-      setValue: vi.fn(),
-      forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
-      migrationWarnings: [],
-      getSystemHooks: () => undefined,
-      getUserHooks: () => undefined,
-      getProjectHooks: () => undefined,
-    } as never);
+    vi.mocked(loadSettings).mockReturnValue(settingsWithHook());
     vi.mocked(loadCliConfig).mockResolvedValue(configStub);
     vi.spyOn(validatorModule, 'validateNonInteractiveAuth').mockResolvedValue(
       configStub,
@@ -2361,6 +2391,7 @@ describe('llm.tsx main function', () => {
       }
     }
 
+    expectOneHookWarning();
     expect(mockWriteStderrLine).toHaveBeenCalledWith('late memory warning');
     expect(initializerModule.initializeApp).toHaveBeenCalledWith(
       configStub,
@@ -4208,21 +4239,8 @@ describe('llm.tsx main function kitty protocol', () => {
       getUsageStatisticsEnabled: () => true,
       getSessionId: () => 'test-session-id',
     } as unknown as Config);
-    vi.mocked(loadSettings).mockReturnValue({
-      user: userSettings,
-      errors: [],
-      merged: {
-        advanced: {},
-        security: { auth: {} },
-        ui: {},
-      },
-      setValue: vi.fn(),
-      forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
-      migrationWarnings: [],
-      getSystemHooks: () => undefined,
-      getUserHooks: () => undefined,
-      getProjectHooks: () => undefined,
-    } as never);
+    vi.mocked(loadSettings).mockReturnValue(settingsWithHook());
+    mockWriteStderrLine.mockClear();
     vi.mocked(parseArguments).mockResolvedValue({
       model: undefined,
       sandbox: undefined,
@@ -4302,6 +4320,7 @@ describe('llm.tsx main function kitty protocol', () => {
         allowUnlistedSubscriptionModel: false,
       },
     );
+    expectOneHookWarning();
     expect(mockRunAcpAgent).toHaveBeenCalledWith(
       expect.any(Object),
       expect.any(Object),

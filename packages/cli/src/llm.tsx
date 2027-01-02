@@ -49,6 +49,7 @@ import { validateAuthMethod } from './config/auth.js';
 import * as cliConfig from './config/config.js';
 import {
   processBootLoaderEnv,
+  REPORTED_MIGRATIONS_ENV,
   scrubAndReportInheritedLoaderEnv,
 } from './config/shared-env-keys.js';
 import { QWEN_CODE_SERVE_ENV } from './config/acp-channel-fallback.js';
@@ -120,6 +121,7 @@ import {
 } from './utils/relaunch.js';
 import { start_sandbox } from '@qwen-code/serve/sandbox.js';
 import { getStartupWarnings } from './utils/startupWarnings.js';
+import { StartupDiagnostics } from './config/startup-diagnostics.js';
 import { getUserStartupWarnings } from './utils/userStartupWarnings.js';
 import { getInterruptedWorkflowRunsNotice } from './utils/interrupted-workflow-runs.js';
 import { initializeWarningHandler } from './utils/warningHandler.js';
@@ -452,6 +454,7 @@ function installInteractiveSignalHandlers(wasRaw: boolean): () => void {
 export { persistRunUsageOnExit };
 
 export async function main() {
+  const diagnostics = new StartupDiagnostics();
   profileCheckpoint('main_entry');
   // First thing, before any child can be spawned: an inherited messaging
   // address/token names the ANCESTOR's inbox, and handing that pair on
@@ -461,6 +464,10 @@ export async function main() {
   // all of them. A session that does bind one re-exports its own pair.
   clearInheritedPeerMessagingEnv();
   exitWhenSupervisorExits();
+  const reportedWarnings = new Set(
+    process.env[REPORTED_MIGRATIONS_ENV]?.split(','),
+  );
+  delete process.env[REPORTED_MIGRATIONS_ENV];
   const acpStartupProfilerEnabled = isAcpStartupProfilerEnabled();
   // Bridge core-package startup events (Config.initialize, MCP discovery,
   // LlmClient.setTools) into the cli's startup profiler. Gated on
@@ -629,6 +636,11 @@ export async function main() {
     settings = loadSettings();
   }
   markAcpStartup('settingsLoadEnd');
+  // Settings loads must never supply launcher provenance.
+  delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
+  delete process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV];
+  delete process.env[REPORTED_MIGRATIONS_ENV];
+  const warningEnv = diagnostics.reportSettings(settings, reportedWarnings);
   const executionSandboxSettings = validateExecutionSandboxSelection(
     settings.merged,
     argv,
@@ -644,11 +656,6 @@ export async function main() {
       'tools.executionSandbox does not yet support worktree management, LSP, MCP or extensions.',
     );
   }
-  // A user-level .env or settings reload may have reintroduced the marker;
-  // the accepted value already lives in immutable local state.
-  delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
-  delete process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV];
-
   // Propagate corruption state to child process via env vars so
   // relaunchAppInChildProcess() doesn't lose the marker.
   if (settings.corruptedPath) {
@@ -664,13 +671,9 @@ export async function main() {
   // Performance checkpoint
   profileCheckpoint('after_load_settings');
 
-  // Emit settings warnings early so the parent process surfaces them
-  // before relaunchAppInChildProcess() exits (the child has empty
-  // migrationWarnings because the parent already renamed the file).
-  const settingsWarnings = getSettingsWarnings(settings);
-  for (const warning of settingsWarnings) {
-    writeStderrLine(warning);
-  }
+  const relaunchChildEnv = warningEnv
+    ? { ...privateAcpChildEnv, ...warningEnv }
+    : privateAcpChildEnv;
   // Corruption notification no longer goes through migrationWarnings —
   // check corruptedPath directly to keep stderr visible in relaunch.
   if (settings.corruptedPath) {
@@ -934,8 +937,10 @@ export async function main() {
       // The seatbelt spawn merges `{ ...process.env, ...childEnv }`, so the
       // marker must not be sitting in process.env at the handoff: auth
       // validation above re-runs the environment load, and the accepted
-      // provenance travels in `privateAcpChildEnv`, which is spread last.
+      // provenance travels in `relaunchChildEnv`, which is spread last.
       delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
+      delete process.env[PRIVATE_DIRECT_BIND_BOOTSTRAP_ENV];
+      delete process.env[REPORTED_MIGRATIONS_ENV];
 
       // The container mounts only the user settings dir and builds its env
       // passthrough from `process.env`, so a System-scope opt-out would never
@@ -956,7 +961,7 @@ export async function main() {
             memoryArgs,
             partialConfig,
             sandboxArgs,
-            privateAcpChildEnv,
+            relaunchChildEnv,
             standbyBind ? { forwardStdin: true } : undefined,
           ),
         {
@@ -978,7 +983,7 @@ export async function main() {
       // Nothing to add to this process's flags, and no env-file values that
       // already-loaded modules missed, so a relaunch would only load the whole
       // CLI a second time. Restarts re-exec in place instead.
-      superviseInProcess(onUpdateRelaunch);
+      superviseInProcess(onUpdateRelaunch, warningEnv);
     } else {
       // Interactive and streaming modes keep a supervisor for in-session
       // restarts. A one-shot prompt can replace this already-loaded process.
@@ -986,7 +991,7 @@ export async function main() {
         interpreter: npmBunHandoff?.interpreter,
         afterSpawn: clearCorruptionEnvVars,
         childEnv: {
-          ...privateAcpChildEnv,
+          ...relaunchChildEnv,
           ...getRelaunchEnvProvenance(),
           ...npmBunHandoff?.childEnv,
         },
@@ -1658,7 +1663,6 @@ export async function main() {
           : []),
       ]),
     ];
-    const emittedStartupWarnings = new Set(startupWarnings);
 
     // Surface critical startup warnings (corrupted settings, recovery, etc.)
     // to stderr so they are visible regardless of UI mode. In interactive
@@ -1667,9 +1671,7 @@ export async function main() {
     // unaware that their settings were reset. Writing to stderr before
     // the TUI takes over ensures the message is visible in the terminal
     // scrollback. In non-interactive mode this is the *only* channel.
-    for (const warning of startupWarnings) {
-      writeStderrLine(warning);
-    }
+    diagnostics.write(startupWarnings);
 
     // Render UI, passing necessary config values. Check that there is no command line question.
     profileCheckpoint('before_render');
@@ -1879,11 +1881,7 @@ export async function main() {
     if (inputFormat !== InputFormat.STREAM_JSON) {
       profileCheckpoint('config_initialize_start');
       await config.initialize();
-      for (const warning of config.getWarnings()) {
-        if (emittedStartupWarnings.has(warning)) continue;
-        emittedStartupWarnings.add(warning);
-        writeStderrLine(warning);
-      }
+      diagnostics.write(config.getWarnings());
       profileCheckpoint('config_initialize_end');
 
       // Non-interactive paths feed a prompt to the model immediately after

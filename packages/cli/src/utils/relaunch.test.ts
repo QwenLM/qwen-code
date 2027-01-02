@@ -148,6 +148,18 @@ describe('relaunchOnExitCode', () => {
     expect(stdinResumeSpy).toHaveBeenCalled();
     expect(processExitSpy).toHaveBeenCalledWith(1);
   });
+
+  it('exits with an error when the second launch fails', async () => {
+    const runner = vi
+      .fn()
+      .mockResolvedValueOnce(RELAUNCH_EXIT_CODE)
+      .mockRejectedValueOnce(new Error('restart failed'));
+    await expect(relaunchOnExitCode(runner)).rejects.toThrow(
+      'PROCESS_EXIT_CALLED',
+    );
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(processExitSpy).toHaveBeenCalledWith(1);
+  });
 });
 
 describe('relaunchAppInChildProcess', () => {
@@ -756,6 +768,29 @@ describe('relaunchAppInChildProcess', () => {
       expect(onUpdateRelaunch).toHaveBeenCalledWith(false);
       expect(processExitSpy).toHaveBeenCalledWith(UPDATE_COMPLETE_EXIT_CODE);
     });
+
+    it.each(['throws', 'rejects'])(
+      'reports an error when the updater %s after exit',
+      async (failure) => {
+        const onUpdateRelaunch = vi.fn<
+          (relaunchOnFailure: boolean) => Promise<number>
+        >(() => {
+          const error = new Error('update failed');
+          if (failure === 'throws') throw error;
+          return Promise.reject(error);
+        });
+        const child = createMockChildProcess(0, false);
+        mockedSpawn.mockReturnValue(child);
+        const promise = relaunchAppInChildProcess([], [], {
+          onUpdateRelaunch,
+        });
+        child.emit('message', { type: UPDATE_ON_EXIT_MESSAGE });
+        child.emit('close', 0);
+        await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
+        expect(processExitSpy).toHaveBeenCalledWith(1);
+        expect(onUpdateRelaunch).toHaveBeenCalledExactlyOnceWith(false);
+      },
+    );
 
     it('does not carry an update request across relaunches', async () => {
       process.argv = ['/usr/bin/node', '/app/cli.js'];

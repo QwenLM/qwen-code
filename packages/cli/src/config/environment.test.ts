@@ -26,7 +26,10 @@ import {
   LoadedHookApprovals,
   type ProjectHooksApproval,
 } from './hook-approvals.js';
-import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from './shared-env-keys.js';
+import {
+  PRIVATE_RELAUNCH_ENV_PROVENANCE,
+  REPORTED_MIGRATIONS_ENV,
+} from './shared-env-keys.js';
 import {
   NPM_RUNTIME_CONTEXT,
   RELAUNCH_SUPERVISED_ENV,
@@ -37,6 +40,16 @@ import {
   AGENT_EXECUTION_BACKEND_ENV,
   agentExecutionBackend,
 } from './agent-execution.js';
+
+// In worker threads os.homedir() can still resolve the operator's home
+// after HOME and USERPROFILE have changed. Follow the fixture in this suite.
+vi.mock(import('node:os'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    homedir: () => process.env['HOME'] ?? actual.homedir(),
+  };
+});
 
 const REMOVED_LOOP_KEYS = [
   'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
@@ -120,6 +133,8 @@ const TRACKED_ENV = [
   'QWEN_HOME',
   PRIVATE_RELAUNCH_ENV_PROVENANCE,
   PRIVATE_RELAUNCH_ENV_PROVENANCE.toLowerCase(),
+  REPORTED_MIGRATIONS_ENV,
+  REPORTED_MIGRATIONS_ENV.toLowerCase(),
   RELAUNCH_SUPERVISED_ENV,
   NPM_RUNTIME_CONTEXT,
   NPM_RUNTIME_CONTEXT.toLowerCase(),
@@ -156,12 +171,14 @@ const TRACKED_ENV = [
   'QWEN_CODE_MODELS_DEV_REFRESH',
 ] as const;
 
+// Capture the runner's temp root before clearing the tracked TMP variables.
+const fixtureRoot = os.tmpdir();
 let tmpDirs: string[] = [];
 const previousEnv = new Map<string, string | undefined>();
 
 function makeWorkspace(): string {
   const dir = fs.realpathSync(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-runtime-env-')),
+    fs.mkdtempSync(path.join(fixtureRoot, 'qwen-runtime-env-')),
   );
   tmpDirs.push(dir);
   return dir;
@@ -190,6 +207,8 @@ beforeEach(() => {
   const fakeHome = makeWorkspace();
   process.env['HOME'] = fakeHome;
   process.env['USERPROFILE'] = fakeHome;
+  // Never run a fixture write against the invoking user's home.
+  expect(os.homedir(), 'environment fixture home').toBe(fakeHome);
 });
 
 afterEach(() => {
@@ -560,27 +579,31 @@ describe('relaunch environment provenance', () => {
   });
 
   it.each(['project .env', 'home .env', 'settings.env'])(
-    'never sets the relaunch supervision marker from %s',
+    'never sets private supervision or migration markers from %s',
     (source) => {
       const workspace = makeWorkspace();
       const settings = testSettings({ advanced: { excludedEnvVars: [] } });
+      const markers = [
+        RELAUNCH_SUPERVISED_ENV,
+        REPORTED_MIGRATIONS_ENV,
+        REPORTED_MIGRATIONS_ENV.toLowerCase(),
+      ];
       if (source === 'settings.env') {
-        settings.env = { [RELAUNCH_SUPERVISED_ENV]: '1' };
+        settings.env = Object.fromEntries(markers.map((key) => [key, '1']));
       } else {
         fs.writeFileSync(
           path.join(source === 'home .env' ? os.homedir() : workspace, '.env'),
-          `${RELAUNCH_SUPERVISED_ENV}=1\n`,
+          markers.map((key) => `${key}=1\n`).join(''),
         );
       }
       loadEnvironment(settings, workspace);
-      expect(process.env[RELAUNCH_SUPERVISED_ENV]).toBeUndefined();
+      for (const key of markers) expect(process.env[key]).toBeUndefined();
       reloadEnvironment(settings, workspace);
-      expect(process.env[RELAUNCH_SUPERVISED_ENV]).toBeUndefined();
-      expect(
-        buildRuntimeEnvironment(settings, workspace, {}).effectiveEnv[
-          RELAUNCH_SUPERVISED_ENV
-        ],
-      ).toBeUndefined();
+      const { effectiveEnv } = buildRuntimeEnvironment(settings, workspace, {});
+      for (const key of markers) {
+        expect(process.env[key]).toBeUndefined();
+        expect(effectiveEnv[key]).toBeUndefined();
+      }
     },
   );
 
@@ -1754,8 +1777,11 @@ describe('loadEnvironment', () => {
       }
       loadEnvironment(settings, workspace);
       reloadEnvironment(settings, workspace);
-      expect(process.env[NPM_RUNTIME_CONTEXT]).toBe(original);
-      expect(process.env[NPM_RUNTIME_CONTEXT.toLowerCase()]).toBeUndefined();
+      // Windows process.env aliases case variants outside worker threads.
+      // Check the exact names that a child would inherit.
+      const env = { ...process.env };
+      expect(env[NPM_RUNTIME_CONTEXT]).toBe(original);
+      expect(env[NPM_RUNTIME_CONTEXT.toLowerCase()]).toBeUndefined();
       const child = buildRuntimeEnvironment(
         settings,
         workspace,

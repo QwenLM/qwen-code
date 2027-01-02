@@ -30,6 +30,7 @@ import {
   superviseInProcess,
 } from './processUtils.js';
 import * as cleanup from './cleanup.js';
+import { REPORTED_MIGRATIONS_ENV } from '../config/shared-env-keys.js';
 
 describe('processUtils', () => {
   const processExit = vi
@@ -190,6 +191,29 @@ describe('processUtils', () => {
         ...process.execArgv,
         ...process.argv.slice(1),
       ]);
+    });
+
+    it('passes private markers only to the replacement image', async () => {
+      const before = process.env[REPORTED_MIGRATIONS_ENV];
+      superviseInProcess(onUpdateRelaunch, {
+        [REPORTED_MIGRATIONS_ENV]: 'reported',
+      });
+      try {
+        expect(process.env[REPORTED_MIGRATIONS_ENV]).toBe(before);
+        await relaunchApp();
+        expect(execve).toHaveBeenCalledOnce();
+        const env = execve.mock.calls[0][2] as NodeJS.ProcessEnv;
+        expect(env[REPORTED_MIGRATIONS_ENV]).toBe('reported');
+        expect(
+          Object.keys(process.env).filter(
+            (key) =>
+              key !== REPORTED_MIGRATIONS_ENV && env[key] !== process.env[key],
+          ),
+        ).toEqual([]);
+        expect(process.env[REPORTED_MIGRATIONS_ENV]).toBe(before);
+      } finally {
+        superviseInProcess(onUpdateRelaunch);
+      }
     });
 
     it('keeps gc the launcher exposed at runtime across the restart', async () => {

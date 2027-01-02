@@ -149,7 +149,11 @@ The hook still runs at session start in the isolated working directory. Only the
 | `onFailure`        | `"continue" \| "block"`  | No       | Action on failure: `"continue"` (default) or `"block"` (synchronous hooks on supported events) |
 | `if`               | `string`                 | No       | Run only for matching tool calls                                                               |
 
-`timeout` is in seconds for command, HTTP and prompt hooks; SDK-registered function hooks keep milliseconds. Command hook timeouts used to be written in milliseconds, so for command hooks a value of `1000` or more is still read as milliseconds and existing settings keep working. To migrate, look for command hooks whose `timeout` is `1000` or more and rewrite the value in seconds, for example `10000` as `10`. To give a command hook a timeout of 1000 seconds or more, keep writing it in milliseconds, for example `1800000` for 30 minutes. A command hook `timeout` that is not a positive number, such as `"30s"`, is ignored and the 60 second default applies. With debug logging enabled (`QWEN_DEBUG_LOG_FILE=1`), each command hook with a millisecond or ignored `timeout` is named once per session in that session's debug log.
+Command, HTTP and prompt hooks use seconds for `timeout`. SDK-registered function hooks use milliseconds. A command hook with an invalid timeout such as `"30s"` uses the 60-second default.
+
+For compatibility, command hooks still interpret values of `1000` or more as milliseconds. At startup, Qwen Code warns about values from `1000` up to but excluding `1000000`. The warning identifies the settings file and the hook's position, even if the hook is disabled. If you use an environment variable for the timeout, the warning uses its resolved value. Update the variable or replace the placeholder in that hook. Divide the value by 1000 to keep the same duration in seconds. For example, change `10000` to `10` or `1500` to `1.5`.
+
+For durations of 1000 seconds or longer, keep the value in milliseconds. Use `1800000` for 30 minutes. With debug logging enabled (`QWEN_DEBUG_LOG_FILE=1`), each command hook with a millisecond or ignored `timeout` is named once per session in that session's debug log.
 
 **Example:**
 

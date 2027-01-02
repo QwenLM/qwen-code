@@ -45,14 +45,20 @@ export function isLegacyMillisecondHookTimeout(timeout: number): boolean {
   );
 }
 
+/** A larger rewrite would itself be interpreted as legacy milliseconds. */
+export function legacyTimeoutRewriteSeconds(timeoutMs: number): number | null {
+  const seconds = timeoutMs / 1000;
+  return seconds < LEGACY_MILLISECOND_TIMEOUT_THRESHOLD ? seconds : null;
+}
+
 /** Describes a legacy millisecond timeout and how to rewrite it in seconds. */
 export function formatLegacyHookTimeoutWarning(
   timeout: number,
   hookLabel: string,
 ): string {
-  const seconds = timeout / 1000;
+  const seconds = legacyTimeoutRewriteSeconds(timeout);
   const advice =
-    seconds >= LEGACY_MILLISECOND_TIMEOUT_THRESHOLD
+    seconds === null
       ? `A timeout this long cannot be written in seconds while the old form is supported, so leave it as ${timeout}.`
       : `Set it to ${seconds} to keep this timeout. If you meant ${timeout} seconds, set it to ${timeout * 1000}.`;
   return (
