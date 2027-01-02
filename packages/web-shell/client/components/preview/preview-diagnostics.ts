@@ -103,6 +103,32 @@ const connectorKeys = new RegExp(
   'gi',
 );
 
+// A benign connector can be followed by another credential on the same line.
+function replaceConnectors(value: string) {
+  const pattern = new RegExp(connectorKeys.source, 'gi');
+  let result = '';
+  let index = 0;
+  while (index < value.length) {
+    pattern.lastIndex = index;
+    const match = pattern.exec(value);
+    if (!match) break;
+    const whole = match[0];
+    const prefix = match[1]!;
+    const raw = match[3]!;
+    const firstToken = raw.split(/[ \t]/, 1)[0]!;
+    const first = firstToken.replace(/[.,;:!?]+$/, '').toLowerCase();
+    result += value.slice(index, match.index);
+    if (!/^["']/.test(raw) && proseWords.has(first)) {
+      result += prefix + firstToken;
+      index = match.index + prefix.length + firstToken.length;
+    } else {
+      result += `${prefix}[redacted]`;
+      index = match.index + whole.length;
+    }
+  }
+  return index === 0 ? value : result + value.slice(index);
+}
+
 function replaceJoinedHeader(match: string, prefix: string, raw: string) {
   // A status word can precede a cookie list. Otherwise the sentence may
   // contain a date, response code or punctuation after its opening words.
@@ -244,7 +270,7 @@ function draftFrame(stack?: string) {
 
 function sanitize(value: string, proxyOrigin: string) {
   // A numeric query suffix is only a source location in a stack frame.
-  return value
+  const masked = value
     .replace(/^.*[?#].*$/gm, (line) =>
       isStackFrame(line)
         ? line.replace(/[?#]\S*(:\d+:\d+\)?)(?=, |$)/, '[redacted]$1')
@@ -301,19 +327,8 @@ function sanitize(value: string, proxyOrigin: string) {
       replaceJoinedHeader,
     )
     .replace(assignmentKeys, replaceAssignment)
-    .replace(punctuationKeys, replacePunctuationKey)
-    .replace(
-      connectorKeys,
-      (match, prefix: string, _suffix: string, raw: string) => {
-        const first = raw
-          .split(/[ \t]/, 1)[0]!
-          .replace(/[.,;:!?]+$/, '')
-          .toLowerCase();
-        return !/^["']/.test(raw) && proseWords.has(first)
-          ? match
-          : `${prefix}[redacted]`;
-      },
-    )
+    .replace(punctuationKeys, replacePunctuationKey);
+  return replaceConnectors(masked)
     .replace(whitespaceKeys, replaceWhitespaceKey)
     .replace(/\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi, '[redacted]')
     .slice(0, 4000);

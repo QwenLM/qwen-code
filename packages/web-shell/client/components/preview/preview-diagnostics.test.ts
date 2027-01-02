@@ -238,6 +238,8 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
     ['secret is SAMPLE42', ['SAMPLE42']],
     ['password is "correct horse battery"', ['correct', 'horse', 'battery']],
     ['password is hunter2 extra', ['hunter2', 'extra']],
+    ['token is expired password is hunter2', ['hunter2']],
+    ['token is expired secret is "two words"', ['two', 'words']],
     ['credentials=SAMPLE42ABCD', ['SAMPLE42ABCD']],
     ['credentials: SAMPLE42ABCD', ['SAMPLE42ABCD']],
     ['{"credentials":"SAMPLE42ABCD"}', ['SAMPLE42ABCD']],
@@ -267,6 +269,9 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
   );
   expect(record('{"cookie":"sid=abc def"}').message).toBe(
     '{"cookie":[redacted]}',
+  );
+  expect(record('token is expired password is hunter2').message).toBe(
+    'token is expired password is [redacted]',
   );
 });
 
@@ -559,6 +564,8 @@ it('keeps benign diagnostic prose readable', () => {
     'token is expired',
     'password is required',
     'session is active',
+    'token is expired and password is required',
+    'session is active and token was revoked',
     'token was revoked',
     'Credential is invalid',
     'Invalid token: expired at 12:00',
