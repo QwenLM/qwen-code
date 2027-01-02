@@ -273,6 +273,45 @@ describe('AcpHttpTransport', () => {
     },
   );
 
+  it('maps malformed context-messages query parameters to a 400 DaemonHttpError through ACP HTTP', async () => {
+    const { fetch } = initAwareFetch({
+      capabilitiesResult: {
+        v: 1,
+        features: ['session_context_usage_messages'],
+        modelServices: [],
+        transports: ['acp-http'],
+      },
+      subsequentReply: ({ body }) => {
+        const request = JSON.parse(body!);
+        expect(request.method).toBe('_qwen/session/context_usage_messages');
+        expect(request.params).toMatchObject({
+          sessionId: 's-1',
+          offset: '1.5',
+        });
+        return jsonResponse(200, {
+          jsonrpc: '2.0',
+          id: request.id,
+          error: {
+            code: -32602,
+            message: 'Invalid context messages parameters',
+          },
+        });
+      },
+    });
+    const transport = new AcpHttpTransport('http://d', undefined, fetch);
+    const client = new DaemonClient({ baseUrl: 'http://d', transport });
+    try {
+      await expect(
+        client.sessionContextUsageMessages('s-1', { offset: 1.5 }),
+      ).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining('Invalid context messages parameters'),
+      });
+    } finally {
+      transport.dispose();
+    }
+  });
+
   it('maps SDK requireIdle close through ACP HTTP to 409 busy and 204 success', async () => {
     let busy = true;
     const { fetch, calls } = initAwareFetch({

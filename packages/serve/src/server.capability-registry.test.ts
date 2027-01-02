@@ -135,9 +135,20 @@ describe('createServeApp', () => {
         }
         if (feature === 'session_context_usage_content') {
           expect(predicate({})).toBe(false);
+          expect(getAdvertisedServeFeatures()).not.toContain(feature);
           expect(
             getAdvertisedServeFeatures(undefined, {
               sessionContextUsageItemAvailable: true,
+            }),
+          ).toContain(feature);
+          continue;
+        }
+        if (feature === 'session_context_usage_messages') {
+          expect(predicate({})).toBe(false);
+          expect(getAdvertisedServeFeatures()).not.toContain(feature);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              sessionContextUsageMessagesAvailable: true,
             }),
           ).toContain(feature);
           continue;

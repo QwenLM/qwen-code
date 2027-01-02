@@ -54,6 +54,7 @@ import {
   FolderIcon as FilesIcon,
   ImageIcon,
   LayersIcon,
+  MessageSquareTextIcon,
   WrenchIcon,
   ListTreeIcon,
   MessageCirclePlusIcon,
@@ -228,6 +229,11 @@ import {
   type createContextPreview,
   type OpenContextPreview,
 } from './ContextItemPreview';
+import {
+  ContextMessagesTabPanel,
+  type ContextMessagesPanelTab,
+} from './ContextMessagesPanel';
+import type { OpenContextMessages } from './useContextPreviewTabs';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
 import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import type { TrajectoryPageLoader } from '../../trajectory/useTrajectoryWindow';
@@ -500,6 +506,7 @@ export type ArtifactPanelTab =
       sessionActions?: DaemonSessionActions;
       closeWithPane?: boolean;
     }
+  | ContextMessagesPanelTab
   | {
       id: string;
       kind: 'artifacts';
@@ -606,6 +613,7 @@ interface ArtifactPanelProps {
     filesTabId?: string,
   ) => void;
   onInspectContextItem?: OpenContextPreview;
+  onOpenContextMessages?: OpenContextMessages;
   /** Open a context-panel memory file in a read-only preview. */
   onOpenMemoryFile?: (
     file: DaemonContextMemoryDetail,
@@ -909,6 +917,7 @@ export function ArtifactPanel({
   onOpenFilePreview,
   onOpenMemoryFile,
   onInspectContextItem,
+  onOpenContextMessages,
   latestReviewAvailable = false,
   onOpenLatestReview,
   changeOverviewAvailable = false,
@@ -1225,6 +1234,8 @@ export function ArtifactPanel({
       <ImageIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'context_usage' ? (
       <LayersIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'context_messages' ? (
+      <MessageSquareTextIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'token_usage' ? (
       <GaugeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'artifacts' ? (
@@ -2091,6 +2102,8 @@ export function ArtifactPanel({
                 {activeTab.loadError ?? t('common.loading')}
               </div>
             )
+          ) : activeTab.kind === 'context_messages' ? (
+            <ContextMessagesTabPanel key={activeTab.id} tab={activeTab} />
           ) : activeTab.kind === 'context_usage' ||
             activeTab.kind === 'token_usage' ||
             activeTab.kind === 'trajectory' ? (
@@ -2103,6 +2116,7 @@ export function ArtifactPanel({
               }
               onOpenMemoryFile={onOpenMemoryFile}
               onInspectContextItem={onInspectContextItem}
+              onOpenContextMessages={onOpenContextMessages}
               navigation={trajectoryNavigation}
               currentModel={
                 activeTab.sessionId && activeTab.sessionId === currentSessionId

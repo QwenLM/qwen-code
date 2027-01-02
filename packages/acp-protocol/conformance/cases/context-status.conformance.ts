@@ -8,7 +8,11 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect } from 'vitest';
-import { ACP_PREFLIGHT_KINDS } from '../../src/child/families/context-status.js';
+import {
+  ACP_PREFLIGHT_KINDS,
+  DEFAULT_CONTEXT_MESSAGES_LIMIT,
+  MAX_CONTEXT_MESSAGES_LIMIT,
+} from '../../src/child/families/context-status.js';
 import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
@@ -127,6 +131,46 @@ conformance.daemonToChildRequest(
       daemon.request(SERVE_STATUS_EXT_METHODS.sessionContextUsageItem, {
         category: 'systemPrompt',
       }),
+    ).rejects.toMatchObject(INVALID_PARAMS);
+  },
+);
+
+conformance.daemonToChildRequest(
+  SERVE_STATUS_EXT_METHODS.sessionContextUsageMessages,
+  async ({ daemon, project }) => {
+    const sessionId = await daemon.newSession();
+    const read = (params: Record<string, unknown>) =>
+      daemon.request(SERVE_STATUS_EXT_METHODS.sessionContextUsageMessages, {
+        sessionId,
+        ...params,
+      });
+
+    expect(await read({})).toMatchObject({
+      v: 1,
+      sessionId,
+      workspaceCwd: project,
+      snapshotRevision: TEXT,
+      totalEntries: NUMBER,
+      filteredEntries: NUMBER,
+      offset: 0,
+      limit: DEFAULT_CONTEXT_MESSAGES_LIMIT,
+      hasMore: false,
+      totalEstimatedTokens: NUMBER,
+      compressedPrefixCount: NUMBER,
+      entries: expect.any(Array),
+    });
+    expect(
+      await read({
+        limit: MAX_CONTEXT_MESSAGES_LIMIT + 1,
+        sort: 'tokens_desc',
+        filter: 'tool',
+      }),
+    ).toMatchObject({ limit: MAX_CONTEXT_MESSAGES_LIMIT, offset: 0 });
+    await expect(read({ limit: '10' })).rejects.toMatchObject(INVALID_PARAMS);
+    await expect(read({ sort: 'bad' })).rejects.toMatchObject(INVALID_PARAMS);
+    await expect(read({ filter: 'bad' })).rejects.toMatchObject(INVALID_PARAMS);
+    await expect(
+      daemon.request(SERVE_STATUS_EXT_METHODS.sessionContextUsageMessages, {}),
     ).rejects.toMatchObject(INVALID_PARAMS);
   },
 );

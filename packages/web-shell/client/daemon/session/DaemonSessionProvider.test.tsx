@@ -43,6 +43,7 @@ import {
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  DaemonCapabilities,
   DaemonEvent,
   DaemonModRow,
   DaemonModRowAnswer,
@@ -97,6 +98,7 @@ import {
   DaemonWorkspaceProvider,
   useOptionalDaemonWorkspace,
 } from '../workspace/DaemonWorkspaceProvider.js';
+import { WorkspaceRuntimeContext } from '../../utils/workspace-context.js';
 import {
   clearSidechannelMidTurnInjected,
   getSidechannelMidTurnInjected,
@@ -4897,41 +4899,69 @@ describe('DaemonSessionProvider', () => {
   it('updates session connection capabilities after a workspace refresh', async () => {
     sdkMocks.sessions.push(createMockSession());
     let connection: DaemonConnectionState | undefined;
+    let actions: DaemonSessionActions | undefined;
     let refreshCapabilities: (() => Promise<unknown>) | undefined;
-
+    let capabilityOverride: DaemonCapabilities | 'clear' | undefined;
     function Harness() {
       connection = useDaemonConnection();
+      actions = useDaemonActions();
+      if (capabilityOverride === 'clear')
+        expect(actions?.getContextUsageMessages).toBeUndefined();
       refreshCapabilities = useOptionalDaemonWorkspace()?.refreshCapabilities;
       return null;
     }
-
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    act(() => {
-      root?.render(
-        <DaemonWorkspaceProvider baseUrl="http://127.0.0.1:4170">
+    function CapabilityOverride() {
+      const workspace = useOptionalDaemonWorkspace();
+      const capabilities =
+        capabilityOverride === 'clear'
+          ? undefined
+          : (capabilityOverride ?? workspace?.capabilities);
+      return (
+        <WorkspaceRuntimeContext.Provider
+          value={workspace ? { ...workspace, capabilities } : undefined}
+        >
           <DaemonSessionProvider suppressOwnUserEcho>
             <Harness />
           </DaemonSessionProvider>
-        </DaemonWorkspaceProvider>,
+        </WorkspaceRuntimeContext.Provider>
       );
-    });
-    await act(async () => {
-      await flushPromises();
-    });
+    }
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderTree = () =>
+      act(() => {
+        root?.render(
+          <DaemonWorkspaceProvider baseUrl="http://127.0.0.1:4170">
+            <CapabilityOverride />
+          </DaemonWorkspaceProvider>,
+        );
+      });
+    renderTree();
+    await act(flushPromises);
     sdkMocks.capabilities.mockResolvedValueOnce({
       workspaceCwd: '/mock-workspace',
-      features: ['workspace_runtime_removal'],
+      features: ['workspace_runtime_removal', 'session_context_usage_messages'],
     });
-
-    await act(async () => {
-      await refreshCapabilities?.();
-    });
-
+    await act(() => refreshCapabilities?.());
     expect(connection?.capabilities?.features).toContain(
       'workspace_runtime_removal',
     );
+    capabilityOverride = 'clear';
+    renderTree();
+    await act(flushPromises);
+    expect(connection?.capabilities).toBeUndefined();
+    expect(actions?.getContextUsageMessages).toBeUndefined();
+    capabilityOverride = {
+      workspaceCwd: '/mock-workspace',
+      features: ['session_context_usage_messages'],
+    };
+    renderTree();
+    await act(flushPromises);
+    expect(connection?.capabilities?.features).toContain(
+      'session_context_usage_messages',
+    );
+    expect(actions?.getContextUsageMessages).toBeTypeOf('function');
   });
 
   it.each([

@@ -30,9 +30,14 @@ import { buildAvailableCommandsSnapshot } from './session/Session.js';
 import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 
 import { readContextUsageItem } from '../ui/commands/context-inspector.js';
+import { readContextUsageMessages } from '../ui/commands/context-messages.js';
 
 vi.mock('../ui/commands/context-inspector.js', () => ({
   readContextUsageItem: vi.fn(),
+}));
+
+vi.mock('../ui/commands/context-messages.js', () => ({
+  readContextUsageMessages: vi.fn(),
 }));
 
 describe('QwenAgent MCP SSE/HTTP support', () => {
@@ -92,6 +97,51 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         sessionId,
         workspaceCwd: '/tmp',
         item: { content: 'abc' },
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+  it('validates context message window reads and keeps failures private', async () => {
+    const sessionId = 'session-messages';
+    const config = await setupSessionMocks(sessionId);
+    const { agent, agentPromise } = await bootAcpAgent();
+    const read = vi.mocked(readContextUsageMessages);
+    const method = SERVE_STATUS_EXT_METHODS.sessionContextUsageMessages;
+    const params = { sessionId, offset: 0, limit: 10 };
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      await expect(
+        agent.extMethod(method, { ...params, limit: '10' }),
+      ).rejects.toThrow('Invalid context messages parameters');
+      Object.assign(config, { isTrustedFolder: () => false });
+      await expect(agent.extMethod(method, params)).rejects.toMatchObject({
+        data: { errorKind: 'untrusted_workspace' },
+      });
+      expect(read).not.toHaveBeenCalled();
+      Object.assign(config, { isTrustedFolder: () => true });
+      read.mockRejectedValueOnce(new Error('private history'));
+      await expect(agent.extMethod(method, params)).rejects.toThrow(
+        'Context messages read failed',
+      );
+      read.mockResolvedValueOnce({
+        snapshotRevision: 'v1:1:1:1:0',
+        totalEntries: 1,
+        filteredEntries: 1,
+        offset: 0,
+        limit: 50,
+        hasMore: false,
+        totalEstimatedTokens: 12,
+        compressedPrefixCount: 0,
+        entries: [],
+      });
+      await expect(agent.extMethod(method, params)).resolves.toMatchObject({
+        v: 1,
+        sessionId,
+        workspaceCwd: '/tmp',
+        totalEntries: 1,
+        entries: [],
       });
     } finally {
       mockConnectionState.resolve();

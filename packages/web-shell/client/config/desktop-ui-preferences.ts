@@ -17,6 +17,7 @@ export const DESKTOP_PANEL_TAB_KINDS: ReadonlySet<string> = new Set([
   'trajectory',
   'token_usage',
   'context_usage',
+  'context_messages',
   'workflow',
 ]);
 

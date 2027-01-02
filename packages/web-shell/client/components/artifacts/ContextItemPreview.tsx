@@ -131,7 +131,10 @@ export function ContextItemPreview({
           )}
           {item.truncated && (
             <div role="status">
-              {messages.truncated}: {item.byteLength} / {item.totalBytes}
+              {messages.truncated}:{' '}
+              {item.truncation === 'elided'
+                ? `≥ ${item.byteLength}`
+                : `${item.byteLength} / ${item.totalBytes ?? item.byteLength}`}
             </div>
           )}
           <pre

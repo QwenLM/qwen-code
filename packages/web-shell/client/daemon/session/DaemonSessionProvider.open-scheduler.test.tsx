@@ -286,13 +286,14 @@ describe('DaemonSessionProvider session-open scheduling integration', () => {
     });
   }
 
-  it('exposes item reads when capabilities arrive after action binding', async () => {
+  it('exposes item and message reads when capabilities arrive after action binding', async () => {
     sdkMocks.capabilities.mockResolvedValue({
       workspaceCwd: '/mock-workspace',
       features: [
         'session_transcript_pagination',
         'session_context_usage',
         'session_context_usage_content',
+        'session_context_usage_messages',
       ],
     });
     sdkMocks.sessions.push(
@@ -309,11 +310,11 @@ describe('DaemonSessionProvider session-open scheduling integration', () => {
     function Probe() {
       const { status } = useDaemonConnection();
       const actions = useDaemonActions();
-      return `${status}:${typeof actions.getContextUsageItem}`;
+      return `${status}:${typeof actions.getContextUsageItem}:${typeof actions.getContextUsageMessages}`;
     }
     await renderProvider(<Probe />, 'sess-big');
     await vi.waitFor(() =>
-      expect(container?.textContent).toBe('connected:function'),
+      expect(container?.textContent).toBe('connected:function:function'),
     );
   });
 

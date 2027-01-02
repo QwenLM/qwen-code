@@ -349,6 +349,7 @@ const WS_READ_METHODS = new Set([
   '_qwen/session/supported_commands',
   '_qwen/session/context_usage',
   '_qwen/session/context_usage_item',
+  '_qwen/session/context_usage_messages',
   '_qwen/session/tasks',
   '_qwen/session/agents',
   '_qwen/session/agent_trace',

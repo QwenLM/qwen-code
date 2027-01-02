@@ -497,6 +497,9 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       extractParams: (segs, _b, _m, q) => {
         const params: Record<string, unknown> = { sessionId: segs[0] };
         for (const [key, value] of q ?? []) {
+          if (key === '__proto__') {
+            throw new TypeError('Invalid query parameters');
+          }
           if (Object.hasOwn(params, key)) {
             const existing = params[key];
             params[key] = Array.isArray(existing)
@@ -506,6 +509,31 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
           }
           params[key] =
             key === 'maxBytes' && /^\d+$/.test(value) ? Number(value) : value;
+        }
+        return params;
+      },
+    },
+  },
+  {
+    httpMethod: 'GET',
+    pattern: /^\/session\/([^/]+)\/context-usage\/messages$/,
+    mapping: {
+      method: '_qwen/session/context_usage_messages',
+      extractParams: (segs, _b, _m, q) => {
+        const params: Record<string, unknown> = { sessionId: segs[0] };
+        for (const [key, value] of q ?? []) {
+          if (key === '__proto__') {
+            throw new TypeError('Invalid query parameters');
+          }
+          if (Object.hasOwn(params, key)) {
+            const existing = params[key];
+            params[key] = Array.isArray(existing)
+              ? [...existing, value]
+              : [existing, value];
+            continue;
+          }
+          const numeric = key === 'offset' || key === 'limit';
+          params[key] = numeric && /^\d+$/.test(value) ? Number(value) : value;
         }
         return params;
       },

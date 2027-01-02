@@ -117,6 +117,7 @@ import {
   workflowBudgetError,
 } from '@qwen-code/acp-bridge/status';
 import { handleContextUsageItem } from './context-usage-item.js';
+import { handleContextUsageMessages } from './context-usage-messages.js';
 import {
   resolveSessionModRow,
   sessionStatus,
@@ -5571,6 +5572,14 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'GET /session/:id/context-usage/item',
       handleContextUsageItem,
+    ),
+  );
+
+  app.get(
+    '/session/:id/context-usage/messages',
+    withOwnerReadSession(
+      'GET /session/:id/context-usage/messages',
+      handleContextUsageMessages,
     ),
   );
 

@@ -1290,22 +1290,96 @@ describe('acpRouteTable – query param coercion', () => {
     });
   });
 
+  it.each(['', '&part=0'])(
+    'forwards the message revision for item reads%s',
+    (part) => {
+      expect(
+        extract(
+          `/session/s1/context-usage/item?category=messages&itemKey=2${part}&snapshotRevision=v1%3A4%3A3%3A120%3A1`,
+          'GET',
+        ),
+      ).toEqual({
+        method: '_qwen/session/context_usage_item',
+        params: {
+          sessionId: 's1',
+          category: 'messages',
+          itemKey: '2',
+          ...(part && { part: '0' }),
+          snapshotRevision: 'v1:4:3:120:1',
+        },
+      });
+    },
+  );
+
   it.each([
     ['maxbytes=1024', { maxbytes: '1024' }],
     ['maxBytes=', { maxBytes: '' }],
     ['maxBytes=1e5', { maxBytes: '1e5' }],
     ['maxBytes=1&maxBytes=2', { maxBytes: [1, '2'] }],
+    [
+      'snapshotRevision=v1&snapshotRevision=v2',
+      { snapshotRevision: ['v1', 'v2'] },
+    ],
   ])(
     'forwards malformed context item query %s for daemon validation',
     (query, expected) => {
       const { method, params } = extract(
-        `/session/s1/context-usage/item?category=systemPrompt&${query}`,
+        `/session/s1/context-usage/item?category=messages&itemKey=0&${query}`,
         'GET',
       );
       expect(method).toBe('_qwen/session/context_usage_item');
       expect(params).toMatchObject({
         sessionId: 's1',
-        category: 'systemPrompt',
+        category: 'messages',
+        itemKey: '0',
+        ...expected,
+      });
+    },
+  );
+
+  it.each([
+    '/session/s1/context-usage/item?category=systemPrompt&__proto__=polluted',
+    '/session/s1/context-usage/messages?__proto__=polluted',
+  ])('rejects the __proto__ query key on %s before ACP dispatch', (path) => {
+    expect(() => extract(path, 'GET')).toThrow('Invalid query parameters');
+  });
+
+  it('GET context-usage/messages coerces pagination and filter params', () => {
+    expect(
+      extract(
+        '/session/s1/context-usage/messages?offset=10&limit=25&sort=tokens_desc&filter=tool',
+        'GET',
+      ),
+    ).toEqual({
+      method: '_qwen/session/context_usage_messages',
+      params: {
+        sessionId: 's1',
+        offset: 10,
+        limit: 25,
+        sort: 'tokens_desc',
+        filter: 'tool',
+      },
+    });
+  });
+
+  it.each([
+    ['unknown=1', { unknown: '1' }],
+    ['offset=', { offset: '' }],
+    ['offset=-1', { offset: '-1' }],
+    ['offset=1e2', { offset: '1e2' }],
+    ['limit=abc', { limit: 'abc' }],
+    ['limit=10&limit=20', { limit: [10, '20'] }],
+    ['filter=all&filter=tool', { filter: ['all', 'tool'] }],
+  ])(
+    'forwards malformed context messages query %s for daemon validation',
+    (query, expected) => {
+      const { method, params } = extract(
+        `/session/s1/context-usage/messages?${query}`,
+        'GET',
+      );
+      expect(method).toBe('_qwen/session/context_usage_messages');
+      expect(params).toMatchObject({
+        sessionId: 's1',
         ...expected,
       });
     },

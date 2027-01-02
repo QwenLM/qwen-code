@@ -57,6 +57,8 @@ import type {
   DaemonContinueSessionResult,
   DaemonSessionContextUsageItemOptions,
   DaemonSessionContextUsageItemStatus,
+  DaemonSessionContextUsageMessagesOptions,
+  DaemonSessionContextUsageMessagesStatus,
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
@@ -1682,6 +1684,16 @@ export class DaemonSessionClient {
     opts: DaemonSessionContextUsageItemOptions,
   ): Promise<DaemonSessionContextUsageItemStatus> {
     return this.client.sessionContextUsageItem(
+      this.sessionId,
+      opts,
+      this.clientId,
+    );
+  }
+
+  contextUsageMessages(
+    opts: DaemonSessionContextUsageMessagesOptions = {},
+  ): Promise<DaemonSessionContextUsageMessagesStatus> {
+    return this.client.sessionContextUsageMessages(
       this.sessionId,
       opts,
       this.clientId,

@@ -568,6 +568,9 @@ export function wrapSessionActionsForOpenScheduling(
     get getContextUsageItem() {
       return actions.getContextUsageItem;
     },
+    get getContextUsageMessages() {
+      return actions.getContextUsageMessages;
+    },
     listSources: (options) => schedule(() => actions.listSources(options)),
     getTasks: (opts) =>
       schedule(() => actions.getTasks(opts), {

@@ -38,6 +38,8 @@ import type {
   DaemonSessionSavedWorkflowDetail,
   DaemonSessionContextUsageItemOptions,
   DaemonSessionContextUsageItemStatus,
+  DaemonSessionContextUsageMessagesOptions,
+  DaemonSessionContextUsageMessagesStatus,
   DaemonWorkflowActionInput,
   DaemonSessionContextUsageStatus,
   DaemonSessionRecapResult,
@@ -908,6 +910,9 @@ export interface DaemonSessionActions {
   getContextUsageItem?(
     opts: DaemonSessionContextUsageItemOptions,
   ): Promise<DaemonSessionContextUsageItemStatus>;
+  getContextUsageMessages?(
+    opts?: DaemonSessionContextUsageMessagesOptions,
+  ): Promise<DaemonSessionContextUsageMessagesStatus>;
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */
   bindSessionPr(

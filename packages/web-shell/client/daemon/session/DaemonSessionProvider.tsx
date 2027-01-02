@@ -1208,7 +1208,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const refreshCapabilitiesRef = useRef(workspace?.refreshCapabilities);
   refreshCapabilitiesRef.current = workspace?.refreshCapabilities;
   const workspaceCapabilitiesRef = useRef(workspace?.capabilities);
-  workspaceCapabilitiesRef.current = workspace?.capabilities;
+  const hadWorkspaceCapabilitiesRef = useRef(Boolean(workspace?.capabilities));
+  if (workspaceCapabilitiesRef.current !== workspace?.capabilities) {
+    workspaceCapabilitiesRef.current = workspace?.capabilities;
+    if (workspace?.capabilities) hadWorkspaceCapabilitiesRef.current = true;
+    sessionCapabilitiesRef.current = workspace?.capabilities;
+  }
   const workspaceGetCapabilitiesRef = useRef(workspace?.getCapabilities);
   workspaceGetCapabilitiesRef.current = workspace?.getCapabilities;
   const workspaceAcpPreheatInFlightRef = useRef(false);
@@ -1846,7 +1851,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     [],
   );
   useEffect(() => {
-    if (!workspace?.capabilities) return;
+    if (!workspace?.capabilities) {
+      if (!hadWorkspaceCapabilitiesRef.current) return;
+      sessionCapabilitiesRef.current = undefined;
+      setConnection((current) =>
+        current.capabilities === undefined
+          ? current
+          : { ...current, capabilities: undefined },
+      );
+      return;
+    }
+    hadWorkspaceCapabilitiesRef.current = true;
+    sessionCapabilitiesRef.current = workspace.capabilities;
     setConnection((current) =>
       current.capabilities === workspace.capabilities
         ? current
@@ -6213,7 +6229,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           restartEventStreamOnPrompt,
         }),
         getCapabilities: () =>
-          sessionCapabilitiesRef.current ?? connectionRef.current.capabilities,
+          hadWorkspaceCapabilitiesRef.current
+            ? sessionCapabilitiesRef.current
+            : (sessionCapabilitiesRef.current ??
+              connectionRef.current.capabilities),
         acceptedPermissions,
         getCreateSessionRequest: () => ({
           ...createSessionRequestRef.current,

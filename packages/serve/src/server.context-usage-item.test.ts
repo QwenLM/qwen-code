@@ -118,11 +118,50 @@ describe('GET /session/:id/context-usage/item', () => {
     });
     expect(primaryRead).not.toHaveBeenCalled();
   });
+  it('reads a message entry and optional part through the item endpoint', async () => {
+    const { get, read } = setup();
+    read.mockResolvedValue({
+      v: 1,
+      sessionId: 's-secondary',
+      workspaceCwd: WS_DIFFERENT,
+      item: {
+        category: 'messages',
+        itemKey: '2',
+        part: '1',
+        title: 'Message #2',
+        format: 'text',
+        content: 'hello',
+        byteLength: 5,
+        totalBytes: 5,
+        estimatedTokens: 1,
+        truncated: false,
+      },
+    });
+    const res = await get(
+      'category=messages&itemKey=2&part=1&snapshotRevision=v1%3A4',
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(read).toHaveBeenCalledWith('s-secondary', {
+      category: 'messages',
+      itemKey: '2',
+      part: '1',
+      snapshotRevision: 'v1:4',
+    });
+  });
   it('rejects malformed requests before calling the bridge', async () => {
     const { get, read } = setup();
     for (const query of [
       '',
-      'category=messages&itemKey=0',
+      'category=messages',
+      'category=messages&itemKey=',
+      'category=messages&itemKey=-1',
+      'category=messages&itemKey=abc',
+      'category=messages&itemKey=0&part=all',
+      'category=messages&itemKey=0&part=x',
+      'category=messages&itemKey=0&snapshotRevision=%20',
+      'category=messages&itemKey=0&snapshotRevision=',
+      'category=systemPrompt&snapshotRevision=v2%3A1%3A1%3Aabc',
       'category=builtinTools',
       'category=mcpTools&itemKey=%20',
       'category=skills&itemKey=a&part=0',

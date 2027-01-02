@@ -210,6 +210,7 @@ it.each([1, 1024, 999999, undefined])(
       byteLength: length,
       totalBytes: length + 7,
       truncated: true,
+      truncation: 'bytes',
     });
   },
 );

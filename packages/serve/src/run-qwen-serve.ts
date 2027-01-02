@@ -2296,6 +2296,8 @@ export function currentServeFeaturesForRunQwenServe(
     userSkillActivationAvailable: true,
     sessionShellCommandEnabled,
     sessionContextUsageItemAvailable: getServeHost().supportsContextUsageItem,
+    sessionContextUsageMessagesAvailable:
+      getServeHost().supportsContextUsageMessages,
     sessionArtifactsPersistenceAvailable,
     sessionGenerationAvailable: true,
     sessionBtwStreamAvailable: true,

@@ -38,6 +38,7 @@ import type {
 } from '../unavailableModels';
 import type { RegisterContextUsageControls } from '../hooks/useContextUsageControls';
 import type { OpenContextPreview } from './artifacts/ContextItemPreview';
+import type { OpenContextMessages } from './artifacts/useContextPreviewTabs';
 import { useI18n } from '../i18n';
 import {
   ChatPane,
@@ -192,6 +193,7 @@ export interface SplitViewProps {
   registerContextUsageControls?: RegisterContextUsageControls;
   onBeforeContextCompress?: (sessionId: string) => void;
   onInspectContextItem?: OpenContextPreview;
+  onOpenContextMessages?: OpenContextMessages;
   onOpenContextUsage?: (
     sessionId: string,
     sessionActions: DaemonSessionActions,
@@ -255,6 +257,7 @@ export function SplitView({
   registerContextUsageControls,
   onBeforeContextCompress,
   onInspectContextItem,
+  onOpenContextMessages,
   onOpenContextUsage,
   messageTurnOutputs,
   renderPaneHeaderActions,
@@ -1310,6 +1313,7 @@ export function SplitView({
                       }
                       onBeforeContextCompress={onBeforeContextCompress}
                       onInspectContextItem={onInspectContextItem}
+                      onOpenContextMessages={onOpenContextMessages}
                       onOpenContextUsage={onOpenContextUsage}
                       messageTurnOutputs={messageTurnOutputs}
                       sessionWorkflowEnabled={sessionWorkflowEnabled}

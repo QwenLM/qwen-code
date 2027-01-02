@@ -85,6 +85,7 @@ export function ContextUsagePanel({
   controls,
   onOpenMemoryFile,
   onInspectContextItem,
+  onOpenContextMessages,
   source,
   notices,
 }: {
@@ -93,6 +94,7 @@ export function ContextUsagePanel({
   controls?: ContextCompressionControls &
     Partial<Pick<ContextUsageControls, 'sessionId' | 'getContextUsage'>>;
   onInspectContextItem?: InspectContextItem;
+  onOpenContextMessages?: () => void;
   onOpenMemoryFile?: (
     file: DaemonContextMemoryDetail,
     workspaceCwd: string,
@@ -449,6 +451,14 @@ export function ContextUsagePanel({
           onInspectContextItem={
             status.sessionId === sessionId && !source
               ? onInspectContextItem
+              : undefined
+          }
+          onOpenContextMessages={
+            status.sessionId === sessionId &&
+            !source &&
+            sessionActions?.getContextUsageMessages &&
+            sessionActions?.getContextUsageItem
+              ? onOpenContextMessages
               : undefined
           }
           onOpenMemoryFile={

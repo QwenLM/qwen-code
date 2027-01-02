@@ -31,6 +31,7 @@ import { DaemonEtagCache } from './etag-cache.js';
 import { WorkspacePrViewedNodeIdStore } from './workspace-pr-viewed-node-id.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
+import { makeContextUsageRequests } from './context-usage-requests.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import {
   createDaemonSkillFilesClient,
@@ -185,8 +186,6 @@ import type {
   DaemonWorkspaceSessionGoal,
   DaemonArtifactLibrarySessionEnvelope,
   DaemonContinueSessionResult,
-  DaemonSessionContextUsageItemOptions,
-  DaemonSessionContextUsageItemStatus,
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
@@ -5096,31 +5095,21 @@ export class DaemonClient {
     );
   }
 
-  async sessionContextUsageItem(
-    sessionId: string,
-    opts: DaemonSessionContextUsageItemOptions,
-    clientId?: string,
-  ): Promise<DaemonSessionContextUsageItemStatus> {
-    await this.requireCapability('session_context_usage_content');
-    const params = new URLSearchParams({ category: opts.category });
-    if (opts.itemKey !== undefined) params.set('itemKey', opts.itemKey);
-    if (opts.part !== undefined) params.set('part', opts.part);
-    if (opts.maxBytes !== undefined)
-      params.set('maxBytes', String(opts.maxBytes));
-    return this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/context-usage/item?${params}`,
-      { headers: this.headers({}, clientId), cache: 'no-store' },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(
-            res,
-            'GET /session/:id/context-usage/item',
-          );
-        }
-        return (await res.json()) as DaemonSessionContextUsageItemStatus;
-      },
-    );
-  }
+  private readonly contextUsageRequests = makeContextUsageRequests(
+    () => this.capabilities(),
+    <T>(path: string, label: string, clientId?: string) =>
+      this.fetchWithTimeout(
+        this.baseUrl + path,
+        { headers: this.headers({}, clientId), cache: 'no-store' },
+        async (res) => {
+          if (!res.ok) throw await this.failOnError(res, label);
+          return (await res.json()) as T;
+        },
+      ),
+  );
+  sessionContextUsageItem = this.contextUsageRequests.sessionContextUsageItem;
+  sessionContextUsageMessages =
+    this.contextUsageRequests.sessionContextUsageMessages;
 
   async sessionSupportedCommands(
     sessionId: string,
@@ -5207,7 +5196,8 @@ export class DaemonClient {
     if (opts.rootAgentId) {
       query.set('rootAgentId', opts.rootAgentId);
     }
-    const suffix = query.size > 0 ? `?${query}` : '';
+    const encoded = query.toString();
+    const suffix = encoded ? `?${encoded}` : '';
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/agent-trace${suffix}`,
       { headers: this.headers({}, opts.clientId), signal: opts.signal },

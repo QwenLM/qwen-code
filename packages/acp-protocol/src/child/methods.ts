@@ -20,6 +20,7 @@ export const SERVE_STATUS_EXT_METHODS = {
   sessionContext: 'qwen/status/session/context',
   sessionContextUsage: 'qwen/status/session/context_usage',
   sessionContextUsageItem: 'qwen/status/session/context_usage_item',
+  sessionContextUsageMessages: 'qwen/status/session/context_usage_messages',
   sessionSupportedCommands: 'qwen/status/session/supported_commands',
   sessionTasks: 'qwen/status/session/tasks',
   sessionTaskRuntime: 'qwen/status/session/task_runtime',

@@ -126,6 +126,52 @@ it('keeps grouped names, duplicate file keys and skill parts distinct, with no m
   expect(container.textContent).toContain('Skill tool');
 });
 
+it('opens the messages inspector only outside static HTML export with distinct accessible names', () => {
+  const open = vi.fn();
+  const inspect = vi.fn();
+  const view = root();
+  act(() =>
+    view.render(
+      <I18nProvider language="en">
+        <ContextUsageMessage
+          compact
+          status={status}
+          onInspectContextItem={inspect}
+          onOpenContextMessages={open}
+        />
+      </I18nProvider>,
+    ),
+  );
+  const sysBtn = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="System prompt Inspect"]',
+  );
+  const msgBtn = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Messages Inspect"]',
+  );
+  expect(sysBtn?.textContent).toBe('Inspect');
+  expect(msgBtn?.textContent).toBe('Inspect');
+  act(() => msgBtn!.click());
+  expect(open).toHaveBeenCalledOnce();
+  expect(inspect).not.toHaveBeenCalled();
+  vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
+  try {
+    act(() =>
+      view.render(
+        <I18nProvider language="en">
+          <ContextUsageMessage
+            compact
+            status={status}
+            onOpenContextMessages={open}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.querySelector('button')).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('keeps the original detail rows without inspection controls in HTML exports', () => {
   vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
   try {
@@ -137,6 +183,7 @@ it('keeps the original detail rows without inspection controls in HTML exports',
             compact
             status={status}
             onInspectContextItem={vi.fn()}
+            onOpenContextMessages={vi.fn()}
           />
         </I18nProvider>,
       ),
@@ -357,6 +404,53 @@ it('localizes the format label and formats token counts in the preview header', 
   expect(text).toContain('マークダウン');
   expect(text).not.toContain('System prompt');
   expect((text.match(/システムプロンプト/g) ?? []).length).toBe(1);
+});
+
+it('renders elided truncation as a lower bound without a fabricated total', async () => {
+  const preview = createContextPreview(request, 'other', async () => ({
+    ...response,
+    item: {
+      ...response.item,
+      content: 'x',
+      truncated: true,
+      truncation: 'elided' as const,
+      byteLength: 90049,
+      totalBytes: undefined,
+    },
+  }));
+  const view = root();
+  await act(async () =>
+    view.render(
+      <I18nProvider language="en">
+        <ContextItemPreview preview={preview} />
+      </I18nProvider>,
+    ),
+  );
+  const text = container.textContent ?? '';
+  expect(text).toContain('≥ 90049');
+});
+
+it('renders byte-clamped truncation with shown and total bytes', async () => {
+  const preview = createContextPreview(request, 'other', async () => ({
+    ...response,
+    item: {
+      ...response.item,
+      content: 'x',
+      truncated: true,
+      truncation: 'bytes' as const,
+      byteLength: 90049,
+      totalBytes: 90050,
+    },
+  }));
+  const view = root();
+  await act(async () =>
+    view.render(
+      <I18nProvider language="en">
+        <ContextItemPreview preview={preview} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent ?? '').toContain('90049 / 90050');
 });
 
 it('retries a failed read on the next read while keeping successful reads cached', async () => {

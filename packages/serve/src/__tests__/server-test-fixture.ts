@@ -822,7 +822,11 @@ const EXPECTED_REGISTERED_FEATURES = [
   // stage1 order.
   ...EXPECTED_STAGE1_FEATURES.flatMap((feature) => {
     if (feature === 'session_context_usage') {
-      return [feature, 'session_context_usage_content'];
+      return [
+        feature,
+        'session_context_usage_content',
+        'session_context_usage_messages',
+      ];
     }
     if (feature === 'session_sub_session_send_daemon') {
       return [feature, 'session_sub_session_send_managed'];
@@ -2895,6 +2899,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     },
     async getSessionContextUsageItem() {
       throw new Error('Unexpected context item read');
+    },
+    async getSessionContextUsageMessages() {
+      throw new Error('Unexpected context messages read');
     },
     async getSessionContextUsageStatus(sessionId, opts) {
       sessionContextUsageCalls.push(sessionId);

@@ -211,7 +211,10 @@ import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integra
 import { startsWithShellBang } from './composer/shell-mode-input';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import type { OpenContextPreview } from './artifacts/ContextItemPreview';
-import { useTranscriptContextInspector } from './artifacts/useContextPreviewTabs';
+import {
+  useTranscriptContextInspector,
+  type OpenContextMessages,
+} from './artifacts/useContextPreviewTabs';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { useSessionRecovery } from './SessionRecoveryBanner';
@@ -413,6 +416,7 @@ export interface ChatPaneProps {
   registerContextUsageControls?: RegisterContextUsageControls;
   onBeforeContextCompress?: (sessionId: string) => void;
   onInspectContextItem?: OpenContextPreview;
+  onOpenContextMessages?: OpenContextMessages;
   onOpenContextUsage?: (
     sessionId: string,
     sessionActions: DaemonSessionActions,
@@ -476,6 +480,7 @@ export function ChatPane({
   registerContextUsageControls,
   onBeforeContextCompress,
   onInspectContextItem,
+  onOpenContextMessages,
   onOpenContextUsage,
   messageTurnOutputs,
   embedded = false,
@@ -2426,6 +2431,8 @@ export function ChatPane({
     contextUsageAvailable ? actions.getContextUsageItem : undefined,
     onInspectContextItem,
     true,
+    contextUsageAvailable ? actions.getContextUsageMessages : undefined,
+    onOpenContextMessages,
   );
   const observedContextUsageAvailable =
     contextUsageAvailable ||

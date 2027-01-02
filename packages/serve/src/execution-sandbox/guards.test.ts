@@ -308,6 +308,7 @@ describe('serve execution-sandbox guards', () => {
       ['GET', '/daemon/logs-extra'],
       ['GET', '/daemon/logs/extra'],
       ['GET', '/session/sess-1/context-usage/item'],
+      ['GET', '/session/sess-1/context-usage/messages'],
       ['POST', '/scheduled-tasks'],
       ['GET', '/autofix-pr/watches'],
     ])('blocks %s %s', (method, reqPath) => {
@@ -328,6 +329,9 @@ describe('serve execution-sandbox guards', () => {
       ).toBe(true);
       expect(
         isServeSandboxAcpMethodAllowed('_qwen/session/context_usage_item'),
+      ).toBe(false);
+      expect(
+        isServeSandboxAcpMethodAllowed('_qwen/session/context_usage_messages'),
       ).toBe(false);
       expect(isServeSandboxAcpMethodAllowed('_qwen/file/write')).toBe(false);
       expect(isServeSandboxAcpMethodAllowed('_qwen/file/edit')).toBe(false);
@@ -914,6 +918,10 @@ describe('serve execution-sandbox guards', () => {
       [
         'session_context_usage_content',
         { sessionContextUsageItemAvailable: true },
+      ],
+      [
+        'session_context_usage_messages',
+        { sessionContextUsageMessagesAvailable: true },
       ],
       [
         'multi_workspace_session_rewind',

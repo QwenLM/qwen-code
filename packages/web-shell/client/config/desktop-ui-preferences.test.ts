@@ -7,6 +7,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DESKTOP_PANEL_TAB_KINDS,
   restoreDesktopUiPreferences,
   writeUiPreference,
 } from './desktop-ui-preferences';
@@ -28,6 +29,10 @@ function installDesktopBridge(saved: Record<string, string | null>) {
 }
 
 describe('desktop ui preferences', () => {
+  it('keeps context message inspection tabs in the desktop allowlist', () => {
+    expect(DESKTOP_PANEL_TAB_KINDS.has('context_messages')).toBe(true);
+  });
+
   afterEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();

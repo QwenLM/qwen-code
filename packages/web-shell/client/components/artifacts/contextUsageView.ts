@@ -23,9 +23,10 @@ export interface ContextInspectRequest {
     | 'instructionFiles'
     | 'memoryFiles'
     | 'skills'
-    | 'startupContext';
+    | 'startupContext'
+    | 'messages';
   itemKey: string;
-  part?: 'all' | 'body' | 'listing';
+  part?: string;
   label: string;
 }
 
@@ -34,6 +35,7 @@ export type InspectContextItem = (request: ContextInspectRequest) => void;
 export interface TranscriptContextInspector {
   sessionId: string;
   inspect: InspectContextItem;
+  openMessages?: () => void;
 }
 
 export interface ContextStartupDetail {

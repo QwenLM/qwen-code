@@ -2,9 +2,9 @@
 
 [English](web-shell-context-content-inspection.md) | [简体中文](web-shell-context-content-inspection.zh-CN.md)
 
-Status: Phase 1 implemented locally; Phase 2 proposed.
+Status: Phase 1 and Phase 2 implemented locally (Phase 2 stacked on Phase 1); verification in progress.
 
-Phase 1 implementation notes: The collector helpers live in `contextCommand.ts`; `context-inspector.ts` formats one requested item. The ACP-HTTP method on the wire is `_qwen/session/context_usage_item`. Only trusted sessions may read content. Responses use `no-store`; preview tabs are transient and display inert text (including formatted JSON and Markdown source) rather than rendering active content. Legacy file rows without keys keep their existing file reader. Skills without a listing or body have no preview action.
+Implementation notes: The collector helpers live in `contextCommand.ts`; `context-inspector.ts` formats one requested item and delegates message-window projection/reads to `context-messages.ts`. Both ACP-HTTP methods on the wire use the `_qwen/` prefix (`_qwen/session/context_usage_item`, `_qwen/session/context_usage_messages`). The message index supports `messages` item reads with numeric `itemKey` and optional numeric `part`; `ContextMessageKind` includes `unknown` for unrecognized roles. The Web Shell opens message inspection in a session-owned `context_messages` tab (`ContextMessagesPanel`) that loads pages/filters/sorts on demand, fetches item/part bodies on click, and never persists preview bodies. Only trusted sessions may read content. Responses use `no-store`; preview tabs are transient and display inert text (including formatted JSON and Markdown source) rather than rendering active content. Legacy file rows without keys keep their existing file reader. Skills without a listing or body have no preview action.
 Date: 2027-01-01
 Baseline: `d31941359f294`
 
@@ -84,10 +84,11 @@ Notes:
 1. **`packages/sdk-typescript/src/daemon/capabilities.ts`**:
    - Phase 1 adds `session_context_usage_content: { since: 'v1' }`.
    - Phase 2 adds `session_context_usage_messages: { since: 'v1' }`.
+   - The 0.x CLI opts into both inspection methods (`supportsContextUsageItem` and `supportsContextUsageMessages`). Until the new child implements them, its daemon exposes only the usage summary. Startup, runtime discovery, and ACP initialization each consult the corresponding host capability flag.
 2. **`packages/serve/src/capability-parity.ts`**:
    - Both tags are registered with `NO_MANAGED_EQUIVALENT('Managed diagnostics snapshots carry bounded token aggregates only and do not expose raw session prompt or history payloads')`.
 3. **`packages/web-shell/client/daemon/chat-capabilities.ts`**:
-   - Map `session_context_usage_messages` -> `contextUsageMessages`.
+   - `session_context_usage_messages` maps to no shared chat region; the Messages entry is gated by the `getContextUsageMessages` action.
 4. **Backward compatibility**:
    - **Daemons without `session_context_usage_content`** include older versions, execution sandboxes and hosts whose ACP child lacks item reads. Web Shell still shows the summary and skips `GET /session/:id/context-usage/item`. Workspace instructions with an `absolutePath` keep the `onOpenMemoryFile` → `readContextInstructionFile` fallback. Other rows stay static.
    - **Older clients** ignore the optional `startupContextItems` and `skillToolDefinitionTokens` fields on `ServeSessionContextUsage` and keep rendering `breakdown.startupContext` unchanged.
@@ -203,6 +204,8 @@ export interface DaemonSessionContextUsageItemOptions {
   itemKey?: string;
   part?: string;
   maxBytes?: number;
+  /** Content digest fingerprint of the message window (messages category only); a mismatch is rejected as 404. */
+  snapshotRevision?: string;
 }
 ```
 
@@ -223,13 +226,18 @@ export interface DaemonSessionContextUsageItemStatus {
     content: string;
     estimatedTokens: number;
     byteLength: number;
-    totalBytes: number;
+    /** Present for `truncation: 'bytes'`; omitted when the full size is unknown. */
+    totalBytes?: number;
     truncated: boolean;
+    /** `'bytes'` for the 256 KiB clamp; `'elided'` when the bounded serializer omitted content. */
+    truncation?: 'bytes' | 'elided';
     /** Optional honesty note (e.g., pending next-turn injection, separate billing). */
     note?: string;
   };
 }
 ```
+
+When `truncation === 'elided'` the original full byte size is not walked or fabricated; clients treat `byteLength` as a lower bound and render `≥ <byteLength>` instead of a shown/total ratio.
 
 HTTP parameter validation & error semantics for `/item`:
 
@@ -273,7 +281,8 @@ export type ContextMessageKind =
   | 'tool_call'
   | 'tool_response'
   | 'user'
-  | 'model';
+  | 'model'
+  | 'unknown';
 
 export interface ContextMessagePartSummary {
   partIndex: number;
@@ -305,7 +314,6 @@ export interface ContextMessageIndexEntry {
   previewText: string;
   partCount: number;
   parts: ContextMessagePartSummary[];
-  promptId?: string;
   hasMedia: boolean;
   /** Present when the entry belongs to a compressed prefix block. */
   isCompressedPrefix?: boolean;
@@ -316,7 +324,7 @@ export interface DaemonSessionContextUsageMessagesStatus {
   sessionId: string;
   workspaceCwd: string;
   workspaceRoot?: string;
-  /** Monotonic snapshot fingerprint (e.g., history length + total estimated tokens) to detect staleness on refresh. */
+  /** Content digest fingerprint of the effective message window to detect staleness on pagination and drill-down. */
   snapshotRevision: string;
   totalEntries: number;
   filteredEntries: number;
@@ -342,9 +350,10 @@ export interface ContextInspectRequest {
     | 'instructionFiles'
     | 'memoryFiles'
     | 'skills'
-    | 'startupContext';
+    | 'startupContext'
+    | 'messages';
   itemKey: string;
-  part?: 'all' | 'body' | 'listing';
+  part?: string;
   /** Fallback display title before async fetch settles. */
   label: string;
 }
@@ -359,7 +368,7 @@ export interface ContextInspectRequest {
 ### 4.6 Size Limits, Truncation & Media/Binary Redaction
 
 - **Byte cap**: Default `MAX_CONTEXT_INSPECT_BYTES = 256 * 1024` (256 KiB), matching `readContextInstructionFile`. Requests may pass a smaller `maxBytes` (clamped to `[1024, 262_144]`).
-- **UTF-8 safe truncation**: Truncate on valid UTF-8 / UTF-16 code-point boundaries (never splitting a multi-byte sequence or surrogate pair), returning exact `byteLength`, `totalBytes`, and `truncated: true`.
+- **UTF-8 safe truncation**: Truncate on valid UTF-8 / UTF-16 code-point boundaries (never splitting a multi-byte sequence or surrogate pair), returning `byteLength`, `totalBytes`, `truncated: true`, and `truncation: 'bytes'` for the byte clamp. Bounded serializer elision (node/character/depth caps) also sets `truncated: true` with `truncation: 'elided'`, omitting `totalBytes` and treating `byteLength` as a lower bound (`≥ byteLength`) instead of re-walking unsanitized payloads.
 - **Media / binary parts**:
   - Top-level `part.inlineData` / `part.fileData` and nested `functionResponse.parts` media entries are never serialized as base64.
   - Project them as readable placeholders: `[media: ${mimeType || 'binary'}, ~${imageTokenEstimate} tokens (estimated)]` (for `fileData`, include `fileUri` only if safe/non-data-URI).
@@ -428,10 +437,10 @@ export interface ContextInspectRequest {
 
 The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.slice(preludeLength))` using the exact same helpers as `contextCommand.ts` and `environmentContext.ts`:
 
-1. **Compressed prefix detection**: Run `getStartupContextLength(history, { includeCompressed: true })` minus `preludeLength` to mark leading compressed summary + model ack + post-compact attachment/bridge entries (`isCompressedPrefix: true`, `kind: 'compressed_summary'` or `'post_compact_attachment'`).
+1. **Compressed prefix detection**: Compute `getStartupContextLength(conversationHistory, { includeCompressed: true })` (when `getStartupContextLength(conversationHistory) === 0`) on the already-filtered `conversationHistory` to mark leading compressed summary + model ack + post-compact attachment/bridge entries (`isCompressedPrefix: true`, `kind: 'compressed_summary'` or `'post_compact_attachment'`).
 2. **Structural reminders & notifications**:
-   - Entries matching `isSystemReminderContent(entry)` -> `kind: 'system_reminder'`.
-   - Entries whose text parts contain `<task-notification>` envelopes -> `kind: 'task_notification'`.
+   - User entries matching `isSystemReminderContent(entry)` -> `kind: 'system_reminder'` (model responses quoting `<system-reminder>` keep `kind: 'model'`).
+   - Classify a user entry as `task_notification` only when it contains complete notification envelopes and optional reminders. Mixed prompts keep their user or tool classification and remain discoverable by notification part. Quoting an opening tag alone has no effect.
    - Individual parts carrying `AUTO_MEMORY_RECALL_METADATA` -> part `kind: 'memory_recall'`.
 3. **Tool calls & tool responses**:
    - Entries containing `functionCall` parts -> `kind: 'tool_call'` (part label: tool name).
@@ -457,8 +466,10 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
   - Each card shows `#index`, role badge, kind badge, `estimatedTokens` (plus a subtle _"billed under Skills"_ pill when `messagesBilledTokens !== estimatedTokens`), media placeholder badge when `hasMedia`, and a single-line `previewText` (≤ 240 chars).
 - **On-demand full content drill-down**:
   - Clicking an entry expands an inline read-only detail drawer (or opens a read-only preview tab via a secondary "Open in tab" button) that fetches `GET /session/:id/context-usage/item?category=messages&itemKey=<index>` on demand.
+  - Every message item/part request carries the `snapshotRevision` from the loaded index; if the content digest no longer matches, the server rejects the read as 404 and the panel shows an unavailable/refresh prompt instead of returning a possibly misaligned message.
   - For multi-part entries (e.g., a user turn with prepended reminders or a turn with multiple `functionResponse` parts), each part row can be fetched individually via `part=<partIndex>` so one large part does not consume the `256 KiB` budget for sibling parts.
-  - Includes a Copy button and truncation notice (`Showing first X KB of Y KB`) when `truncated === true`.
+  - Keep part controls mounted through loading, failure and retry so keyboard focus stays on the chosen control. REST, ACP HTTP and ACP WebSocket carry the same snapshot revision.
+  - Includes a Copy button and truncation notice when `truncated === true`: `byteLength / totalBytes` for `truncation: 'bytes'`, and `≥ byteLength` for `truncation: 'elided'`.
 
 ## 7. Key Design Decisions & Rationale
 

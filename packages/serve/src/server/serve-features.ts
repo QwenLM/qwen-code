@@ -9,12 +9,12 @@ import { SUPPORTED_LANGUAGES } from '../support/i18n/index.js';
 import { hasConfiguredBatchVoiceTranscriptionModel } from '../support/services/voice-service.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
+import { getServeHost } from '../host.js';
 import {
   getAdvertisedServeFeatures,
   isSessionPrRefreshEnabledByEnv,
 } from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
-import { getServeHost } from '../host.js';
 import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
 import { isWorktreeArtifactReleaseSupported } from '../worktree-artifact-release-platform.js';
 import type { ServeOptions } from '../types.js';
@@ -191,6 +191,8 @@ export function createServeFeatures(
         sessionShellCommandEnabled,
         sessionContextUsageItemAvailable:
           getServeHost().supportsContextUsageItem,
+        sessionContextUsageMessagesAvailable:
+          getServeHost().supportsContextUsageMessages,
         sessionArtifactsPersistenceAvailable,
         sessionGenerationAvailable: sessionGenerationAvailable(),
         sessionBtwStreamAvailable: sessionBtwStreamAvailable(),

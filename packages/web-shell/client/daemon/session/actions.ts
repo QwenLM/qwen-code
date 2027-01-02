@@ -143,6 +143,7 @@ import {
   withActionTimeout,
   type TimerRef,
 } from '../timing.js';
+import { createContextUsageInspectionActions } from './context-usage-inspection-actions.js';
 import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { createTeamSessionActions } from './actions-team.js';
 import { savedWorkflowNotice, startSavedWorkflow } from './actions-workflow.js';
@@ -1474,20 +1475,12 @@ export function createDaemonSessionActions({
     return applied;
   }
 
-  const supportsContextUsageContent = () =>
-    getCapabilities()?.features.includes('session_context_usage_content');
-  const getContextUsageItem: NonNullable<
-    DaemonSessionActions['getContextUsageItem']
-  > = async (opts) => {
-    const session = sessionRef.current;
-    if (!session) throw new Error('Daemon session is not connected');
-    if (!supportsContextUsageContent())
-      throw new Error('Context inspection is not supported');
-    return withActionTimeout(
-      session.contextUsageItem(opts),
-      'Load context usage item timed out',
-    );
-  };
+  const { getContextUsageItem, getContextUsageMessages } =
+    createContextUsageInspectionActions({
+      getSession: () => sessionRef.current,
+      getCapabilities,
+      withTimeout: withActionTimeout,
+    });
 
   return {
     setDaemonActivePrompt(
@@ -3877,7 +3870,19 @@ export function createDaemonSessionActions({
     },
 
     get getContextUsageItem() {
-      return supportsContextUsageContent() ? getContextUsageItem : undefined;
+      return getCapabilities()?.features.includes(
+        'session_context_usage_content',
+      )
+        ? getContextUsageItem
+        : undefined;
+    },
+
+    get getContextUsageMessages() {
+      return getCapabilities()?.features.includes(
+        'session_context_usage_messages',
+      )
+        ? getContextUsageMessages
+        : undefined;
     },
 
     async getContextUsage(opts) {

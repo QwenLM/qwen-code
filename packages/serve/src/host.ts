@@ -112,6 +112,8 @@ export interface ServeHost {
   readonly supportsLazyWorktree?: boolean;
   /** The host's ACP child implements session/context_usage_item. */
   readonly supportsContextUsageItem?: boolean;
+  /** The host's ACP child implements session/context_usage_messages. */
+  readonly supportsContextUsageMessages?: boolean;
   getVersion(): Promise<string>;
   getDefaultSandboxImage?(): Promise<string | undefined>;
   /**

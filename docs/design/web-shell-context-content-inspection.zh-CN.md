@@ -2,9 +2,9 @@
 
 [English](web-shell-context-content-inspection.md) | [简体中文](web-shell-context-content-inspection.zh-CN.md)
 
-状态：一期已在本地实现；二期为提案。
+状态：一期与二期均已在本地实现（二期堆叠在一期之上）；验证进行中。
 
-一期实现说明：共享采集函数位于 `contextCommand.ts`，`context-inspector.ts` 负责格式化请求的单项。ACP-HTTP 实际方法名为 `_qwen/session/context_usage_item`。只有受信任的会话可以读取正文。响应使用 `no-store`；预览标签不持久化，以纯文本展示格式化 JSON 和 Markdown 源文，不执行活动内容。没有键的旧指令文件行沿用原文件读取器。没有列表条目也没有正文的 Skill 不提供预览入口。
+实现说明：共享采集函数位于 `contextCommand.ts`，`context-inspector.ts` 负责格式化请求的单项并将消息窗口投影/读取委托给 `context-messages.ts`。两个 ACP-HTTP 方法的线上名均使用 `_qwen/` 前缀（`_qwen/session/context_usage_item`、`_qwen/session/context_usage_messages`）。消息索引支持以数字 `itemKey` 和可选数字 `part` 读取 `messages` 单项；`ContextMessageKind` 增加 `unknown` 以覆盖无法识别的角色。Web Shell 在会话归属的 `context_messages` 标签（`ContextMessagesPanel`）中打开消息检查器，按需加载分页、筛选与排序，点击时再拉取消息/part 正文，且绝不持久化正文。只有受信任的会话可以读取正文。响应使用 `no-store`；预览标签不持久化，以纯文本展示格式化 JSON 和 Markdown 源文，不执行活动内容。没有键的旧指令文件行沿用原文件读取器。没有列表条目也没有正文的 Skill 不提供预览入口。
 日期：2027-01-01
 基线：`d31941359f294`
 
@@ -84,10 +84,11 @@ Web Shell 的上下文面板（`ContextUsagePanel` / `ContextUsageMessage`）已
 1. **`packages/sdk-typescript/src/daemon/capabilities.ts`**：
    - 第一期新增 `session_context_usage_content: { since: 'v1' }`。
    - 第二期新增 `session_context_usage_messages: { since: 'v1' }`。
+   - 0.x CLI 显式启用两种检查方法（`supportsContextUsageItem` 与 `supportsContextUsageMessages`）。新子进程实现这些方法前，其守护进程只公布用量摘要。启动阶段、运行时能力查询和 ACP 初始化均读取对应的宿主能力标记。
 2. **`packages/serve/src/capability-parity.ts`**：
    - 两个标签均登记为 `NO_MANAGED_EQUIVALENT('Managed diagnostics snapshots carry bounded token aggregates only and do not expose raw session prompt or history payloads')`。
 3. **`packages/web-shell/client/daemon/chat-capabilities.ts`**：
-   - `session_context_usage_messages` 映射为 `contextUsageMessages`。
+   - `session_context_usage_messages` 不映射共享聊天区域；Messages 入口由 `getContextUsageMessages` 动作门控。
 4. **向后兼容**：
    - **未声明 `session_context_usage_content` 的 daemon**（旧版本、执行沙箱或尚未实现单项读取的 ACP 子进程）：Web Shell 不请求 `GET /session/:id/context-usage/item`，仍展示用量摘要。带 `absolutePath` 的工作区指令文件继续通过 `onOpenMemoryFile` → `readContextInstructionFile` 打开，其余条目保持静态展示。
    - **旧客户端访问新 daemon**：`ServeSessionContextUsage` 上新增的 `startupContextItems` 和 `skillToolDefinitionTokens` 为可选字段，旧客户端自动忽略，继续正常展示 `breakdown.startupContext`。
@@ -203,6 +204,8 @@ export interface DaemonSessionContextUsageItemOptions {
   itemKey?: string;
   part?: string;
   maxBytes?: number;
+  /** 消息窗口的内容摘要指纹（仅限 messages 分类）；不匹配按 404 拒绝。 */
+  snapshotRevision?: string;
 }
 ```
 
@@ -223,13 +226,18 @@ export interface DaemonSessionContextUsageItemStatus {
     content: string;
     estimatedTokens: number;
     byteLength: number;
-    totalBytes: number;
+    /** `truncation: 'bytes'` 时提供；完整大小未知时省略。 */
+    totalBytes?: number;
     truncated: boolean;
+    /** `'bytes'` 表示 256 KiB 字节上限截断；`'elided'` 表示有界序列化器省略了部分内容。 */
+    truncation?: 'bytes' | 'elided';
     /** 可选诚实性说明（如：下轮待注入、已单独计费等）。 */
     note?: string;
   };
 }
 ```
+
+当 `truncation === 'elided'` 时不会遍历或伪造原始完整字节数；客户端将 `byteLength` 视为下界并显示 `≥ <byteLength>`，而不是显示/总数比例。
 
 `/item` 的 HTTP 参数校验与错误语义：
 
@@ -273,7 +281,8 @@ export type ContextMessageKind =
   | 'tool_call'
   | 'tool_response'
   | 'user'
-  | 'model';
+  | 'model'
+  | 'unknown';
 
 export interface ContextMessagePartSummary {
   partIndex: number;
@@ -305,7 +314,6 @@ export interface ContextMessageIndexEntry {
   previewText: string;
   partCount: number;
   parts: ContextMessagePartSummary[];
-  promptId?: string;
   hasMedia: boolean;
   /** 属于压缩前缀块时为 true。 */
   isCompressedPrefix?: boolean;
@@ -316,7 +324,7 @@ export interface DaemonSessionContextUsageMessagesStatus {
   sessionId: string;
   workspaceCwd: string;
   workspaceRoot?: string;
-  /** 快照指纹（如历史长度 + 总估算 token），用于刷新时感知变化。 */
+  /** 有效消息窗口的内容摘要指纹，用于分页与下钻时感知窗口变化。 */
   snapshotRevision: string;
   totalEntries: number;
   filteredEntries: number;
@@ -342,9 +350,10 @@ export interface ContextInspectRequest {
     | 'instructionFiles'
     | 'memoryFiles'
     | 'skills'
-    | 'startupContext';
+    | 'startupContext'
+    | 'messages';
   itemKey: string;
-  part?: 'all' | 'body' | 'listing';
+  part?: string;
   /** 异步读取完成前的兜底展示标题。 */
   label: string;
 }
@@ -359,7 +368,7 @@ export interface ContextInspectRequest {
 ### 4.6 体积上限、安全截断与媒体占位
 
 - **字节上限**：默认 `MAX_CONTEXT_INSPECT_BYTES = 256 * 1024`（256 KiB），与 `readContextInstructionFile` 一致；请求可传更小的 `maxBytes`（服务端钳制在 `[1024, 262_144]`）。
-- **UTF-8 安全截断**：按完整 UTF-8 / UTF-16 码点边界截断（绝不切开多字节字符或代理对），返回准确的 `byteLength`、`totalBytes` 与 `truncated: true`。
+- **UTF-8 安全截断**：按完整 UTF-8 / UTF-16 码点边界截断（绝不切开多字节字符或代理对），返回 `byteLength`、`totalBytes`、`truncated: true` 与 `truncation: 'bytes'`。有界序列化器的省略（节点/字符/深度上限）同样置 `truncated: true` 与 `truncation: 'elided'`，省略 `totalBytes` 并将 `byteLength` 视为下界（`≥ byteLength`），不再重新遍历未脱敏载荷。
 - **媒体与二进制保护**：
   - 顶层 `part.inlineData` / `part.fileData` 以及嵌套在 `functionResponse.parts` 中的媒体项绝不以原始 base64 返回。
   - 统一投影为可读占位文本：`[media: ${mimeType || 'binary'}, ~${imageTokenEstimate} tokens (estimated)]`（`fileData` 仅在非 data URI 时附安全引用描述）。
@@ -428,10 +437,10 @@ export interface ContextInspectRequest {
 
 后端使用与 `contextCommand.ts`、`environmentContext.ts` 相同的逻辑投影 `conversationHistory = withoutAutoMemorySnapshots(history.slice(preludeLength))`：
 
-1. **压缩前缀识别**：以 `getStartupContextLength(history, { includeCompressed: true }) - preludeLength` 标识开头的压缩摘要、模型确认及压缩后保留附件/桥梁提醒（`isCompressedPrefix: true`，`kind` 为 `'compressed_summary'` 或 `'post_compact_attachment'`）。
+1. **压缩前缀识别**：在已去除自动记忆快照的 `conversationHistory` 上计算 `getStartupContextLength(conversationHistory, { includeCompressed: true })`（当 `getStartupContextLength(conversationHistory) === 0` 时），以标识开头的压缩摘要、模型确认及压缩后保留附件/桥梁提醒（`isCompressedPrefix: true`，`kind` 为 `'compressed_summary'` 或 `'post_compact_attachment'`）。
 2. **结构化提醒与后台通知**：
-   - 满足 `isSystemReminderContent(entry)` 的条目 → `kind: 'system_reminder'`。
-   - 含 `<task-notification>` 包裹文本的条目 → `kind: 'task_notification'`。
+   - 满足 `isSystemReminderContent(entry)` 的用户条目 → `kind: 'system_reminder'`（模型回复中引用 `<system-reminder>` 保留 `kind: 'model'`）。
+   - 只有由完整通知和可选提醒组成的用户条目才归为 `task_notification`。混合消息保留用户或工具分类，仍可通过通知片段筛选。仅引用开始标签不影响分类。
    - 带 `AUTO_MEMORY_RECALL_METADATA` 标记的 part → part `kind: 'memory_recall'`。
 3. **工具调用与工具返回**：
    - 含 `functionCall` 的条目 → `kind: 'tool_call'`（part 标签为工具名）。
@@ -457,8 +466,10 @@ export interface ContextInspectRequest {
   - 每条卡片展示 `#index`、角色徽章、类型徽章、`estimatedTokens`（当 `messagesBilledTokens !== estimatedTokens` 时附“计入 Skills”小标记）、媒体占位标记（`hasMedia` 时）以及单行 `previewText`（≤ 240 字符）。
 - **按需展开完整内容**：
   - 点击条目展开内联只读详情区（并可提供“在新标签页打开”次级操作），按需调用 `GET /session/:id/context-usage/item?category=messages&itemKey=<index>`。
+  - 每次读取消息条目或单个 part 时都会携带已加载索引的 `snapshotRevision`；若内容摘要不再匹配，服务端按 404 拒绝读取，界面提示刷新而不是返回可能错位的消息。
   - 对于多 part 条目（如前置了 reminder 的用户轮次、或含多个 `functionResponse` 的条目），支持点击单个 part 以 `part=<partIndex>` 单独拉取，避免一个超大 part 挤占同条其他 part 的 `256 KiB` 限额。
-  - 提供一键复制按钮，并在 `truncated === true` 时显示明确截断提示（如“仅展示前 X KB，共 Y KB”）。
+  - 加载、失败和重试时保持片段按钮挂载，让键盘焦点停留在所选按钮。REST、ACP HTTP 和 ACP WebSocket 传递相同的快照版本。
+  - 提供一键复制按钮，并在 `truncated === true` 时显示明确截断提示：`truncation: 'bytes'` 显示 `byteLength / totalBytes`，`truncation: 'elided'` 显示 `≥ byteLength`。
 
 ## 7. 关键设计决策与权衡
 

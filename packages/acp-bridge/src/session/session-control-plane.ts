@@ -15711,6 +15711,14 @@ export function createSessionControlPlane(
       );
     },
 
+    async getSessionContextUsageMessages(sessionId, opts) {
+      return requestSessionStatus(
+        sessionId,
+        SERVE_STATUS_EXT_METHODS.sessionContextUsageMessages,
+        { ...opts },
+      );
+    },
+
     async getSessionSupportedCommandsStatus(sessionId) {
       return requestSessionStatus(
         sessionId,

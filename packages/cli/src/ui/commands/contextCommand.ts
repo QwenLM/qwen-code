@@ -46,6 +46,16 @@ import {
   contextTokenCounter,
   type CountText,
 } from './context-token-counter.js';
+import {
+  DEFAULT_GUARDED_JSON_NODES,
+  MAX_SAFE_JSON_NODES,
+  safeArrayLength,
+  safeIsArray,
+  safeReadOwn,
+  safeUnboxString,
+  walkGuardedJson,
+  type GuardedJsonBudget,
+} from './context-json-sanitize.js';
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
@@ -385,6 +395,100 @@ function measureStartupPrelude(
   return { skillListing, startupContextTokens, items };
 }
 
+const MAX_SAFE_JSON_CHARS = 4 * 1024 * 1024;
+
+function safeJsonStringifyWithMeta(
+  value: unknown,
+  space?: number,
+): { text: string; omittedChars: number; markerChars: number } {
+  const budget: GuardedJsonBudget = {
+    remaining: MAX_SAFE_JSON_NODES,
+    chars: MAX_SAFE_JSON_CHARS,
+  };
+  try {
+    const prepared = walkGuardedJson(value, { budget });
+    return {
+      text: JSON.stringify(prepared, null, space) ?? 'null',
+      omittedChars: budget.omittedChars ?? 0,
+      markerChars: budget.markerChars ?? 0,
+    };
+  } catch {
+    return { text: '"(unserializable)"', omittedChars: 0, markerChars: 0 };
+  }
+}
+
+export function safeJsonStringify(value: unknown, space?: number): string {
+  return safeJsonStringifyWithMeta(value, space).text;
+}
+
+export function estimateSafeJsonTokens(
+  value: unknown,
+  countText: CountText,
+  space?: number,
+): number {
+  const { text, omittedChars, markerChars } = safeJsonStringifyWithMeta(
+    value,
+    space,
+  );
+  const measured = countText(text);
+  const unrepresentedChars = omittedChars - markerChars;
+  if (unrepresentedChars <= 0 || measured <= 0 || text.length === 0) {
+    return measured;
+  }
+  // `countText` returns a rounded ceiling; correct its average half-token
+  // bias before scaling the kept text at its own tokens-per-char rate to cover
+  // the omitted payload characters.
+  const scaled = Math.ceil(
+    (Math.max(0.5, measured - 0.5) * (text.length + unrepresentedChars)) /
+      text.length,
+  );
+  return Math.max(measured, scaled);
+}
+
+export function safeMediaPartForEstimate(part: Part): Part {
+  const record = part as unknown as Record<string, unknown>;
+  const rawSig = safeReadOwn(record, 'thoughtSignature');
+  const thoughtSignature =
+    typeof rawSig === 'string' ? { thoughtSignature: rawSig } : {};
+  const inlineRaw = safeReadOwn(record, 'inlineData');
+  if (inlineRaw && typeof inlineRaw === 'object' && !safeIsArray(inlineRaw)) {
+    const inline = inlineRaw as Record<string, unknown>;
+    const mimeRaw = safeUnboxString(safeReadOwn(inline, 'mimeType'));
+    const dataRaw = safeUnboxString(safeReadOwn(inline, 'data'));
+    if (mimeRaw !== undefined || dataRaw !== undefined) {
+      return {
+        inlineData: {
+          mimeType: mimeRaw && mimeRaw.length > 0 ? mimeRaw : 'binary',
+          ...(dataRaw !== undefined ? { data: dataRaw } : {}),
+        },
+        ...thoughtSignature,
+      };
+    }
+  }
+  const fileRaw = safeReadOwn(record, 'fileData');
+  if (fileRaw && typeof fileRaw === 'object' && !safeIsArray(fileRaw)) {
+    const file = fileRaw as Record<string, unknown>;
+    const mimeRaw = safeUnboxString(safeReadOwn(file, 'mimeType'));
+    const uriRaw = safeUnboxString(safeReadOwn(file, 'fileUri'));
+    if (mimeRaw !== undefined || uriRaw !== undefined) {
+      return {
+        fileData: {
+          mimeType: mimeRaw && mimeRaw.length > 0 ? mimeRaw : 'binary',
+          ...(uriRaw !== undefined ? { fileUri: uriRaw } : {}),
+        },
+        ...thoughtSignature,
+      };
+    }
+  }
+  if (inlineRaw) {
+    return { inlineData: { mimeType: 'binary' }, ...thoughtSignature };
+  }
+  if (fileRaw) {
+    return { fileData: { mimeType: 'binary' }, ...thoughtSignature };
+  }
+  return { ...thoughtSignature };
+}
+
 /**
  * Estimate of a tool response. Only the text-bearing envelope is serialized:
  * qwen-code attaches media to `functionResponse.parts` (an extension to the
@@ -394,29 +498,47 @@ function measureStartupPrelude(
  * media is charged through the same resolution-aware estimator core uses
  * for the carrier (`estimatePartChars` in `compactionInputSlimming`).
  */
-function estimateFunctionResponseTokens(
+export function estimateFunctionResponseTokens(
   part: Part,
   imageTokenEstimate: number,
   countText: CountText,
 ): number {
-  const response = part.functionResponse!;
-  let tokens = countText(
-    JSON.stringify({
-      id: response.id,
-      name: response.name,
-      response: response.response,
-    }),
+  const response = part.functionResponse as unknown as Record<string, unknown>;
+  let tokens = estimateSafeJsonTokens(
+    {
+      id: safeReadOwn(response, 'id'),
+      name: safeReadOwn(response, 'name'),
+      response: safeReadOwn(response, 'response'),
+    },
+    countText,
   );
   // Same carrier core's slimmer strips, read the same way.
-  const nested = (response as { parts?: unknown }).parts;
-  if (Array.isArray(nested)) {
-    for (const inner of nested as Part[]) {
-      if (inner.inlineData || inner.fileData) {
+  const nested = safeReadOwn(response, 'parts');
+  if (safeIsArray(nested)) {
+    const length = safeArrayLength(nested);
+    if (length === undefined) return tokens;
+    const maxParts = Math.min(length, DEFAULT_GUARDED_JSON_NODES);
+    for (let i = 0; i < maxParts; i++) {
+      let inner: unknown;
+      try {
+        inner = nested[i];
+      } catch {
+        continue;
+      }
+      if (!inner || typeof inner !== 'object') continue;
+      const innerRecord = inner as Record<string, unknown>;
+      if (
+        safeReadOwn(innerRecord, 'inlineData') ||
+        safeReadOwn(innerRecord, 'fileData')
+      ) {
+        const safeInner = safeMediaPartForEstimate(inner as Part);
         tokens += Math.ceil(
-          estimatePartChars(inner, imageTokenEstimate) / TOKEN_TO_CHAR_RATIO,
+          estimatePartChars(safeInner, imageTokenEstimate) /
+            TOKEN_TO_CHAR_RATIO,
         );
-      } else if (typeof inner.text === 'string') {
-        tokens += countText(inner.text);
+      } else {
+        const text = safeReadOwn(innerRecord, 'text');
+        if (typeof text === 'string') tokens += countText(text);
       }
     }
   }
@@ -435,14 +557,19 @@ function estimateFunctionResponseTokens(
  * same two shapes when it restores tracking (`restoreLoadedSkillsFromHistory`):
  * the body verbatim, or the body with a suffix appended after a newline.
  */
-function consumeBilledSkillBody(
+export function consumeBilledSkillBody(
   part: Part,
   billedSkillBodies: Set<string>,
 ): boolean {
   if (billedSkillBodies.size === 0) return false;
-  const output = (
-    part.functionResponse?.response as { output?: unknown } | undefined
-  )?.output;
+  const responseObj = safeReadOwn(
+    (part.functionResponse ?? {}) as unknown as Record<string, unknown>,
+    'response',
+  );
+  const output =
+    responseObj && typeof responseObj === 'object'
+      ? safeReadOwn(responseObj as Record<string, unknown>, 'output')
+      : undefined;
   if (typeof output !== 'string') return false;
   if (billedSkillBodies.delete(output)) return true;
   for (const body of billedSkillBodies) {
@@ -491,14 +618,20 @@ function estimateConversationTokens(
         // side-query transport guard's floor is that guard's own, for a 400
         // nothing recovers from (#17321).
         tokens += Math.ceil(
-          estimatePartChars(part, billing.imageTokenEstimate) /
-            TOKEN_TO_CHAR_RATIO,
+          estimatePartChars(
+            safeMediaPartForEstimate(part),
+            billing.imageTokenEstimate,
+          ) / TOKEN_TO_CHAR_RATIO,
         );
       } else if (part.functionCall) {
-        tokens += countText(JSON.stringify(part.functionCall));
+        tokens += estimateSafeJsonTokens(part.functionCall, countText);
       } else if (part.functionResponse) {
+        const responseName = safeReadOwn(
+          part.functionResponse as unknown as Record<string, unknown>,
+          'name',
+        );
         if (
-          part.functionResponse.name === ToolNames.SKILL &&
+          responseName === ToolNames.SKILL &&
           consumeBilledSkillBody(part, remainingSkillBodies)
         ) {
           continue;
@@ -553,6 +686,7 @@ export interface ResolvedContextSnapshot {
   countText: CountText;
   history: Content[];
   preludeLength: number;
+  compressedPrefixLength: number;
   conversationHistory: Content[];
   imageTokenEstimate: number;
   systemPrompt: {
@@ -614,6 +748,12 @@ export async function resolveContextSnapshot(
   const conversationHistory = withoutAutoMemorySnapshots(
     history.slice(preludeLength),
   );
+  const compressedPrefixLength =
+    getStartupContextLength(conversationHistory) === 0
+      ? getStartupContextLength(conversationHistory, {
+          includeCompressed: true,
+        })
+      : 0;
   // Skill-listing reminders appended after the prelude are listing cost, not
   // conversation, and are billed with the startup listing under `skills`.
   const tailSkillListings = measureTailSkillListings(
@@ -809,6 +949,7 @@ export async function resolveContextSnapshot(
     countText,
     history,
     preludeLength,
+    compressedPrefixLength,
     conversationHistory,
     imageTokenEstimate,
     systemPrompt: {

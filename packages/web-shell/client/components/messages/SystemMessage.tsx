@@ -542,6 +542,12 @@ export const SystemMessage = memo(function SystemMessage({
               ? contextInspector.inspect
               : undefined
           }
+          onOpenContextMessages={
+            contextInspector &&
+            contextUsage.sessionId === contextInspector.sessionId
+              ? contextInspector.openMessages
+              : undefined
+          }
           onOpenMemoryFile={
             onOpenMemoryFile
               ? (file) =>

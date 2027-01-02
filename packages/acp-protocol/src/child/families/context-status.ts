@@ -28,6 +28,10 @@ export interface ContextStatusRequests {
     params: { sessionId: string } & ServeSessionContextUsageItemOptions;
     result: ServeSessionContextUsageItemStatus;
   };
+  [SERVE_STATUS_EXT_METHODS.sessionContextUsageMessages]: {
+    params: { sessionId: string } & ServeSessionContextUsageMessagesOptions;
+    result: ServeSessionContextUsageMessagesStatus;
+  };
   [SERVE_STATUS_EXT_METHODS.sessionSupportedCommands]: {
     params: { sessionId: string };
     result: SessionSupportedCommandsResult;
@@ -209,6 +213,144 @@ export interface ServeSessionContextUsage {
   showDetails?: boolean;
 }
 
+export type ServeContextMessageSort = 'order' | 'tokens_desc';
+export type ServeContextMessageFilter =
+  | 'all'
+  | 'compressed'
+  | 'reminder'
+  | 'tool'
+  | 'user_model';
+
+export interface ServeSessionContextUsageMessagesOptions {
+  offset?: number;
+  limit?: number;
+  sort?: ServeContextMessageSort;
+  filter?: ServeContextMessageFilter;
+}
+
+export type ServeContextMessageKind =
+  | 'compressed_summary'
+  | 'post_compact_attachment'
+  | 'system_reminder'
+  | 'task_notification'
+  | 'tool_call'
+  | 'tool_response'
+  | 'user'
+  | 'model'
+  | 'unknown';
+
+export interface ServeContextMessagePartSummary {
+  partIndex: number;
+  kind:
+    | 'text'
+    | 'system_reminder'
+    | 'memory_recall'
+    | 'task_notification'
+    | 'function_call'
+    | 'function_response'
+    | 'media'
+    | 'thought';
+  label: string;
+  estimatedTokens: number;
+  /** Set when another category (e.g. `skills`) already bills this part. */
+  billedCategory?: 'skills';
+  previewText: string;
+  mimeType?: string;
+}
+
+export interface ServeContextMessageIndexEntry {
+  /** Zero-based index inside the current effective conversation window. */
+  index: number;
+  role: 'user' | 'model' | 'unknown';
+  kind: ServeContextMessageKind;
+  estimatedTokens: number;
+  /** Tokens billed to `messages` (excludes parts already billed to `skills`). */
+  messagesBilledTokens: number;
+  previewText: string;
+  partCount: number;
+  parts: ServeContextMessagePartSummary[];
+  hasMedia: boolean;
+  /** Present when the entry belongs to a compressed prefix block. */
+  isCompressedPrefix?: boolean;
+}
+
+export interface ServeSessionContextUsageMessagesStatus {
+  v: typeof STATUS_SCHEMA_VERSION;
+  sessionId: string;
+  workspaceCwd: string;
+  workspaceRoot?: string;
+  /** Fingerprint of the live window, used to detect staleness on refresh. */
+  snapshotRevision: string;
+  totalEntries: number;
+  filteredEntries: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+  totalEstimatedTokens: number;
+  compressedPrefixCount: number;
+  entries: ServeContextMessageIndexEntry[];
+}
+
+export const DEFAULT_CONTEXT_MESSAGES_LIMIT = 50;
+export const MAX_CONTEXT_MESSAGES_LIMIT = 100;
+
+const ALLOWED_CONTEXT_USAGE_MESSAGES_KEYS = new Set([
+  'sessionId',
+  '_meta',
+  'offset',
+  'limit',
+  'sort',
+  'filter',
+]);
+
+export function parseContextUsageMessagesOptions(
+  params: Record<string, unknown>,
+): ServeSessionContextUsageMessagesOptions | undefined {
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && !ALLOWED_CONTEXT_USAGE_MESSAGES_KEYS.has(key)) {
+      return undefined;
+    }
+  }
+  const { offset, limit, sort, filter } = params;
+  if (
+    offset !== undefined &&
+    (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
+  ) {
+    return undefined;
+  }
+  if (
+    limit !== undefined &&
+    (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0)
+  ) {
+    return undefined;
+  }
+  if (sort !== undefined && sort !== 'order' && sort !== 'tokens_desc') {
+    return undefined;
+  }
+  if (
+    filter !== undefined &&
+    filter !== 'all' &&
+    filter !== 'compressed' &&
+    filter !== 'reminder' &&
+    filter !== 'tool' &&
+    filter !== 'user_model'
+  ) {
+    return undefined;
+  }
+  return {
+    ...(offset !== undefined ? { offset } : {}),
+    ...(limit !== undefined
+      ? { limit: Math.min(limit, MAX_CONTEXT_MESSAGES_LIMIT) }
+      : {}),
+    ...(sort !== undefined ? { sort } : {}),
+    ...(filter !== undefined ? { filter } : {}),
+  };
+}
+
+function isSafeIndexString(value: string): boolean {
+  return /^(0|[1-9]\d*)$/.test(value) && Number.isSafeInteger(Number(value));
+}
+
 export interface ServeSessionContextUsageItemOptions {
   category:
     | 'systemPrompt'
@@ -217,30 +359,33 @@ export interface ServeSessionContextUsageItemOptions {
     | 'instructionFiles'
     | 'memoryFiles'
     | 'skills'
-    | 'startupContext';
+    | 'startupContext'
+    | 'messages';
   itemKey?: string;
   part?: string;
   maxBytes?: number;
+  snapshotRevision?: string;
 }
+
+const ALLOWED_CONTEXT_USAGE_ITEM_KEYS = new Set([
+  'sessionId',
+  '_meta',
+  'category',
+  'itemKey',
+  'part',
+  'maxBytes',
+  'snapshotRevision',
+]);
 
 export function parseContextUsageItemOptions(
   params: Record<string, unknown>,
 ): ServeSessionContextUsageItemOptions | undefined {
-  if (
-    Object.keys(params).some(
-      (key) =>
-        ![
-          'sessionId',
-          '_meta',
-          'category',
-          'itemKey',
-          'part',
-          'maxBytes',
-        ].includes(key),
-    )
-  )
-    return undefined;
-  const { category, itemKey, part, maxBytes } = params;
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && !ALLOWED_CONTEXT_USAGE_ITEM_KEYS.has(key)) {
+      return undefined;
+    }
+  }
+  const { category, itemKey, part, maxBytes, snapshotRevision } = params;
   if (
     category !== 'systemPrompt' &&
     category !== 'builtinTools' &&
@@ -248,11 +393,22 @@ export function parseContextUsageItemOptions(
     category !== 'instructionFiles' &&
     category !== 'memoryFiles' &&
     category !== 'skills' &&
-    category !== 'startupContext'
+    category !== 'startupContext' &&
+    category !== 'messages'
   ) {
     return undefined;
   }
-  if (
+  if (part !== undefined && typeof part !== 'string') {
+    return undefined;
+  }
+  if (category === 'messages') {
+    if (typeof itemKey !== 'string' || !isSafeIndexString(itemKey)) {
+      return undefined;
+    }
+    if (part !== undefined && !isSafeIndexString(part)) {
+      return undefined;
+    }
+  } else if (
     category === 'systemPrompt'
       ? itemKey !== undefined && itemKey !== 'base'
       : typeof itemKey !== 'string' || !itemKey.trim() || itemKey.includes('\0')
@@ -260,6 +416,7 @@ export function parseContextUsageItemOptions(
     return undefined;
   }
   if (
+    category !== 'messages' &&
     part !== undefined &&
     (category !== 'skills' ||
       (part !== 'all' && part !== 'listing' && part !== 'body'))
@@ -274,11 +431,22 @@ export function parseContextUsageItemOptions(
   ) {
     return undefined;
   }
+  if (
+    snapshotRevision !== undefined &&
+    (category !== 'messages' ||
+      typeof snapshotRevision !== 'string' ||
+      !snapshotRevision.trim() ||
+      snapshotRevision.length > 256 ||
+      snapshotRevision.includes('\0'))
+  ) {
+    return undefined;
+  }
   return {
     category,
     ...(typeof itemKey === 'string' && { itemKey }),
     ...(part !== undefined && { part }),
     ...(maxBytes !== undefined && { maxBytes }),
+    ...(snapshotRevision !== undefined && { snapshotRevision }),
   };
 }
 
@@ -296,8 +464,9 @@ export interface ServeSessionContextUsageItemStatus {
     content: string;
     estimatedTokens: number;
     byteLength: number;
-    totalBytes: number;
+    totalBytes?: number;
     truncated: boolean;
+    truncation?: 'bytes' | 'elided';
     note?: string;
   };
 }
