@@ -49,6 +49,8 @@ export interface ProjectedToolCallResult {
   callId: string;
   status: 'success' | 'error';
   resultDisplay?: string;
+  fileDiff?: string;
+  filePath?: string;
   error?: { message: string };
 }
 

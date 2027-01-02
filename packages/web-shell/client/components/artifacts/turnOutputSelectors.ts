@@ -610,6 +610,14 @@ function collectFileChanges(
   }
 }
 
+function isWriteToolName(toolName: string): boolean {
+  return toolName === 'write_file' || toolName === 'write';
+}
+
+function isFileChangeToolName(toolName: string): boolean {
+  return isWriteToolName(toolName) || toolName === 'edit';
+}
+
 function getFileChange(
   tool: ACPToolCall,
   artifactPaths: ReadonlySet<string>,
@@ -617,7 +625,7 @@ function getFileChange(
 ): TurnOutputFileChange | null {
   if (tool.status !== 'completed') return null;
   const toolName = tool.toolName.toLowerCase();
-  if (toolName !== 'write_file' && toolName !== 'edit') return null;
+  if (!isFileChangeToolName(toolName)) return null;
   const filePath = getToolFilePath(tool);
   if (!filePath) return null;
   const normalizedPath = normalizePath(filePath);
@@ -679,7 +687,7 @@ function getStringContentField(
 function inferFileChangeStatus(
   tool: ACPToolCall,
 ): TurnOutputFileChange['status'] {
-  if (tool.toolName.toLowerCase() === 'write_file') return 'created';
+  if (isWriteToolName(tool.toolName.toLowerCase())) return 'created';
   const raw = getRawOutputRecord(tool);
   const output = (getStringField(raw, 'returnDisplay') ?? '').toLowerCase();
   if (
@@ -729,25 +737,49 @@ function getFileChangeDiffs(tool: ACPToolCall): TurnOutputFileChange['diffs'] {
       },
     ];
   }
-  const fileDiff = getStringField(raw, 'fileDiff');
+  const fileDiff = getStringField(raw, 'fileDiff', 'diff');
   if (fileDiff) return [{ oldText: '', newText: '', fileDiff }];
 
+  const isWriteTool = isWriteToolName(tool.toolName.toLowerCase());
   const diffs = [];
   for (const content of tool.content ?? []) {
     if (content.type !== 'diff') continue;
+    const oldText = content.oldText ?? '';
+    const isFullWriteDiff = isWriteTool && oldText === '';
     diffs.push({
-      oldText: content.oldText ?? '',
+      oldText,
       newText: content.newText ?? '',
+      ...(isFullWriteDiff ? { fullContent: true } : {}),
     });
   }
   if (diffs.length > 0) return diffs;
-  if (tool.toolName.toLowerCase() === 'write_file') {
+  const fencedDiff = extractFencedUnifiedDiff(tool.content);
+  if (fencedDiff) return [{ oldText: '', newText: '', fileDiff: fencedDiff }];
+  if (isWriteTool) {
     const newText = getStringContentField(tool.args, 'content', 'newText');
     return newText !== undefined
       ? [{ oldText: '', newText, fullContent: true }]
       : [];
   }
   return [];
+}
+
+const FENCED_DIFF_RE = /^```diff\r?\n([\s\S]+?)\r?\n```$/;
+
+function extractFencedUnifiedDiff(
+  contents: ACPToolCall['content'],
+): string | undefined {
+  for (const content of contents ?? []) {
+    if (content.type !== 'content') continue;
+    const text =
+      content.content && typeof content.content.text === 'string'
+        ? content.content.text
+        : undefined;
+    if (!text) continue;
+    const match = FENCED_DIFF_RE.exec(text.trim());
+    if (match?.[1]?.trim()) return match[1];
+  }
+  return undefined;
 }
 
 function getRawOutputRecord(

@@ -224,6 +224,41 @@ interface ParsedToolResultBlock {
   toolUseId: string;
   content: string;
   isError: boolean;
+  fileDiff?: string;
+  filePath?: string;
+}
+
+function extractToolResultDiffMeta(
+  toolUseResult: unknown,
+  toolResultIndex: number,
+  totalToolResults: number,
+): { fileDiff?: string; filePath?: string } {
+  const item =
+    totalToolResults > 1
+      ? Array.isArray(toolUseResult)
+        ? toolUseResult[toolResultIndex]
+        : undefined
+      : Array.isArray(toolUseResult)
+        ? toolUseResult.length === 1
+          ? toolUseResult[0]
+          : undefined
+        : toolUseResult;
+  if (!isPlainObject(item)) return {};
+  const rawDiff =
+    typeof item['diff'] === 'string'
+      ? item['diff']
+      : typeof item['fileDiff'] === 'string'
+        ? item['fileDiff']
+        : undefined;
+  const fileDiff = rawDiff && rawDiff.trim().length > 0 ? rawDiff : undefined;
+  const filePath =
+    nonEmptyString(item['file_path']) ??
+    nonEmptyString(item['filePath']) ??
+    nonEmptyString(item['fileName']);
+  return {
+    ...(fileDiff ? { fileDiff } : {}),
+    ...(filePath ? { filePath } : {}),
+  };
 }
 
 function partitionUserContent(
@@ -246,6 +281,15 @@ function partitionUserContent(
   if (!Array.isArray(rawContent)) {
     return { userParts, toolResults };
   }
+
+  const totalToolResults = rawContent.filter(
+    (block) =>
+      isPlainObject(block) &&
+      block['type'] === 'tool_result' &&
+      typeof block['tool_use_id'] === 'string' &&
+      block['tool_use_id'].length > 0,
+  ).length;
+  let toolResultIndex = 0;
 
   for (const block of rawContent) {
     if (typeof block === 'string') {
@@ -286,10 +330,17 @@ function partitionUserContent(
       typeof block['tool_use_id'] === 'string' &&
       block['tool_use_id'].length > 0
     ) {
+      const diffMeta = extractToolResultDiffMeta(
+        toolUseResult,
+        toolResultIndex,
+        totalToolResults,
+      );
+      toolResultIndex++;
       toolResults.push({
         toolUseId: block['tool_use_id'],
         content: serializeToolResultContent(block['content'], toolUseResult),
         isError: block['is_error'] === true,
+        ...diffMeta,
       });
     }
   }
@@ -854,6 +905,8 @@ export function projectHarnessTranscript(
             callId: tr.toolUseId,
             status: tr.isError ? 'error' : 'success',
             resultDisplay: tr.content,
+            ...(tr.fileDiff ? { fileDiff: tr.fileDiff } : {}),
+            ...(tr.filePath ? { filePath: tr.filePath } : {}),
             ...(tr.isError ? { error: { message: tr.content } } : {}),
           },
         });

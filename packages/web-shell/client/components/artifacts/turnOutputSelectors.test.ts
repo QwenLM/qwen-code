@@ -1245,4 +1245,101 @@ describe('live scheduled-task labels', () => {
     expect(byTurn[1]?.unboundCreation).toBeUndefined();
     expect(byTurn[2]?.unboundCreation).toBeUndefined();
   });
+
+  it('extracts Next Write tool changes with +N/-0 stats both live and after replay', () => {
+    const messages = [
+      userMessage('u-write-live', 'create note live'),
+      toolGroup('tg-write-live', [
+        {
+          callId: 'write-live',
+          toolName: 'Write',
+          status: 'completed',
+          args: { file_path: 'note.txt', content: 'hello\n' },
+          content: [
+            { type: 'diff', path: 'note.txt', oldText: '', newText: 'hello\n' },
+          ],
+        },
+      ]),
+      userMessage('u-write-replay', 'create note replay'),
+      toolGroup('tg-write-replay', [
+        {
+          callId: 'write-replay',
+          toolName: 'Write',
+          status: 'completed',
+          args: { file_path: 'note2.txt', content: 'line1\nline2\n' },
+          rawOutput: 'File created successfully at: note2.txt',
+        },
+      ]),
+    ];
+
+    const byTurn = getFileChangesByTurn(messages, new Map());
+    expect(byTurn.get('u-write-live')?.[0]).toMatchObject({
+      path: 'note.txt',
+      status: 'created',
+      additions: 1,
+      deletions: 0,
+      diffs: [{ oldText: '', newText: 'hello\n', fullContent: true }],
+    });
+    expect(byTurn.get('u-write-replay')?.[0]).toMatchObject({
+      path: 'note2.txt',
+      status: 'created',
+      additions: 2,
+      deletions: 0,
+      diffs: [{ oldText: '', newText: 'line1\nline2\n', fullContent: true }],
+    });
+  });
+
+  it('extracts Next Edit unified diffs from replayed rawOutput.fileDiff and live fenced diff content', () => {
+    const hunk = '@@ -1,1 +1,1 @@\n-fixture-581\n+edited-901\n';
+    const messages = [
+      userMessage('u-edit-replay', 'edit file replay'),
+      toolGroup('tg-edit-replay', [
+        {
+          callId: 'edit-replay',
+          toolName: 'Edit',
+          status: 'completed',
+          args: { file_path: 'input.txt' },
+          rawOutput: {
+            fileName: 'input.txt',
+            fileDiff: hunk,
+            returnDisplay: 'Successfully modified file: input.txt',
+          },
+        },
+      ]),
+      userMessage('u-edit-live', 'edit file live fenced'),
+      toolGroup('tg-edit-live', [
+        {
+          callId: 'edit-live',
+          toolName: 'Edit',
+          status: 'completed',
+          args: { file_path: 'input.txt' },
+          content: [
+            {
+              type: 'content',
+              content: {
+                type: 'text',
+                text: `\`\`\`diff\n${hunk}\`\`\``,
+              },
+            },
+          ],
+        },
+      ]),
+    ];
+
+    const byTurn = getFileChangesByTurn(messages, new Map());
+    expect(byTurn.get('u-edit-replay')?.[0]).toMatchObject({
+      path: 'input.txt',
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+      diffs: [{ oldText: '', newText: '', fileDiff: hunk }],
+    });
+    expect(byTurn.get('u-edit-live')?.[0]).toMatchObject({
+      path: 'input.txt',
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+      diffs: [{ oldText: '', newText: '', fileDiff: hunk.trimEnd() }],
+    });
+  });
 });

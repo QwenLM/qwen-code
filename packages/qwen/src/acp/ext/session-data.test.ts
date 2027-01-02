@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildSessionStatsFromMessages,
   createSessionDataHandlers,
+  projectRecordsToSessionUpdates,
   SessionRuntimeStatsTracker,
   type SessionDataFileHistoryManager,
   type SessionDataHost,
@@ -962,5 +963,155 @@ describe('qwen/status/session/stats', () => {
       tools: { totalCalls: 0, totalDurationMs: 0 },
       files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
     });
+  });
+
+  it('projects locations and structured fileDiff rawOutput for completed Write and Edit tool calls', () => {
+    const unifiedDiff = '@@ -1,1 +1,1 @@\n-fixture-581\n+edited-901\n';
+    const updates = projectRecordsToSessionUpdates(
+      [
+        {
+          uuid: 'a-1',
+          parentUuid: null,
+          sessionId: SESSION_A,
+          timestamp: '2026-04-01T10:00:01.000Z',
+          type: 'assistant',
+          cwd: '/repo',
+          version: '1.0.0',
+          message: {
+            role: 'model',
+            parts: [
+              {
+                functionCall: {
+                  id: 'call-edit-1',
+                  name: 'Edit',
+                  args: {
+                    file_path: '/repo/input.txt',
+                    old_string: 'fixture-581',
+                    new_string: 'edited-901',
+                  },
+                },
+              },
+              {
+                functionCall: {
+                  id: 'call-edit-fallback',
+                  name: 'Edit',
+                  args: {
+                    file_path: '/repo/fallback.txt',
+                    old_string: 'before',
+                    new_string: 'after',
+                  },
+                },
+              },
+              {
+                functionCall: {
+                  id: 'call-edit-err',
+                  name: 'Edit',
+                  args: {
+                    file_path: '/repo/err.txt',
+                    old_string: 'missing',
+                    new_string: 'after',
+                  },
+                },
+              },
+            ],
+          },
+        },
+        {
+          uuid: 'tr-1',
+          parentUuid: 'a-1',
+          sessionId: SESSION_A,
+          timestamp: '2026-04-01T10:00:02.000Z',
+          type: 'tool_result',
+          cwd: '/repo',
+          version: '1.0.0',
+          toolCallResult: {
+            callId: 'call-edit-1',
+            status: 'success',
+            resultDisplay: 'Successfully modified file: /repo/input.txt',
+            fileDiff: unifiedDiff,
+            filePath: '/repo/input.txt',
+          },
+        },
+        {
+          uuid: 'tr-2',
+          parentUuid: 'tr-1',
+          sessionId: SESSION_A,
+          timestamp: '2026-04-01T10:00:03.000Z',
+          type: 'tool_result',
+          cwd: '/repo',
+          version: '1.0.0',
+          toolCallResult: {
+            callId: 'call-edit-fallback',
+            status: 'success',
+            resultDisplay: 'Successfully modified file: /repo/fallback.txt',
+          },
+        },
+        {
+          uuid: 'tr-3',
+          parentUuid: 'tr-2',
+          sessionId: SESSION_A,
+          timestamp: '2026-04-01T10:00:04.000Z',
+          type: 'tool_result',
+          cwd: '/repo',
+          version: '1.0.0',
+          toolCallResult: {
+            callId: 'call-edit-err',
+            status: 'error',
+            resultDisplay: 'String not found',
+            fileDiff: unifiedDiff,
+            filePath: '/repo/err.txt',
+          },
+        },
+      ],
+      { finalizeDangling: false },
+    );
+
+    const editCall = updates.find(
+      (u) =>
+        u.sessionUpdate === 'tool_call' &&
+        (u as Record<string, unknown>)['toolCallId'] === 'call-edit-1',
+    ) as Record<string, unknown>;
+    expect(editCall['locations']).toEqual([{ path: '/repo/input.txt' }]);
+    expect(editCall['kind']).toBe('edit');
+
+    const editUpdate = updates.find(
+      (u) =>
+        u.sessionUpdate === 'tool_call_update' &&
+        (u as Record<string, unknown>)['toolCallId'] === 'call-edit-1',
+    ) as Record<string, unknown>;
+    expect(editUpdate['rawOutput']).toEqual({
+      fileName: '/repo/input.txt',
+      fileDiff: unifiedDiff,
+      returnDisplay: 'Successfully modified file: /repo/input.txt',
+    });
+
+    const fallbackUpdate = updates.find(
+      (u) =>
+        u.sessionUpdate === 'tool_call_update' &&
+        (u as Record<string, unknown>)['toolCallId'] === 'call-edit-fallback',
+    ) as Record<string, unknown>;
+    expect(fallbackUpdate['content']).toEqual([
+      {
+        type: 'diff',
+        path: '/repo/fallback.txt',
+        oldText: 'before',
+        newText: 'after',
+      },
+      {
+        type: 'content',
+        content: {
+          type: 'text',
+          text: 'Successfully modified file: /repo/fallback.txt',
+        },
+      },
+    ]);
+
+    const errUpdate = updates.find(
+      (u) =>
+        u.sessionUpdate === 'tool_call_update' &&
+        (u as Record<string, unknown>)['toolCallId'] === 'call-edit-err',
+    ) as Record<string, unknown>;
+    expect(errUpdate['status']).toBe('failed');
+    expect(errUpdate['rawOutput']).toBe('String not found');
   });
 });
