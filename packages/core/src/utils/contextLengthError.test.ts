@@ -20,6 +20,7 @@ describe('contextLengthError', () => {
     'Input token length is too long',
     'The input token count (127234) exceeds the maximum number of tokens allowed (100000).',
     '{"error":{"code":"context_length_exceeded","message":"too many tokens in prompt"}}',
+    'too many tokens: total number of tokens in the prompt cannot exceed 4081 - received 4292. Try using a shorter prompt, or enabling prompt truncating.',
   ])('matches context overflow: %s', (message) => {
     expect(isContextLengthExceededError(new Error(message))).toBe(true);
   });
@@ -36,6 +37,7 @@ describe('contextLengthError', () => {
     'deadline exceeded',
     'Request timeout after 60s. Try reducing input length or increasing timeout in config.',
     'connection timed out while waiting for response',
+    'too many tokens: max tokens must be less than or equal to 4096, the maximum output for this model - received 8192.',
   ])('does not match unrelated errors: %s', (message) => {
     expect(isContextLengthExceededError(new Error(message))).toBe(false);
   });
