@@ -14,6 +14,7 @@ import {
   DEFAULT_IMPLICIT_ALIBABA_CONTEXT_WINDOW,
   DEFAULT_IMPLICIT_CUSTOM_PROVIDER_CONTEXT_WINDOW,
 } from './builtins.js';
+import { outputBudgetWireKey } from '../utils/outputBudgetWireKey.js';
 import {
   ALIBABA_PROVIDER,
   ALIYUN_BAILIAN_PROVIDER_ALIAS,
@@ -538,7 +539,7 @@ function parseModels(
           'max_completion_tokens',
         ]) ??
         builtin?.maxTokensField ??
-        'max_tokens',
+        outputBudgetWireKey(modelId),
     });
   }
   return models;
@@ -585,7 +586,9 @@ function createFallbackModel(
       vision: false,
       thinking,
     },
-    maxTokensField: 'max_tokens',
+    // Derived from the id, like an entry in `models[]`: a GPT-5 / o-series id
+    // declared only as `model:` must not ship a key its endpoint rejects.
+    maxTokensField: outputBudgetWireKey(modelId),
   };
 }
 
