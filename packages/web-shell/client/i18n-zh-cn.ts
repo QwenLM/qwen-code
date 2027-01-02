@@ -2880,6 +2880,13 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'webPreview.reuse': '复用空白预览',
+        'webPreview.new': '新建网页预览',
+        'webPreview.services.heading': '打开当前会话中的预览',
+        'webPreview.services.monitor': '任务输出',
+        'webPreview.services.published': '已发布',
+        'webPreview.services.local':
+          'localhost 和 127.0.0.1 指向浏览器所在设备，而非远程工作区。',
         'webPreview.inspect': '点选元素',
         'webPreview.inspectHint':
           '点击预览中的任意元素，将其选择器和 HTML 带入对话',
@@ -6362,6 +6369,8 @@ export const ZH: Messages = {
         'worktreeRestore.runtime': '工作区尚未就绪。请先检查工作区状态再重试。',
         'worktreeRestore.unavailable':
           '当前无法恢复快照。请刷新会话列表，在原工作区确认快照是否可用。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `可通过输入框上方的“${v?.action}”按钮重试。`,
         'worktreeRestore.busy':
           '会话正忙。请等待当前操作结束，再刷新会话列表。',
         'worktreeRestore.overloaded': '服务器负载过高。请稍后再查看会话状态。',

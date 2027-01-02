@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import {
   adaptLegacySettingsText,
   applyLegacySettingsMigration,
+  dropRepeatedSettings,
 } from './legacy-settings-migration.js';
 
 describe('applyLegacySettingsMigration', () => {
@@ -631,6 +632,79 @@ describe('OPENAI_* environment auth', () => {
     },
   );
 
+  it('uses settings model.name with OPENAI_API_KEY and OPENAI_BASE_URL even without OPENAI_MODEL', () => {
+    const target = migrate(
+      {
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'settings-model' },
+      },
+      { env: { ...env, OPENAI_MODEL: undefined } },
+    );
+    expect(target['providers']).toEqual({
+      openai: {
+        protocol: 'openai',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKey: 'sk-env',
+        model: 'settings-model',
+        models: [{ model: 'settings-model' }],
+      },
+    });
+    expect(target['model']).toEqual({ name: 'openai/settings-model' });
+  });
+
+  it('uses openai-responses protocol when selectedType or OPENAI_WIRE_API selects responses', () => {
+    const bySelectedType = migrate({
+      security: { auth: { selectedType: 'openai-responses' } },
+    });
+    expect(bySelectedType['providers']).toEqual({
+      openai: {
+        protocol: 'openai-responses',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKey: 'sk-env',
+        model: 'env-model',
+        models: [{ model: 'env-model' }],
+      },
+    });
+
+    const byWireApi = migrate(
+      {},
+      { env: { ...env, OPENAI_WIRE_API: 'responses' } },
+    );
+    expect(byWireApi['providers']).toMatchObject({
+      openai: {
+        protocol: 'openai-responses',
+        baseUrl: 'http://127.0.0.1:1/v1',
+      },
+    });
+
+    const byWireApiWithoutBaseUrl = migrate(
+      {},
+      {
+        env: {
+          ...env,
+          OPENAI_BASE_URL: undefined,
+          OPENAI_WIRE_API: 'responses',
+        },
+      },
+    );
+    expect(byWireApiWithoutBaseUrl['providers']).toMatchObject({
+      openai: {
+        protocol: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-env',
+        model: 'env-model',
+      },
+    });
+  });
+
+  it('does not inject an openai provider when another auth type is selected', () => {
+    const target = migrate({
+      security: { auth: { selectedType: 'qwen-oauth' } },
+    });
+    expect(target['providers']).toBeUndefined();
+    expect(target['model']).toBeUndefined();
+  });
+
   it('keeps providers the settings already declare', () => {
     const providers = { mine: { baseUrl: 'http://x', model: 'm' } };
     expect(migrate({ providers })['providers']).toBe(providers);
@@ -702,5 +776,193 @@ describe('adaptLegacySettingsText', () => {
     expect(
       adaptLegacySettingsText(undefined, { envAuth: true, env: {} }),
     ).toBeUndefined();
+  });
+
+  it('normalizes specifier-qualified tools.core entries to base tool names in memory (#23692)', () => {
+    const raw = JSON.stringify({
+      tools: {
+        core: ['Write', 'Bash(gh issue view)', 'Bash(gh label list)'],
+      },
+      permissions: {
+        allow: ['Bash(gh issue view)'],
+      },
+    });
+    const adapted = JSON.parse(
+      adaptLegacySettingsText(raw, { scope: 'project' })!,
+    );
+    expect(adapted.tools.core).toEqual(['Write', 'Bash']);
+    // Specifiers in permissions.allow remain intact.
+    expect(adapted.permissions.allow).toEqual(['Bash(gh issue view)']);
+
+    const bare = JSON.stringify({ tools: { core: ['Write', 'Bash'] } });
+    expect(adaptLegacySettingsText(bare, { scope: 'project' })).toBe(bare);
+  });
+
+  it('maps generationConfig.modalities to capabilities.vision when capabilities.vision is unset', () => {
+    const raw = {
+      modelProviders: {
+        openai: [
+          {
+            id: 'vision-from-modalities',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            generationConfig: { modalities: { image: true } },
+          },
+          {
+            id: 'vision-disabled-by-modalities',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            generationConfig: { modalities: { image: false } },
+          },
+          {
+            id: 'text-only-empty-modalities',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            generationConfig: { modalities: {} },
+          },
+          {
+            id: 'invalid-null-modalities',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            generationConfig: { modalities: null },
+          },
+          {
+            id: 'invalid-string-image',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            generationConfig: { modalities: { image: 'true' } },
+          },
+          {
+            id: 'non-boolean-cap-falls-through',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            capabilities: { vision: 'yes' },
+            generationConfig: { modalities: { image: true } },
+          },
+          {
+            id: 'vision-explicit-wins',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            capabilities: { vision: false, tools: true },
+            generationConfig: { modalities: { image: true } },
+          },
+        ],
+      },
+    };
+    const adapted = JSON.parse(
+      adaptLegacySettingsText(JSON.stringify(raw), {
+        scope: 'user',
+        env: { OPENAI_API_KEY: 'sk-test' },
+      })!,
+    );
+    expect(adapted.providers.openai.models).toEqual([
+      {
+        model: 'vision-from-modalities',
+        capabilities: { vision: true },
+      },
+      {
+        model: 'vision-disabled-by-modalities',
+        capabilities: { vision: false },
+      },
+      {
+        model: 'text-only-empty-modalities',
+        capabilities: { vision: false },
+      },
+      {
+        model: 'invalid-null-modalities',
+      },
+      {
+        model: 'invalid-string-image',
+      },
+      {
+        model: 'non-boolean-cap-falls-through',
+        capabilities: { vision: true },
+      },
+      {
+        model: 'vision-explicit-wins',
+        capabilities: { vision: false, tools: true },
+      },
+    ]);
+  });
+
+  it('maps top-level model.generationConfig.modalities for security.auth-only configs', () => {
+    const raw = {
+      security: {
+        auth: {
+          selectedType: 'openai',
+          baseUrl: 'https://example.invalid/v1',
+          apiKey: 'sk-test',
+        },
+      },
+      model: {
+        name: 'gpt-4o',
+        generationConfig: { modalities: { image: true } },
+      },
+    };
+    const adapted = JSON.parse(
+      adaptLegacySettingsText(JSON.stringify(raw), { scope: 'user' })!,
+    );
+    expect(adapted.providers.openai.models).toEqual([
+      { model: 'gpt-4o', capabilities: { vision: true } },
+    ]);
+  });
+
+  it('drops pre-capabilities repeated provider copies while preserving explicit capability overrides', () => {
+    const legacyCopyRoot: Record<string, unknown> = {
+      modelProviders: {
+        openai: [
+          {
+            id: 'gpt-4o',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            generationConfig: { modalities: { image: true } },
+          },
+        ],
+      },
+      providers: {
+        openai: {
+          protocol: 'openai',
+          baseUrl: 'https://example.invalid/v1',
+          apiKey: '${OPENAI_API_KEY}',
+          model: 'gpt-4o',
+          models: [{ model: 'gpt-4o' }],
+        },
+      },
+    };
+    expect(dropRepeatedSettings(legacyCopyRoot)).toBe(true);
+    expect(legacyCopyRoot['providers']).toBeUndefined();
+    const adapted = JSON.parse(
+      adaptLegacySettingsText(JSON.stringify(legacyCopyRoot), {
+        scope: 'user',
+        env: { OPENAI_API_KEY: 'sk-test' },
+      })!,
+    );
+    expect(adapted.providers.openai.models).toEqual([
+      { model: 'gpt-4o', capabilities: { vision: true } },
+    ]);
+
+    const userOverrideRoot: Record<string, unknown> = {
+      modelProviders: {
+        openai: [
+          {
+            id: 'gpt-4o',
+            baseUrl: 'https://example.invalid/v1',
+            envKey: 'OPENAI_API_KEY',
+            generationConfig: { modalities: { image: true } },
+          },
+        ],
+      },
+      providers: {
+        openai: {
+          protocol: 'openai',
+          baseUrl: 'https://example.invalid/v1',
+          apiKey: '${OPENAI_API_KEY}',
+          model: 'gpt-4o',
+          models: [{ model: 'gpt-4o', capabilities: { vision: false } }],
+        },
+      },
+    };
+    expect(dropRepeatedSettings(userOverrideRoot)).toBe(false);
+    expect(userOverrideRoot['providers']).toBeDefined();
   });
 });

@@ -524,6 +524,7 @@ describe('PersonalWorkerWorkspaceGit', () => {
     expect(JSON.parse(legacy.body ?? '{}')).toEqual({
       branch: 'main',
       changed: 0,
+      isWorktree: false,
     });
   });
 

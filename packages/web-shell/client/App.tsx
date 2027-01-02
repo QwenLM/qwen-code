@@ -89,6 +89,14 @@ import {
   parseWebPreviewUrl,
   type WebPreviewState,
 } from './components/preview/web-preview';
+import {
+  blankPreviewTab,
+  livePreviewTab,
+  removePendingPreviews,
+  restoreArtifactPanelTabs,
+  tabsWithPendingPreviews,
+  updatePreviewTab,
+} from './components/preview/web-preview-tabs';
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
 import {
   countUserTurns,
@@ -694,6 +702,8 @@ import {
   artifactDisplayName,
   createProviderArtifactDownloader,
   getArtifactPanelTabStops,
+  mergePersistedArtifactPanelTabs,
+  publishedPreviewUrl,
   resolvePendingArtifactJumpOpen,
   runArtifactLibrarySessionJump,
   type PendingArtifactJumpOpenRequest,
@@ -912,9 +922,12 @@ import {
   isScheduledTaskDrop,
   isTaggedAbortError,
 } from './utils/scheduledTaskManualRun';
+import { managedSendBinding } from './daemon/managed-send-binding';
 import {
   getSendWorkspace,
+  isReservedSendOptions,
   parseSendCommand,
+  shouldRefuseManagedDraft,
   resolveSendWorkspace,
   type SendCommand,
 } from './utils/sendCommand';
@@ -2691,6 +2704,8 @@ function parsePersistedArtifactPanelTab(
       return {
         ...common,
         kind: 'web_preview',
+        liveSource:
+          typeof tab['liveSource'] === 'string' ? tab['liveSource'] : undefined,
         url: tab['url'],
         viewport: tab['viewport'],
       };
@@ -2758,7 +2773,14 @@ function serializeArtifactPanelTabs(
         return [tab];
       case 'web_preview':
         return [
-          { id, title, kind: tab.kind, url: tab.url, viewport: tab.viewport },
+          {
+            id,
+            title,
+            kind: tab.kind,
+            url: tab.url,
+            viewport: tab.viewport,
+            liveSource: tab.liveSource,
+          },
         ];
       case 'source':
         return [];
@@ -3011,22 +3033,6 @@ function serializeArtifactPanelTabs(
       }
     }
   });
-}
-
-function mergePersistedArtifactPanelTabs(
-  tabs: readonly PersistedArtifactPanelTab[],
-  retainedTabs: readonly PersistedArtifactPanelTab[],
-  previousOrder: readonly PersistedArtifactPanelTab[] = retainedTabs,
-): PersistedArtifactPanelTab[] {
-  const byId = new Map(retainedTabs.map((tab) => [tab.id, tab]));
-  for (const tab of tabs) byId.set(tab.id, tab);
-  const merged = previousOrder.flatMap((tab) => {
-    const current = byId.get(tab.id);
-    if (!current) return [];
-    byId.delete(tab.id);
-    return [current];
-  });
-  return [...merged, ...byId.values()];
 }
 
 function getEvictedArtifactPanelStateKeys(keys: Iterable<string>): string[] {
@@ -6412,9 +6418,11 @@ export function App({
   }, []);
   const sideTaskCatalogRequestGenerationRef = useRef(0);
   const removedSideTaskSessionIdsRef = useRef(new Set<string>());
+  const closedDuringRestoreTabIdsRef = useRef(new Set<string>());
   useLayoutEffect(() => {
     sideTaskCatalogRequestGenerationRef.current += 1;
     removedSideTaskSessionIdsRef.current.clear();
+    closedDuringRestoreTabIdsRef.current.clear();
     setSideTaskCatalog({ items: [], loaded: false });
   }, [logicalSessionKey]);
   const optimisticSideTaskIdsRef = useRef(new Set<string>());
@@ -6541,36 +6549,41 @@ export function App({
     }
     pushToast('error', t('sideTask.createFailed'));
   }, [createSideTask, pushToast, t]);
-  const openWebPreviewTab = useCallback(() => {
-    const id = `web-preview:${randomUUID()}`;
-    setArtifactPanelTabs((tabs) => [
-      ...tabs,
-      {
-        id,
-        kind: 'web_preview',
-        title: t('webPreview.title'),
-        url: '',
-        viewport: 'desktop',
-      },
-    ]);
-    setActiveArtifactPanelTabId(id);
-    setArtifactPanelOpen(true);
-  }, [t]);
+  const panelTabsById = useCallback(
+    (key: string) =>
+      tabsWithPendingPreviews(
+        artifactPanelTabsRef.current,
+        artifactPanelStateBySessionRef.current.get(key),
+        artifactPanelPersistedStatesRef.current[key],
+      ),
+    [],
+  );
+  const previewTabsForOpen = useCallback(
+    () =>
+      panelStateKey &&
+      artifactPanelRestoredSessionKeyRef.current !== panelStateKey
+        ? [...panelTabsById(panelStateKey).values()]
+        : artifactPanelTabsRef.current,
+    [panelStateKey, panelTabsById],
+  );
+  const openWebPreviewTab = useCallback(
+    (mode?: 'new') => {
+      const tab = blankPreviewTab(
+        mode === 'new' ? [] : previewTabsForOpen(),
+        activeArtifactPanelTabIdRef.current,
+        t('webPreview.title'),
+      );
+      setArtifactPanelTabs((tabs) =>
+        tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
+      );
+      setActiveArtifactPanelTabId(tab.id);
+      setArtifactPanelOpen(true);
+    },
+    [previewTabsForOpen, t],
+  );
   const updateWebPreviewTab = useCallback(
     (tabId: string, state: WebPreviewState) => {
-      setArtifactPanelTabs((tabs) =>
-        tabs.map((tab) =>
-          tab.id === tabId && tab.kind === 'web_preview'
-            ? {
-                ...tab,
-                title:
-                  state.url === tab.url ? tab.title : state.url || tab.title,
-                url: state.url,
-                viewport: state.viewport,
-              }
-            : tab,
-        ),
-      );
+      setArtifactPanelTabs((tabs) => updatePreviewTab(tabs, tabId, state));
     },
     [],
   );
@@ -9019,42 +9032,29 @@ export function App({
         ...savedRuntimeTabs,
       ];
       if (cancelled) return;
+      const currentById = panelTabsById(nextSessionId);
       artifactPanelStateBySessionRef.current.delete(nextSessionId);
       deferredExits.forgetRestored(nextSessionId, mergedRestoredTabs);
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
       const desiredActiveTabId = dedupedRestored.activeTabId;
       const tabsOpenedDuringRestore = artifactPanelTabsRef.current;
-      const openedById = new Map(
-        tabsOpenedDuringRestore.map((tab) => [tab.id, tab]),
-      );
       const restoredIds = new Set(mergedRestoredTabs.map((tab) => tab.id));
       const candidateTabs = [
-        ...mergedRestoredTabs.map((tab) => openedById.get(tab.id) ?? tab),
+        ...mergedRestoredTabs.map((tab) => currentById.get(tab.id) ?? tab),
         ...tabsOpenedDuringRestore.filter((tab) => !restoredIds.has(tab.id)),
       ];
-      const mergedTabs = candidateTabs.filter((tab) => {
-        if (
-          tab.kind === 'side_task' &&
-          tab.sessionId &&
-          removedSideTaskSessionIdsRef.current.has(tab.sessionId)
-        ) {
-          return false;
-        }
-        return (
-          // Once the split decision is final, drop stale pane-bound tabs before
-          // they can be selected active and mount a foreign collection; while
-          // the decision is pending, commit and let the settled sweep reclaim.
-          !splitViewSettledRef.current ||
-          !(
-            (tab.kind === 'token_usage' || tab.kind === 'context_usage') &&
-            tab.closeWithPane &&
-            (mainViewRef.current !== 'split' ||
-              tab.sessionId === undefined ||
-              !splitSessionIdsRef.current.includes(tab.sessionId))
-          )
-        );
+      const mergedTabs = restoreArtifactPanelTabs({
+        candidateTabs,
+        currentById,
+        tabsOpenedDuringRestore,
+        removedSideTaskSessionIds: removedSideTaskSessionIdsRef.current,
+        closedTabIds: closedDuringRestoreTabIdsRef.current,
+        splitViewSettled: splitViewSettledRef.current,
+        mainView: mainViewRef.current,
+        splitSessionIds: splitSessionIdsRef.current,
       });
+      closedDuringRestoreTabIdsRef.current.clear();
       const reclaimEmptiedPanel =
         mergedTabs.length === 0 && candidateTabs.length > 0;
       const activeTabId = mergedTabs.some(
@@ -9103,6 +9103,7 @@ export function App({
       if (cancelled) return;
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
+      closedDuringRestoreTabIdsRef.current.clear();
       console.warn('[web-shell] failed to restore right panel:', error);
     });
     return () => {
@@ -9121,6 +9122,7 @@ export function App({
     hydrateRestoredAttachmentTab,
     hydrateReviewTurnHistoryTab,
     panelStateKey,
+    panelTabsById,
     supportsTasks,
     resetEmptyArtifactPanel,
     deferredTerminalExitRef,
@@ -9528,31 +9530,25 @@ export function App({
         activateTab(id);
         return;
       }
-      const previewUrl =
-        webPreviewAvailable &&
-        request.artifact.metadata?.['artifactType'] !==
-          'web_preview_snapshot' &&
-        request.artifact.storage === 'published' &&
-        request.artifact.source === 'tool' &&
-        request.artifact.toolName?.toLowerCase() === 'artifact' &&
-        request.artifact.status === 'available' &&
-        (request.artifact.kind === 'html' ||
-          request.artifact.kind === 'link') &&
-        request.artifact.url
-          ? parseWebPreviewUrl(
-              request.artifact.url,
-              window.location.href,
-              workspace.baseUrl,
-            )
-          : undefined;
+      const previewTarget = webPreviewAvailable
+        ? publishedPreviewUrl(request.artifact)
+        : undefined;
+      const previewUrl = previewTarget
+        ? parseWebPreviewUrl(
+            previewTarget,
+            window.location.href,
+            workspace.baseUrl,
+          )
+        : undefined;
       if (previewUrl) {
-        const tab: ArtifactPanelTab = {
-          id: `web-preview:${request.sourceSessionId ?? connection.sessionId}:${request.turnId}:${request.artifactId}`,
-          kind: 'web_preview',
-          title: request.title,
-          url: previewUrl.href,
-          viewport: 'desktop',
-        };
+        const tab = livePreviewTab(
+          previewTabsForOpen(),
+          previewUrl,
+          request.title,
+          request.sourceSessionId ?? connection.sessionId,
+          request.workspaceId,
+          request.workspaceCwd ?? connection.workspaceCwd,
+        );
         rememberArtifactPanelTrigger();
         setArtifactPanelTabs((tabs) =>
           tabs.some((item) => item.id === tab.id)
@@ -9610,6 +9606,7 @@ export function App({
       openImagePanel,
       openAttachmentPanel,
       openSubagentPanelForSession,
+      previewTabsForOpen,
       webPreviewAvailable,
       workspace.baseUrl,
       connection.sessionId,
@@ -9747,6 +9744,28 @@ export function App({
       for (const tab of artifactPanelTabsRef.current) {
         if (tabIds.has(tab.id) && tab.kind === 'terminal') {
           releaseWebTerminal(tab.id);
+        }
+      }
+      const key = artifactPanelSessionIdRef.current;
+      if (key && artifactPanelRestoredSessionKeyRef.current !== key) {
+        // Normal panel persistence is suspended until restore completes.
+        for (const tabId of tabIds) {
+          closedDuringRestoreTabIdsRef.current.add(tabId);
+        }
+        removePendingPreviews(
+          artifactPanelStateBySessionRef.current.get(key),
+          tabIds,
+        );
+        if (
+          removePendingPreviews(
+            artifactPanelPersistedStatesRef.current[key],
+            tabIds,
+          )
+        ) {
+          writeStoredArtifactPanelStates(
+            RIGHT_PANEL_STATE_STORAGE_KEY,
+            artifactPanelPersistedStatesRef.current,
+          );
         }
       }
       setArtifactPanelTabs((tabs) => {
@@ -11798,11 +11817,11 @@ export function App({
       if (!parent) break;
       for (const sibling of Array.from(parent.children)) {
         if (sibling === node) continue;
-        // The elevated toast host and overload status live region share this
-        // portal root and must stay announced while the surface is up.
+        // The elevated toast host and live regions share this portal root and
+        // must stay announced while the surface is up.
         if (
           sibling.matches(
-            '[data-web-shell-toast-host], [data-web-shell-overload-status]',
+            '[data-web-shell-toast-host], [data-web-shell-overload-status], [data-web-shell-retained-worktree-status]',
           )
         ) {
           continue;
@@ -13281,11 +13300,25 @@ export function App({
       const callerCwd = connection.workspaceCwd;
       if (!callerSessionId || !callerCwd) return false;
       const linked = command.daemon !== undefined;
-      const workspaceCwd = linked
-        ? command.workspace
-        : command.workspace === undefined
-          ? callerCwd
-          : resolveSendWorkspace(sendWorkspaces, command.workspace);
+      const managed = command.workspace?.startsWith('managed:');
+      const managedSubSessionBinding =
+        managed && sendCommandAvailable && !linked
+          ? managedSendBinding(
+              managedAgentProvider,
+              connection.capabilities,
+              workspace.client,
+            )
+          : undefined;
+      if (managed && !managedSubSessionBinding) {
+        pushToast('error', t('managed.unavailable'));
+        return false;
+      }
+      const workspaceCwd =
+        linked || managed
+          ? command.workspace
+          : command.workspace === undefined
+            ? callerCwd
+            : resolveSendWorkspace(sendWorkspaces, command.workspace);
       if (
         lockedWorkspaceCwd &&
         (linked || workspaceCwd !== lockedWorkspaceCwd)
@@ -13333,7 +13366,8 @@ export function App({
           {
             prompt: command.message,
             ...(linked ? { daemon: command.daemon } : {}),
-            ...(linked || workspaceCwd !== callerCwd
+            ...(managedSubSessionBinding ? { managedSubSessionBinding } : {}),
+            ...(linked || managed || workspaceCwd !== callerCwd
               ? { workspace: workspaceCwd }
               : {}),
             ...(command.sessionId
@@ -13343,7 +13377,7 @@ export function App({
           connection.clientId,
         );
         commitAccepted?.();
-        if (!linked) {
+        if (!linked && !managed) {
           sessionCatalogController.sessionCreated(
             result.workspaceCwd ?? callerCwd,
             result.sessionId,
@@ -13377,6 +13411,9 @@ export function App({
       lockedWorkspaceCwd,
       onSubmitBefore,
       pushToast,
+      connection.capabilities,
+      managedAgentProvider,
+      sendCommandAvailable,
       sendDaemonAvailable,
       sendWorkspaces,
       sessionCatalogController,
@@ -24893,9 +24930,11 @@ export function App({
             return true;
           }
           if (
-            cmd === 'send' &&
-            (sendCommandAvailable ||
-              getSendWorkspace(text.slice(match[0].length)) === null)
+            (cmd === 'send' &&
+              (sendCommandAvailable ||
+                getSendWorkspace(text.slice(match[0].length)) === null)) ||
+            (cmd.toLowerCase() === 'send' &&
+              isReservedSendOptions(text.slice(match[0].length)))
           ) {
             if (!requireActiveSessionForLocalCommand()) return false;
             if (images?.length || files?.length) {
@@ -27675,6 +27714,10 @@ export function App({
       if (refuseStaleLocalFile(metadata?.inputAnnotations)) return false;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
+      if (shouldRefuseManagedDraft(text, metadata, hiddenCommands)) {
+        pushToast('error', t('managed.unavailable'));
+        return false;
+      }
       const shellSubmission =
         metadata?.shellMode === true ||
         (command ? startsWithShellBang(command.text) : false);
@@ -27693,9 +27736,12 @@ export function App({
     [
       collaborationAvailable,
       handleEditorSubmit,
+      hiddenCommands,
+      pushToast,
       refuseStaleLocalFile,
       sendCommandAvailable,
       submitAgentChat,
+      t,
     ],
   );
   restoredSubmitRef.current = submitComposerInput;
@@ -28775,6 +28821,12 @@ export function App({
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
+    previewSources:
+      connection.sessionId &&
+      workspaceContextActive &&
+      artifactPanelRestoredSessionKeyRef.current === panelStateKey
+        ? { tasks: sessionTasks, artifacts: artifactsHydrated ? artifacts : [] }
+        : undefined,
     artifactTurnId,
     onOpenArtifact: openArtifactPanel,
     tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
@@ -28947,6 +28999,9 @@ export function App({
     onNestedArtifactsChange: handlePaneArtifactsChange,
     onOpenNestedSubagent: openSubagentPanelForSession,
     agentTasks: tracedEnvironmentAgentTasks,
+    subSessionTasks: subSessions.tasks,
+    onCancelSubSession: subSessions.props.onCancelSubSession,
+    cancellingSubSessionIds: subSessions.props.cancellingSubSessionIds,
     explainTask: activeExplainTask,
     onExplainTask: explainComposerTask,
     taskExplanation,

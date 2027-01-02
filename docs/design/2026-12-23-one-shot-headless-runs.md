@@ -2,7 +2,7 @@
 
 [English](2026-12-23-one-shot-headless-runs.md) | [简体中文](2026-12-23-one-shot-headless-runs.zh-CN.md)
 
-Items 1 to 8, 11 and 12 of the [delivery](#delivery) are implemented. Items 9 and 10 are pending. "Today" means the behavior before the item that changes it.
+Items 1 to 8 and 10 to 12 of the [delivery](#delivery) are implemented. Item 9 is pending. "Today" means the behavior before the item that changes it.
 
 ## Problem
 
@@ -58,7 +58,7 @@ Scripts and SDK programs that rely on the classifier today must name what they n
 
 ## What the repository brings along
 
-The Docker and Podman whole-CLI sandboxes use the existing project approval rules. The sandbox child gets its own system settings and workspace path.
+The Docker and Podman whole-CLI sandboxes use the existing project approval rules. In a container without a TTY, an unattended run lists project MCP servers skipped for lack of approval on stderr. The sandbox child gets its own system settings and workspace path.
 
 - **Approval mode.** `tools.approvalMode` in the repository's `.qwen/settings.json` counts, whatever its value, and overrides the user's own setting. Only the administrator's system settings and the command line override it. This stays as it is today.
 - **MCP servers.** Servers defined in the repository, in `.mcp.json` or in `.qwen/settings.json`, start without prior approval in one-shot runs and with stream-JSON input. Today they stay off until someone approved them, and the run does not say so: the script only lacks tools it expects, and nobody can approve them while it runs. A server that the user rejected stays off, also when its entry changed since. Interactive sessions and ACP keep asking.
@@ -187,11 +187,12 @@ Rules:
 
 - The 10 minutes are counted per task, from the moment the run has nothing left to do but wait. A reply by the model does not restart them. Time a task spent running before that does not count, and neither does time in which the model still answers or uses a tool, a background agent or workflow still works, or a scheduled task is still to come, because any of them may need the task. The model gets the notice of a finished command without waiting for the next scheduled task.
 - At the limit the task is cancelled and sends exactly one final notice. The notice goes to the model, which gets one more turn, and that reply becomes the result. The stop tool cancels a Monitor without a notice, because the model asked for it, so the limit must use the cancellation that reports. The run also prints one line on stderr that names the stopped task, because its exit code does not show that work was cut short.
-- When the model itself stops a background Shell command, the JSON output reports the end, but the model gets no turn about it. Otherwise its reply to that notice would take the place of the answer as the result.
+- A Monitor that keeps printing would keep the model answering, and its 10 minutes would never pass. At least 10 seconds therefore lie between two turns that only events started, as in interactive sessions, and the later turn gets all events of that time.
+- When the model itself stops a background Shell command or a Monitor, the JSON output reports the end, but the model gets no turn about it. Otherwise its reply to that notice would take the place of the answer as the result.
 - A task started during such a turn has its own 10 minutes, so a run can take longer in total. `--max-wall-time` and `--max-session-turns` still apply, and these extra turns count towards the second.
 - Cancelling the run stops the tasks at once, and so does a `structured_output` call under `--json-schema`. Both are as today.
 - Shell commands started by subagents are waited for as well. Their notices go where they go today; #18024 may change that. A subagent in a container is the exception: its commands end with the container. A Monitor started by a subagent belongs to that agent, which already waits for it and stops it on ending; this does not change.
-- A `SessionStart` hook can give the run a message that comes before the prompt. The run does not wait for background Shell commands after that message. They keep running for the prompt, and the run waits for them after the model answers and reports them. If the prompt returns locally or the hook message fails, the run stops the remaining commands and reports their final status before the result.
+- A `SessionStart` hook can give the run a message that comes before the prompt. The run does not wait for background Shell commands and Monitors after that message. They keep running for the prompt, and the run waits for them after the model answers and reports them. If the prompt returns locally or the hook message fails, the run stops the remaining ones and reports their final status before the result.
 - There is no setting for the limit.
 - **Background agents and workflows** keep having no limit. They end when their work is done, while a Monitor or a server may never end, and a fixed limit would throw away long work that is going well. `--max-wall-time` bounds the whole run.
 - **Scheduled tasks** stay as they are: the run stays alive while a task of its own session is scheduled, so `qwen -p "/loop 5m check the build"` repeats until it is stopped or the task expires, by default after seven days. A `/loop 5m` without a prompt is dropped when it first comes due, also as today. In Ask Permissions the model cannot schedule one on its own without a rule; only a `/loop` in the prompt can. In Auto and YOLO it can, and a repeating task then keeps the run from ending. The documentation will say so and point to `--max-wall-time`.
@@ -199,10 +200,12 @@ Rules:
 Implementation notes:
 
 - The one-shot path has no listener for background Shell notices yet. It needs one, and JSON output needs a start and an end message for each command, as for agents and Monitors.
-- If a background Shell command exits while the model still works, the notice goes to it with the next tool results. Afterwards, its reply to the notice would take the place of the answer as the result.
+- If a background Shell command exits or a Monitor reports an event while the model still works, the notice goes to it with the next tool results. Afterwards, its reply to the notice would take the place of the answer as the result.
 - A Goal goes on with its next turn at once, so its model cannot end a turn to wait for a notice. A background command that a Goal turn starts therefore does not promise one; the model is told to check the status file.
 - The final loop currently stops passing Monitor events to the model and cancels Monitors. Both must move to after the wait.
 - YOLO removes Monitor because runs did not wait for it. That reason is gone, so the removal goes too.
+- A Monitor gets SIGTERM, and SIGKILL 200 milliseconds later. A run that exits before that never sends the second one, so it must be sent at exit.
+- The result of the Monitor call tells the model to end its turn to wait for events, and to stop the Monitor when it needs no more of them. Otherwise it waits with `sleep`, or leaves the run waiting for a log that never ends.
 
 Cost: a run that starts a server in the background and leaves it running ends up to 10 minutes later than today. In one-shot runs, the result of starting a background command tells the model that the run cannot leave it running, and to stop such a command before it answers. Without the first part, models left a server running because they took that for the user's wish. Under `--json-schema` it says instead that the `structured_output` call ends the run and stops the command, so a command that has to finish comes first.
 
@@ -320,13 +323,13 @@ The release notes must mention all items except 1: 3, 4, 7, 8 and 11 can break e
 - With a mode named, a matching Shell allow rule still covers what the command reads.
 - With only `Shell(touch *)` and no hook, Auto runs `touch x.txt` in the workspace if the classifier approves it and declines it if the classifier blocks it. Ask Permissions declines the same command.
 - The random-command comparison is repeated against the real implementation on Linux and macOS and finds no miss outside the list above.
-- A Monitor that prints for 30 seconds is followed to the end, and the last reply is the result. A silent one ends at its silence timeout, and one that never stops ends after 10 minutes. The model gets exactly one final notice about it.
+- A Monitor that prints for 30 seconds is followed to the end, and the last reply is the result. A silent one ends at its silence timeout, and one that never stops ends after 10 minutes of waiting, also if it prints every second. The model gets exactly one final notice about it.
 - A background command that writes a file after the model's answer finishes, and the model gets its notice.
 - When a task is stopped at the limit, stderr names it. A background agent that needs longer than 10 minutes is not stopped.
 - With text output and no `--json-schema`, a run whose model answers, waits for a background agent and answers again prints both replies, the first one before the wait ends. With JSON output `result` is the second reply, and both are among the messages. If the second reply is cut off at the output limit, the first one is the result and the run exits with 0.
 - With `--json-schema` and text output, the model first says `Monitor launched.` and calls `structured_output` after a notification. On success stdout contains exactly the validated JSON value and a newline. If the run fails to produce a valid result, stdout is empty in spite of the first reply.
 - `qwen -p "/loop 1m check the build"` without rules runs its prompt at two scheduled times and goes on until it is cancelled. A `cron_create` call of the model without `/loop` is declined in Ask Permissions.
-- Ctrl-C and `--max-wall-time` end the wait at once and leave no process behind.
+- Ctrl-C and `--max-wall-time` end the wait at once and leave no process behind, also if a command ignores SIGTERM.
 - With JSON and stream-JSON output, a run that reaches the turn limit or `--max-wall-time`, or receives SIGINT or SIGTERM, ends with exactly one `result` of its own with `is_error: true`, as the last message, and exits with 53, 55, 130 and 143. This holds while the model answers, while a tool runs and while the run waits for a task. It also holds after a `SessionStart` message or a failed subagent wrote a `result` of its own.
 - A SIGINT or SIGTERM that arrives after a successful result was written, during the wait for memory work, leaves that one result as it is and exits with 130 or 143.
 - `qwen -p ""` exits with 42 and a message that names `qwen`. A run whose model returns no text exits with 0 and prints one line on stderr. A run with a declined call exits with 0.

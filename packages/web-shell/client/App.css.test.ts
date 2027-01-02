@@ -455,3 +455,25 @@ describe('Scoped root font-scale contract', () => {
     ).toBe(true);
   });
 });
+
+describe('Retained worktree retry touch target', () => {
+  it('enforces a coarse-pointer minimum target on composer action tip buttons', () => {
+    const matches: Array<Map<string, string>> = [];
+    appCss.walkAtRules('media', (atRule) => {
+      const params = tidy(atRule.params);
+      if (
+        !params.includes('hover: none') ||
+        !params.includes('pointer: coarse')
+      )
+        return;
+      atRule.walkRules((rule) => {
+        if (rule.selectors.map(tidy).includes('.composerActionTipButton')) {
+          matches.push(declarations(rule));
+        }
+      });
+    });
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.get('min-height')).toBe('44px');
+    expect(matches[0]?.get('min-width')).toBe('44px');
+  });
+});

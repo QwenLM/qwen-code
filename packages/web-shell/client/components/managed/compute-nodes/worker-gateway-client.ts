@@ -9,6 +9,10 @@ import {
   normalizeResources,
   type PersonalWorkerResources,
 } from './personal-worker-resources';
+import {
+  createWorkerWorktreeMethods,
+  type WorkerWorktreeClient,
+} from './worker-worktree-client';
 
 export function isPairingLoopbackHost(hostname: string): boolean {
   return (
@@ -219,6 +223,7 @@ export interface PersonalWorkspaceRecord {
   readonly displayName: string;
   readonly isolationClass: WorkspaceIsolationClass;
   readonly markerId?: string | null;
+  readonly sourceWorkspaceId?: string;
   readonly createdAt?: number;
   readonly updatedAt?: number;
 }
@@ -317,7 +322,7 @@ export function resolveEffectiveNodeWorkspaceMode(
   return 'unknown';
 }
 
-export interface WorkerGatewayClient {
+export interface WorkerGatewayClient extends WorkerWorktreeClient {
   readonly baseUrl: string;
   // No AbortSignal: the ops-policy promise is shared across callers, so one
   // caller's abort must not cancel the others' fetch.
@@ -378,7 +383,12 @@ export interface WorkerGatewayClient {
     workspaceId: string,
     operation: 'status' | 'diff',
     signal?: AbortSignal,
-  ): Promise<{ branch: string | null; changed: number; diff?: string }>;
+  ): Promise<{
+    branch: string | null;
+    changed: number;
+    diff?: string;
+    isWorktree?: boolean;
+  }>;
   manageWorkspace(
     workspaceId: string,
     action:
@@ -1509,12 +1519,17 @@ export function createWorkerGatewayClient(
         `${API_BASE_PATH}/workspaces/${encodeURIComponent(workspaceId)}/git`,
         { method: 'POST', body: { operation }, signal },
       );
-      const { branch, changed, diff } = isRecord(result) ? result : {};
+      const { branch, changed, diff, isWorktree } = isRecord(result)
+        ? result
+        : {};
       if (
         (branch !== null && (typeof branch !== 'string' || !branch)) ||
         typeof changed !== 'number' ||
         !Number.isSafeInteger(changed) ||
         changed < 0 ||
+        (operation === 'status' &&
+          isWorktree !== undefined &&
+          typeof isWorktree !== 'boolean') ||
         (operation === 'diff' && typeof diff !== 'string')
       ) {
         throw new WorkerGatewayClientError(
@@ -1526,9 +1541,22 @@ export function createWorkerGatewayClient(
       return {
         branch,
         changed,
+        ...(operation === 'status' && typeof isWorktree === 'boolean'
+          ? { isWorktree }
+          : {}),
         ...(operation === 'diff' && typeof diff === 'string' ? { diff } : {}),
       };
     },
+
+    ...createWorkerWorktreeMethods({
+      postWorktree: (workspaceId, body, signal) =>
+        requestJson<unknown>(
+          `${API_BASE_PATH}/workspaces/${encodeURIComponent(workspaceId)}/worktree`,
+          { method: 'POST', body, signal },
+        ),
+      invalidResponse: (message) =>
+        new WorkerGatewayClientError(502, 'invalid_response', message),
+    }),
 
     async manageWorkspace(workspaceId, action, signal) {
       const result = await requestJson<unknown>(

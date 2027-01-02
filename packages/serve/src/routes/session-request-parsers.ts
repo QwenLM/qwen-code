@@ -43,6 +43,7 @@ import { parseClientIdHeader } from '../server/request-helpers.js';
 export function parseSubSessionWorkspace(
   body: Record<string, unknown>,
   res: Response,
+  managedSubSessionBinding?: string,
 ): { daemon?: string; workspace?: string; idempotencyKey?: string } | null {
   const daemon = body['daemon'];
   if (
@@ -56,13 +57,33 @@ export function parseSubSessionWorkspace(
     return null;
   }
   const workspace = body['workspace'];
+  const binding = body['managedSubSessionBinding'];
+  const managedId =
+    typeof workspace === 'string'
+      ? parseManagedSubSessionWorkspace(workspace.trim())
+      : undefined;
+  if (
+    managedId === null ||
+    (binding !== undefined && !managedId) ||
+    (managedId && daemon !== undefined)
+  ) {
+    res.status(400).json({
+      code: 'invalid_sub_session_workspace',
+      error: 'Expected a valid managed:<workspaceId> without daemon',
+    });
+    return null;
+  }
+  if (binding !== undefined && binding !== managedSubSessionBinding) {
+    res.status(409).json({
+      code: 'managed_sub_session_binding_mismatch',
+      error: 'Managed sub-session binding does not match the destination',
+    });
+    return null;
+  }
   const idempotencyKey = body['idempotencyKey'];
   if (
     idempotencyKey !== undefined &&
-    (!isManagedSubSessionKey(idempotencyKey) ||
-      typeof workspace !== 'string' ||
-      !parseManagedSubSessionWorkspace(workspace.trim()) ||
-      daemon !== undefined)
+    (!isManagedSubSessionKey(idempotencyKey) || !managedId)
   ) {
     res.status(400).json({
       code: 'invalid_sub_session_idempotency_key',
