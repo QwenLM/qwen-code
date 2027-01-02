@@ -90,7 +90,7 @@ describe('compressed recovery boundaries', () => {
     });
     const history: Content[] = [
       { role: 'user', parts: [attachment] },
-      toolResult('old output'),
+      toolResult('old output'.repeat(4)),
       { role: 'user', parts: [{ ...attachment }] },
       toolResult('recent output'),
     ];

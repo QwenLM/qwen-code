@@ -64,6 +64,7 @@ import { recordStartupEvent } from '../utils/startupEventSink.js';
 import {
   collectResidentMemoryBodies,
   formatMicrocompactionLog,
+  microcompactionChanged,
   microcompactHistory,
   type MicrocompactOptions,
 } from '../services/microcompaction/microcompact.js';
@@ -3954,7 +3955,7 @@ export class LlmClient {
       }
 
       const m = mcResult.meta;
-      const changed = m.tokensSaved > 0;
+      const changed = microcompactionChanged(m);
       if (changed) {
         await applyMicrocompactionResult(
           this.config,

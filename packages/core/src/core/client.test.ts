@@ -6341,11 +6341,11 @@ describe('Gemini Client (client.ts)', () => {
       const paths: string[] = [];
       for (let i = 0; i < count; i++) {
         const p = join(mcTmpDir, `${i}.ts`);
-        await writeFile(p, `content of ${i}`);
+        await writeFile(p, `content of ${i}`.repeat(3));
         paths.push(p);
         const output =
           outputLength === undefined
-            ? `content of ${i}`
+            ? `content of ${i}`.repeat(3)
             : String(i).repeat(outputLength);
         out.push(...readTurns(p, output, `mc-call-${i}`));
       }
@@ -6394,6 +6394,27 @@ describe('Gemini Client (client.ts)', () => {
         toolResultsNumToKeep,
         toolResultsTotalCharsThreshold: 500_000,
       });
+
+    it('applies a shorter result even when estimated token savings are zero', async () => {
+      const { setHistory, markReadEvictedFromHistory } = await arrangeReads(
+        Date.now() - IDLE_MS,
+        undefined,
+        6,
+        34,
+      );
+
+      await turn(SendMessageType.UserQuery, 'hi', 'prompt-mc-zero-savings');
+
+      expect(
+        vi.mocked(microcompactHistory).mock.results.at(-1)?.value,
+      ).toMatchObject({ meta: { toolsCleared: 1, tokensSaved: 0 } });
+      expect(setHistory).toHaveBeenCalled();
+      const compacted = setHistory.mock.calls[0]![0] as Content[];
+      expect(
+        compacted[1]!.parts![0]!.functionResponse!.response!['output'],
+      ).toBe('[Old tool result content cleared]');
+      expect(markReadEvictedFromHistory).toHaveBeenCalledTimes(1);
+    });
 
     it('disarms the fast-path for blanked files instead of wiping the cache (issue #4239)', async () => {
       // Default fixture: threshold 60 min, keep 5. Six read_file results and
@@ -6582,7 +6603,7 @@ describe('Gemini Client (client.ts)', () => {
       const { clear, markReadEvictedFromHistory } = mockFileReadCacheStub();
       installHistoryChat(
         Array.from({ length: 6 }, (_, i) =>
-          readTurns(join(mcTmpDir, `${i}.ts`), `content of ${i}`),
+          readTurns(join(mcTmpDir, `${i}.ts`), `content of ${i}`.repeat(3)),
         ).flat(),
       );
       client['lastApiCompletionTimestamp'] = Date.now() - IDLE_MS;
@@ -6603,7 +6624,7 @@ describe('Gemini Client (client.ts)', () => {
         Array.from({ length: 6 }, (_, i) =>
           readTurns(
             join(mcTmpDir, `ghost-${i}.ts`),
-            `content of ${i}`,
+            `content of ${i}`.repeat(3),
             `mc-missing-${i}`,
           ),
         ).flat(),
@@ -6639,7 +6660,7 @@ describe('Gemini Client (client.ts)', () => {
             : join(mcTmpDir, `mixed-keep-${i}.ts`);
       installHistoryChat(
         Array.from({ length: 7 }, (_, i) =>
-          readTurns(pathAt(i), `content of ${i}`, `mc-mixed-${i}`),
+          readTurns(pathAt(i), `content of ${i}`.repeat(3), `mc-mixed-${i}`),
         ).flat(),
       );
       client['lastApiCompletionTimestamp'] = Date.now() - IDLE_MS;
@@ -6805,7 +6826,7 @@ describe('Gemini Client (client.ts)', () => {
       );
       expect(mockClientDebugLogger.info).toHaveBeenCalledWith(
         expect.stringContaining(
-          'history now 120000 (+140000 pending), target 250000 (soft-exceeded)',
+          'uncleared history chars 120000 (+140000 pending), target 250000 (soft-exceeded)',
         ),
       );
     });
@@ -6832,7 +6853,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(markReadEvictedFromHistory).toHaveBeenCalledTimes(2);
       expect(mockClientDebugLogger.info).toHaveBeenCalledWith(
         expect.stringContaining(
-          'history now 150000 (+100000 pending), target 250000',
+          'uncleared history chars 150000 (+100000 pending), target 250000',
         ),
       );
       expect(mockClientDebugLogger.info).not.toHaveBeenCalledWith(
@@ -6859,7 +6880,7 @@ describe('Gemini Client (client.ts)', () => {
         '[TOOL-RESULT MC] tool result chars 800000 > 500000',
         'cleared 0 tool result(s)',
         'target 250000 (soft-exceeded)',
-        'history now 800000',
+        'uncleared history chars 800000',
       ]) {
         expect(mockClientDebugLogger.info).toHaveBeenCalledWith(
           expect.stringContaining(logged),
