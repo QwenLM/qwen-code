@@ -184,3 +184,56 @@ it('returns the id of the terminal tab it appends', () => {
   act(() => root.unmount());
   host.remove();
 });
+
+it('only allows the pending-jump escape hatch when not restoring', () => {
+  let api: ReturnType<typeof useTerminalTabs> | undefined;
+  const setTabs = vi.fn();
+  const restoredKeyRef = { current: '/one\0other' };
+  function Harness({
+    restoring,
+    pending,
+  }: {
+    restoring: boolean;
+    pending?: () => boolean;
+  }) {
+    api = useTerminalTabs({
+      t: (key) => (key === 'terminal.title' ? 'Terminal' : key),
+      tabsRef: { current: [] },
+      activeIdRef: { current: null },
+      panelOpen: true,
+      panelStateKey: '/one\0session-1',
+      restoredKeyRef,
+      restoring,
+      terminalJumpPending: pending,
+      workspaceCwd: '/one',
+      sessionId: 'session-1',
+      setTabs,
+      setActiveId: vi.fn(),
+      selectTab: vi.fn(),
+      setOpen: vi.fn(),
+    });
+    return null;
+  }
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  act(() =>
+    root.render(
+      createElement(Harness, { restoring: true, pending: () => true }),
+    ),
+  );
+  expect(api!.createTerminalTab()).toBeUndefined();
+  expect(setTabs).not.toHaveBeenCalled();
+  act(() => root.render(createElement(Harness, { restoring: false })));
+  expect(api!.createTerminalTab()).toBeUndefined();
+  expect(setTabs).not.toHaveBeenCalled();
+  act(() =>
+    root.render(
+      createElement(Harness, { restoring: false, pending: () => true }),
+    ),
+  );
+  expect(api!.createTerminalTab()).toMatch(/^terminal:/);
+  expect(setTabs).toHaveBeenCalledOnce();
+  act(() => root.unmount());
+  host.remove();
+});

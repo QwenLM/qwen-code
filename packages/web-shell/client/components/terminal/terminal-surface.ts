@@ -48,7 +48,7 @@ export interface TerminalSurfaceOptions {
   onSnapshot?(replay: boolean, exited: boolean): void;
   onReady?(term: Terminal): void;
   onExit?(code: string): void;
-  onFailure?(): void;
+  onFailure?(message: unknown): void;
   /** Called when binary output arrives without a snapshot boundary. */
   onProtocolMismatch?(): void;
   /** Live shell portal root; falls back to document.body until available. */
@@ -420,7 +420,7 @@ export class TerminalSurface {
         );
         return true;
       } else if (ctrl.type === 'error') {
-        this.opts.onFailure?.();
+        this.opts.onFailure?.(ctrl.message);
         const message =
           typeof ctrl.message === 'string'
             ? ctrl.message

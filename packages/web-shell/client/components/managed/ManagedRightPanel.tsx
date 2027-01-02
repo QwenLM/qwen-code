@@ -29,6 +29,7 @@ import {
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
   RightPanelShell,
+  useRightPanelHandoffFocus,
   type RightPanelEmptyAction,
   type RightPanelMenuEntry,
   type RightPanelTabDescriptor,
@@ -209,6 +210,7 @@ export function ManagedRightPanel({
   const isRtl = languageDirection(language) === 'rtl';
   const diagnosticsText = useManagedDiagnosticsText();
   const canDock = useIsLargeScreen('(min-width: 1001px)') && !floating;
+  const handoffFocusRef = useRightPanelHandoffFocus(!canDock, interactive);
   const fallbackContainerRef = useRef<HTMLDivElement | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const localLayout = useManagedRightPanelLayout({
@@ -275,6 +277,7 @@ export function ManagedRightPanel({
   useEffect(() => {
     const prev = prevCanDockRef.current;
     prevCanDockRef.current = canDock;
+    if (canDock) mountedAsDrawerRef.current = false;
     if (!prev && canDock) {
       panelLayout.setFullscreen(false);
     }
@@ -787,6 +790,7 @@ export function ManagedRightPanel({
       activeTabId={activeTab?.id ?? null}
       onSelectTab={selectTab}
       onCloseTab={closeTab}
+      handoffFocusRef={handoffFocusRef}
       menuEntries={menuEntries}
       menuTriggerRef={menuTriggerRef}
       emptyActions={emptyActions}
@@ -865,7 +869,10 @@ export function ManagedRightPanel({
             : RIGHT_PANEL_DRAWER_WIDTH_CLASSES
         }
         onCloseAutoFocus={(event) => {
-          if (!closingRef.current && !unmountedRef.current) return;
+          if (!closingRef.current && !unmountedRef.current) {
+            event.preventDefault();
+            return;
+          }
           closingRef.current = false;
           if (!restoreFocus) return;
           event.preventDefault();

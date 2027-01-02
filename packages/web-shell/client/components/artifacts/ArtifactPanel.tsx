@@ -222,6 +222,12 @@ import type {
   TerminalLinkActions,
 } from '../terminal/TerminalLinks';
 import { TerminalPanel } from '../terminal/TerminalPanel';
+import {
+  TerminalManagerHost,
+  terminalManagerEmptyActions,
+  type TerminalScope,
+  useTerminalManager,
+} from './TerminalResources';
 import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
@@ -610,7 +616,7 @@ interface ArtifactPanelProps extends SubSessionStopProps {
     promptLabel?: string,
   ) => void;
   onSelectTab: (tabId: string) => void;
-  onCloseTab: (tabId: string) => void;
+  onCloseTab: (tabId: string, keepPanelOpen?: boolean) => void;
   onOpenFilePreview: (
     change: TurnOutputFileChange | string,
     workspaceCwd?: string,
@@ -633,6 +639,7 @@ interface ArtifactPanelProps extends SubSessionStopProps {
   onOpenChangeOverview?: () => void;
   /** Open an interactive terminal tab in this panel (shown as an empty-state action). */
   onOpenTerminal?: () => void;
+  terminalScope?: TerminalScope;
   onCreateTerminal?: () => void;
   onRenameTerminal?: (id: string, title: string) => boolean | void;
   onTerminalUnavailable?: TerminalUnavailableHandler;
@@ -773,6 +780,7 @@ interface ArtifactPanelProps extends SubSessionStopProps {
   deferSubagentMount?: boolean;
   onClose: () => void;
   variant?: 'docked' | 'drawer';
+  handoffFocusRef?: React.RefObject<HTMLButtonElement | null>;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
 }
@@ -928,6 +936,7 @@ export function ArtifactPanel({
   changeOverviewAvailable = false,
   onOpenChangeOverview,
   onOpenTerminal,
+  terminalScope,
   onCreateTerminal,
   onRenameTerminal,
   onTerminalUnavailable,
@@ -1002,10 +1011,12 @@ export function ArtifactPanel({
   deferSubagentMount = false,
   onClose,
   variant = 'docked',
+  handoffFocusRef,
   fullscreen = false,
   onToggleFullscreen,
 }: ArtifactPanelProps) {
   const { t } = useI18n();
+  const manager = useTerminalManager(terminalScope);
   const workspace = useWorkspace();
   const filesOwner = resolveArtifactWorkspaceOwner(
     workspace.capabilities,
@@ -1363,6 +1374,7 @@ export function ArtifactPanel({
           },
         ]
       : []),
+    ...(manager.item ? [manager.item] : []),
     ...rename.items,
     ...(showWebPreviewMenuItem
       ? [
@@ -1609,7 +1621,7 @@ export function ArtifactPanel({
             hint: t('webPreview.openHint'),
             testId: 'right-panel-open-web-preview',
             chevronStrokeWidth: 2,
-            onSelect: onOpenWebPreview,
+            onSelect: () => onOpenWebPreview?.(),
           },
         ]
       : []),
@@ -1637,6 +1649,7 @@ export function ArtifactPanel({
           },
         ]
       : []),
+    ...terminalManagerEmptyActions(manager),
   ];
 
   const panelComposer =
@@ -1651,6 +1664,9 @@ export function ArtifactPanel({
       activeTabId={activeTabId}
       onSelectTab={onSelectTab}
       onCloseTab={onCloseTab}
+      addButtonRef={manager.addButtonRef}
+      handoffFocusRef={handoffFocusRef}
+      onAddMenuCloseAutoFocus={manager.onMenuCloseAutoFocus}
       menuEntries={menuEntries}
       menuTriggerRef={rename.menuTriggerRef}
       emptyActions={emptyActions}
@@ -1785,6 +1801,7 @@ export function ArtifactPanel({
           .map((tab) => (
             <div
               key={tab.id}
+              ref={manager.terminalPaneRef}
               className={`${styles.terminalPane} ${
                 tab.id === activeTab?.id ? '' : styles.terminalPaneHidden
               }`.trim()}
@@ -1792,6 +1809,12 @@ export function ArtifactPanel({
             >
               <TerminalPanel
                 terminalId={tab.id}
+                focusRef={tab.id === activeTab?.id ? manager.focus : null}
+                onManage={
+                  terminalScope && tab.workspaceCwd === workspaceCwd
+                    ? (trigger?: HTMLElement) => manager.show(trigger)
+                    : undefined
+                }
                 unavailable={tab.unavailable}
                 onUnavailable={onTerminalUnavailable}
                 onRestart={onRestartTerminal}
@@ -2286,6 +2309,13 @@ export function ArtifactPanel({
     <TableComposerProvider value={panelComposer}>
       {panel}
       {rename.dialog}
+      <TerminalManagerHost
+        manager={manager}
+        scope={terminalScope}
+        tabs={tabs}
+        onSelect={onSelectTab}
+        onClose={(id) => onCloseTab(id, true)}
+      />
     </TableComposerProvider>
   );
 }

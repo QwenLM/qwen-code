@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { TerminalLinkActions } from './TerminalLinks';
 import type { Terminal } from '@xterm/xterm';
 import { Button } from '../ui/button';
@@ -18,11 +18,14 @@ import { usePresetId } from '../../themeContext';
 import { presets } from '../../themes/presets';
 import { getDaemonToken } from '../../config/daemon';
 import { useI18n } from '../../i18n';
+import { terminalResources } from '../../i18n/terminal-resources';
 import { useWebShellPortalRoot } from '../../portalRoot';
 import { findDaemonAvailability } from '../../daemon/availability.js';
 import { useDaemonAvailabilityController } from '../../daemon/availability-context.js';
 import {
   CONTROL_FRAME_PREFIX,
+  PTY_CAPACITY_LIMIT_CODE,
+  TERMINAL_CREATING_CLOSE_REASON,
   xtermTheme,
   NON_RETRYABLE_CLOSE_CODES,
   RECONNECT_INITIAL_MS,
@@ -48,7 +51,9 @@ interface TerminalPanelProps {
   onRestart?: (id: string) => void;
   bridge?: TerminalBridge;
   links?: TerminalLinkActions;
+  focusRef?: React.Ref<() => void>;
   onLive?: (id: string) => () => void;
+  onManage?: (trigger?: HTMLElement) => void;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -155,8 +160,11 @@ export function TerminalPanel({
   onRestart,
   bridge,
   links,
+  focusRef,
   onLive,
+  onManage,
 }: TerminalPanelProps) {
+  const [capacity, setCapacity] = useState<'limit' | 'busy'>();
   const [status, setStatus] = useState<
     | 'connecting'
     | 'restoring'
@@ -171,7 +179,7 @@ export function TerminalPanel({
   const [overlayCopiedSignal, setOverlayCopiedSignal] = useState(0);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const portalRoot = useWebShellPortalRoot();
   const portalRootRef = useRef(portalRoot);
   portalRootRef.current = portalRoot;
@@ -184,6 +192,28 @@ export function TerminalPanel({
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const overlayPresentRef = useRef(false);
   const surfaceRef = useRef<TerminalSurface | null>(null);
+  useImperativeHandle(
+    focusRef,
+    () => () => {
+      if (touch || !active) return;
+      const overlay = overlayRef.current;
+      if (overlay?.firstElementChild) {
+        const target =
+          overlay.querySelector<HTMLElement>('textarea') ??
+          overlay.querySelector<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled])',
+          ) ??
+          overlay.querySelector<HTMLElement>(
+            '[tabindex]:not([tabindex="-1"])',
+          ) ??
+          (overlay.firstElementChild as HTMLElement | null);
+        target?.focus();
+        return;
+      }
+      surfaceRef.current?.focus();
+    },
+    [touch, active],
+  );
   const overlayOwnsFocus = () =>
     typeof document !== 'undefined' &&
     (overlayRef.current?.contains(document.activeElement) ?? false);
@@ -274,7 +304,13 @@ export function TerminalPanel({
         setExitCode(code);
         setStatus('exited');
       },
-      onFailure: () => {
+      onFailure: (message) => {
+        setCapacity(
+          typeof message === 'string' &&
+            message.includes(PTY_CAPACITY_LIMIT_CODE)
+            ? 'limit'
+            : undefined,
+        );
         // The close code, not the error frame, determines whether to retry.
         inputPaused = true;
         setStatus('failed');
@@ -343,6 +379,7 @@ export function TerminalPanel({
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
+      let awaitingFirstFrame = false;
       ws.onopen = () => {
         if (releaseRequested) {
           ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
@@ -354,13 +391,21 @@ export function TerminalPanel({
           return;
         }
         if (wsRef.current !== ws) return;
+        awaitingFirstFrame = true;
         inputPaused = false;
         setStatus('restoring');
         surface.armSnapshot();
         surface.sendResize();
       };
 
-      ws.onmessage = (event) => surface.handleMessage(event, ws);
+      ws.onmessage = (event) => {
+        if (disposed || wsRef.current !== ws) return;
+        if (awaitingFirstFrame) {
+          awaitingFirstFrame = false;
+          setCapacity(undefined);
+        }
+        surface.handleMessage(event, ws);
+      };
 
       ws.onerror = () => {
         // Errors surface through close; reconnect is handled there.
@@ -376,6 +421,15 @@ export function TerminalPanel({
         unregisterLive?.();
         unregisterLive = undefined;
         if (surface.ended) return;
+        // WebKit can expose a pre-snapshot 1013 as an abnormal close (1006).
+        if (
+          awaitingFirstFrame &&
+          (event.code === 1006 ||
+            (event.code === 1013 &&
+              (!event.reason ||
+                event.reason === TERMINAL_CREATING_CLOSE_REASON)))
+        )
+          setCapacity('busy');
         if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
           markUnavailable();
           setStatus('failed');
@@ -556,19 +610,51 @@ export function TerminalPanel({
               ? t('terminal.notice.exited', { exitCode })
               : t(`terminal.surface.${status}`)}
           </span>
-          {!unavailableSeenRef.current && status === 'reconnecting' && (
-            <Button
-              size="xs"
-              variant="outline"
-              className={touch ? 'h-[44px] min-w-[44px]' : undefined}
-              disabled={checkingAvailability}
-              onClick={() => retryRef.current?.()}
-            >
-              {t('common.retry')}
-            </Button>
-          )}
+          {!unavailableSeenRef.current &&
+            (status === 'failed' || status === 'reconnecting') && (
+              <Button
+                size="xs"
+                variant="outline"
+                className={touch ? 'h-[44px] min-w-[44px]' : undefined}
+                disabled={checkingAvailability}
+                onClick={() => {
+                  setCapacity((current) =>
+                    current === 'busy' ? current : undefined,
+                  );
+                  retryRef.current?.();
+                }}
+              >
+                {t('common.retry')}
+              </Button>
+            )}
         </TerminalToolbar>
       )}
+      {active &&
+        capacity &&
+        (capacity === 'limit'
+          ? status === 'failed'
+          : status === 'connecting' ||
+            status === 'reconnecting' ||
+            status === 'restoring') && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 bg-muted p-2 text-sm text-foreground"
+          >
+            <span className="flex-[1_1_12rem]">
+              {terminalResources[language][capacity]}
+            </span>
+            {onManage && (
+              <Button
+                size="sm"
+                variant="outline"
+                className={touch ? 'h-[44px] min-w-[44px]' : undefined}
+                onClick={(event) => onManage(event.currentTarget)}
+              >
+                {terminalResources[language].manage}
+              </Button>
+            )}
+          </div>
+        )}
       {runtime === 'failed' && (
         <Button
           size="xs"

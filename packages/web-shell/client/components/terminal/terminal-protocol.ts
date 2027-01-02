@@ -9,6 +9,10 @@ import type { presets, WebShellPresetId } from '../../themes/presets';
 export type TerminalTheme = (typeof presets)[WebShellPresetId]['terminal'];
 
 export const CONTROL_FRAME_PREFIX = '\x00';
+export {
+  PTY_CAPACITY_LIMIT_CODE,
+  TERMINAL_CREATING_CLOSE_REASON,
+} from '@qwen-code/qwen-code-core/utils/web-terminal-protocol.js';
 /** Exponential backoff bounds for automatic WebSocket reconnection. */
 export const RECONNECT_INITIAL_MS = 500;
 export const RECONNECT_MAX_MS = 10_000;

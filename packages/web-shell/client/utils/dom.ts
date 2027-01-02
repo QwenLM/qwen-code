@@ -103,7 +103,10 @@ export function isFocusUnclaimed(root: Node): boolean {
     if (
       active &&
       active !== expectedHost &&
-      !(root instanceof Document && active === root.body)
+      !(
+        root instanceof Document &&
+        (active === root.body || active === root.documentElement)
+      )
     ) {
       return false;
     }

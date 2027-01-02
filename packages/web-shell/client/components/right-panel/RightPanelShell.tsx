@@ -15,11 +15,15 @@ import {
   Fragment,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
+  type MouseEvent,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from 'react';
 import { languageDirection, useI18n } from '../../i18n';
+import { isFocusUnclaimed } from '../../utils/dom';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
 import {
   DropdownMenu,
@@ -84,7 +88,8 @@ export interface RightPanelEmptyAction {
   testId?: string;
   sideTaskEntry?: boolean;
   chevronStrokeWidth?: number;
-  onSelect?: () => void;
+  buttonRef?: Ref<HTMLButtonElement>;
+  onSelect?: (event?: MouseEvent<HTMLButtonElement>) => void;
   /** Host-rendered replacement for the standard action button. */
   node?: ReactNode;
 }
@@ -94,6 +99,9 @@ export interface RightPanelShellProps {
   activeTabId: string | null;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  addButtonRef?: RefObject<HTMLButtonElement | null>;
+  handoffFocusRef?: RefObject<HTMLButtonElement | null>;
+  onAddMenuCloseAutoFocus?: (event: Event) => void;
   menuEntries?: readonly RightPanelMenuEntry[];
   menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   emptyActions?: readonly RightPanelEmptyAction[];
@@ -121,6 +129,42 @@ export interface RightPanelShellProps {
   children?: ReactNode;
 }
 
+export function useRightPanelHandoffFocus(floating: boolean, open: boolean) {
+  const focusRef = useRef<HTMLButtonElement>(null);
+  const previousFloatingRef = useRef(floating);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const handoffGenerationRef = useRef(0);
+  useLayoutEffect(() => {
+    if (previousFloatingRef.current === floating) {
+      if (!open) handoffGenerationRef.current += 1;
+      return;
+    }
+    previousFloatingRef.current = floating;
+    const generation = ++handoffGenerationRef.current;
+    if (!open) return;
+    const focusIfReady = () => {
+      if (generation !== handoffGenerationRef.current || !openRef.current) {
+        return;
+      }
+      const target = focusRef.current;
+      if (!target?.isConnected) return;
+      if (!isFocusUnclaimed(target.getRootNode())) return;
+      target.focus();
+    };
+    if (focusRef.current) {
+      if (isFocusUnclaimed(focusRef.current.getRootNode())) {
+        focusRef.current.focus();
+      }
+      return;
+    }
+    // Portaled drawers can attach their header ref after the parent layout
+    // effect; wait one microtask so the handoff still lands on the new shell.
+    void Promise.resolve().then(focusIfReady);
+  }, [floating, open]);
+  return focusRef;
+}
+
 function CloseIcon() {
   return (
     <svg
@@ -145,6 +189,9 @@ export function RightPanelShell({
   activeTabId,
   onSelectTab,
   onCloseTab,
+  addButtonRef,
+  handoffFocusRef,
+  onAddMenuCloseAutoFocus,
   menuEntries = [],
   menuTriggerRef,
   emptyActions = [],
@@ -195,6 +242,12 @@ export function RightPanelShell({
     tabpanelAccessibility && activeTab
       ? `${idPrefix}-tab-${activeIndex}`
       : undefined;
+
+  const setAddButtonNode = (node: HTMLButtonElement | null) => {
+    if (addButtonRef) addButtonRef.current = node;
+    if (menuTriggerRef) menuTriggerRef.current = node;
+    if (handoffFocusRef) handoffFocusRef.current = node;
+  };
 
   const handleTabKeyDown = (
     event: React.KeyboardEvent<HTMLButtonElement>,
@@ -320,7 +373,7 @@ export function RightPanelShell({
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
                 <button
-                  ref={menuTriggerRef}
+                  ref={setAddButtonNode}
                   type="button"
                   className={`${styles.iconButton} ${styles.addButton}`}
                   aria-label={t('rightPanel.add')}
@@ -329,7 +382,11 @@ export function RightPanelShell({
                   <PlusIcon className={styles.toolbarIcon} />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuContent
+                align="end"
+                className="w-64"
+                onCloseAutoFocus={onAddMenuCloseAutoFocus}
+              >
                 {menuEntries.map((entry) =>
                   'separator' in entry ? (
                     <DropdownMenuSeparator key={entry.key} />
@@ -370,6 +427,7 @@ export function RightPanelShell({
             </button>
           )}
           <button
+            ref={showAddMenu ? undefined : handoffFocusRef}
             type="button"
             className={`${styles.iconButton} ${styles.panelToggleButton}`}
             onClick={onClose}
@@ -422,6 +480,7 @@ export function RightPanelShell({
                 ) : (
                   <button
                     key={action.key}
+                    ref={action.buttonRef}
                     type="button"
                     className={styles.emptyAction}
                     autoFocus={action.autoFocus}
@@ -429,7 +488,7 @@ export function RightPanelShell({
                     aria-busy={action.busy}
                     data-testid={action.testId}
                     data-side-task-entry={action.sideTaskEntry || undefined}
-                    onClick={action.onSelect}
+                    onClick={(event) => action.onSelect?.(event)}
                   >
                     <span className={styles.emptyActionIcon} aria-hidden="true">
                       {action.icon}

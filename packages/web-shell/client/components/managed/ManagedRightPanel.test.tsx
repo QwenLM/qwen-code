@@ -739,6 +739,70 @@ describe('ManagedRightPanel', () => {
     }
   });
 
+  it('hands focus to Add panel when focus is unclaimed across the dock breakpoint', async () => {
+    await render('session-1', undefined, undefined, true);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    expect(document.activeElement).toBe(document.body);
+    await render('session-1', undefined, undefined, false);
+    expect(document.activeElement).toBe(buttonByName('Add panel'));
+  });
+
+  it('hands focus into the drawer when the layout crosses from docked to floating', async () => {
+    await render('session-1', undefined, 1, false);
+    const dockedTarget = buttonByName('Add panel')!;
+    expect(dockedTarget).toBeTruthy();
+    dockedTarget.focus();
+    expect(document.activeElement).toBe(dockedTarget);
+    await render('session-1', undefined, 1, true);
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const drawerAdd = dialog?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Add panel"]',
+    );
+    expect(drawerAdd).not.toBeNull();
+    expect(document.activeElement).toBe(drawerAdd);
+  });
+
+  it('keeps handoff focus when a floating drawer closes into docked layout', async () => {
+    const trigger = document.createElement('button');
+    trigger.textContent = 'Outputs trigger';
+    document.body.appendChild(trigger);
+    trigger.focus();
+    try {
+      await render('session-1', undefined, 1, true);
+      const dialog = document.body.querySelector('[role="dialog"]');
+      expect(dialog?.contains(document.activeElement)).toBe(true);
+      await render('session-1', undefined, 1, false);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      const dockedTarget = buttonByName('Add panel');
+      expect(dockedTarget).not.toBeNull();
+      expect(document.activeElement).toBe(dockedTarget);
+      expect(document.activeElement).not.toBe(trigger);
+    } finally {
+      trigger.remove();
+    }
+  });
+
+  it('does not steal focus when a docked panel becomes a drawer again', async () => {
+    await render('session-1', undefined, 1, true);
+    await render('session-1', undefined, 1, false);
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+    try {
+      expect(document.activeElement).toBe(input);
+      await render('session-1', undefined, 1, true);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      expect(document.activeElement).toBe(input);
+    } finally {
+      input.remove();
+    }
+  });
+
   it('anchors the drawer on the left for RTL languages', async () => {
     stubMatchMedia(false);
     await render('session-1', undefined, 1, false, { language: 'ar' });

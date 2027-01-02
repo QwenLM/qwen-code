@@ -21,6 +21,20 @@ function shadow() {
   return { host, root: host.attachShadow({ mode: 'open' }) };
 }
 
+it('treats focus on the document element as unclaimed', () => {
+  const priorTabIndex = document.documentElement.getAttribute('tabindex');
+  document.documentElement.tabIndex = -1;
+  document.documentElement.focus();
+  expect(document.activeElement).toBe(document.documentElement);
+  expect(isFocusUnclaimed(document)).toBe(true);
+  document.documentElement.blur();
+  if (priorTabIndex === null) {
+    document.documentElement.removeAttribute('tabindex');
+  } else {
+    document.documentElement.setAttribute('tabindex', priorTabIndex);
+  }
+});
+
 it('allows recovery when only the original shadow host retains focus', () => {
   const { host, root } = shadow();
   host.focus();

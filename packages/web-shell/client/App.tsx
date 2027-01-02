@@ -635,6 +635,7 @@ import {
   transcriptEventsToMessages,
 } from './components/changes/review-history';
 import {
+  useRightPanelHandoffFocus,
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
 } from './components/right-panel/RightPanelShell';
@@ -665,6 +666,8 @@ import {
   stampTerminalSessionId,
   useTerminalTabs,
 } from './components/artifacts/terminal-tabs';
+import * as panelUi from './components/artifacts/TerminalResources';
+import { useArtifactPanelClose } from './components/artifacts/use-artifact-panel-close';
 import {
   applyPanelTerminalTarget,
   useTerminalShortcutState,
@@ -5914,6 +5917,16 @@ export function App({
   const [artifactPanelOpen, setArtifactPanelOpen] = useState(
     initialArtifactPanelOpen,
   );
+  const [keepEmptyArtifactPanelOpen, setKeepEmptyArtifactPanelOpen] =
+    useState(false);
+  const artifactPanelPersistedOpen =
+    artifactPanelOpen &&
+    (!keepEmptyArtifactPanelOpen || artifactPanelTabs.length > 0);
+  useLayoutEffect(() => {
+    if (!artifactPanelOpen || artifactPanelTabs.length > 0) {
+      setKeepEmptyArtifactPanelOpen(false);
+    }
+  }, [artifactPanelOpen, artifactPanelTabs.length]);
   const [artifactPanelRestoring, setArtifactPanelRestoring] = useState(
     initialArtifactPanelOpen,
   );
@@ -6223,7 +6236,7 @@ export function App({
     const deferredTabs =
       artifactPanelDeferredPersistedTabsRef.current.get(panelStateKey) ?? [];
     artifactPanelPersistedStatesRef.current[panelStateKey] = {
-      open: artifactPanelOpen,
+      open: artifactPanelPersistedOpen,
       activeTabId:
         activeArtifactPanelTabId ??
         (deferredTabs.some(
@@ -6243,7 +6256,7 @@ export function App({
     );
   }, [
     activeArtifactPanelTabId,
-    artifactPanelOpen,
+    artifactPanelPersistedOpen,
     artifactPanelTabs,
     panelStateKey,
   ]);
@@ -6298,6 +6311,7 @@ export function App({
     new Map<string, ArtifactPanelSessionState>(),
   );
   const artifactPanelSessionIdRef = useRef(panelStateKey);
+  const [terminalJump] = useState(panelUi.createTerminalJump);
   // Set when a session materialized out of the empty new-task state and
   // adopted the panel as-is; cleared on the next real session switch.
   const artifactPanelAdoptedSessionRef = useRef<string | undefined>(undefined);
@@ -6306,7 +6320,7 @@ export function App({
   // carries over, draft entry dropped) instead of a session switch.
   const draftMaterializedSessionIdRef = useRef<string | undefined>(undefined);
   artifactPanelSessionStateRef.current = {
-    open: artifactPanelOpen,
+    open: artifactPanelPersistedOpen,
     tabs: artifactPanelTabs,
     activeTabId: activeArtifactPanelTabId,
     reviewChanges,
@@ -6372,6 +6386,13 @@ export function App({
     workspaceContextActive &&
     rightPanelItems.includes('terminal') &&
     connection.capabilities?.features.includes('web_terminal') === true;
+  const terminalWorkspace = panelUi.isTerminalWorkspaceAvailable(
+    webTerminalAvailable,
+    managedAgentProvider,
+    managedHome,
+    visibleWorkspaces,
+    panelWorkspaceCwd,
+  );
   useEffect(() => {
     if (workspaceContextActive) return;
     const terminalIds = artifactPanelTabs
@@ -8348,6 +8369,8 @@ export function App({
     panelOpen: artifactPanelOpen,
     panelStateKey,
     restoredKeyRef: artifactPanelRestoredSessionKeyRef,
+    restoring: artifactPanelRestoring,
+    terminalJumpPending: terminalJump.isPending,
     workspaceCwd: panelWorkspaceCwd,
     sessionId: connection.sessionId,
     setTabs: setArtifactPanelTabs,
@@ -8355,6 +8378,45 @@ export function App({
     selectTab: selectArtifactPanelTab,
     setOpen: setArtifactPanelOpen,
   });
+  const { closeArtifactPanelTabs, closeArtifactPanelTab } =
+    useArtifactPanelClose({
+      tabsRef: artifactPanelTabsRef,
+      activeIdRef: activeArtifactPanelTabIdRef,
+      setTabs: setArtifactPanelTabs,
+      setActiveId: setActiveArtifactPanelTabId,
+      canCloseTabs,
+      releaseTerminal: releaseWebTerminal,
+      resetEmptyPanel: resetEmptyArtifactPanel,
+      setKeepEmptyOpen: setKeepEmptyArtifactPanelOpen,
+      cancelJump: terminalJump.cancel,
+      onCloseTabs: (tabIds) => {
+        const key = artifactPanelSessionIdRef.current;
+        if (key && artifactPanelRestoredSessionKeyRef.current !== key) {
+          // Normal panel persistence is suspended until restore completes.
+          for (const tabId of tabIds) {
+            closedDuringRestoreTabIdsRef.current.add(tabId);
+          }
+          removePendingPreviews(
+            artifactPanelStateBySessionRef.current.get(key),
+            tabIds,
+          );
+          if (
+            removePendingPreviews(
+              artifactPanelPersistedStatesRef.current[key],
+              tabIds,
+            )
+          ) {
+            writeStoredArtifactPanelStates(
+              RIGHT_PANEL_STATE_STORAGE_KEY,
+              artifactPanelPersistedStatesRef.current,
+            );
+          }
+        }
+      },
+      hydrateAttachment: hydrateRestoredAttachmentTab,
+      hydratePending: hydratePendingArtifactPanelTab,
+      hydrateReview: hydrateReviewTurnHistoryTab,
+    });
   const sessionAgentTraceSupported =
     connection.capabilities?.features.includes(SESSION_AGENT_TRACE_FEATURE) ===
     true;
@@ -8362,8 +8424,13 @@ export function App({
     const previousSessionId = artifactPanelSessionIdRef.current;
     const nextSessionId = panelStateKey;
     const materializedSessionId = draftMaterializedSessionIdRef.current;
+    const adoptingDraft =
+      previousSessionId?.startsWith(DRAFT_PANEL_KEY_PREFIX) &&
+      materializedSessionId !== undefined &&
+      materializedSessionId === connection.sessionId;
     if (previousSessionId !== nextSessionId) {
       draftMaterializedSessionIdRef.current = undefined;
+      if (!adoptingDraft) setKeepEmptyArtifactPanelOpen(false);
     }
     setArtifactPanelRestoring(false);
     if (
@@ -8436,12 +8503,7 @@ export function App({
       }
       return;
     }
-    if (
-      previousSessionId !== undefined &&
-      previousSessionId.startsWith(DRAFT_PANEL_KEY_PREFIX) &&
-      materializedSessionId !== undefined &&
-      materializedSessionId === connection.sessionId
-    ) {
+    if (previousSessionId !== undefined && adoptingDraft) {
       // The first prompt consumed the draft: the panel carries into the new
       // session, and the workspace's draft resets to empty for the next
       // new-task visit.
@@ -8529,11 +8591,12 @@ export function App({
       artifactPanelStateBySessionRef.current.delete(nextSessionId);
       artifactPanelStateBySessionRef.current.set(nextSessionId, currentState);
     };
-    const retainCurrentTrajectory = () => {
+    const retainCurrentTrajectory = (keepAll = false) => {
       const retainedTabs = artifactPanelTabsRef.current.filter(
         (tab) =>
           previousSessionId === nextSessionId &&
-          ((tab.kind === 'team' && tab.sessionId === nextSessionId) ||
+          (keepAll ||
+            (tab.kind === 'team' && tab.sessionId === nextSessionId) ||
             (tab.kind === 'swarm' && tab.sessionId === nextSessionId) ||
             (trajectoryAvailable &&
               tab.kind === 'trajectory' &&
@@ -8559,43 +8622,29 @@ export function App({
           : null,
       );
     };
-    if (connection.loadingTranscript) {
+    if (
+      connection.loadingTranscript ||
+      connection.status !== 'connected' ||
+      artifactsLoading ||
+      !workspace.capabilities
+    ) {
+      const preservePendingTabs =
+        previousSessionId === nextSessionId &&
+        artifactPanelTabsRef.current.length > 0 &&
+        artifactPanelRestoredSessionKeyRef.current !== nextSessionId;
       saveCurrentState();
       artifactPanelRestoredSessionKeyRef.current = undefined;
       const pendingState =
         artifactPanelStateBySessionRef.current.get(nextSessionId) ??
         artifactPanelPersistedStatesRef.current[nextSessionId];
-      const shouldOpen = Boolean(pendingState?.open);
-      setArtifactPanelRestoring(shouldOpen);
+      const shouldOpen =
+        previousSessionId === nextSessionId
+          ? artifactPanelOpenRef.current
+          : Boolean(pendingState?.open);
+      setArtifactPanelRestoring(shouldOpen && !preservePendingTabs);
       setSuppressArtifactDockOpenAnimation(shouldOpen);
       setArtifactPanelOpen(shouldOpen);
-      retainCurrentTrajectory();
-      return;
-    }
-    if (connection.status !== 'connected') {
-      saveCurrentState();
-      artifactPanelRestoredSessionKeyRef.current = undefined;
-      const pendingState =
-        artifactPanelStateBySessionRef.current.get(nextSessionId) ??
-        artifactPanelPersistedStatesRef.current[nextSessionId];
-      const shouldOpen = Boolean(pendingState?.open);
-      setArtifactPanelRestoring(shouldOpen);
-      setSuppressArtifactDockOpenAnimation(shouldOpen);
-      setArtifactPanelOpen(shouldOpen);
-      retainCurrentTrajectory();
-      return;
-    }
-    if (artifactsLoading || !workspace.capabilities) {
-      saveCurrentState();
-      artifactPanelRestoredSessionKeyRef.current = undefined;
-      const pendingState =
-        artifactPanelStateBySessionRef.current.get(nextSessionId) ??
-        artifactPanelPersistedStatesRef.current[nextSessionId];
-      const shouldOpen = Boolean(pendingState?.open);
-      setArtifactPanelRestoring(shouldOpen);
-      setSuppressArtifactDockOpenAnimation(shouldOpen);
-      setArtifactPanelOpen(shouldOpen);
-      retainCurrentTrajectory();
+      retainCurrentTrajectory(preservePendingTabs);
       return;
     }
 
@@ -8621,6 +8670,7 @@ export function App({
         }
       }
       artifactPanelStateBySessionRef.current.delete(nextSessionId);
+      terminalJump.cancel(nextSessionId);
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
       if (previousSessionId !== nextSessionId) {
@@ -8664,6 +8714,8 @@ export function App({
     if (previousSessionId !== nextSessionId) {
       setArtifactPanelOpen(restoredOpen);
       setArtifactPanelTabs([]);
+      artifactPanelTabsRef.current = [];
+      activeArtifactPanelTabIdRef.current = null;
       setActiveArtifactPanelTabId(null);
     }
     let cancelled = false;
@@ -9067,16 +9119,24 @@ export function App({
       closedDuringRestoreTabIdsRef.current.clear();
       const reclaimEmptiedPanel =
         mergedTabs.length === 0 && candidateTabs.length > 0;
-      const activeTabId = mergedTabs.some(
-        (tab) => tab.id === activeArtifactPanelTabIdRef.current,
-      )
-        ? activeArtifactPanelTabIdRef.current
-        : mergedTabs.some((tab) => tab.id === desiredActiveTabId)
-          ? desiredActiveTabId
-          : (mergedTabs[0]?.id ?? null);
+      const active = activeArtifactPanelTabIdRef.current;
+      const requested = terminalJump.take(
+        nextSessionId,
+        mergedTabs,
+        !terminalWorkspace || !!active,
+      );
+      const activeTabId =
+        mergedTabs.find((tab) => tab.id === (requested || active))?.id ??
+        mergedTabs.find((tab) => tab.id === desiredActiveTabId)?.id ??
+        mergedTabs[0]?.id ??
+        null;
       const activatedTabs = mergedTabs.map((tab) =>
         tab.id === activeTabId && tab.kind === 'terminal'
-          ? { ...tab, initialized: true }
+          ? {
+              ...tab,
+              initialized: true,
+              selectedAt: requested ? Date.now() : tab.selectedAt,
+            }
           : tab,
       );
       setArtifactPanelTabs([
@@ -9089,7 +9149,7 @@ export function App({
         resetEmptyArtifactPanel();
       } else {
         setSuppressArtifactDockOpenAnimation(restoredOpen);
-        setArtifactPanelOpen(artifactPanelOpenRef.current);
+        setArtifactPanelOpen(!!requested || artifactPanelOpenRef.current);
         setActiveArtifactPanelTabId(activeTabId);
       }
       if (previousSessionId !== nextSessionId) {
@@ -9111,6 +9171,7 @@ export function App({
     };
     void restore().catch((error: unknown) => {
       if (cancelled) return;
+      terminalJump.cancel(nextSessionId);
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
       closedDuringRestoreTabIdsRef.current.clear();
@@ -9140,6 +9201,8 @@ export function App({
     rightPanelItems,
     sessionAgentTraceSupported,
     sessionActions,
+    terminalJump,
+    terminalWorkspace,
     trajectoryAvailable,
     webTerminalAvailable,
     filesAvailable,
@@ -9701,6 +9764,7 @@ export function App({
     [workspace, pushToast, t],
   );
   const closeArtifactPanel = useCallback(() => {
+    terminalJump.cancel();
     setArtifactPanelOpen(false);
     // Reset fullscreen in the same commit: while it stays true the covered
     // shells keep display:none, and deferring the reset to the management
@@ -9710,7 +9774,7 @@ export function App({
     setSideTaskCatalog((catalog) =>
       catalog.items.length === 0 ? { ...catalog, loaded: false } : catalog,
     );
-  }, []);
+  }, [terminalJump]);
   const openRemoteSession = useOpenRemoteSession(
     openSessionPanel,
     {
@@ -9750,83 +9814,6 @@ export function App({
       observer.disconnect();
     };
   }, [artifactPanelOpen, artifactPanelFullscreen]);
-  const closeArtifactPanelTabs = useCallback(
-    (tabIds: ReadonlySet<string>) => {
-      if (!tabIds.size || !canCloseTabs(tabIds)) return;
-      for (const tab of artifactPanelTabsRef.current) {
-        if (tabIds.has(tab.id) && tab.kind === 'terminal') {
-          releaseWebTerminal(tab.id);
-        }
-      }
-      const key = artifactPanelSessionIdRef.current;
-      if (key && artifactPanelRestoredSessionKeyRef.current !== key) {
-        // Normal panel persistence is suspended until restore completes.
-        for (const tabId of tabIds) {
-          closedDuringRestoreTabIdsRef.current.add(tabId);
-        }
-        removePendingPreviews(
-          artifactPanelStateBySessionRef.current.get(key),
-          tabIds,
-        );
-        if (
-          removePendingPreviews(
-            artifactPanelPersistedStatesRef.current[key],
-            tabIds,
-          )
-        ) {
-          writeStoredArtifactPanelStates(
-            RIGHT_PANEL_STATE_STORAGE_KEY,
-            artifactPanelPersistedStatesRef.current,
-          );
-        }
-      }
-      setArtifactPanelTabs((tabs) => {
-        const nextTabs = tabs.filter((tab) => !tabIds.has(tab.id));
-        if (nextTabs.length === tabs.length) return tabs;
-        if (nextTabs.length === 0) {
-          resetEmptyArtifactPanel();
-          return nextTabs;
-        }
-        if (
-          activeArtifactPanelTabIdRef.current &&
-          tabIds.has(activeArtifactPanelTabIdRef.current)
-        ) {
-          const closedIndex = tabs.findIndex((tab) => tabIds.has(tab.id));
-          const nextActive =
-            nextTabs[Math.min(closedIndex, nextTabs.length - 1)] ?? nextTabs[0];
-          setActiveArtifactPanelTabId(nextActive.id);
-          const activatedTabs =
-            nextActive.kind === 'terminal'
-              ? nextTabs.map((tab) =>
-                  tab.id === nextActive.id
-                    ? { ...tab, initialized: true, selectedAt: Date.now() }
-                    : tab,
-                )
-              : nextTabs;
-          void hydrateRestoredAttachmentTab(nextActive);
-          void hydratePendingArtifactPanelTab(
-            nextActive.kind === 'pending' ? nextActive : undefined,
-          );
-          void hydrateReviewTurnHistoryTab(
-            nextActive.kind === 'review' ? nextActive : undefined,
-          );
-          return activatedTabs;
-        }
-        return nextTabs;
-      });
-    },
-    [
-      hydratePendingArtifactPanelTab,
-      hydrateRestoredAttachmentTab,
-      hydrateReviewTurnHistoryTab,
-      resetEmptyArtifactPanel,
-      canCloseTabs,
-    ],
-  );
-  const closeArtifactPanelTab = useCallback(
-    (tabId: string) => closeArtifactPanelTabs(new Set([tabId])),
-    [closeArtifactPanelTabs],
-  );
   const removeSideTaskTabs = useCallback(
     (sessionIds: ReadonlySet<string>) => {
       for (const sessionId of sessionIds) {
@@ -11749,6 +11736,10 @@ export function App({
   const floatingArtifactDrawerAutoFocus =
     floatingArtifactPanelVisible &&
     !artifactPanelOpenBeforeDrawerMountRef.current;
+  const artifactPanelHandoffFocusRef = useRightPanelHandoffFocus(
+    useFloatingArtifactPanel,
+    artifactPanelOpen,
+  );
   const deferSubagentMount =
     waitForSubagentPanelAnimation &&
     artifactPanelOpen &&
@@ -28784,6 +28775,10 @@ export function App({
     deviceLabel: t('localFiles.device'),
     baseProviders: composerAtProviders,
   });
+  const panelReady =
+    !artifactPanelRestoring &&
+    artifactPanelRestoredSessionKeyRef.current === panelStateKey;
+  const canPreviewTerminal = webTerminalAvailable && !dialogOpen && panelReady;
   const terminalAi = useAppTerminalAi({
     tableComposer,
     webTerminalAvailable,
@@ -28817,20 +28812,34 @@ export function App({
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
+    handoffFocusRef: artifactPanelHandoffFocusRef,
+    terminalScope: panelUi.createTerminalJumpScope(terminalJump, {
+      enabled:
+        terminalWorkspace &&
+        connected &&
+        !sidebarSwitchingSessionId &&
+        !showMissingSessionState &&
+        panelReady,
+      cwd: panelWorkspaceCwd,
+      runtime: { workspace, connection, sidebarOptions },
+      panels: artifactPanelPersistedStatesRef,
+      keyFor: getLogicalSessionKey,
+      load: loadSidebarSession,
+      invocation: sessionOpenInvocationRef,
+      reportError,
+      pushToast,
+      fallback: t('session.loadFailed'),
+    }),
     terminalBridge: terminalAi.panel,
-    terminalLinks:
-      webTerminalAvailable &&
-      !dialogOpen &&
-      !artifactPanelRestoring &&
-      artifactPanelRestoredSessionKeyRef.current === panelStateKey
-        ? terminalLinks(
-            workspace,
-            panelWorkspaceCwd,
-            fileScope,
-            openFilePreview,
-            webPreviewAvailable ? openWebPreviewUrl : undefined,
-          )
-        : undefined,
+    terminalLinks: canPreviewTerminal
+      ? terminalLinks(
+          workspace,
+          panelWorkspaceCwd,
+          fileScope,
+          openFilePreview,
+          webPreviewAvailable ? openWebPreviewUrl : undefined,
+        )
+      : undefined,
     tableComposer:
       tableComposer &&
       workspaceContextActive &&
@@ -33322,14 +33331,18 @@ export function App({
                       ? '!duration-0 !transition-none data-[state=open]:!animate-none'
                       : ''
                   }`}
-                  onCloseAutoFocus={(event) =>
+                  onCloseAutoFocus={(event) => {
+                    if (artifactPanelOpenRef.current) {
+                      event.preventDefault();
+                      return;
+                    }
                     subSessionsTabs.handleDrawerCloseAutoFocus(
                       event,
                       panelComposerFocusRef,
                       artifactPanelTriggerRef,
                       handleReturnToEditor,
-                    )
-                  }
+                    );
+                  }}
                   onEscapeKeyDown={(event) => {
                     if (event.defaultPrevented) return;
                     if (isWebTerminalTarget(event)) {

@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import styles from '../artifacts/ArtifactPanel.module.css';
-import { RightPanelShell, type RightPanelShellProps } from './RightPanelShell';
+import {
+  RightPanelShell,
+  useRightPanelHandoffFocus,
+  type RightPanelShellProps,
+} from './RightPanelShell';
 
 describe('RightPanelShell', () => {
   let root: Root;
@@ -325,5 +329,103 @@ describe('RightPanelShell', () => {
       await flush();
     });
     expect(onSelectTab).toHaveBeenCalledWith('tab-1');
+  });
+
+  it('hands off focus when a focused closed-shadow host crosses the floating breakpoint', async () => {
+    const host = document.createElement('div');
+    host.tabIndex = 0;
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const mount = document.createElement('div');
+    shadow.appendChild(mount);
+    container.appendChild(host);
+    const shadowRoot = createRoot(mount);
+    function Harness({ floating }: { floating: boolean }) {
+      const ref = useRightPanelHandoffFocus(floating, true);
+      return (
+        <button ref={ref} aria-label="Handoff target">
+          Target
+        </button>
+      );
+    }
+    await act(async () => {
+      shadowRoot.render(<Harness floating />);
+      await flush();
+    });
+    host.focus();
+    expect(document.activeElement).toBe(host);
+    await act(async () => {
+      shadowRoot.render(<Harness floating={false} />);
+      await flush();
+    });
+    expect(shadow.activeElement).toBe(
+      shadow.querySelector('button[aria-label="Handoff target"]'),
+    );
+    await act(async () => shadowRoot.unmount());
+    host.remove();
+  });
+
+  it('leaves focus with another element when the floating breakpoint flips', async () => {
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    function Harness({ floating }: { floating: boolean }) {
+      const ref = useRightPanelHandoffFocus(floating, true);
+      return (
+        <button ref={ref} aria-label="Handoff target">
+          Target
+        </button>
+      );
+    }
+    await act(async () => {
+      root.render(<Harness floating={false} />);
+      await flush();
+    });
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    await act(async () => {
+      root.render(<Harness floating />);
+      await flush();
+    });
+    expect(document.activeElement).toBe(input);
+    input.remove();
+  });
+
+  it('does not steal focus claimed by a child mounted in a later commit', async () => {
+    function DelayedChild({
+      targetRef,
+    }: {
+      targetRef: RefObject<HTMLButtonElement | null>;
+    }) {
+      const [mounted, setMounted] = useState(false);
+      const inputRef = useRef<HTMLInputElement>(null);
+      useLayoutEffect(() => setMounted(true), []);
+      useLayoutEffect(() => {
+        if (mounted) inputRef.current?.focus();
+      }, [mounted]);
+      return (
+        <>
+          {mounted && <input ref={inputRef} aria-label="Child input" />}
+          {mounted && (
+            <button ref={targetRef} aria-label="Handoff target">
+              Target
+            </button>
+          )}
+        </>
+      );
+    }
+    function Harness({ floating }: { floating: boolean }) {
+      const ref = useRightPanelHandoffFocus(floating, true);
+      return floating ? <DelayedChild targetRef={ref} /> : <span />;
+    }
+    await act(async () => {
+      root.render(<Harness floating={false} />);
+      await flush();
+    });
+    await act(async () => {
+      root.render(<Harness floating />);
+      await flush();
+    });
+    expect(document.activeElement).toBe(
+      container.querySelector('input[aria-label="Child input"]'),
+    );
   });
 });

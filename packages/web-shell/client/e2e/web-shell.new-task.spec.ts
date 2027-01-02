@@ -56,13 +56,23 @@ test('keeps workspace tools available before and after the first prompt @smoke',
     .click();
   const panel = page.getByRole('complementary', { name: 'Right panel' });
   const actions = panel.getByTestId('right-panel-empty-actions');
-  await expect(actions.getByRole('button')).toHaveCount(4);
+  await expect(actions.getByRole('button')).toHaveCount(5);
   await expect(actions.getByRole('button', { name: /Files/ })).toBeVisible();
   await expect(actions.getByRole('button', { name: /Terminal/ })).toBeVisible();
   await expect(actions.getByRole('button', { name: /Changes/ })).toBeVisible();
   await expect(
     actions.getByTestId('right-panel-open-web-preview'),
   ).toBeVisible();
+  const manage = actions.getByRole('button', {
+    name: 'Manage terminals',
+    exact: true,
+  });
+  await manage.click();
+  const manager = page.getByRole('dialog', { name: 'Manage terminals' });
+  await expect(manager).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(manager).toBeHidden();
+  await expect(manage).toBeFocused();
   if (process.env['PR_SCREENSHOT_DIR']) {
     await page.screenshot({
       path: `${process.env['PR_SCREENSHOT_DIR']}/new-task-tools.png`,
