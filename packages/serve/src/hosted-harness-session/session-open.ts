@@ -4372,8 +4372,10 @@ async function recheckBlockedTurn(
     if (session.mcp) return 'drive';
     if (await findHostedModelRequest(managed, promptId))
       return (await progressed()) ? 'drive' : 'blocked';
-    // The resident recovery would decline these, and a decline ends the Turn.
+    // The resident recovery would leave the first blocked. It would decline the
+    // other two, and a decline ends the Turn.
     const coldOnly =
+      session.unansweredPromptId === promptId ||
       (await findHostedUnstartedPrompt(managed, promptId)) !== undefined ||
       (session.skills !== undefined &&
         (await parkNeedsNoRuntimeSettlement(managed)) &&

@@ -4,19 +4,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { PromptRequest } from '@qwen-code/sdk/daemon';
 import { expect, test, type Page } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
+  promptIdFor,
   replayCompleteEvent,
+  turnCompleteEvent,
 } from './utils/mockDaemon';
+
+const refreshedPr = {
+  number: 42,
+  url: 'https://github.com/acme/widgets/pull/42',
+  state: 'open',
+  source: 'create',
+  headRefName: 'feat/b',
+  baseRefName: 'release/1',
+};
 
 for (const width of [1280, 375]) {
   test(`retarget a stacked PR at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 800 });
     await page.emulateMedia({ colorScheme: width === 375 ? 'dark' : 'light' });
-    const { daemon, bar } = await openStack(
+    const { daemon, bar, connection } = await openStack(
       page,
       String(testInfo.project.use.baseURL),
     );
@@ -42,9 +54,71 @@ for (const width of [1280, 375]) {
     expect(daemon.promptRequests()[0].body).toMatchObject({
       prompt: [{ type: 'text', text: expect.stringContaining('PR #42') }],
     });
-    await expect(bar).toContainText('Sync request sent');
+    await expect(bar).toContainText('Retarget in progress');
+    await expect(bar.getByRole('button', { name: 'Check base' })).toBeFocused();
+    await page.screenshot({ path: testInfo.outputPath('running.png') });
+    await daemon.sendEvent(
+      turnCompleteEvent(
+        promptIdFor(daemon.promptRequests()[0]!.body as PromptRequest),
+        { sessionId: connection.sessionId },
+      ),
+    );
+    await expect(bar).toContainText('Base unconfirmed');
+    await page.screenshot({ path: testInfo.outputPath('pending.png') });
+    let checks = 0;
+    await page.route('**/prs/42/refresh*', async (route) => {
+      const pr = { ...refreshedPr };
+      if (++checks === 1) pr.url = 'https://github.com/other/widgets/pull/42';
+      await route.fulfill({ json: { pr } });
+    });
+    const check = bar.getByRole('button', { name: 'Check base' });
+    await expect(check).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => checks).toBe(1);
+    await expect(check).toBeEnabled();
+    await expect(bar).toContainText('Base unconfirmed');
+    await expect(check).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(bar.getByText('Remote base confirmed')).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'Close' })).toBeFocused();
+    await page.screenshot({
+      path: testInfo.outputPath('confirmed.png'),
+      animations: 'disabled',
+    });
+    expect(daemon.promptRequests()).toHaveLength(1);
   });
 }
+
+test('keeps focus when a verified turn finishes after Check base', async ({
+  page,
+  baseURL,
+}) => {
+  const { daemon, bar, connection } = await openStack(page, baseURL!);
+  await bar.getByTestId('session-retarget-trigger').press('Enter');
+  await page.getByTestId('session-stack-sync-confirm').press('Enter');
+  const check = bar.getByRole('button', { name: 'Check base' });
+  await expect(check).toBeFocused();
+  await page.route('**/prs/42/refresh*', (route) =>
+    route.fulfill({ json: { pr: refreshedPr } }),
+  );
+  await Promise.all([
+    page.waitForResponse('**/prs/42/refresh*'),
+    page.keyboard.press('Enter'),
+  ]);
+  await expect(check).toBeFocused();
+  await expect(bar).toContainText('Retarget in progress');
+  await daemon.sendEvent(
+    turnCompleteEvent(
+      promptIdFor(daemon.promptRequests()[0]!.body as PromptRequest),
+      { sessionId: connection.sessionId },
+    ),
+  );
+  await expect(bar).toContainText('Remote base confirmed');
+  await expect(bar.getByRole('button', { name: 'Close' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(bar.getByRole('button', { name: 'Close' })).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(1);
+});
 
 test('@smoke a removed retarget can be retried until it is delivered', async ({
   page,
@@ -81,13 +155,13 @@ test('@smoke a removed retarget can be retried until it is delivered', async ({
       queue.getByRole('button', { name: 'Delete', exact: true }),
     ).toBeEnabled();
     await expect(bar).toContainText('Queued');
-    await page.getByTestId('session-stack-sync-cancel').click();
   }
   await enqueue();
   await queue.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(queue).toBeHidden();
   expect(scenario.pendingPrompts).toHaveLength(0);
-  await expect(bar).toContainText('Retarget to release/1');
+  await expect(bar).toContainText('Request failed or cancelled');
+  await bar.getByRole('button', { name: 'Review retry' }).click();
   await enqueue();
   const { promptId, text } = scenario.pendingPrompts.shift()!;
   await daemon.sendEvent({
@@ -101,11 +175,21 @@ test('@smoke a removed retarget can be retried until it is delivered', async ({
     },
   });
   await expect(queue).toBeHidden();
-  await expect(bar).toContainText('Sync request sent');
-  await trigger.click();
-  await expect(page.getByTestId('session-stack-sync-cancel')).toBeVisible();
-  await expect(confirm).toHaveCount(0);
+  await expect(bar).toContainText('Retarget in progress');
+  await expect(bar).not.toContainText('Sync request sent');
+  await expect(bar.getByRole('button', { name: 'Check base' })).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Close' })).toBeVisible();
+  expect(
+    daemon
+      .promptRequests()
+      .filter((request) => JSON.stringify(request.body).includes('PR #42')),
+  ).toHaveLength(2);
   await expect(editor).toContainText('Unsent draft');
+  await daemon.sendEvent(
+    turnCompleteEvent(promptId, { sessionId: scenario.sessionId }),
+  );
+  await expect(bar).toContainText('Sync request sent');
+  await expect(bar).toContainText('Base unconfirmed');
 });
 
 async function openStack(
@@ -113,6 +197,7 @@ async function openStack(
   baseURL: string,
   scenario = createWebShellDaemonScenario(),
 ) {
+  scenario.capabilities.features.push('session_pr_refresh');
   const target = scenario.sessions[0]!;
   const from = 'stack/sidebar-narrow-elm/05-title';
   target.displayName = 'Dependent PR';
@@ -156,5 +241,5 @@ async function openStack(
   );
   const bar = page.getByTestId('session-retarget-bar');
   await expect(bar).toContainText('Retarget to release/1');
-  return { daemon, bar };
+  return { daemon, bar, connection };
 }

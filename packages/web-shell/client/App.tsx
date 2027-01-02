@@ -6568,6 +6568,20 @@ export function App({
     },
     [],
   );
+  const restartTerminalTab = useCallback((oldId: string) => {
+    const id = `terminal:${randomUUID()}`;
+    releaseWebTerminal(oldId);
+    setArtifactPanelTabs((tabs) =>
+      tabs.map((tab) =>
+        tab.kind === 'terminal' && tab.id === oldId
+          ? { ...tab, id, initialized: true, unavailable: false }
+          : tab,
+      ),
+    );
+    setActiveArtifactPanelTabId((current) =>
+      current === oldId ? id : current,
+    );
+  }, []);
   const sideTaskCreationPromisesRef = useRef(
     new Map<string, Promise<{ sessionId: string; displayName?: string }>>(),
   );
@@ -28766,6 +28780,7 @@ export function App({
     onSelectTab: selectArtifactPanelTab,
     onCloseTab: closeArtifactPanelTab,
     onTerminalUnavailable: setTerminalUnavailable,
+    onRestartTerminal: webTerminalAvailable ? restartTerminalTab : undefined,
     onTerminalLive: confirmTerminalLive,
     onOpenTerminal: webTerminalAvailable
       ? () =>
@@ -31012,7 +31027,7 @@ export function App({
                       client={workspace.client} session={retargetSession} queuedPrompts={queuedPrompts}
                       sessionWriteBlocked={sessionWriteBlocked} sidebarSwitchingSessionId={sidebarSwitchingSessionId}
                       showMissingSessionState={showMissingSessionState} connection={connection}
-                      connectionRef={connectionRef} canSync={canSync} queueBlocked={Boolean(onSubmitBeforeRef.current)}
+                      connectionRef={connectionRef} canSync={canSync} workspaces={workspaces} lockedWorkspaceCwd={lockedWorkspaceCwd} queueBlocked={Boolean(onSubmitBeforeRef.current)}
                       streamingStateRef={streamingStateRef} sessionHasActivePromptRef={sessionHasActivePromptRef}
                       enqueuePrompt={rawEnqueuePrompt} sendPrompt={sendPrompt}
                       sentKeys={retargetSentKeys} setSentKeys={setRetargetSentKeys}
