@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceGit;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
@@ -37,7 +38,6 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -47,8 +47,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 @Component
 public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseable {
@@ -191,10 +193,20 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     }
 
     public FileResult read(String tenant, String actor, Locator locator, String path, String revision) {
-        var result = exchange(tenant, actor, locator, revision, Map.of("protocolVersion", 1, "operation", "read", "path", path));
+        return read(tenant, actor, locator, path, revision, false);
+    }
+
+    FileResult read(String tenant, String actor, Locator locator, String path, String revision, boolean externalOnly) {
+        var result = exchange(tenant, actor, locator, revision, Map.of("protocolVersion", 1, "operation", "read", "path", path), externalOnly);
         var file = result.files();
+        if (externalOnly && !"text/plain".equals(file.get("mimeType"))) {
+            throw unavailable();
+        }
         try {
             String text = (String) file.get("text");
+            if (!StandardCharsets.UTF_8.newEncoder().canEncode(text)) {
+                throw unavailable();
+            }
             byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
             if (bytes.length == 0 || bytes.length > 24576 || text.indexOf('\0') >= 0
                     || result.external() && !Long.valueOf(bytes.length).equals(BrokerValues.exactLong(file.get("byteLength")))
@@ -256,9 +268,6 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         }
     }
 
-    private static final int MAX_INSTRUCTION_CALLS = 12;
-    private static final long MAX_INSTRUCTION_IMPORT_NANOS = TimeUnit.SECONDS.toNanos(30);
-
     /**
      * Reads a root Workspace's instruction files for import, outside any
      * transaction and without an actor: the caller has already decided the
@@ -270,6 +279,18 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     }
 
     InstructionTexts.InstructionSet instructionFiles(String tenant, String workspaceId, LongSupplier nanoClock) {
+        return importing(tenant, workspaceId, worker -> WorkspaceFileImport.instructions(worker, mapper, nanoClock));
+    }
+
+    /**
+     * Reads the rule files of a root Workspace, as {@link #instructionFiles} does. Also returns null when the file
+     * worker of the storage is too old to read rules.
+     */
+    public WorkspaceRules.RuleSet ruleFiles(String tenant, String workspaceId) {
+        return importing(tenant, workspaceId, worker -> WorkspaceFileImport.rules(worker, mapper, System::nanoTime));
+    }
+
+    private <T> T importing(String tenant, String workspaceId, Function<UnaryOperator<Map<String, Object>>, T> read) {
         WorkspaceStorageKindGuard.requireFreshTransaction();
         var rows = jdbc.queryForList("SELECT w.workspace_generation, w.storage_id, s.storage_kind FROM ma_workspace w"
                 + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
@@ -288,70 +309,8 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         }
         try {
             Map<String, String> localRoot = "LOCAL".equals(kind) ? guard.fileRootForRead(binding) : null;
-            List<InstructionTexts.InstructionFile> collected = new ArrayList<>();
-            int totalBytes = 0;
-            int calls = 0;
-            boolean truncated = false;
-            String after = null;
-            long deadline = nanoClock.getAsLong() + MAX_INSTRUCTION_IMPORT_NANOS;
-            while (true) {
-                Map<String, Object> request = new LinkedHashMap<>();
-                request.put("protocolVersion", 1);
-                request.put("operation", "instructions");
-                request.put("recursive", true);
-                if (after != null) {
-                    request.put("after", after);
-                }
-                var result = "SSH_LOCAL".equals(kind) ? ssh.files(binding, request)
-                        : local(localRoot, binding, null, request);
-                if (!(result.get("files") instanceof Map<?, ?> contents)
-                        || !Integer.valueOf(1).equals(mapper.convertValue(contents.get("protocolVersion"), Integer.class))) {
-                    throw unavailable();
-                }
-                var page = mapper.convertValue(contents.get("files"), InstructionTexts.InstructionFile[].class);
-                if (page == null) {
-                    throw unavailable();
-                }
-                if (Boolean.TRUE.equals(contents.get("truncated"))) {
-                    truncated = true;
-                }
-                boolean stoppedByLimit = false;
-                for (InstructionTexts.InstructionFile file : page) {
-                    if (file == null) {
-                        throw unavailable();
-                    }
-                    int fileBytes = file.text() == null ? 0 : file.text().getBytes(StandardCharsets.UTF_8).length;
-                    if (collected.size() >= InstructionTexts.MAX_FILES
-                            || totalBytes + fileBytes > InstructionTexts.MAX_TOTAL_BYTES) {
-                        truncated = true;
-                        stoppedByLimit = true;
-                        break;
-                    }
-                    collected.add(file);
-                    totalBytes += fileBytes;
-                }
-                if (stoppedByLimit) {
-                    break;
-                }
-                Object rawNext = contents.get("next");
-                if (rawNext == null) {
-                    break;
-                }
-                if (!(rawNext instanceof String nextCursor) || nextCursor.isEmpty()
-                        || (after != null && nextCursor.compareTo(after) <= 0)) {
-                    throw unavailable();
-                }
-                calls++;
-                if (collected.size() >= InstructionTexts.MAX_FILES
-                        || totalBytes >= InstructionTexts.MAX_TOTAL_BYTES
-                        || calls >= MAX_INSTRUCTION_CALLS
-                        || nanoClock.getAsLong() >= deadline) {
-                    truncated = true;
-                    break;
-                }
-                after = nextCursor;
-            }
-            return new InstructionTexts.InstructionSet(collected, truncated);
+            return read.apply(request -> "SSH_LOCAL".equals(kind) ? ssh.files(binding, request)
+                    : local(localRoot, binding, null, request));
         } catch (IllegalArgumentException | NullPointerException error) {
             throw unavailable();
         } finally {
@@ -582,7 +541,15 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     }
 
     private Exchange exchange(String tenant, String actor, Locator locator, String expectedRevision, Map<String, Object> files) {
+        return exchange(tenant, actor, locator, expectedRevision, files, false);
+    }
+
+    private Exchange exchange(String tenant, String actor, Locator locator, String expectedRevision, Map<String, Object> files,
+            boolean externalOnly) {
         var target = WorkspaceFilePreview.resolve(this, tenant, actor, locator);
+        if (externalOnly) {
+            WorkspaceFilePreview.requireExternal(target);
+        }
         Scope before = target.scope();
         if (expectedRevision != null && !expectedRevision.equals(before.revision())) {
             throw changed();

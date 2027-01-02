@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '@qwen-code/qwen-code-core/utils/execution-launcher.js';
 import { realpathSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -429,8 +430,7 @@ Question: ${JSON.stringify(input.question)}`;
   const document = view.parse(JSON.parse(raw));
   signal.throwIfAborted();
   const transport = new StdioClientTransport({
-    command: server.command,
-    args: [entry],
+    ...executionLaunch(server.command, [entry]),
     cwd: server.cwd,
     stderr: 'ignore',
     ...(server.env ? { env: server.env } : {}),

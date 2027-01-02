@@ -9140,6 +9140,9 @@ async function runQwenServeImpl(
       getPrWatchDiagnostics: () => getPrWatchDiagnosticsSnapshot?.(),
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
+      managedSubSessionBinding: managedLocalSubSessions?.available
+        ? randomUUID()
+        : undefined,
       disableChannels: channelsDisabled,
       ...(runtime.mountHostedHarnessSubsystem
         ? { mountHostedHarnessSubsystem: runtime.mountHostedHarnessSubsystem }

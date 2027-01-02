@@ -5,6 +5,8 @@ const EN = {
   current: 'Current directory',
   noIsolation: 'Edit files here without Git worktree isolation.',
   creationUnavailable: 'Worktree creation is unavailable here.',
+  workspaceUnavailable:
+    'This workspace is unavailable for worktrees. Choose another workspace.',
   isolated: 'Independent worktree',
   base: 'Base branch or commit',
   head: 'Current HEAD',
@@ -56,6 +58,8 @@ const JA = {
   noIsolation:
     'Git worktree で分離せず、このディレクトリのファイルを直接編集します。',
   creationUnavailable: '現在、ここでは worktree を作成できません。',
+  workspaceUnavailable:
+    'このワークスペースでは worktree を作成できません。別のワークスペースを選択してください。',
   isolated: '独立した worktree',
   base: 'ベースブランチまたはコミット',
   head: '現在の HEAD',
@@ -108,6 +112,7 @@ const ZH: Record<keyof typeof EN, string> = {
   current: '当前目录',
   noIsolation: '直接修改原目录，不使用 Git 工作树隔离。',
   creationUnavailable: '此处暂时无法创建工作树。',
+  workspaceUnavailable: '当前工作区无法创建工作树，请选择其他工作区。',
   isolated: '独立 worktree',
   base: '起始分支或提交',
   head: '当前 HEAD',
@@ -153,6 +158,7 @@ const ZH_TW: Record<keyof typeof EN, string> = {
   current: '當前目錄',
   noIsolation: '直接修改原目錄，不使用 Git 工作樹隔離。',
   creationUnavailable: '此處暫時無法建立工作樹。',
+  workspaceUnavailable: '目前的工作區無法建立工作樹，請選擇其他工作區。',
   isolated: '獨立 worktree',
   base: '起始分支或提交',
   head: '當前 HEAD',
@@ -199,6 +205,8 @@ const RU: Record<keyof typeof EN, string> = {
   noIsolation:
     'Файлы меняются прямо в этом каталоге без изоляции через Git worktree.',
   creationUnavailable: 'Сейчас здесь нельзя создать worktree.',
+  workspaceUnavailable:
+    'В этой рабочей области нельзя создать worktree. Выберите другую рабочую область.',
   isolated: 'Независимый worktree',
   base: 'Базовая ветка или коммит',
   head: 'Текущий HEAD',
@@ -251,6 +259,8 @@ const AR: Record<keyof typeof EN, string> = {
   noIsolation:
     'تُعدَّل الملفات في هذا المجلد مباشرةً دون عزلها في شجرة عمل Git.',
   creationUnavailable: 'يتعذّر إنشاء شجرة عمل هنا حاليًا.',
+  workspaceUnavailable:
+    'يتعذّر إنشاء شجرة عمل في مساحة العمل هذه. اختر مساحة عمل أخرى.',
   isolated: 'Worktree مستقلة',
   base: 'الفرع الأساسي أو الإيداع',
   head: 'HEAD الحالي',
@@ -328,9 +338,16 @@ export function useManagedWorktreeText() {
 
 export function useManagedWorktreeReason() {
   const text = useManagedWorktreeText();
-  return (code?: string | null): string => {
+  return (code?: string | null, context?: 'creation'): string => {
     const key =
       code && Object.hasOwn(REASON_KEYS, code) ? REASON_KEYS[code] : undefined;
+    if (context === 'creation') {
+      if (code === 'workspace_unavailable') return text('workspaceUnavailable');
+      // 'unsupported' is a deployment-wide claim, while this hint renders beside
+      // the manager entry for worktrees the workspace already retains.
+      if (code === 'worktree_unsupported') return text('creationUnavailable');
+      return text(key ?? 'creationUnavailable');
+    }
     const message = text(key ?? 'reasonUnavailable');
     return code ? `${message} (${code})` : message;
   };

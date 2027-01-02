@@ -821,6 +821,9 @@ const EXPECTED_REGISTERED_FEATURES = [
   // they appear here in their registry-declaration order, not the
   // stage1 order.
   ...EXPECTED_STAGE1_FEATURES.flatMap((feature) => {
+    if (feature === 'session_sub_session_send_daemon') {
+      return [feature, 'session_sub_session_send_managed'];
+    }
     if (feature === 'workspace_skill_settings_batch_toggle') {
       return [feature, 'user_skill_activation'];
     }

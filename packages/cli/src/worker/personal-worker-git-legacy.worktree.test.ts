@@ -207,6 +207,7 @@ describe('personal worker workspace Git linked worktree & hardening', () => {
       expect(JSON.parse(status.body!)).toEqual({
         branch: 'feat-legacy-wt',
         changed: 2,
+        isWorktree: true,
       });
       expect(diff.status).toBe(200);
       const patch = JSON.parse(diff.body!).diff as string;

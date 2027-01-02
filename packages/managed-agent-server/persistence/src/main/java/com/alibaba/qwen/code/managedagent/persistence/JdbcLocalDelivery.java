@@ -1,12 +1,16 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Row;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -21,6 +25,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.TreeSet;
 
@@ -29,13 +35,15 @@ public final class JdbcLocalDelivery {
     private final JdbcSessionWorktreeStore trees;
     private final WorktreeFiles files;
     private final ManagedAgentSettings settings;
+    private final ToolPublicationObjectStore objects;
 
     public JdbcLocalDelivery(JdbcTemplate jdbc, JdbcSessionWorktreeStore trees, WorktreeFiles files,
-            ManagedAgentSettings settings) {
+            ManagedAgentSettings settings, ToolPublicationObjectStore objects) {
         this.jdbc = jdbc;
         this.trees = trees;
         this.files = files;
         this.settings = settings;
+        this.objects = objects;
     }
 
     public record Delivery(String childRunId, String targetSessionId, String targetTurnId, String head,
@@ -45,17 +53,46 @@ public final class JdbcLocalDelivery {
 
     static void bind(JdbcTemplate jdbc, String tenant, DelegationOrigin origin, String session, ObjectNode result) {
         var policy = origin.binding();
+        String planJson = jdbc.queryForObject("SELECT plan_json FROM ma_session_worktree"
+                + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant, session);
+        if (planJson == null) {
+            throw baseUnavailable("The local worktree plan is unavailable.");
+        }
         ObjectNode local = result.putObject("local").put("prompt", policy.sourcePromptId())
                 .put("sourceMode", policy.sourceMode()).put("sourceRevision", policy.sourceRevision())
                 .put("targetMode", policy.targetMode()).put("targetRevision", policy.targetRevision())
-                .put("targetPlan", policy.targetPlan()).put("plan", planDigest(jdbc, tenant, session));
+                .put("targetPlan", policy.targetPlan()).put("plan", DigestUtils.sha256Hex(planJson));
         var people = local.putArray("others");
         origin.otherPeople().stream().sorted().forEach(people::add);
-    }
-
-    private static String planDigest(JdbcTemplate jdbc, String tenant, String session) {
-        return DigestUtils.sha256Hex(jdbc.queryForObject("SELECT plan_json FROM ma_session_worktree"
-                + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant, session));
+        var stack = origin.localStack();
+        if (stack != null) {
+            String frozenCommit = JdbcManagedToolResultStore.parse(planJson).path("baseCommit").textValue();
+            if (frozenCommit == null || !frozenCommit.matches("[a-f0-9]{40}|[a-f0-9]{64}")) {
+                throw baseUnavailable("The frozen local worktree base commit is unavailable.");
+            }
+            ObjectNode stacked = local.putObject("stack").put("baseCommit", frozenCommit);
+            if (stack.baseSessionId() != null) {
+                stacked.put("baseSessionId", stack.baseSessionId());
+            }
+            if (stack.requestedDependsOn() != null) {
+                var requested = stacked.putArray("requestedDependsOn");
+                stack.requestedDependsOn().forEach(requested::add);
+            }
+            var dependsOn = stacked.putArray("dependsOnSessionIds");
+            stack.dependsOnSessionIds().forEach(dependsOn::add);
+            var receipts = stacked.putArray("receipts");
+            for (var receipt : stack.receipts()) {
+                receipts.addObject()
+                        .put("targetSessionId", receipt.targetSessionId())
+                        .put("childRunId", receipt.childRunId())
+                        .put("targetTurnId", receipt.targetTurnId())
+                        .put("head", receipt.head())
+                        .put("worktreeId", receipt.worktreeId())
+                        .put("workspaceGeneration", receipt.workspaceGeneration())
+                        .put("commonDirectory", receipt.commonDirectory())
+                        .put("commonIdentity", receipt.commonIdentity());
+            }
+        }
     }
 
     private boolean enabled() {
@@ -122,11 +159,126 @@ public final class JdbcLocalDelivery {
 
     /** The caller holds the intake transaction and supplies the authenticated parent and workspace. */
     public Delivery current(String tenant, String parent, String workspace, String session, ChildResultRelayStore records) {
+        var receipt = currentReceipt(tenant, parent, workspace, session, records, true);
+        return receipt == null ? null : new Delivery(receipt.childRunId(), receipt.targetSessionId(),
+                receipt.targetTurnId(), receipt.head(), receipt.worktreeId(), receipt.workspaceGeneration(),
+                receipt.commonDirectory(), receipt.commonIdentity());
+    }
+
+    List<DelegationOrigin.LocalReceipt> resolveAll(String tenant, String parent, String workspace,
+            List<String> sessions, ChildResultRelayStore records) {
+        if (!enabled() || sessions == null || sessions.isEmpty()
+                || sessions.size() > DelegationOrigin.MAX_STACK_DEPENDENCIES || records == null) {
+            throw baseUnavailable("The referenced local delivery is unavailable.");
+        }
+        var unique = new LinkedHashSet<>(sessions);
+        if (unique.size() != sessions.size() || unique.contains(parent)) {
+            throw baseUnavailable("The referenced local delivery is unavailable.");
+        }
+        JdbcSessionDelegationStore.lockSessions(jdbc, tenant, parent, sessions);
+        List<DelegationOrigin.LocalReceipt> resolved = new ArrayList<>(sessions.size());
+        for (String ref : sessions) {
+            var receipt = currentReceipt(tenant, parent, workspace, ref, records, false);
+            if (receipt == null) {
+                throw baseUnavailable("The referenced local delivery is unavailable.");
+            }
+            if (!resolved.isEmpty()) {
+                var first = resolved.getFirst();
+                if (first.workspaceGeneration() != receipt.workspaceGeneration()
+                        || !first.commonDirectory().equals(receipt.commonDirectory())
+                        || !first.commonIdentity().equals(receipt.commonIdentity())) {
+                    throw baseUnavailable("The referenced local delivery belongs to another repository.");
+                }
+            }
+            resolved.add(receipt);
+        }
+        return List.copyOf(resolved);
+    }
+
+    void verifyFrozen(String tenant, String parent, String workspace, DelegationOrigin.LocalStack stack, Plan worktree) {
+        if (!enabled() || stack == null || worktree == null
+                || stack.dependsOnSessionIds().isEmpty()
+                || stack.dependsOnSessionIds().size() > DelegationOrigin.MAX_STACK_DEPENDENCIES
+                || stack.receipts().size() != stack.dependsOnSessionIds().size()
+                || stack.dependsOnSessionIds().contains(parent)) {
+            throw baseUnavailable("The referenced local delivery is unavailable.");
+        }
+        boolean matchedBase = stack.baseSessionId() == null;
+        for (int i = 0; i < stack.dependsOnSessionIds().size(); i++) {
+            String ref = stack.dependsOnSessionIds().get(i);
+            var receipt = stack.receipts().get(i);
+            if (parent.equals(ref) || !ref.equals(receipt.targetSessionId())
+                    || receipt.workspaceGeneration() != worktree.workspaceGeneration()
+                    || !receipt.commonDirectory().equals(worktree.commonDirectory())
+                    || !receipt.commonIdentity().equals(worktree.commonIdentity())) {
+                throw baseUnavailable("The referenced local delivery belongs to another repository.");
+            }
+            if (ref.equals(stack.baseSessionId())) {
+                if (!receipt.head().equals(stack.baseCommit()) || !receipt.head().equals(worktree.baseCommit())) {
+                    throw baseUnavailable("The frozen base commit does not match the selected delivery.");
+                }
+                matchedBase = true;
+            }
+            String turn = latest(tenant, ref);
+            Link link = receipt.targetTurnId().equals(turn) ? link(tenant, ref, turn, true) : null;
+            if (link == null || !parent.equals(link.parent()) || !receipt.childRunId().equals(link.run())
+                    || !"done".equals(link.state())) {
+                throw baseUnavailable("The referenced local delivery is no longer current.");
+            }
+            JsonNode proof = link.result().path("delivery");
+            String head = proof.path("head").textValue();
+            if (head == null || !receipt.head().equals(head) || !head.matches("[a-f0-9]{40}|[a-f0-9]{64}") || jdbc.queryForList(
+                    "SELECT 1 FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ? AND status = 'COMPLETED'"
+                            + " AND completed_at IS NOT NULL AND harness_event_epoch = ? AND harness_last_event_id = ?",
+                    Integer.class, tenant, ref, turn, proof.path("epoch").textValue(), proof.path("cursor").asLong(-1))
+                    .isEmpty()) {
+                throw baseUnavailable("The referenced local delivery is no longer valid.");
+            }
+            Row tree = verified(tenant, ref, turn, link);
+            if (tree == null || !workspace.equals(tree.workspaceId()) || !receipt.worktreeId().equals(tree.worktreeId())
+                    || tree.revision() != proof.path("revision").asLong(-1)
+                    || tree.generation() != proof.path("generation").asLong(-1)
+                    || !DigestUtils.sha256Hex(tree.identityJson()).equals(proof.path("checkout").textValue())
+                    || tree.plan().workspaceGeneration() != receipt.workspaceGeneration()
+                    || !tree.plan().commonDirectory().equals(receipt.commonDirectory())
+                    || !tree.plan().commonIdentity().equals(receipt.commonIdentity())) {
+                throw baseUnavailable("The referenced local delivery worktree changed.");
+            }
+            String resourceId = settledRecordResourceId(tenant, parent, workspace, link.run());
+            String frozen = receipt.recordResourceId();
+            if (StringUtils.isAnyBlank(frozen, resourceId)
+                    || !frozen.equals(resourceId) && !consumedDelivery(tenant, parent, frozen, resourceId)) {
+                throw baseUnavailable("The referenced local delivery settlement changed.");
+            }
+        }
+        if (!matchedBase) {
+            throw baseUnavailable("The selected base session was not resolved.");
+        }
+    }
+
+    private boolean consumedDelivery(String tenant, String parent, String frozen, String current) {
+        try {
+            JsonNode accepted = ToolPublicationContract.readJson(SessionResourceObjectReader
+                    .readExtensionResource(jdbc, objects, tenant, parent, frozen).bytes());
+            JsonNode consumed = ToolPublicationContract.readJson(SessionResourceObjectReader
+                    .readExtensionResource(jdbc, objects, tenant, parent, current).bytes());
+            return "accepted".equals(accepted.at("/run/delivery/state").textValue())
+                    && "consumed".equals(consumed.at("/run/delivery/state").textValue())
+                    && ManagedExtensionRecords.isChildRunSuccessor(accepted, consumed);
+        } catch (ManagedAgentException | ToolPublicationContract.ContractViolationException invalid) {
+            return false;
+        }
+    }
+
+    private DelegationOrigin.LocalReceipt currentReceipt(String tenant, String parent, String workspace,
+            String session, ChildResultRelayStore records, boolean lockSessions) {
         if (!enabled() || parent.equals(session)) {
             return null;
         }
-        List.of(parent, session).stream().sorted().forEach(key -> jdbc.queryForList(
-                "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE", tenant, key));
+        if (lockSessions) {
+            List.of(parent, session).stream().sorted().forEach(key -> jdbc.queryForList(
+                    "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE", tenant, key));
+        }
         String turn = latest(tenant, session);
         Link link = turn == null ? null : link(tenant, session, turn, true);
         if (link == null || !parent.equals(link.parent()) || !"done".equals(link.state())) {
@@ -146,7 +298,8 @@ public final class JdbcLocalDelivery {
                 || !DigestUtils.sha256Hex(tree.identityJson()).equals(proof.path("checkout").textValue())) {
             return null;
         }
-        JsonNode child = records.childRunBody(tenant, parent, link.run());
+        String resourceId = settledRecordResourceId(tenant, parent, workspace, link.run());
+        JsonNode child = resourceId == null ? null : records.childRunBody(tenant, parent, link.run());
         if (child == null || !ManagedDelegationRecords.KIND.equals(child.path("kind").textValue())
                 || !"sent".equals(child.path("completion").textValue()) || child.path("stopRequested").asBoolean(true)
                 || !child.path("resultRef").isObject() || !child.path("terminalReceiptRef").isObject()
@@ -158,8 +311,21 @@ public final class JdbcLocalDelivery {
             return null;
         }
         var plan = tree.plan();
-        return new Delivery(link.run(), session, turn, head, tree.worktreeId(), plan.workspaceGeneration(),
-                plan.commonDirectory(), plan.commonIdentity());
+        return new DelegationOrigin.LocalReceipt(session, link.run(), turn, head, tree.worktreeId(),
+                plan.workspaceGeneration(), plan.commonDirectory(), plan.commonIdentity(), resourceId);
+    }
+
+    private String settledRecordResourceId(String tenant, String parent, String workspace, String run) {
+        return jdbc.queryForList("SELECT record_resource_id FROM ma_session_record"
+                + " WHERE tenant_id = ? AND session_id = ? AND workspace_id = ? AND domain = 'child_run'"
+                + " AND record_id = ? AND task_kind = ? AND delivery_target = 'session'"
+                + " AND task_state = 'completed' AND delivery_state IN ('accepted', 'consumed')" + JdbcLockClauses.share(jdbc),
+                String.class, tenant, parent, workspace, run, ManagedDelegationRecords.KIND)
+                .stream().findFirst().orElse(null);
+    }
+
+    private static ManagedAgentException baseUnavailable(String message) {
+        return new ManagedAgentException(409, "delegation_base_unavailable", message);
     }
 
     private String latest(String tenant, String session) {

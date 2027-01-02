@@ -133,6 +133,15 @@ describe('createServeApp', () => {
           );
           continue;
         }
+        if (feature === 'session_sub_session_send_managed') {
+          const bound = { managedSubSessionBinding: 'instance' };
+          expect(predicate({})).toBe(false);
+          expect(predicate({ ...bound, hostedHarness: true })).toBe(false);
+          expect(getAdvertisedServeFeatures(undefined, bound)).toContain(
+            feature,
+          );
+          continue;
+        }
         if (feature === 'session_retire_if_idle') {
           expect(predicate({ sessionRetireIfIdleAvailable: true })).toBe(true);
           expect(predicate({})).toBe(false);

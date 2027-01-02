@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationCommand;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.HashMap;
@@ -169,6 +170,12 @@ public interface SessionAdmissionStore {
      */
     public default Admission insertWorkspaceSessionCommand(SessionCreationCommand command) {
         throw new UnsupportedOperationException("Workspace session creation is unavailable");
+    }
+
+    public default List<DelegationOrigin.LocalReceipt> resolveLocalDeliveries(String tenantId,
+            String parentSessionId, String workspaceId, List<String> referencedSessionIds,
+            ChildResultRelayStore records) {
+        throw new UnsupportedOperationException("Local delivery lookup is unavailable");
     }
 
     public Optional<Admission> findWorkspaceCreateReplay(String tenantId,
