@@ -326,4 +326,97 @@ describe('xml-tool-call-fallback', () => {
     expect(mixed.recovered).toBe(true);
     expect(mixed.remainingText).toBe('<tool_call></tool_call>\n');
   });
+
+  it('recovers contiguous trailing wrapped <tool_call> blocks after long prose (>80%) while still rejecting mid-prose examples (#23842)', () => {
+    const longProse = (
+      'This turn already checked the existing status and concluded no further edits are required. ' +
+      'All verification steps passed and the summary is ready to share with the user. ' +
+      'Before finishing, cleaning up the temporary worktree created earlier in this session. ' +
+      'Adding enough closing context so prose exceeds eighty percent of the entire assistant reply. '
+    ).repeat(3);
+    const trailingWrapped =
+      longProse +
+      '<tool_call>\n<function=ExitWorktree>\n<parameter=action>\nremove\n</parameter>\n</function>\n</tool_call>';
+    expect(longProse.trim().length / trailingWrapped.length).toBeGreaterThan(
+      0.8,
+    );
+    const recovered = recoverXmlToolCalls(trailingWrapped, {
+      tools: [{ name: 'ExitWorktree' }],
+    });
+    expect(recovered).toEqual({
+      recovered: true,
+      toolCalls: [{ name: 'ExitWorktree', args: { action: 'remove' } }],
+      remainingText: longProse,
+    });
+
+    const multipleTrailing =
+      longProse +
+      '\n<tool_call><function=Read><parameter=file_path>a.ts</parameter></function></tool_call>\n' +
+      '<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>\n';
+    expect(longProse.trim().length / multipleTrailing.length).toBeGreaterThan(
+      0.8,
+    );
+    const multiResult = recoverXmlToolCalls(multipleTrailing);
+    expect(multiResult.recovered).toBe(true);
+    expect(multiResult.toolCalls).toEqual([
+      { name: 'Read', args: { file_path: 'a.ts' } },
+      { name: 'ExitWorktree', args: { action: 'remove' } },
+    ]);
+
+    const midProseWrapped =
+      longProse +
+      '\n<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>\n' +
+      'That snippet illustrates the wrapper syntax.';
+    expect(recoverXmlToolCalls(midProseWrapped).recovered).toBe(false);
+
+    const interleavedWrapped =
+      longProse +
+      '\n<tool_call><function=Read><parameter=file_path>a.ts</parameter></function></tool_call>\n' +
+      'Next example:\n' +
+      '<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(recoverXmlToolCalls(interleavedWrapped).recovered).toBe(false);
+
+    for (const prefix of ['> ', '>', '> > ']) {
+      const quoted =
+        longProse +
+        `\n${prefix}<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>`;
+      expect(recoverXmlToolCalls(quoted).recovered).toBe(false);
+    }
+
+    const lazyQuoted =
+      longProse +
+      '\n\n> Quoted example:\n' +
+      '<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(recoverXmlToolCalls(lazyQuoted).recovered).toBe(false);
+
+    const separateEarlierQuote =
+      '> Earlier quoted context.\n\n' +
+      longProse +
+      '<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(recoverXmlToolCalls(separateEarlierQuote).recovered).toBe(true);
+
+    const precedingBarePlusTrailingWrapped =
+      longProse +
+      '\n<function=Read><parameter=file_path>a.ts</parameter></function>\n' +
+      '<tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(
+      recoverXmlToolCalls(precedingBarePlusTrailingWrapped).recovered,
+    ).toBe(false);
+
+    // An originally empty wrapper must not absorb the removed range that
+    // abuts it, or the containment guard reads the bare call as enclosed.
+    const abuttingBareCall =
+      '<tool_call></tool_call><function=Bash><parameter=command>ls</parameter></function>';
+    const abuttingRecovered = recoverXmlToolCalls(abuttingBareCall);
+    expect(abuttingRecovered.recovered).toBe(true);
+    expect(abuttingRecovered.remainingText).toBe('<tool_call></tool_call>');
+
+    const abuttingTrailingWrapped =
+      longProse +
+      '<tool_call></tool_call><function=Bash><parameter=command>ls</parameter></function><tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(
+      longProse.trim().length / abuttingTrailingWrapped.length,
+    ).toBeGreaterThan(0.8);
+    expect(recoverXmlToolCalls(abuttingTrailingWrapped).recovered).toBe(false);
+  });
 });

@@ -1303,15 +1303,18 @@ const EMPTY_WRAPPER_PATTERN =
 function stripEmptiedWrappers(
   withoutRecoveredCalls: string,
   removedRanges: ReadonlyArray<readonly [number, number]>,
-): string {
+): { text: string; wrapperSpans: Span[] } {
   let current = withoutRecoveredCalls;
   let allRemoved: Span[] = mergeSpans(
     removedRanges.map(([start, end]) => [start, end] as Span),
   );
-  const toOriginalOffset = (pos: number): number => {
+  const strippedWrappers: Span[] = [];
+  // An exclusive end must not absorb a removed range starting exactly there,
+  // or an originally empty wrapper's span would stretch over the abutting call.
+  const toOriginalOffset = (pos: number, isEnd = false): number => {
     let orig = pos;
     for (const [start, end] of allRemoved) {
-      if (start > orig) break;
+      if (isEnd ? start >= orig : start > orig) break;
       orig += end - start;
     }
     return orig;
@@ -1325,7 +1328,7 @@ function stripEmptiedWrappers(
       const mStart = match.index;
       const mEnd = mStart + match[0].length;
       const origStart = toOriginalOffset(mStart);
-      const origEnd = toOriginalOffset(mEnd);
+      const origEnd = toOriginalOffset(mEnd, true);
       // Only strip wrappers that previously enclosed removed content.
       if (origEnd - origStart > mEnd - mStart) {
         passRemovals.push([mStart, mEnd]);
@@ -1334,14 +1337,63 @@ function stripEmptiedWrappers(
     }
     if (passRemovals.length === 0) break;
     current = textOutside(current, passRemovals);
+    strippedWrappers.push(...origRemovals);
     allRemoved = mergeSpans([...allRemoved, ...origRemovals]);
   }
-  return current;
+  return { text: current, wrapperSpans: mergeSpans(strippedWrappers) };
+}
+
+function isInBlockquote(text: string, pos: number): boolean {
+  let lineStart = text.lastIndexOf('\n', pos - 1) + 1;
+  for (;;) {
+    const lineEnd = text.indexOf('\n', lineStart);
+    const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
+    if (/^ {0,3}>/.test(line)) return true;
+    if (lineStart === 0) return false;
+    const prevEnd = lineStart - 1;
+    const prevStart = text.lastIndexOf('\n', prevEnd - 1) + 1;
+    if (text.slice(prevStart, prevEnd).trim().length === 0) return false;
+    lineStart = prevStart;
+  }
+}
+
+/**
+ * Returns true when every recovered call sits inside a stripped `<tool_call>`
+ * or `<function_calls>` envelope, none of those envelopes sit inside a Markdown
+ * blockquote (including lazy continuation lines), and those envelopes sit
+ * contiguously at the trailing end of the turn (with only whitespace
+ * between/after them). Such trailing wrapped tool calls are genuine model
+ * actions even after a long summary that exceeds the 80% prose-ratio heuristic
+ * (#23842).
+ */
+function isTrailingWrappedSequence(
+  text: string,
+  removedRanges: ReadonlyArray<readonly [number, number]>,
+  wrapperSpans: readonly Span[],
+): boolean {
+  if (wrapperSpans.length === 0) return false;
+  for (const [start, end] of removedRanges) {
+    if (!wrapperSpans.some(([wStart, wEnd]) => wStart < start && wEnd > end)) {
+      return false;
+    }
+  }
+  for (let i = 0; i < wrapperSpans.length; i++) {
+    if (isInBlockquote(text, wrapperSpans[i][0])) {
+      return false;
+    }
+    const nextStart =
+      i + 1 < wrapperSpans.length ? wrapperSpans[i + 1][0] : text.length;
+    if (/\S/.test(text.slice(wrapperSpans[i][1], nextStart))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
  * Attempts to recover tool calls from XML-formatted text content.
- * If XML tool calls are found and dominate the content, returns
+ * If XML tool calls are found and dominate the content (or sit as a
+ * contiguous trailing `<tool_call>` / `<function_calls>` sequence), returns
  * extracted tool calls and the remaining text (with recovered XML
  * blocks removed). Parameterless tool-call blocks are preserved as
  * plain text since extractXmlToolCalls intentionally skips them.
@@ -1360,6 +1412,7 @@ export function recoverXmlToolCalls(
     ({ start, end }) => [start, end],
   );
   const withoutRecoveredCalls = textOutside(text, removedRanges);
+  const stripped = stripEmptiedWrappers(withoutRecoveredCalls, removedRanges);
   const proseRanges: Array<[number, number]> = [...removedRanges];
   TOOL_CALL_PATTERN.lastIndex = 0;
   let claimed: RegExpExecArray | null;
@@ -1370,13 +1423,14 @@ export function recoverXmlToolCalls(
   const proseOnly = textOutside(text, proseRanges)
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (text.length > 0 && proseOnly.length / text.length > 0.8) {
+  if (
+    text.length > 0 &&
+    proseOnly.length / text.length > 0.8 &&
+    !isTrailingWrappedSequence(text, removedRanges, stripped.wrapperSpans)
+  ) {
     return { recovered: false, toolCalls: [], remainingText: text };
   }
-  const remainingText = stripEmptiedWrappers(
-    withoutRecoveredCalls,
-    removedRanges,
-  );
+  const remainingText = stripped.text;
 
   const toolCalls: ExtractedToolCall[] = extracted.map(({ name, args }) => ({
     name,
