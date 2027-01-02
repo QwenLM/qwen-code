@@ -8,6 +8,7 @@ import {
   request,
   createServeApp,
   fakeBridge,
+  fakeDaemonLog,
   baseOpts,
   nonTrustedEmbedOpts,
   WS_BOUND,
@@ -18,6 +19,7 @@ import {
   fakeStatusProvider,
 } from './__tests__/server-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
+import * as ripgrep from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
 import {
   McpServerNotFoundError,
   McpServerRestartFailedError,
@@ -1984,6 +1986,45 @@ describe('createServeApp workspace permissions status routes', () => {
           .filter((c) => c.locality === 'acp')
           .every((c) => c.status === 'not_started'),
       ).toBe(true);
+    });
+
+    it('keeps a failing rg probe private and logs it once across preflight polls', async () => {
+      const daemonLog = fakeDaemonLog();
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge: fakeBridge(), daemonLog },
+      );
+      const message =
+        'Command failed: /private/bin/rg\n<jemalloc>: Unsupported system page size';
+      const probe = vi
+        .spyOn(ripgrep, 'canUseRipgrep')
+        .mockImplementation(async () => {
+          throw new Error(message);
+        });
+      try {
+        for (let i = 0; i < 2; i++) {
+          const res = await request(app)
+            .get('/workspace/preflight')
+            .set('Host', `127.0.0.1:${baseOpts.port}`);
+          expect(res.status).toBe(200);
+          expect(res.body.cells).toContainEqual({
+            kind: 'ripgrep',
+            locality: 'daemon',
+            status: 'error',
+            error: 'Ripgrep could not run.',
+            hint: expect.stringContaining('See the daemon log'),
+          });
+          expect(res.text).not.toMatch(/jemalloc|private\/bin/);
+        }
+        expect(probe).toHaveBeenCalledTimes(2);
+        expect(daemonLog.error).toHaveBeenCalledExactlyOnceWith(
+          'Ripgrep availability check failed',
+          expect.objectContaining({ message }),
+        );
+      } finally {
+        probe.mockRestore();
+      }
     });
 
     it.each([true, false])('hooks write gate: paired=%s', async (paired) => {

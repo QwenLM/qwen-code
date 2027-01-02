@@ -5809,6 +5809,7 @@ async function runQwenServeImpl(
       () => primaryRef.current,
     );
     const statusProvider = runtime.createDaemonStatusProvider({
+      daemonLog,
       env: runtimeEffectiveEnv,
     });
     const workspaceModelPreferences =
@@ -7194,6 +7195,7 @@ async function runQwenServeImpl(
       const secondaryGenerationGuard = runtime.createWorkspaceGenerationGuard();
       const secondaryStatusProvider = createLazyDaemonStatusProvider(() =>
         runtime.createDaemonStatusProvider({
+          daemonLog,
           env: secondaryEnv.effectiveEnv,
         }),
       );
@@ -8246,6 +8248,7 @@ async function runQwenServeImpl(
             : {}),
           permissionAudit: permissionAuditPublisher,
           statusProvider: runtime.createDaemonStatusProvider({
+            daemonLog,
             env: wsEnv.effectiveEnv,
           }),
           ...createSameHostBridgeOptions({
@@ -8277,6 +8280,7 @@ async function runQwenServeImpl(
           assertGenerationOpen: () => generationGuard.assertOpen(),
           contextFilename: wsContextFilename,
           statusProvider: runtime.createDaemonStatusProvider({
+            daemonLog,
             env: wsEnv.effectiveEnv,
           }),
           workspaceModelPreferences: enableWorkspaceModelPreferences,

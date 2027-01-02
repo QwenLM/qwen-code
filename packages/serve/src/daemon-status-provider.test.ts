@@ -17,7 +17,9 @@
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
+import * as ripgrep from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
 import * as runtimeInfo from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import type { DaemonLogger } from './daemon-logger.js';
 import { createDaemonStatusProvider } from './daemon-status-provider.js';
 import { createDaemonWorkspaceService } from './workspace-service/index.js';
 import type {
@@ -41,11 +43,14 @@ const CTX: WorkspaceRequestContext = {
  */
 function makeWorkspaceServiceWithProvider(
   opts: {
+    daemonLog?: Pick<DaemonLogger, 'error'>;
     isChannelLive?: () => boolean;
     queryWorkspaceStatus?: DaemonWorkspaceServiceDeps['queryWorkspaceStatus'];
   } = {},
 ) {
-  const statusProvider = createDaemonStatusProvider();
+  const statusProvider = createDaemonStatusProvider({
+    daemonLog: opts.daemonLog,
+  });
   const noopQueryWorkspaceStatus: DaemonWorkspaceServiceDeps['queryWorkspaceStatus'] =
     async (_method, idle) => idle();
 
@@ -171,6 +176,72 @@ describe('DaemonWorkspaceService — daemon-host status provider integration', (
     // Still no ACP query — env is always daemon-local.
     expect(queryCount).toBe(0);
   });
+
+  it('logs a changed probe error and a recurrence after recovery independently per provider', async () => {
+    const daemonLog = { error: vi.fn() };
+    const first = createDaemonStatusProvider({ daemonLog });
+    const second = createDaemonStatusProvider({ daemonLog });
+    const denied = Object.assign(new Error('rg failed'), { code: 'EACCES' });
+    const missing = Object.assign(new Error('rg failed'), { code: 'ENOENT' });
+    const probe = vi
+      .spyOn(ripgrep, 'canUseRipgrep')
+      .mockRejectedValueOnce(denied)
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(missing)
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(missing);
+    try {
+      await first.getDaemonPreflightCells(WS_A);
+      await first.getDaemonPreflightCells(WS_A);
+      await second.getDaemonPreflightCells(WS_A);
+      await first.getDaemonPreflightCells(WS_A);
+      await first.getDaemonPreflightCells(WS_A);
+      expect(daemonLog.error.mock.calls.map(([, error]) => error.code)).toEqual(
+        ['EACCES', 'ENOENT', 'ENOENT', 'ENOENT'],
+      );
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it.each([true, false])(
+    'keeps ripgrep diagnostics out of preflight and logs them when available (logger: %s)',
+    async (hasLog) => {
+      const daemonLog = { error: vi.fn() };
+      const error = Object.assign(
+        new Error('Command failed: /private/bin/rg\nprobe stderr'),
+        { code: 'EACCES' },
+      );
+      const probe = vi
+        .spyOn(ripgrep, 'canUseRipgrep')
+        .mockRejectedValueOnce(error);
+      try {
+        const status = await makeWorkspaceServiceWithProvider(
+          hasLog ? { daemonLog } : {},
+        ).getWorkspacePreflightStatus(CTX);
+        expect(probe).toHaveBeenCalledWith(true);
+        if (hasLog) {
+          expect(daemonLog.error).toHaveBeenCalledExactlyOnceWith(
+            'Ripgrep availability check failed',
+            error,
+          );
+        }
+        expect(status.cells.find((cell) => cell.kind === 'ripgrep')).toEqual({
+          kind: 'ripgrep',
+          status: 'error',
+          errorKind: 'missing_file',
+          locality: 'daemon',
+          error: 'Ripgrep could not run.',
+          hint: hasLog
+            ? 'Install a working rg on PATH for faster searches. See the daemon log for details.'
+            : 'Install a working rg on PATH for faster searches.',
+        });
+        expect(JSON.stringify(status)).not.toContain('probe stderr');
+      } finally {
+        probe.mockRestore();
+      }
+    },
+  );
 
   it('returns daemon preflight cells with not_started ACP cells when idle', async () => {
     const service = makeWorkspaceServiceWithProvider({
