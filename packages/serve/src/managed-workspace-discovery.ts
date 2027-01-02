@@ -149,16 +149,21 @@ async function countRules(base: Directory, check: () => void) {
   return count;
 }
 
-async function countContext({ dir }: Directory, check: () => void) {
+async function countContext(base: Directory, check: () => void) {
   let count = 0;
-  for (const name of [
-    'QWEN.md',
-    'AGENTS.md',
-    path.join(QWEN_DIR, 'QWEN.local.md'),
-  ]) {
+  for (const name of ['QWEN.md', 'AGENTS.md']) {
     check();
-    if ((await optionalStat(path.join(dir, name)))?.isFile()) count++;
+    if ((await optionalStat(path.join(base.dir, name)))?.isFile()) count++;
   }
+  await descend(base, QWEN_DIR, async (config) => {
+    check();
+    if (
+      (await optionalStat(path.join(config.dir, 'QWEN.local.md')))?.isFile()
+    ) {
+      await config.verify();
+      count++;
+    }
+  });
   return count;
 }
 

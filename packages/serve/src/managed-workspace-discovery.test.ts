@@ -148,6 +148,17 @@ describe('LOCAL workspace discovery', () => {
     expect(await discover()).toEqual({ ...empty, contextFiles: 3 });
   });
 
+  it('refuses the local context slot through a symlinked config directory', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-outside-'));
+    try {
+      await fs.writeFile(path.join(outside, 'QWEN.local.md'), 'outside');
+      await fs.symlink(outside, path.join(cwd, '.qwen'), 'dir');
+      expect(await discover()).toEqual(empty);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it('skips rule directories the rule importer never reads', async () => {
     await write('.qwen/rules/a.md');
     await write('.qwen/rules/node_modules/pkg/rule.md');
@@ -195,6 +206,33 @@ describe('LOCAL workspace discovery', () => {
       clock.mockReturnValue(3000);
       return opendir(dir, options);
     });
+    expect(await discover()).not.toHaveProperty('rules');
+  });
+
+  it('omits a metric that exceeds the entry ceiling', async () => {
+    await write('.qwen/rules/ceiling-marker.md');
+    const opendir = fs.opendir;
+    vi.spyOn(fs, 'opendir').mockImplementation((async (
+      dir: Parameters<typeof opendir>[0],
+      options: Parameters<typeof opendir>[1],
+    ) => {
+      const handle = await opendir(dir, options);
+      const entries = [];
+      for await (const entry of handle) entries.push(entry);
+      if (entries.some((entry) => String(entry.name).startsWith('ceiling-'))) {
+        return (async function* () {
+          for (let index = 0; index < 4097; index++)
+            yield {
+              name: `ceiling-${index}.md`,
+              isFile: () => true,
+              isDirectory: () => false,
+            };
+        })();
+      }
+      return (async function* () {
+        yield* entries;
+      })();
+    }) as unknown as typeof fs.opendir);
     expect(await discover()).not.toHaveProperty('rules');
   });
 
