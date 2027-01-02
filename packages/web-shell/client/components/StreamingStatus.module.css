@@ -55,8 +55,17 @@
 }
 
 .compactLabel {
-  color: var(--foreground);
+  display: none;
   font-weight: 500;
+}
+
+/* Only a mounted live summary in this chat can take over the clock. */
+[data-web-shell-chat-surface]:has([data-web-shell-live-turn]) .elapsed {
+  display: none;
+}
+
+[data-web-shell-chat-surface]:has([data-web-shell-live-turn]) .compactLabel {
+  display: inline;
 }
 
 .retryStatus {

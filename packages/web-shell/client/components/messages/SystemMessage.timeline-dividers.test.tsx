@@ -57,6 +57,14 @@ describe('SystemMessage — timeline dividers', () => {
     expect(different.querySelector('[title]')?.getAttribute('title')).toBe(
       'Model · [A] Alpha → [B] Beta',
     );
+    const toggle = different.querySelector('button')!;
+    expect(toggle.getAttribute('aria-label')).toBe(
+      'Model · [A] Alpha → [B] Beta',
+    );
+    act(() => toggle.click());
+    expect(different.textContent).toBe('Model · [A] Alpha → [B] Beta');
+    act(() => toggle.click());
+    expect(different.textContent).toBe('Model · Alpha → Beta');
     expect(change('Alpha').textContent).toBe('Model · [A] Alpha → [B] Alpha');
 
     const sameRoute = render(
@@ -94,6 +102,7 @@ describe('SystemMessage — timeline dividers', () => {
     );
     expect(readonlyDoc.textContent).toBe('Model · [A] Alpha → [B] Beta');
     expect(readonlyDoc.querySelector('svg')).toBeNull();
+    expect(readonlyDoc.querySelector('button')).toBeNull();
     expect(readonlyDoc.querySelector('[data-has-icon]')).toBeNull();
   });
 

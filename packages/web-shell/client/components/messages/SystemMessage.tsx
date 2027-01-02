@@ -315,6 +315,7 @@ export const SystemMessage = memo(function SystemMessage({
   const openSession = subagentDetails?.onOpenSession;
   const [copied, flashCopied] = useCopiedFlash();
   const [taskExpanded, setTaskExpanded] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const handleCopy = useCallback(() => {
     void writeClipboardText(content)
       .then(() => {
@@ -688,9 +689,24 @@ export const SystemMessage = memo(function SystemMessage({
             ) : (
               <SlidersHorizontalIcon size={14} aria-hidden="true" />
             ))}
-          <span title={title}>
-            {!interactive && kind === 'model' ? (title ?? label) : label}
-          </span>
+          {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+          interactive &&
+          title ? (
+            <button
+              type="button"
+              className={styles.timelineDetails}
+              title={title}
+              aria-label={title}
+              aria-expanded={showDetails}
+              onClick={() => setShowDetails((shown) => !shown)}
+            >
+              {showDetails ? title : label}
+            </button>
+          ) : (
+            <span title={title}>
+              {kind === 'model' ? (title ?? label) : label}
+            </span>
+          )}
         </div>
         {timelineDivider.warning && (
           <div className={styles.timelineDividerWarning}>

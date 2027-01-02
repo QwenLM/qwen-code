@@ -317,6 +317,14 @@
   color: var(--foreground);
 }
 
+.timelineDetails {
+  min-width: 0;
+  text-align: start;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
 .timelineDividerWarning {
   color: var(--foreground);
 }

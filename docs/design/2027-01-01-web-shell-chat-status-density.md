@@ -57,7 +57,7 @@ Keep `TurnExecution` as the source for tool statistics and render the desktop tu
 - compact tool icons and counts;
 - token estimate only in the existing detail/tooltip path.
 
-The composer status row remains the actionable surface and shows a short running label plus an explicit `Stop` control. It must not repeat the full duration and tool statistics when the transcript turn row already shows them. The accessible name and cancellation keyboard behavior remain unchanged.
+The composer shows a short running label while the same chat surface contains a live turn summary. Otherwise it shows the running clock, including when a host disables turn folding or streaming pauses during an active prompt. Each pane makes this decision independently. Cancellation remains available with the same accessible name and keyboard behavior.
 
 #### Compression event presentation
 
@@ -86,7 +86,7 @@ Add a compact context header to the shared approval card using the existing `Per
 
 The card remains in the `ChatSurface` decision area. The related transcript tool row remains expanded through the existing pending-approval logic. This gives the approval card sufficient context without moving it into the virtualized list.
 
-If the request has no safe displayable command or description, show the tool name and retain the existing unavailable-content accessibility description; do not invent a command string.
+If the request has no displayable command or description, keep the existing accessibility description and show the full tool name. Let long identifiers wrap so the user can distinguish actions with a common prefix.
 
 ### P1: header and wide-screen layout
 
@@ -134,17 +134,18 @@ No `MessageList` virtualizer or scroll-follow algorithm changes are required.
 
 Production files:
 
-- `packages/web-shell/client/components/messages/SystemMessage.tsx` and `SystemMessage.module.css` for compact left-aligned compaction/model/reasoning timeline events, interactive-only icons guarded for HTML document export, and channel-prefix compaction with hover provenance.
+- `packages/web-shell/client/components/messages/SystemMessage.tsx` and `SystemMessage.module.css` render compact left-aligned events. Users can reveal full channel names and exact token counts by hover, touch or keyboard. Document export keeps channel names and omits interactive controls and icons.
 - `packages/web-shell/client/utils/modelDisplay.ts` for stripping leading `[Provider]` prefixes via `compactModelLabel`.
 - `packages/web-shell/client/components/messages/ToolApproval.tsx` and `ToolApproval.module.css` for prefixing the card header with the localized `Needs approval` status in warning accent color.
-- `packages/web-shell/client/components/StreamingStatus.tsx` and `StreamingStatus.module.css` for the `compact` composer status mode that omits duplicated turn duration while preserving cancellation and token indicators.
-- `packages/web-shell/client/components/ChatModelLabel.tsx`, `ChatContextHeader.tsx`/CSS, `ChatPane.tsx`, and `App.tsx` for the read-only header model chip across main and split panes.
+- `packages/web-shell/client/components/MessageList.tsx` marks live turn summaries. `StreamingStatus.tsx` and `StreamingStatus.module.css` use that marker to avoid duplicate durations while preserving cancellation and token indicators.
+- `packages/web-shell/client/components/ChatModelLabel.tsx`, `ChatContextHeader.tsx`/CSS, `ChatPane.tsx`/CSS, and `App.tsx` for the read-only header model chip across main and split panes. Split headers reserve space for branch and PR information before showing the model.
 
 Tests:
 
 - `packages/web-shell/client/components/messages/SystemMessage.timeline-dividers.test.tsx`
 - `packages/web-shell/client/components/ChatPane.split-header.test.tsx`
-- `packages/web-shell/client/components/StreamingStatus.test.tsx`
+- `packages/web-shell/client/e2e/web-shell.mcp-approval.spec.ts`
+- `packages/web-shell/client/e2e/web-shell.smoke.spec.ts`
 - `packages/web-shell/client/e2e/web-shell.loading-phrases.spec.ts`
 - Existing `SystemMessage`, `ToolApproval`, `ChatContextHeader`, `TurnExecution`, `ComposerCompressionStrip`, and Web Shell Chromium E2E suites.
 

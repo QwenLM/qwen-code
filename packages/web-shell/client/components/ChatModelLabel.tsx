@@ -5,33 +5,28 @@
  */
 
 import { useI18n } from '../i18n';
-import { compactModelLabel } from '../utils/modelDisplay';
-import { formatModelDividerName } from '../utils/timeline-dividers';
-
-export function resolveChatModelLabel(
-  modelId: string | undefined,
-  models: readonly { id: string; label: string }[],
-): { shortLabel: string; fullLabel: string } | null {
-  if (!modelId) return null;
-  const fullLabel = formatModelDividerName(
-    modelId,
-    models.find((model) => model.id === modelId)?.label,
-  );
-  if (!fullLabel || fullLabel.startsWith('qwen-route:')) return null;
-  return { shortLabel: compactModelLabel(fullLabel), fullLabel };
-}
+import { compactModelLabel, getModelDisplayName } from '../utils/modelDisplay';
+import {
+  formatModelDividerName,
+  type ModelCatalogLabelEntry,
+  resolveModelLabelFromCatalog,
+} from '../utils/timeline-dividers';
 
 export function ChatModelLabel({
   modelId,
-  models,
+  models = [],
 }: {
   modelId?: string;
-  models: readonly { id: string; label: string }[];
+  models?: readonly ModelCatalogLabelEntry[];
 }) {
   const { t } = useI18n();
-  const resolved = resolveChatModelLabel(modelId, models);
-  if (!resolved) return null;
-  const title = `${t('agent.modelLabel')}${resolved.fullLabel}`;
+  const label = resolveModelLabelFromCatalog(models, modelId);
+  const fullLabel = formatModelDividerName(
+    modelId,
+    label && getModelDisplayName(label),
+  );
+  if (!fullLabel || fullLabel.startsWith('qwen-route:')) return null;
+  const title = `${t('agent.modelLabel')}${fullLabel}`;
   return (
     <span
       data-web-shell-chat-model=""
@@ -39,7 +34,7 @@ export function ChatModelLabel({
       title={title}
     >
       <span className="sr-only">{title}</span>
-      <bdi aria-hidden="true">{resolved.shortLabel}</bdi>
+      <bdi aria-hidden="true">{compactModelLabel(fullLabel)}</bdi>
     </span>
   );
 }

@@ -3,6 +3,7 @@ import {
   assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
+  userTextEvent,
 } from './utils/mockDaemon';
 import { completeReplay } from './visuals/harness';
 
@@ -11,7 +12,9 @@ for (const theme of ['light', 'dark'] as const) {
     page,
   }, testInfo) => {
     const phrase = 'Host loading phrase';
-    const scenario = createWebShellDaemonScenario();
+    const scenario = createWebShellDaemonScenario({
+      events: [userTextEvent('Check the workspace', { id: 1 })],
+    });
     // Even if an older daemon or settings file still sends the deprecated key
     // set to true, rotating loading phrases must never render.
     scenario.settings.settings.push({
@@ -48,10 +51,8 @@ for (const theme of ['light', 'dark'] as const) {
       );
     await stream();
     const meta = page
-      .locator(
-        '[data-web-shell-streaming-status][data-streaming-status-mode="compact"] > span',
-      )
-      .filter({ hasText: /Processing.*esc to cancel$/ });
+      .locator('[data-web-shell-streaming-status] > span')
+      .filter({ hasText: /esc to cancel$/ });
     await expect(meta).toBeVisible();
     // The cancel hint is a real, enabled stop button, not just a keyboard
     // caption (a disabled hint would still be visible).
@@ -60,8 +61,10 @@ for (const theme of ['light', 'dark'] as const) {
     ).toBeEnabled();
     const status = meta.locator('..');
     const expectCleanPresentation = async () => {
+      await expect(page.locator('[data-turn-duration]')).toBeVisible();
       await expect(meta).toHaveText(
         /^Processing · [↑↓] [\d.]+k? tok · esc to cancel$/,
+        { useInnerText: true },
       );
       await expect
         .poll(() =>
@@ -100,6 +103,58 @@ for (const theme of ['light', 'dark'] as const) {
     await page.screenshot({
       path: testInfo.outputPath(`streaming-status-removed-narrow-${theme}.png`),
     });
+  });
+}
+
+for (const collapse of [true, false]) {
+  test(`keeps one live clock through a silent gap (folding ${collapse})`, async ({
+    page,
+  }, testInfo) => {
+    const scenario = createWebShellDaemonScenario({
+      events: [userTextEvent('Check the workspace', { id: 1 })],
+    });
+    scenario.sessions[0] = { ...scenario.sessions[0], hasActivePrompt: true };
+    const daemon = await installMockDaemon(page, scenario, {
+      baseURL: String(testInfo.project.use.baseURL),
+    });
+    const params = new URLSearchParams({
+      sessionId: scenario.sessionId,
+      collapseCompletedTurns: String(collapse),
+      sidebar: 'false',
+    });
+    await page.clock.install();
+    await page.goto(`/e2e/settings-harness.html?${params}`);
+    await completeReplay(
+      page,
+      daemon,
+      scenario.sessionId,
+      scenario.events.length,
+    );
+    const status = page.locator('[data-web-shell-streaming-status]');
+    const duration = page.locator('[data-turn-duration]');
+    await expect(status).toBeVisible();
+    await daemon.sendEvent(
+      assistantTextEvent('Working on it.', {
+        id: 2,
+        sessionId: scenario.sessionId,
+      }),
+    );
+    await expect(page.locator('[data-web-shell-message-list]')).toContainText(
+      'Working on it.',
+    );
+    await expect(duration).toHaveCount(collapse ? 1 : 0);
+    await expect(status).toContainText(collapse ? 'Processing' : /\d+s/, {
+      useInnerText: true,
+    });
+    await page.clock.fastForward(5000);
+    await expect(duration).toHaveCount(0);
+    await expect(status).toContainText(/\d+s/, { useInnerText: true });
+    const seconds = async () =>
+      Number((await status.innerText()).match(/(\d+)s/)?.[1]);
+    const before = await seconds();
+    expect(before).toBeGreaterThanOrEqual(5);
+    await page.clock.fastForward(2000);
+    await expect.poll(seconds).toBeGreaterThan(before);
   });
 }
 

@@ -35,8 +35,6 @@ interface StreamingStatusProps {
    */
   hasActivePrompt?: boolean;
   showResponseTokensPerSecond?: boolean;
-  /** Keep the composer status line compact when the transcript owns duration. */
-  compact?: boolean;
   /**
    * Cancels the in-flight turn. When provided, the cancel hint renders as a
    * stop button instead of plain text; without it the button stays disabled.
@@ -95,7 +93,6 @@ export function StreamingStatus({
   onRetryNow,
   hasActivePrompt,
   showResponseTokensPerSecond = false,
-  compact = false,
   onCancel,
   cancelArmed = false,
   compression,
@@ -114,7 +111,9 @@ export function StreamingStatus({
   const { t } = useI18n();
   const estimateDescriptionId = useId();
   const backgroundDescriptionId = useId();
-  const [elapsed, setElapsed] = useState(0);
+  const [elapsed, setElapsed] = useState(() =>
+    startedAt === undefined ? 0 : elapsedSeconds(startedAt),
+  );
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
   const [, setRetryTick] = useState(0);
@@ -301,7 +300,6 @@ export function StreamingStatus({
         className={styles.status}
         data-web-shell-streaming-status=""
         data-compression-status={isCompressing ? 'compressing' : undefined}
-        data-streaming-status-mode={compact ? 'compact' : undefined}
         data-has-background-label={
           !isCompressing && backgroundStatus ? '' : undefined
         }
@@ -366,12 +364,15 @@ export function StreamingStatus({
                 </span>
               ) : (
                 <>
-                  {!compact || backgroundStatus ? (
+                  {backgroundStatus ? (
                     timeStr
                   ) : (
-                    <span className={styles.compactLabel}>
-                      {t('turn.processing')}
-                    </span>
+                    <>
+                      <span className={styles.elapsed}>{timeStr}</span>
+                      <span className={styles.compactLabel}>
+                        {t('turn.processing')}
+                      </span>
+                    </>
                   )}
                   {tokenStr}
                   {tokenRateStr}

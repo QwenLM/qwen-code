@@ -379,11 +379,18 @@ describe('ChatPane split header and reconnect', () => {
     expect(container!.textContent).not.toContain('qwen-route:one');
     connectionState.models = [{ id: 'qwen-route:one', label: '[A] Alpha' }];
     rerender();
-    expect(
-      container!.querySelector('[data-web-shell-pane-meta]'),
-    ).not.toBeNull();
+    expect(container!.querySelector('[data-web-shell-pane-meta]')).toBeNull();
     expect(model()?.getAttribute('title')).toContain('[A] Alpha');
     expect(model()?.querySelector('bdi')?.textContent).toBe('Alpha');
+    expect(model()?.querySelector('.sr-only')?.textContent).toBe(
+      'Model: [A] Alpha',
+    );
+    connectionState.models = [
+      { id: 'qwen-route:one', baseModelId: 'base', label: '[A] Alpha' },
+    ];
+    connectionState.currentModel = 'base';
+    rerender();
+    expect(model()?.getAttribute('title')).toContain('[A] Alpha');
     connectionState.currentModel = 'Beta';
     rerender();
     expect(model()?.getAttribute('title')).toContain('Beta');
@@ -565,6 +572,7 @@ describe('ChatPane split header and reconnect', () => {
   });
 
   it('renders read-only branch and PR meta chips and the Open in chat action', () => {
+    connectionState.currentModel = 'Alpha';
     const onOpenInChat = vi.fn();
     render({
       title: 'Split Feature',
@@ -593,6 +601,9 @@ describe('ChatPane split header and reconnect', () => {
     expect(
       container!.querySelector('[data-testid="pane-meta-pr"]')?.textContent,
     ).toBe('#202');
+    const model = container!.querySelector('[data-web-shell-chat-model]');
+    expect(model).not.toBeNull();
+    expect(model?.closest('[data-web-shell-pane-meta]')).toBeNull();
 
     const openBtn = container!.querySelector<HTMLButtonElement>(
       '[data-testid="pane-open-in-chat"]',

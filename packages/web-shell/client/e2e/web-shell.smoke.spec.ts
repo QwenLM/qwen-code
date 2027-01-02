@@ -96,6 +96,13 @@ test('loads replayed transcript and connects to fake daemon @smoke', async ({
 
   await gotoSession(page, scenario, daemon);
 
+  const model = page.locator('[data-web-shell-chat-model]');
+  await expect(model).toBeVisible();
+  await expect(model.locator('bdi')).toHaveText('Qwen Test');
+  await expect(model.locator('.sr-only')).toHaveText('Model: Qwen Test');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(model).toBeHidden();
+
   await expect(page.locator('[data-web-shell-message-list]')).toContainText(
     'Hello from replay',
   );

@@ -57,7 +57,7 @@
 - 紧凑工具图标与计数；
 - token 估算只在现有详情/tooltip 路径显示。
 
-输入框状态行继续作为可操作表面，显示短运行文案和明确的 `停止` 控件。当时间线回合行已经显示完整时长和工具统计时，输入框状态行不再重复它们。无障碍名称和取消的键盘行为保持不变。
+当同一聊天区域内有实时回合摘要时，输入框状态行显示简短的运行提示。没有实时摘要时，输入框继续显示耗时，包括宿主关闭回合折叠或请求仍在处理但流式输出暂停的情况。每个分栏独立判断。取消操作的无障碍名称和键盘行为保持不变。
 
 #### 压缩事件展示
 
@@ -86,7 +86,7 @@
 
 卡片仍位于 `ChatSurface` 决策区。相关时间线工具行继续通过现有 pending-approval 逻辑保持展开。这样无需把授权卡片移动到虚拟列表中，也能提供足够上下文。
 
-如果请求没有安全可展示的命令或描述，则显示工具名称，并保留现有不可用内容的无障碍描述；不凭空生成命令字符串。
+如果请求没有可展示的命令或描述，保留现有无障碍说明并显示完整工具名。长标识符可以换行，方便用户区分前缀相同的操作。
 
 ### P1：头部和宽屏布局
 
@@ -134,17 +134,18 @@
 
 生产文件：
 
-- `packages/web-shell/client/components/messages/SystemMessage.tsx` 与 `SystemMessage.module.css`：将压缩/模型/推理时间线事件改为左对齐紧凑行，用内联守卫在 HTML 文档导出中裁掉仅交互模式显示的图标，并收敛 `[Provider]` 前缀同时保留悬停完整来源。
+- `packages/web-shell/client/components/messages/SystemMessage.tsx` 与 `SystemMessage.module.css` 将事件改为左对齐紧凑行。用户可通过悬停、触摸或键盘查看完整通道名和精确 token 数。文档导出保留通道名，省略交互控件和图标。
 - `packages/web-shell/client/utils/modelDisplay.ts`：新增 `compactModelLabel` 剥离前置 `[Provider]` 前缀。
 - `packages/web-shell/client/components/messages/ToolApproval.tsx` 与 `ToolApproval.module.css`：授权卡片标题前缀本地化「待审批」状态并使用警示语义色。
-- `packages/web-shell/client/components/StreamingStatus.tsx` 与 `StreamingStatus.module.css`：新增 `compact` 模式在输入框状态行省略重复的回合耗时，同时保留取消入口与 token 估算。
-- `packages/web-shell/client/components/ChatModelLabel.tsx`、`ChatContextHeader.tsx`/CSS、`ChatPane.tsx` 与 `App.tsx`：在主聊天头部与分栏头部显示只读当前模型胶囊。
+- `packages/web-shell/client/components/MessageList.tsx` 标记实时回合摘要。`StreamingStatus.tsx` 与 `StreamingStatus.module.css` 根据此标记避免重复显示耗时，同时保留取消入口与 token 估算。
+- `packages/web-shell/client/components/ChatModelLabel.tsx`、`ChatContextHeader.tsx`/CSS、`ChatPane.tsx`/CSS 与 `App.tsx`：在主聊天头部与分栏头部显示只读当前模型胶囊。分栏头部优先为分支和 PR 信息预留空间。
 
 测试：
 
 - `packages/web-shell/client/components/messages/SystemMessage.timeline-dividers.test.tsx`
 - `packages/web-shell/client/components/ChatPane.split-header.test.tsx`
-- `packages/web-shell/client/components/StreamingStatus.test.tsx`
+- `packages/web-shell/client/e2e/web-shell.mcp-approval.spec.ts`
+- `packages/web-shell/client/e2e/web-shell.smoke.spec.ts`
 - `packages/web-shell/client/e2e/web-shell.loading-phrases.spec.ts`
 - 既有 `SystemMessage`、`ToolApproval`、`ChatContextHeader`、`TurnExecution`、`ComposerCompressionStrip` 及 Web Shell Chromium E2E 套件。
 
