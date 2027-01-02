@@ -352,6 +352,8 @@ it('clears an unused restore once the child has user interaction', async () => {
     renderSideTask({ draft });
   });
   expect(draft.restore).toBeUndefined();
+  expect(latestChatPaneProps.current).toBeDefined();
+  expect(latestChatPaneProps.current?.['sideTaskDraft']).toBeUndefined();
 });
 
 it('hands a ready restore draft to ChatPane', async () => {

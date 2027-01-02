@@ -102,12 +102,13 @@ export function useSideTaskFirstSubmit(options: {
       restore.draft.restoreOwner = token;
       queueMicrotask(() => {
         if (mounted.current) return;
-        if (restore.draft.restore !== restore.pending) return;
-        if (restore.draft.preparingOwner === token) {
+        const owned = restore.draft.preparingOwner === token;
+        if (owned) {
           restore.draft.preparing = false;
           restore.draft.preparingOwner = undefined;
         }
-        for (const listener of restore.draft.listeners ?? []) listener();
+        if (owned || restore.draft.restore === restore.pending)
+          for (const listener of restore.draft.listeners ?? []) listener();
       });
     };
   }, []);
@@ -278,12 +279,26 @@ export function useSideTaskFirstSubmit(options: {
             (completed) => {
               if (!mounted.current) return;
               if (!completed) {
-                suspend();
+                if (
+                  latest.current.draft === draft &&
+                  latest.current.sessionId === sessionId
+                )
+                  suspend();
+                else finish();
                 return;
               }
               finish();
             },
             (error) => {
+              if (!mounted.current) return;
+              if (
+                !current() &&
+                latest.current.draft === draft &&
+                latest.current.sessionId === sessionId
+              ) {
+                suspend();
+                return;
+              }
               if (current())
                 options.reportError(error, t('sideTask.promptFailed'));
               finish();

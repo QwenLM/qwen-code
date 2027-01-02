@@ -520,7 +520,7 @@ function SideTaskSession({
   ]);
 
   const pending = draft?.pending;
-  const restore = draft?.restore;
+  const restore = hasUserInteraction ? undefined : draft?.restore;
   const recoverable = pending ?? restore;
   const { workflow, mode, plan } = recoverable?.choices ?? {};
   const workflowReady =

@@ -590,6 +590,55 @@ it('reports a restore mode refusal without submitting', async () => {
   });
 });
 
+it('suspends restore when setMode refuses after becoming blocked', async () => {
+  const { options, run } = handoff();
+  const setting = Promise.withResolvers<void>();
+  const modeGate = Promise.withResolvers<boolean>();
+  options.actions.setModel
+    .mockReturnValueOnce(setting.promise)
+    .mockResolvedValue(undefined);
+  options.setMode.mockReturnValueOnce(modeGate.promise);
+  options.draft.pending!.images = undefined;
+  options.draft.pending!.files = undefined;
+  options.draft.pending!.choices = { model: 'model', mode: 'auto' };
+  let first: ReturnType<typeof run>;
+  await act(async () => {
+    first = run();
+  });
+  first!.unmount();
+  let second: ReturnType<typeof run>;
+  await act(async () => {
+    second = run();
+    for (let index = 0; index < 4; index++) await Promise.resolve();
+  });
+  expect(options.setMode).toHaveBeenCalledOnce();
+  options.blocked = true;
+  await act(async () => {
+    second!.rerender();
+  });
+  await act(async () => {
+    modeGate.resolve(false);
+    for (let index = 0; index < 4; index++) await Promise.resolve();
+  });
+  expect(options.draft.restore).toMatchObject({
+    choices: expect.objectContaining({ model: 'model' }),
+  });
+  expect(options.draft.preparing).toBe(false);
+  expect(options.reportError).not.toHaveBeenCalled();
+  options.blocked = false;
+  await act(async () => {
+    second!.rerender();
+    for (let index = 0; index < 6; index++) await Promise.resolve();
+  });
+  expect(options.draft.restore).toBeUndefined();
+  expect(options.setMode).toHaveBeenCalledTimes(2);
+  expect(options.submit).not.toHaveBeenCalled();
+  await act(async () => {
+    setting.resolve();
+    await Promise.resolve();
+  });
+});
+
 it('reports a restore choice failure without submitting', async () => {
   const { options, run } = handoff();
   const setting = Promise.withResolvers<void>();
@@ -654,6 +703,10 @@ it('repopulates a fresh empty editor from restore', async () => {
 
 type GuardEditor = ReturnType<typeof handoff>['editor'];
 it.each([
+  [
+    'shell mode is already active',
+    (editor: GuardEditor) => editor.isShellMode.mockReturnValue(true),
+  ],
   ['attachments', (editor: GuardEditor) => editor.restoreImages([images[0]])],
   [
     'composer tags',
