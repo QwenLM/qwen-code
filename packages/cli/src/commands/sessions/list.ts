@@ -15,6 +15,7 @@ import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
 } from '../../runtime/agent-session-source.js';
+import { truncateText as truncate } from '../../ui/utils/sessionPickerUtils.js';
 import { escapeAnsiCtrlCodes } from '../../ui/utils/textUtils.js';
 import { initSessionService } from './common.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
@@ -63,30 +64,6 @@ function padDisplay(str: string, width: number): string {
   const currentWidth = stringWidth(str);
   if (currentWidth >= width) return str;
   return str + ' '.repeat(width - currentWidth);
-}
-
-/**
- * Truncate a string to at most `maxLen` *display columns*.
- * Appends "..." when truncation occurs and maxLen > 3.
- *
- * Unlike String.prototype.slice this iterates by code point and measures
- * each glyph with string-width, so CJK characters are handled correctly.
- */
-function truncate(str: string, maxLen: number): string {
-  const width = stringWidth(str);
-  if (width <= maxLen) return str;
-
-  const suffix = maxLen > 3 ? '...' : '';
-  const target = maxLen - stringWidth(suffix);
-
-  let result = '';
-  let w = 0;
-  for (const char of str) {
-    w += stringWidth(char);
-    if (w > target) break;
-    result += char;
-  }
-  return result + suffix;
 }
 
 function outputHuman(items: SessionListItem[]): void {

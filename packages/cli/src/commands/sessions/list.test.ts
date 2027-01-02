@@ -305,6 +305,58 @@ describe('sessions list command', () => {
     expect(dataLine).not.toContain(longCjk);
   });
 
+  it.each(['👩‍💻', '1️⃣'])(
+    'keeps %s intact at the title cutoff and aligns the branch',
+    async (emoji) => {
+      // Leave two display cells for the emoji before the three dots.
+      const title = 'a'.repeat(TITLE_COL - 5) + emoji;
+      mockListSessions.mockResolvedValue({
+        items: [{ ...sampleSession, customTitle: title + ' more' }],
+        hasMore: false,
+      });
+
+      await handleList({});
+
+      expect(mockWriteStdoutLine.mock.calls[1][0]).toContain(
+        `${title}... ${sampleSession.gitBranch}`,
+      );
+    },
+  );
+
+  it.each(['👩‍💻', '1️⃣'])(
+    'drops the whole %s when only one title cell remains and aligns the branch',
+    async (emoji) => {
+      const prefix = 'a'.repeat(TITLE_COL - 4);
+      mockListSessions.mockResolvedValue({
+        items: [{ ...sampleSession, customTitle: `${prefix}${emoji} more` }],
+        hasMore: false,
+      });
+
+      await handleList({});
+
+      const [[header], [row]] = mockWriteStdoutLine.mock.calls;
+      // One padding space after the dots, then the column separator.
+      expect(row).toContain(`${prefix}...  ${sampleSession.gitBranch}`);
+      expect(row.indexOf(sampleSession.gitBranch)).toBe(
+        header.indexOf('BRANCH'),
+      );
+    },
+  );
+
+  it('leaves a title exactly as wide as the column unchanged', async () => {
+    const title = 'a'.repeat(TITLE_COL - 2) + '👩‍💻';
+    mockListSessions.mockResolvedValue({
+      items: [{ ...sampleSession, customTitle: title }],
+      hasMore: false,
+    });
+
+    await handleList({});
+
+    expect(mockWriteStdoutLine.mock.calls[1][0]).toContain(
+      `${title} ${sampleSession.gitBranch}`,
+    );
+  });
+
   // --- sanitize() tests ---
 
   it('should strip CR, LF, and TAB from prompt in human output', async () => {
