@@ -269,7 +269,6 @@ export interface ServeContextMessageIndexEntry {
   previewText: string;
   partCount: number;
   parts: ServeContextMessagePartSummary[];
-  promptId?: string;
   hasMedia: boolean;
   /** Present when the entry belongs to a compressed prefix block. */
   isCompressedPrefix?: boolean;

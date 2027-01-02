@@ -313,7 +313,6 @@ export interface ContextMessageIndexEntry {
   previewText: string;
   partCount: number;
   parts: ContextMessagePartSummary[];
-  promptId?: string;
   hasMedia: boolean;
   /** Present when the entry belongs to a compressed prefix block. */
   isCompressedPrefix?: boolean;

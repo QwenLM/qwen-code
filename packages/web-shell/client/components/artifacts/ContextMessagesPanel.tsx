@@ -74,7 +74,7 @@ export function ContextMessagesPanel({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<{
     sessionId: string;
-    kind: 'load' | 'stale';
+    kind: 'load' | 'load_more' | 'stale';
   } | null>(null);
   const [selected, setSelected] = useState<{
     index: number;
@@ -174,7 +174,7 @@ export function ContextMessagesPanel({
       });
       if (id !== requestRef.current) return;
       if (next.sessionId !== sessionId) {
-        setError({ sessionId, kind: 'load' });
+        setError({ sessionId, kind: 'load_more' });
         return;
       }
       if (next.snapshotRevision !== activeStatus.snapshotRevision) {
@@ -200,7 +200,7 @@ export function ContextMessagesPanel({
         return fresh.length > 0 ? [...current, ...fresh] : current;
       });
     } catch {
-      if (id === requestRef.current) setError({ sessionId, kind: 'load' });
+      if (id === requestRef.current) setError({ sessionId, kind: 'load_more' });
     } finally {
       if (id === requestRef.current) setLoadingMore(false);
     }
@@ -337,17 +337,26 @@ export function ContextMessagesPanel({
       </div>
       {activeError && (
         <div
-          role={activeError === 'load' ? 'alert' : 'status'}
+          role={activeError === 'stale' ? 'status' : 'alert'}
           className="flex flex-wrap items-center gap-2 text-xs"
         >
-          <span>{activeError === 'load' ? copy.unavailable : copy.stale}</span>
+          <span>
+            {activeError === 'load_more'
+              ? copy.loadMoreFailed
+              : activeError === 'load'
+                ? copy.unavailable
+                : copy.stale}
+          </span>
           <Button
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => void loadFirst()}
+            disabled={loading || loadingMore}
+            onClick={() =>
+              void (activeError === 'load_more' ? loadMore() : loadFirst())
+            }
           >
-            {activeError === 'load' ? copy.retry : t('common.refresh')}
+            {activeError === 'stale' ? t('common.refresh') : copy.retry}
           </Button>
         </div>
       )}
@@ -500,17 +509,19 @@ export function ContextMessagesPanel({
           })}
         </ul>
       )}
-      {activeStatus?.hasMore && activeError !== 'stale' && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={loading || loadingMore}
-          onClick={() => void loadMore()}
-        >
-          {loadingMore ? t('common.loading') : copy.loadMore}
-        </Button>
-      )}
+      {activeStatus?.hasMore &&
+        activeError !== 'stale' &&
+        activeError !== 'load_more' && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loading || loadingMore}
+            onClick={() => void loadMore()}
+          >
+            {loadingMore ? t('common.loading') : copy.loadMore}
+          </Button>
+        )}
     </section>
   );
 }

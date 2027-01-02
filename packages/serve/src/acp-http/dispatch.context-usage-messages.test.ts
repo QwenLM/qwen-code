@@ -9,9 +9,14 @@ import { getServeHost, setServeHost } from '../host.js';
 import { AcpDispatcher } from './dispatch.js';
 
 describe('ACP HTTP context message window dispatch', () => {
-  it.each([true, false])(
-    'advertises inspection methods only for supporting hosts (%s)',
-    (supported) => {
+  it.each([
+    { item: false, messages: false },
+    { item: true, messages: false },
+    { item: false, messages: true },
+    { item: true, messages: true },
+  ])(
+    'advertises each context inspection method from its own host flag (item=$item, messages=$messages)',
+    ({ item, messages }) => {
       type Deps = ConstructorParameters<typeof AcpDispatcher>;
       const dispatcher = new AcpDispatcher(
         {} as Deps[0],
@@ -25,8 +30,8 @@ describe('ACP HTTP context message window dispatch', () => {
       try {
         setServeHost({
           ...host,
-          supportsContextUsageItem: supported,
-          supportsContextUsageMessages: supported,
+          supportsContextUsageItem: item,
+          supportsContextUsageMessages: messages,
         });
         const caps = dispatcher.buildInitializeResult('client')[
           'agentCapabilities'
@@ -35,11 +40,9 @@ describe('ACP HTTP context message window dispatch', () => {
         };
         const methods = caps._meta.qwen.methods;
         expect(methods).toContain('_qwen/session/context_usage');
-        expect(methods.includes('_qwen/session/context_usage_item')).toBe(
-          supported,
-        );
+        expect(methods.includes('_qwen/session/context_usage_item')).toBe(item);
         expect(methods.includes('_qwen/session/context_usage_messages')).toBe(
-          supported,
+          messages,
         );
       } finally {
         setServeHost(host);

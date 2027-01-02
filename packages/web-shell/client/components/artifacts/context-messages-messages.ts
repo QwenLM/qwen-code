@@ -39,6 +39,7 @@ interface MessagesCopy {
   filters: Record<MessageFilter, string>;
   sorts: Record<MessageSort, string>;
   loadMore: string;
+  loadMoreFailed: string;
   billedSkills: string;
   media: string;
   entries: string;
@@ -70,6 +71,7 @@ export const contextMessagesMessages: Record<string, MessagesCopy> = {
     },
     sorts: { order: 'Window order', tokens_desc: 'Largest first' },
     loadMore: 'Load more',
+    loadMoreFailed: 'Failed to load more messages.',
     billedSkills: 'billed under Skills',
     media: 'Media',
     entries: 'Entries',
@@ -118,12 +120,13 @@ export const contextMessagesMessages: Record<string, MessagesCopy> = {
     },
     sorts: { order: '窗口顺序', tokens_desc: '占用从高到低' },
     loadMore: '加载更多',
+    loadMoreFailed: '加载更多消息失败。',
     billedSkills: '计入 Skills',
     media: '媒体',
     entries: '条目',
     totalTokens: '估算 token',
     compressedPrefix: '压缩前缀',
-    showAllParts: '全部 parts',
+    showAllParts: '全部片段',
     stale: '上下文已更新，请刷新重新加载。',
     retry: '重试',
     kinds: {
@@ -166,12 +169,13 @@ export const contextMessagesMessages: Record<string, MessagesCopy> = {
     },
     sorts: { order: '視窗順序', tokens_desc: '佔用由高至低' },
     loadMore: '載入更多',
+    loadMoreFailed: '載入更多訊息失敗。',
     billedSkills: '計入 Skills',
     media: '媒體',
     entries: '項目',
     totalTokens: '估算 token',
     compressedPrefix: '壓縮前綴',
-    showAllParts: '全部 parts',
+    showAllParts: '全部片段',
     stale: '上下文已更新，請重新整理載入。',
     retry: '重試',
     kinds: {
@@ -215,6 +219,7 @@ export const contextMessagesMessages: Record<string, MessagesCopy> = {
     },
     sorts: { order: 'Порядок окна', tokens_desc: 'Сначала крупные' },
     loadMore: 'Загрузить ещё',
+    loadMoreFailed: 'Не удалось загрузить ещё сообщения.',
     billedSkills: 'учтено в Skills',
     media: 'Медиа',
     entries: 'Записи',
@@ -263,6 +268,7 @@ export const contextMessagesMessages: Record<string, MessagesCopy> = {
     },
     sorts: { order: 'ترتيب النافذة', tokens_desc: 'الأكبر أولاً' },
     loadMore: 'تحميل المزيد',
+    loadMoreFailed: 'تعذّر تحميل المزيد من الرسائل.',
     billedSkills: 'محسوبة ضمن Skills',
     media: 'وسائط',
     entries: 'الإدخالات',
@@ -312,6 +318,7 @@ export const contextMessagesMessages: Record<string, MessagesCopy> = {
     },
     sorts: { order: 'ウィンドウ順', tokens_desc: 'トークンが多い順' },
     loadMore: 'さらに読み込む',
+    loadMoreFailed: 'さらにメッセージを読み込めませんでした。',
     billedSkills: 'Skills に計上',
     media: 'メディア',
     entries: 'エントリ',

@@ -110,7 +110,6 @@ export interface DaemonContextMessageIndexEntry {
   previewText: string;
   partCount: number;
   parts: DaemonContextMessagePartSummary[];
-  promptId?: string;
   hasMedia: boolean;
   isCompressedPrefix?: boolean;
 }

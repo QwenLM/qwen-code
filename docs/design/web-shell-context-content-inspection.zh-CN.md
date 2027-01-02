@@ -313,7 +313,6 @@ export interface ContextMessageIndexEntry {
   previewText: string;
   partCount: number;
   parts: ContextMessagePartSummary[];
-  promptId?: string;
   hasMedia: boolean;
   /** 属于压缩前缀块时为 true。 */
   isCompressedPrefix?: boolean;

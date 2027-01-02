@@ -271,6 +271,11 @@ it('filters, sorts and paginates the message index', async () => {
     expect.arrayContaining([3, 7, 9]),
   );
 
+  const userModel = await readContextUsageMessages(config, {
+    filter: 'user_model',
+  });
+  expect(userModel.entries.map((entry) => entry.index)).toEqual([3, 6, 11]);
+
   const sorted = await readContextUsageMessages(config, {
     sort: 'tokens_desc',
     limit: 100,
@@ -485,13 +490,33 @@ it('recursively redacts nested media and thought signatures inside functionRespo
 });
 
 it('resists delimiter injection and metadata changes in snapshotRevision', async () => {
-  const single = fixture([{ role: 'user', parts: [{ text: 'a\x1et:b' }] }]);
-  const split = fixture([
-    { role: 'user', parts: [{ text: 'a' }, { text: 'b' }] },
+  // Equal part counts & token lengths so naive delimiter joining (`;` or `\x1e`)
+  // produces identical hash input bytes and collides.
+  const semiA = fixture([
+    { role: 'user', parts: [{ text: 'a;text;;t;b' }, { text: 'c' }] },
   ]);
-  expect(
-    (await readContextUsageMessages(single, {})).snapshotRevision,
-  ).not.toBe((await readContextUsageMessages(split, {})).snapshotRevision);
+  const semiB = fixture([
+    { role: 'user', parts: [{ text: 'a' }, { text: 'b;text;;t;c' }] },
+  ]);
+  expect((await readContextUsageMessages(semiA, {})).snapshotRevision).not.toBe(
+    (await readContextUsageMessages(semiB, {})).snapshotRevision,
+  );
+
+  const rsA = fixture([
+    {
+      role: 'user',
+      parts: [{ text: 'a\x1etext\x1e\x1et\x1eb' }, { text: 'c' }],
+    },
+  ]);
+  const rsB = fixture([
+    {
+      role: 'user',
+      parts: [{ text: 'a' }, { text: 'b\x1etext\x1e\x1et\x1ec' }],
+    },
+  ]);
+  expect((await readContextUsageMessages(rsA, {})).snapshotRevision).not.toBe(
+    (await readContextUsageMessages(rsB, {})).snapshotRevision,
+  );
 
   const plain = fixture([{ role: 'user', parts: [{ text: 'same' }] }]);
   const recalled = fixture([
@@ -650,9 +675,20 @@ it('handles circular values, BigInt, toJSON traps, __proto__ keys, and malformed
   expect(detail?.content).toContain('kept');
   expect(detail?.content).not.toContain('TOJSON_LEAK_BASE64');
   expect(detail?.content).not.toContain('TOJSON_LEAK_SIG');
+  const decoded = JSON.parse(detail!.content) as {
+    response: { protoTrap: Record<string, unknown> };
+  };
+  expect(
+    Object.prototype.hasOwnProperty.call(
+      decoded.response.protoTrap,
+      '__proto__',
+    ),
+  ).toBe(true);
+  expect(decoded.response.protoTrap['__proto__']).toEqual({ polluted: true });
+  expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
 });
 
-it('survives throwing getters, deep nesting, wide shared DAGs, Date/boxed primitives, and dual media fields', async () => {
+it('survives throwing getters, deep nesting, node-budget truncation, Date/boxed primitives, and dual media fields', async () => {
   const throwing = {
     ok: 'yes',
     get boom(): string {
@@ -661,8 +697,9 @@ it('survives throwing getters, deep nesting, wide shared DAGs, Date/boxed primit
   };
   let deep: unknown = 'leaf';
   for (let i = 0; i < 64; i++) deep = [deep];
-  let dag: unknown = { v: 1 };
-  for (let i = 0; i < 14; i++) dag = [dag, dag];
+  // 12,000 tiny numbers exhaust the 10,000-node budget (~80 KB) without
+  // reaching the 128 KiB char budget or the 256 KiB inspector byte clamp.
+  const manyNodes = Array.from({ length: 12_000 }, () => 1);
   const boxed = {
     at: new Date('2027-01-02T00:00:00.000Z'),
     invalidDate: new Date(NaN),
@@ -677,7 +714,7 @@ it('survives throwing getters, deep nesting, wide shared DAGs, Date/boxed primit
         {
           functionResponse: {
             name: 'hostile',
-            response: { throwing, deep, boxed, dag },
+            response: { throwing, deep, boxed, manyNodes },
           },
         },
       ],
@@ -691,15 +728,18 @@ it('survives throwing getters, deep nesting, wide shared DAGs, Date/boxed primit
     itemKey: '0',
     part: '0',
   });
+  expect(detail?.truncated).toBe(false);
   expect(detail?.content).toContain('(unreadable)');
   expect(detail?.content).toContain('(max depth)');
-  expect(detail?.truncated || detail?.content.includes('(truncated)')).toBe(
-    true,
-  );
   expect(detail?.content).toContain('2027-01-02T00:00:00.000Z');
   expect(detail?.content).toContain('"num": 7');
   expect(detail?.content).toContain('"flag": true');
   expect(detail?.content).toContain('"str": "hi"');
+  const parsedHostile = JSON.parse(detail!.content) as {
+    response: { manyNodes: unknown[] };
+  };
+  expect(parsedHostile.response.manyNodes.length).toBeLessThan(12_000);
+  expect(parsedHostile.response.manyNodes.at(-1)).toBe('(truncated)');
 
   const dualA = fixture([
     {

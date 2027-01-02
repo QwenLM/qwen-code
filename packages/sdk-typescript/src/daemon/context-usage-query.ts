@@ -31,5 +31,6 @@ export function contextUsageMessagesQuery(
   if (opts.limit !== undefined) params.set('limit', String(opts.limit));
   if (opts.sort !== undefined) params.set('sort', opts.sort);
   if (opts.filter !== undefined) params.set('filter', opts.filter);
-  return params.size > 0 ? `?${params}` : '';
+  const encoded = params.toString();
+  return encoded ? `?${encoded}` : '';
 }

@@ -333,27 +333,38 @@ describe('ContextMessagesPanel', () => {
       .mockResolvedValueOnce(
         status({ entries: [entries[0]!], filteredEntries: 2, hasMore: true }),
       )
-      .mockResolvedValueOnce(status({ snapshotRevision: 'v2', entries: [] }));
+      .mockResolvedValueOnce(
+        status({ snapshotRevision: 'v2', entries: [entries[1]!] }),
+      );
+    const staleReadItem = vi.fn().mockResolvedValue(item);
     const stale = render(
       <ContextMessagesPanel
         sessionId="sess"
         readMessages={readMessages}
-        readItem={readItem}
+        readItem={staleReadItem}
       />,
     );
     await act(async () => {});
+    await act(async () => buttonByText(stale.container, '#0')!.click());
+    expect(stale.container.querySelector('pre')?.textContent).toBe(
+      '<img src=x>hello',
+    );
     await act(async () => buttonByText(stale.container, 'Load more')!.click());
     expect(stale.container.textContent).toContain('Context changed');
+    expect(stale.container.textContent).not.toContain('#1');
+    expect(stale.container.querySelector('pre')).toBeNull();
     expect(buttonByText(stale.container, 'Load more')).toBeUndefined();
     expect(buttonByText(stale.container, '#0')?.disabled).toBe(true);
-    expect(stale.rerender).toBeDefined();
 
     const networkFail = vi
       .fn()
       .mockResolvedValueOnce(
         status({ entries: [entries[0]!], filteredEntries: 2, hasMore: true }),
       )
-      .mockRejectedValueOnce(new Error('network down'));
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce(
+        status({ offset: 1, entries: [entries[1]!], hasMore: false }),
+      );
     const failedPage = render(
       <ContextMessagesPanel
         sessionId="sess"
@@ -365,8 +376,20 @@ describe('ContextMessagesPanel', () => {
     await act(async () =>
       buttonByText(failedPage.container, 'Load more')!.click(),
     );
-    expect(failedPage.container.textContent).toContain('Message unavailable');
+    expect(failedPage.container.textContent).toContain(
+      'Failed to load more messages.',
+    );
     expect(failedPage.container.textContent).not.toContain('Context changed');
+    expect(buttonByText(failedPage.container, 'Load more')).toBeUndefined();
+    await act(async () => buttonByText(failedPage.container, 'Retry')!.click());
+    expect(networkFail).toHaveBeenLastCalledWith({
+      offset: 1,
+      limit: 50,
+      sort: 'order',
+      filter: 'all',
+    });
+    expect(failedPage.container.textContent).toContain('#0');
+    expect(failedPage.container.textContent).toContain('#1');
 
     const dupes = vi
       .fn()
@@ -406,6 +429,68 @@ describe('ContextMessagesPanel', () => {
     await act(async () => {});
     expect(rejected.container.textContent).toContain('Message unavailable');
     expect(rejected.container.textContent).not.toContain('#0');
+  });
+
+  it('retries a failed page at the current offset without discarding previously loaded pages', async () => {
+    const makePage = (start: number, count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        ...entries[0]!,
+        index: start + idx,
+        previewText: `row-${start + idx}`,
+      }));
+    const readMessages = vi
+      .fn()
+      .mockResolvedValueOnce(
+        status({
+          offset: 0,
+          filteredEntries: 150,
+          totalEntries: 150,
+          hasMore: true,
+          entries: makePage(0, 50),
+        }),
+      )
+      .mockResolvedValueOnce(
+        status({
+          offset: 50,
+          filteredEntries: 150,
+          totalEntries: 150,
+          hasMore: true,
+          entries: makePage(50, 50),
+        }),
+      )
+      .mockRejectedValueOnce(new Error('transient timeout'))
+      .mockResolvedValueOnce(
+        status({
+          offset: 100,
+          filteredEntries: 150,
+          totalEntries: 150,
+          hasMore: false,
+          entries: makePage(100, 50),
+        }),
+      );
+    const { container } = render(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={readMessages}
+        readItem={vi.fn()}
+      />,
+    );
+    await act(async () => {});
+    expect(container.querySelectorAll('li')).toHaveLength(50);
+
+    await act(async () => buttonByText(container, 'Load more')!.click());
+    expect(container.querySelectorAll('li')).toHaveLength(100);
+
+    await act(async () => buttonByText(container, 'Load more')!.click());
+    expect(container.querySelectorAll('li')).toHaveLength(100);
+    expect(container.textContent).toContain('Failed to load more messages.');
+    expect(buttonByText(container, 'Load more')).toBeUndefined();
+
+    await act(async () => buttonByText(container, 'Retry')!.click());
+    expect(readMessages.mock.calls.map(([opts]) => opts?.offset)).toEqual([
+      0, 50, 100, 100,
+    ]);
+    expect(container.querySelectorAll('li')).toHaveLength(150);
   });
 
   it('recovers the Load more control when a filter change supersedes an in-flight page load', async () => {

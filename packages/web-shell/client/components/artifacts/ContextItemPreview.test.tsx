@@ -126,8 +126,9 @@ it('keeps grouped names, duplicate file keys and skill parts distinct, with no m
   expect(container.textContent).toContain('Skill tool');
 });
 
-it('opens the messages inspector only outside static HTML export', () => {
+it('opens the messages inspector only outside static HTML export with distinct accessible names', () => {
   const open = vi.fn();
+  const inspect = vi.fn();
   const view = root();
   act(() =>
     view.render(
@@ -135,15 +136,23 @@ it('opens the messages inspector only outside static HTML export', () => {
         <ContextUsageMessage
           compact
           status={status}
+          onInspectContextItem={inspect}
           onOpenContextMessages={open}
         />
       </I18nProvider>,
     ),
   );
-  const button = container.querySelector<HTMLButtonElement>('button');
-  expect(button?.textContent).toBe('Inspect');
-  act(() => button!.click());
+  const sysBtn = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="System prompt Inspect"]',
+  );
+  const msgBtn = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Messages Inspect"]',
+  );
+  expect(sysBtn?.textContent).toBe('Inspect');
+  expect(msgBtn?.textContent).toBe('Inspect');
+  act(() => msgBtn!.click());
   expect(open).toHaveBeenCalledOnce();
+  expect(inspect).not.toHaveBeenCalled();
   vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
   try {
     act(() =>

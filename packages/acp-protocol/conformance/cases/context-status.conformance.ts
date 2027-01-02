@@ -8,7 +8,10 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect } from 'vitest';
-import { ACP_PREFLIGHT_KINDS } from '../../src/child/families/context-status.js';
+import {
+  ACP_PREFLIGHT_KINDS,
+  DEFAULT_CONTEXT_MESSAGES_LIMIT,
+} from '../../src/child/families/context-status.js';
 import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
@@ -149,7 +152,7 @@ conformance.daemonToChildRequest(
       totalEntries: NUMBER,
       filteredEntries: NUMBER,
       offset: 0,
-      limit: 50,
+      limit: DEFAULT_CONTEXT_MESSAGES_LIMIT,
       hasMore: false,
       totalEstimatedTokens: NUMBER,
       compressedPrefixCount: NUMBER,

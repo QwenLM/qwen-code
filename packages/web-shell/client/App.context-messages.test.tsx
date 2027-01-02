@@ -250,4 +250,47 @@ describe('context messages tab restoration', () => {
       window.localStorage.getItem('qwen-code-web-shell-right-panel-state'),
     ).not.toMatch(/pane-item-content|snapshotRevision/);
   });
+
+  it('clears tab readers when messages inspection capability disappears at runtime', async ({
+    onTestFinished,
+  }) => {
+    const readMessages = vi.fn().mockResolvedValue({
+      ...emptyMessages,
+      totalEntries: 1,
+      filteredEntries: 1,
+      totalEstimatedTokens: 10,
+      entries: [entry],
+    });
+    Object.assign(mockSessionActions, {
+      getContextUsageMessages: readMessages,
+      getContextUsageItem: vi.fn(),
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(mockSessionActions, 'getContextUsageMessages');
+      Reflect.deleteProperty(mockSessionActions, 'getContextUsageItem');
+    });
+    persistTabs([
+      {
+        id: 'context-messages:session-1',
+        kind: 'context_messages',
+        title: 'Messages',
+        sessionId: 'session-1',
+      },
+    ]);
+    const { container, rerender } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('button[title="Messages"]')!
+        .click();
+    });
+    await flush();
+    expect(document.body.textContent).toContain('hello-pane');
+
+    Reflect.deleteProperty(mockSessionActions, 'getContextUsageMessages');
+    rerender();
+    await flush();
+    expect(document.body.textContent).toContain('Message unavailable');
+    expect(document.body.textContent).not.toContain('hello-pane');
+  });
 });

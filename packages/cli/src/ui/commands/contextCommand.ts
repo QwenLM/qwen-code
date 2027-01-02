@@ -46,6 +46,14 @@ import {
   contextTokenCounter,
   type CountText,
 } from './context-token-counter.js';
+import {
+  DEFAULT_GUARDED_JSON_NODES,
+  safeArrayLength,
+  safeIsArray,
+  safeReadOwn,
+  safeUnboxString,
+  walkGuardedJson,
+} from './context-json-sanitize.js';
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
@@ -385,205 +393,19 @@ function measureStartupPrelude(
  * media is charged through the same resolution-aware estimator core uses
  * for the carrier (`estimatePartChars` in `compactionInputSlimming`).
  */
-const MAX_SAFE_JSON_DEPTH = 32;
-const MAX_SAFE_JSON_NODES = 10_000;
 const MAX_SAFE_JSON_CHARS = 4 * 1024 * 1024;
-
-function tryUnboxBuiltin(
-  value: object,
-): { matched: true; result: unknown } | { matched: false } {
-  try {
-    const time = Date.prototype.getTime.call(value);
-    return {
-      matched: true,
-      result: Number.isNaN(time)
-        ? null
-        : Date.prototype.toISOString.call(value),
-    };
-  } catch {
-    // Not a genuine Date internal slot.
-  }
-  try {
-    return { matched: true, result: Number.prototype.valueOf.call(value) };
-  } catch {
-    // Not a genuine Number wrapper.
-  }
-  try {
-    return { matched: true, result: String.prototype.valueOf.call(value) };
-  } catch {
-    // Not a genuine String wrapper.
-  }
-  try {
-    return { matched: true, result: Boolean.prototype.valueOf.call(value) };
-  } catch {
-    // Not a genuine Boolean wrapper.
-  }
-  return { matched: false };
-}
-
-function consumeBudget(
-  budget: { remaining: number; chars: number },
-  chars = 1,
-): boolean {
-  if (budget.remaining <= 0 || budget.chars < chars) {
-    budget.chars = 0;
-    return false;
-  }
-  budget.remaining -= 1;
-  budget.chars -= chars;
-  return true;
-}
-
-function clipTextToBudget(
-  text: string,
-  budget: { remaining: number; chars: number },
-): string {
-  if (budget.remaining <= 0 || budget.chars <= 0) return '(truncated)';
-  budget.remaining -= 1;
-  if (text.length <= budget.chars) {
-    budget.chars -= text.length;
-    return text;
-  }
-  const kept = text.slice(0, budget.chars);
-  budget.chars = 0;
-  return `${kept}… (truncated)`;
-}
-
-function safeIsArray(value: unknown): value is unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function safeArrayLength(arr: unknown[]): number | undefined {
-  try {
-    const length: unknown = arr.length;
-    return typeof length === 'number' && Number.isFinite(length) && length >= 0
-      ? length
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function safeUnboxStringValue(value: unknown): string | undefined {
-  if (typeof value === 'string') return value;
-  if (value && typeof value === 'object') {
-    try {
-      return String.prototype.valueOf.call(value);
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
-function prepareJsonValue(
-  value: unknown,
-  seen: WeakSet<object>,
-  budget: { remaining: number; chars: number },
-  depth: number,
-): unknown {
-  if (typeof value === 'function' || typeof value === 'symbol') {
-    consumeBudget(budget, 4);
-    return undefined;
-  }
-  if (typeof value === 'bigint') {
-    return clipTextToBudget(value.toString(), budget);
-  }
-  if (typeof value === 'string') {
-    return clipTextToBudget(value, budget);
-  }
-  if (value === null || value === undefined || typeof value !== 'object') {
-    return consumeBudget(budget, 8) ? value : '(truncated)';
-  }
-  if (!consumeBudget(budget, 4)) return '(truncated)';
-  const builtin = tryUnboxBuiltin(value);
-  if (builtin.matched) {
-    if (typeof builtin.result === 'string') {
-      return clipTextToBudget(builtin.result, budget);
-    }
-    return consumeBudget(budget, 8) ? builtin.result : '(truncated)';
-  }
-  if (depth >= MAX_SAFE_JSON_DEPTH) return '(max depth)';
-  if (seen.has(value)) return '(circular)';
-  seen.add(value);
-  try {
-    if (safeIsArray(value)) {
-      const arr = value as unknown[];
-      const length = safeArrayLength(arr);
-      if (length === undefined) return '(unreadable)';
-      const out: unknown[] = [];
-      for (let i = 0; i < length; i++) {
-        if (budget.remaining <= 0 || budget.chars <= 0) {
-          out.push('(truncated)');
-          break;
-        }
-        let item: unknown;
-        try {
-          item = arr[i];
-        } catch {
-          if (!consumeBudget(budget, 12)) {
-            out.push('(truncated)');
-            break;
-          }
-          out.push('(unreadable)');
-          continue;
-        }
-        out.push(prepareJsonValue(item, seen, budget, depth + 1));
-      }
-      return out;
-    }
-    let keys: string[];
-    try {
-      keys = Object.keys(value);
-    } catch {
-      return '(unreadable)';
-    }
-    const record = value as Record<string, unknown>;
-    const out = Object.create(null) as Record<string, unknown>;
-    for (const key of keys) {
-      if (!consumeBudget(budget, key.length + 4)) {
-        out['...'] = '(truncated)';
-        break;
-      }
-      let entry: unknown;
-      try {
-        entry = record[key];
-      } catch {
-        out[key] = '(unreadable)';
-        continue;
-      }
-      if (typeof entry === 'function' || typeof entry === 'symbol') continue;
-      out[key] = prepareJsonValue(entry, seen, budget, depth + 1);
-    }
-    return out;
-  } finally {
-    seen.delete(value);
-  }
-}
 
 export function safeJsonStringify(value: unknown, space?: number): string {
   try {
-    const prepared = prepareJsonValue(
-      value,
-      new WeakSet<object>(),
-      { remaining: MAX_SAFE_JSON_NODES, chars: MAX_SAFE_JSON_CHARS },
-      0,
-    );
+    const prepared = walkGuardedJson(value, {
+      budget: {
+        remaining: DEFAULT_GUARDED_JSON_NODES,
+        chars: MAX_SAFE_JSON_CHARS,
+      },
+    });
     return JSON.stringify(prepared, null, space) ?? 'null';
   } catch {
     return '"(unserializable)"';
-  }
-}
-
-function safeReadOwn(record: Record<string, unknown>, key: string): unknown {
-  try {
-    return Object.hasOwn(record, key) ? record[key] : undefined;
-  } catch {
-    return undefined;
   }
 }
 
@@ -595,8 +417,8 @@ export function safeMediaPartForEstimate(part: Part): Part {
   const inlineRaw = safeReadOwn(record, 'inlineData');
   if (inlineRaw && typeof inlineRaw === 'object' && !safeIsArray(inlineRaw)) {
     const inline = inlineRaw as Record<string, unknown>;
-    const mimeRaw = safeUnboxStringValue(safeReadOwn(inline, 'mimeType'));
-    const dataRaw = safeUnboxStringValue(safeReadOwn(inline, 'data'));
+    const mimeRaw = safeUnboxString(safeReadOwn(inline, 'mimeType'));
+    const dataRaw = safeUnboxString(safeReadOwn(inline, 'data'));
     if (mimeRaw !== undefined || dataRaw !== undefined) {
       return {
         inlineData: {
@@ -610,8 +432,8 @@ export function safeMediaPartForEstimate(part: Part): Part {
   const fileRaw = safeReadOwn(record, 'fileData');
   if (fileRaw && typeof fileRaw === 'object' && !safeIsArray(fileRaw)) {
     const file = fileRaw as Record<string, unknown>;
-    const mimeRaw = safeUnboxStringValue(safeReadOwn(file, 'mimeType'));
-    const uriRaw = safeUnboxStringValue(safeReadOwn(file, 'fileUri'));
+    const mimeRaw = safeUnboxString(safeReadOwn(file, 'mimeType'));
+    const uriRaw = safeUnboxString(safeReadOwn(file, 'fileUri'));
     if (mimeRaw !== undefined || uriRaw !== undefined) {
       return {
         fileData: {
@@ -649,7 +471,7 @@ export function estimateFunctionResponseTokens(
   if (safeIsArray(nested)) {
     const length = safeArrayLength(nested);
     if (length === undefined) return tokens;
-    const maxParts = Math.min(length, MAX_SAFE_JSON_NODES);
+    const maxParts = Math.min(length, DEFAULT_GUARDED_JSON_NODES);
     for (let i = 0; i < maxParts; i++) {
       let inner: unknown;
       try {

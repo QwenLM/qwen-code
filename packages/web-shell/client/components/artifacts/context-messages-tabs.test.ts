@@ -34,6 +34,54 @@ describe('restoreContextMessagesTab', () => {
     ).toBeUndefined();
   });
 
+  it('drops the saved tab in managed mode even when readers are present', () => {
+    expect(
+      restoreContextMessagesTab(
+        tab,
+        'sess',
+        {
+          getContextUsageMessages: vi.fn(),
+          getContextUsageItem: vi.fn(),
+        } as unknown as DaemonSessionActions,
+        {
+          sessionContextUsageMessages: vi.fn(),
+          sessionContextUsageItem: vi.fn(),
+        },
+        true,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('rejects secondary restored item reads if messages inspection capability is later revoked', async () => {
+    const client = {
+      sessionContextUsageMessages: vi.fn().mockResolvedValue({ ok: 1 }),
+      sessionContextUsageItem: vi.fn().mockResolvedValue({ ok: 2 }),
+    };
+    const actions: {
+      getContextUsageMessages?: DaemonSessionActions['getContextUsageMessages'];
+      getContextUsageItem?: DaemonSessionActions['getContextUsageItem'];
+    } = {
+      getContextUsageMessages: vi.fn(),
+      getContextUsageItem: vi.fn(),
+    };
+    const restored = restoreContextMessagesTab(
+      { ...tab, sessionId: 'pane-session' },
+      'primary',
+      actions as DaemonSessionActions,
+      client,
+    );
+    expect(restored?.readItem).toBeTypeOf('function');
+    actions.getContextUsageMessages = undefined;
+    await expect(
+      restored!.readItem!({ category: 'messages', itemKey: '0' }),
+    ).rejects.toThrow('Context messages inspection is not supported');
+    await expect(
+      restored!.readMessages!({ offset: 0, limit: 50 }),
+    ).rejects.toThrow('Context messages inspection is not supported');
+    expect(client.sessionContextUsageItem).not.toHaveBeenCalled();
+    expect(client.sessionContextUsageMessages).not.toHaveBeenCalled();
+  });
+
   it('reuses the live session actions for the primary owner', () => {
     const readMessages = vi.fn();
     const readItem = vi.fn();

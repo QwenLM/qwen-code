@@ -752,6 +752,7 @@ export function ContextUsageMessage({
                       <button
                         type="button"
                         className={styles.detailNameButton}
+                        aria-label={`${label} ${inspectorMessages[language].inspect}`}
                         onClick={() => {
                           if (kind === 'messages') onOpenContextMessages?.();
                           else if (kind)

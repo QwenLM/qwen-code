@@ -119,6 +119,61 @@ describe('session context message window', () => {
     expect(init?.cache).toBe('no-store');
   });
 
+  it('keeps query parameters when URLSearchParams.prototype.size is absent', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      URLSearchParams.prototype,
+      'size',
+    );
+    const status: DaemonSessionContextUsageMessagesStatus = {
+      v: 1,
+      sessionId: 's1',
+      workspaceCwd: '/ws',
+      snapshotRevision: 'v2:1:1:abc',
+      totalEntries: 1,
+      filteredEntries: 1,
+      offset: 50,
+      limit: 50,
+      hasMore: false,
+      totalEstimatedTokens: 10,
+      compressedPrefixCount: 0,
+      entries: [],
+    };
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ features: ['session_context_usage_messages'] }),
+      )
+      .mockResolvedValueOnce(Response.json(status))
+      .mockResolvedValueOnce(
+        Response.json({ features: ['session_context_usage_messages'] }),
+      )
+      .mockResolvedValueOnce(Response.json(status));
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    try {
+      Object.defineProperty(URLSearchParams.prototype, 'size', {
+        configurable: true,
+        value: undefined,
+      });
+      await client.sessionContextUsageMessages('s1', {
+        offset: 50,
+        limit: 50,
+        sort: 'tokens_desc',
+        filter: 'tool',
+      });
+      expect(String(fetch.mock.calls[1]?.[0])).toBe(
+        'http://daemon/session/s1/context-usage/messages?offset=50&limit=50&sort=tokens_desc&filter=tool',
+      );
+      await client.sessionContextUsageMessages('s1', {});
+      expect(String(fetch.mock.calls[3]?.[0])).toBe(
+        'http://daemon/session/s1/context-usage/messages',
+      );
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(URLSearchParams.prototype, 'size', descriptor);
+      }
+    }
+  });
+
   it('does not send a messages request to an older daemon', async () => {
     const fetch = vi.fn(async () =>
       Response.json({ features: ['session_context_usage_content'] }),
