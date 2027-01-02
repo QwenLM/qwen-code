@@ -295,6 +295,18 @@ export function buildClassifierContents(
       for (const part of msg.parts ?? []) {
         if (part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true)
           continue;
+        if (
+          typeof part.text === 'string' &&
+          part.partMetadata?.[CLASSIFIER_TRANSCRIPT_KIND_METADATA] ===
+            'trusted-user-answer'
+        ) {
+          flushTextParts();
+          transcript.push({
+            role: 'user',
+            parts: [classifierTranscriptPart(part.text, 'trusted-user-answer')],
+          });
+          continue;
+        }
         if (typeof part.text === 'string') {
           textParts.push({ text: redactAsyncUserReplies(part.text) });
           continue;
@@ -397,7 +409,7 @@ function classifierTranscriptPart(
   };
 }
 
-function formatTrustedUserAnswerContent(
+export function formatTrustedUserAnswerContent(
   record: TrustedUserAnswerRecord,
 ): Content {
   const evidence = record.omitted
@@ -715,7 +727,8 @@ function extractGenuineUserText(entry: Content): string | undefined {
   if (!isOmittableUserEntry(entry) || !parts) return undefined;
 
   const texts: string[] = [];
-  for (const { text } of classifierTextParts(parts)) {
+  for (const { text, kind } of classifierTextParts(parts)) {
+    if (kind === 'trusted-user-answer') continue;
     const cleaned = sanitizeClassifierUserTextPart(text);
     if (cleaned !== undefined) texts.push(cleaned);
   }

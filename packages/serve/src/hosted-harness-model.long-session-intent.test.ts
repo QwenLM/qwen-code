@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import {
+  buildClassifierContents,
   formatEarlierUserIntentLabel,
   type EarlierUserIntentOrigin,
 } from '@qwen-code/qwen-code-core/permissions/classifier-transcript.js';
@@ -85,7 +86,10 @@ function installConfig() {
   };
 }
 
-function assistantReadCalls(count: number): Array<Record<string, unknown>> {
+function assistantReadCalls(
+  count: number,
+  offset = 0,
+): Array<Record<string, unknown>> {
   return Array.from({ length: count }, (_, index) => ({
     type: 'assistant',
     message: {
@@ -93,9 +97,9 @@ function assistantReadCalls(count: number): Array<Record<string, unknown>> {
       parts: [
         {
           functionCall: {
-            id: `call-${index}`,
+            id: `call-${offset + index}`,
             name: ToolNames.READ_FILE,
-            args: { file_path: `/workspace/file-${index}.ts` },
+            args: { file_path: `/workspace/file-${offset + index}.ts` },
           },
         },
       ],
@@ -370,5 +374,77 @@ describe('hosted harness long-session permission intent', () => {
     expect(request.earlierUserIntent?.entries ?? []).not.toContainEqual(
       expect.objectContaining({ text: loopPrompt }),
     );
+  });
+
+  it('renders in-window ask_user_question answers in hosted classifier context', async () => {
+    const grant = 'Update all the deploy configs, including prod.';
+    const history: Array<Record<string, unknown>> = [
+      {
+        type: 'user',
+        daemonPromptId: 'prior',
+        message: { role: 'user', parts: [{ text: grant }] },
+      },
+      ...assistantReadCalls(30),
+      {
+        type: 'assistant',
+        message: {
+          role: 'model',
+          parts: [
+            {
+              functionCall: {
+                id: 'q1',
+                name: ToolNames.ASK_USER_QUESTION,
+                args: {
+                  questions: [{ question: 'Which configs should I update?' }],
+                },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'tool_result',
+        message: {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: {
+                id: 'q1',
+                name: ToolNames.ASK_USER_QUESTION,
+                response: { answers: [{ answer: 'No — only staging.' }] },
+              },
+            },
+          ],
+        },
+      },
+      ...assistantReadCalls(10, 30),
+    ];
+    const request = await captureEditPermissionRequest(
+      history,
+      async () =>
+        new Map([
+          ['prior', grant],
+          [input.promptId, 'continue'],
+        ]),
+    );
+    expect(request.earlierUserIntent?.entries).toEqual([
+      { ordinal: 1, text: grant },
+    ]);
+    const rendered = buildClassifierContents(
+      request.messages,
+      { getTool: () => undefined } as never,
+      {
+        toolName: ToolNames.EDIT,
+        toolParams: {
+          file_path: 'notes.txt',
+          old_string: 'a',
+          new_string: 'b',
+        },
+      },
+    )
+      .flatMap((turn) => (turn.parts ?? []).map((part) => part.text ?? ''))
+      .join('\n');
+    expect(rendered).toContain('Host-confirmed user answer:');
+    expect(rendered).toContain('No — only staging.');
   });
 });

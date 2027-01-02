@@ -43,8 +43,16 @@ import { classifyAction } from '@qwen-code/qwen-code-core/permissions/classifier
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import {
   extractEarlierUserIntent,
+  formatTrustedUserAnswerContent,
   MAX_TRANSCRIPT_MESSAGES,
 } from '@qwen-code/qwen-code-core/permissions/classifier-transcript.js';
+import {
+  MAX_TRUSTED_USER_ANSWER_CALLS,
+  MAX_TRUSTED_USER_ANSWER_QUESTION_CHARS,
+  MAX_TRUSTED_USER_ANSWERS_TOTAL_CHARS,
+  type TrustedUserAnswer,
+  type TrustedUserAnswerRecord,
+} from '@qwen-code/qwen-code-core/permissions/trusted-user-answers.js';
 import {
   LOOP_INPUT_SOURCE,
   type HostedLoopClassifier,
@@ -261,6 +269,155 @@ const HOST_CATALOG_ACCOUNT_AUTH_TYPES = new Set<AuthType>([
   AuthType.QWEN_OAUTH,
   AuthType.QWEN_SUBSCRIPTION,
 ]);
+
+const MAX_HOSTED_TRUSTED_ANSWER_RECORD_CHARS = 8_000;
+
+function boundHostedQuestionText(text: string): string {
+  return text.length > MAX_TRUSTED_USER_ANSWER_QUESTION_CHARS
+    ? `${text.slice(0, MAX_TRUSTED_USER_ANSWER_QUESTION_CHARS)}…`
+    : text;
+}
+
+function extractHostedQuestionTexts(
+  args: Record<string, unknown> | undefined,
+): string[] {
+  const questions = args?.['questions'];
+  if (!Array.isArray(questions)) return [];
+  return questions.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const record = item as Record<string, unknown>;
+    const text =
+      typeof record['question'] === 'string'
+        ? record['question']
+        : typeof record['prompt'] === 'string'
+          ? record['prompt']
+          : undefined;
+    return text ? [boundHostedQuestionText(text)] : [];
+  });
+}
+
+function extractHostedTrustedUserAnswers(
+  rawResponse: Record<string, unknown> | undefined,
+  questions: readonly string[],
+): TrustedUserAnswer[] {
+  if (!rawResponse) return [];
+  const rawAnswers = rawResponse['answers'] ?? rawResponse['userAnswers'];
+  if (typeof rawAnswers === 'string') {
+    return rawAnswers.trim().length > 0
+      ? [{ question: questions[0] ?? '', answer: rawAnswers }]
+      : [];
+  }
+  if (rawAnswers && typeof rawAnswers === 'object') {
+    const entries = Array.isArray(rawAnswers)
+      ? rawAnswers.map((entry, index) => [String(index), entry] as const)
+      : Object.entries(rawAnswers as Record<string, unknown>);
+    const answers: TrustedUserAnswer[] = [];
+    for (const [key, entry] of entries) {
+      const numericIndex = /^\d+$/.test(key) ? Number(key) : undefined;
+      let answer: string | undefined;
+      let question =
+        numericIndex !== undefined ? (questions[numericIndex] ?? '') : '';
+      if (typeof entry === 'string') {
+        answer = entry;
+      } else if (entry && typeof entry === 'object') {
+        const record = entry as Record<string, unknown>;
+        if (typeof record['question'] === 'string') {
+          question = boundHostedQuestionText(record['question']);
+        }
+        const questionIndex = record['questionIndex'];
+        if (
+          typeof questionIndex === 'number' &&
+          Number.isInteger(questionIndex) &&
+          questions[questionIndex] !== undefined
+        ) {
+          question = questions[questionIndex]!;
+        }
+        for (const field of ['answer', 'text', 'value']) {
+          if (typeof record[field] === 'string') {
+            answer = record[field];
+            break;
+          }
+        }
+      }
+      if (typeof answer === 'string' && answer.trim().length > 0) {
+        answers.push({ question, answer });
+      }
+    }
+    return answers;
+  }
+  const output = rawResponse['output'];
+  if (typeof output === 'string') {
+    const body = output
+      .replace(/^\s*User provided the following answers:\s*/i, '')
+      .trim();
+    if (!body) return [];
+    const answers: string[] = [];
+    for (const block of body.split(/\n{2,}/)) {
+      const lines = block
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const blockAnswers: string[] = [];
+      for (let index = lines.length - 1; index >= 0; index--) {
+        const line = lines[index]!;
+        const custom = /^Custom answer:\s*(.*)$/i.exec(line);
+        if (custom) {
+          if (custom[1]?.trim()) blockAnswers.unshift(custom[1].trim());
+          continue;
+        }
+        const selected = /^Selected\s+[^:]+:\s*(.*)$/i.exec(line);
+        if (selected) {
+          if (selected[1]?.trim()) blockAnswers.unshift(selected[1].trim());
+          continue;
+        }
+        break;
+      }
+      answers.push(...blockAnswers);
+    }
+    return answers.map((answer, index) => ({
+      question: questions[index] ?? '',
+      answer,
+    }));
+  }
+  return [];
+}
+
+function createHostedTrustedAnswerRecord(
+  callId: string,
+  rawResponse: Record<string, unknown> | undefined,
+  questions: readonly string[],
+): TrustedUserAnswerRecord {
+  const answers = extractHostedTrustedUserAnswers(rawResponse, questions);
+  if (answers.length === 0) {
+    return { callId, answers: [], omitted: true };
+  }
+  const record: TrustedUserAnswerRecord = { callId, answers, omitted: false };
+  const chars =
+    formatTrustedUserAnswerContent(record).parts?.[0]?.text?.length ?? 0;
+  return chars > MAX_HOSTED_TRUSTED_ANSWER_RECORD_CHARS
+    ? { callId, answers: [], omitted: true }
+    : record;
+}
+
+function selectHostedTrustedAnswerCallIds(
+  records: ReadonlyMap<string, TrustedUserAnswerRecord>,
+): Set<string> {
+  const selected = new Set<string>();
+  let totalChars = 0;
+  for (const [callId, record] of [...records.entries()].reverse()) {
+    const chars =
+      formatTrustedUserAnswerContent(record).parts?.[0]?.text?.length ?? 0;
+    if (
+      selected.size >= MAX_TRUSTED_USER_ANSWER_CALLS ||
+      totalChars + chars > MAX_TRUSTED_USER_ANSWERS_TOTAL_CHARS
+    ) {
+      continue;
+    }
+    selected.add(callId);
+    totalChars += chars;
+  }
+  return selected;
+}
 
 function inferUnambiguousEnvAuthType(
   env: Record<string, string | undefined>,
@@ -1507,6 +1664,57 @@ async function runPreparedHostedHarnessTextTurn(
       const historyStartsAtCompaction =
         modelRecords[0]?.type === 'system' &&
         modelRecords[0]?.subtype === 'chat_compression';
+      const askQuestionTextsByCallId = new Map<string, string[]>();
+      const trustedAnswerRecordsByCallId = new Map<
+        string,
+        TrustedUserAnswerRecord
+      >();
+      for (const record of modelRecords) {
+        if (record.type === 'assistant') {
+          for (const part of record.message?.parts ?? []) {
+            const call = part.functionCall;
+            if (
+              call?.name === ToolNames.ASK_USER_QUESTION &&
+              typeof call.id === 'string'
+            ) {
+              askQuestionTextsByCallId.set(
+                call.id,
+                extractHostedQuestionTexts(
+                  call.args && typeof call.args === 'object'
+                    ? (call.args as Record<string, unknown>)
+                    : undefined,
+                ),
+              );
+            }
+          }
+        } else if (record.type === 'tool_result') {
+          for (const part of record.message?.parts ?? []) {
+            const reply = part.functionResponse;
+            if (
+              !reply ||
+              reply.name !== ToolNames.ASK_USER_QUESTION ||
+              typeof reply.id !== 'string'
+            ) {
+              continue;
+            }
+            const rawResponse = reply.response as
+              | Record<string, unknown>
+              | undefined;
+            if (typeof rawResponse?.['error'] === 'string') continue;
+            trustedAnswerRecordsByCallId.set(
+              reply.id,
+              createHostedTrustedAnswerRecord(
+                reply.id,
+                rawResponse,
+                askQuestionTextsByCallId.get(reply.id) ?? [],
+              ),
+            );
+          }
+        }
+      }
+      const selectedTrustedAnswerCallIds = selectHostedTrustedAnswerCallIds(
+        trustedAnswerRecordsByCallId,
+      );
       const messages: Content[] = modelRecords.flatMap((record): Content[] => {
         if (
           record.type !== 'user' &&
@@ -1525,19 +1733,38 @@ async function runPreparedHostedHarnessTextTurn(
               const rawResponse = reply.response as
                 | Record<string, unknown>
                 | undefined;
-              const response =
-                typeof rawResponse?.['error'] === 'string'
-                  ? { error: rawResponse['error'] }
-                  : {};
-              return [
+              if (typeof rawResponse?.['error'] === 'string') {
+                return [
+                  {
+                    functionResponse: {
+                      id: reply.id,
+                      name: reply.name,
+                      response: { error: rawResponse['error'] },
+                    },
+                  },
+                ];
+              }
+              const entryParts: Part[] = [
                 {
                   functionResponse: {
                     id: reply.id,
                     name: reply.name,
-                    response,
+                    response: {},
                   },
                 },
               ];
+              if (typeof reply.id === 'string') {
+                const answerRecord = selectedTrustedAnswerCallIds.has(reply.id)
+                  ? trustedAnswerRecordsByCallId.get(reply.id)
+                  : { callId: reply.id, answers: [], omitted: true };
+                if (answerRecord) {
+                  entryParts.push(
+                    ...(formatTrustedUserAnswerContent(answerRecord).parts ??
+                      []),
+                  );
+                }
+              }
+              return entryParts;
             }) ?? [];
           return parts.length ? [{ role: 'user', parts }] : [];
         }
