@@ -1507,7 +1507,6 @@ function ManagedSessionsContent({
     detail.error,
     requestFailure,
     pendingReplayBlocked,
-    pendingUnconfirmed,
     submitMessage,
     failureMessage,
     recoveryReason,
