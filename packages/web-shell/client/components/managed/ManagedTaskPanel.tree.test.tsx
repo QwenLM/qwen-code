@@ -202,6 +202,20 @@ it.each([
   ).toBeNull();
 });
 
+it('discards an empty continuation even with a fresh cursor', async () => {
+  const list = vi
+    .fn()
+    .mockResolvedValueOnce({ sessions: page(0), nextCursor: 'p2' })
+    .mockResolvedValueOnce({ sessions: [], nextCursor: 'p3' })
+    .mockResolvedValue({ sessions: [summary()] });
+  render(show(list));
+  await screen.findByText('Destination Session summary unavailable');
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(
+    screen.queryByRole('button', { name: 'View delegated Session' }),
+  ).toBeNull();
+});
+
 it('discards the first match if a shared continuation loses access', async () => {
   const list = vi
     .fn()

@@ -9,7 +9,7 @@ P11a only checks the first 50 Session summaries. Resolve destinations on the cur
 ## Decisions and limits
 
 - Share one serial `listSessions` scan across unique Workspace/Session pairs. Request `unarchived` pages of 50, stop on complete coverage, exhaustion or three pages. Keep only exact matches. A missing target beyond the budget stays unavailable; never probe details or merge sidebar data.
-- Publish atomically. Discard the scan on error, repeated Session ID, repeated cursor or empty continuation. Exclude archived and deleted rows. Opaque cursors cannot prove snapshot isolation: undetectable skips may leave a target unavailable. The server remains authoritative; revocation between reads is not pushed.
+- Publish atomically. Discard the scan on error, a repeated Session ID, a repeated cursor, an empty page with a next cursor or a page larger than the requested limit. Exclude archived and deleted rows. Opaque cursors cannot prove snapshot isolation: undetectable skips may leave a target unavailable. The server remains authoritative; revocation between reads is not pushed.
 - Invalidate on provider, client, source, catalog revision, destination set or manual refresh changes. Abort when hidden and restart from page one on return. Ignore obsolete responses even if cancellation is ignored. No new polling.
 
 ## Acceptance
