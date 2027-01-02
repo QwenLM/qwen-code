@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildStackSyncFollowUpPrompt,
   collectStackDownstream,
+  conflictingUpstreamPrs,
   deriveStackLifecycle,
   pendingRetarget,
   type StackPrInfo,
@@ -78,6 +79,16 @@ describe('plain-session creation base', () => {
         (item) => item.target.sessionId,
       ),
     ).toEqual(['down']);
+  });
+
+  it('ignores non-string baseCommit values instead of throwing', () => {
+    const { target, sessions } = plainStack();
+    const malformed: StackSession = {
+      ...target,
+      baseCommit: 0 as unknown as string,
+    };
+    const lifecycle = deriveStackLifecycle(sessions, malformed);
+    expect(lifecycle?.targetBaseCommit).toBeUndefined();
   });
 
   it('never lets the top-level value override a worktree creation base', () => {
@@ -178,6 +189,40 @@ describe('sync prompt ref honesty', () => {
     expect(prompt).not.toContain('rebase this branch onto origin/feat/up');
   });
 
+  it.each(['\ufeff', '\u3000'])(
+    'does not render a padded worktree branch alias in the prompt: %j',
+    (prefix) => {
+      const upstream = session('up', {
+        worktree: { slug: 'up', path: '/wt/up', branch: `${prefix}feat/up` },
+        prs: [
+          pr(11, {
+            headRefName: 'feat/up',
+            baseRefName: 'main',
+            activity: {
+              observedAt: '2026-12-14T00:00:00Z',
+              headSha: UPSTREAM_SHA,
+            },
+          }),
+        ],
+      });
+      const target = session('down', {
+        worktree: {
+          slug: 'down',
+          path: '/wt/down',
+          branch: 'feat/down',
+          baseBranch: `${prefix}feat/up`,
+          baseCommit: OTHER_SHA,
+        },
+        prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('upstream-updated-stale');
+      const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
+      expect(prompt).not.toContain(`${prefix}feat/up`);
+      expect(prompt).not.toContain('based on feat/up');
+    },
+  );
+
   it('trims the PR head before stripping origin/ for the fetch', () => {
     const upstream = session('up', {
       worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
@@ -250,89 +295,173 @@ describe('sync prompt ref honesty', () => {
     );
   });
 
-  it.each([undefined, 'origin/main'])('normalizes merged base %s', (base) => {
-    const upstream = session('up', {
-      worktree: {
-        slug: 'up',
-        path: '/wt/up',
-        branch: 'feat/up',
-        baseBranch: 'origin/main',
-      },
-      prs: [
-        pr(11, {
-          state: 'merged',
-          headRefName: 'feat/up',
-          baseRefName: base,
-          activity: {
-            observedAt: '2026-12-14T00:00:00Z',
-            headSha: UPSTREAM_SHA,
-          },
-        }),
-      ],
+  it.each([undefined, 'origin/main', ' '])(
+    'normalizes merged base %s',
+    (base) => {
+      const upstream = session('up', {
+        worktree: {
+          slug: 'up',
+          path: '/wt/up',
+          branch: 'feat/up',
+          baseBranch: 'origin/main',
+        },
+        prs: [
+          pr(11, {
+            state: 'merged',
+            headRefName: 'feat/up',
+            baseRefName: base,
+            activity: {
+              observedAt: '2026-12-14T00:00:00Z',
+              headSha: UPSTREAM_SHA,
+            },
+          }),
+        ],
+      });
+      const target = session('down', {
+        worktree: {
+          slug: 'down',
+          path: '/wt/down',
+          branch: 'feat/down',
+          baseBranch: 'feat/up',
+        },
+        prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('upstream-merged-retarget');
+      const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
+      expect(step(prompt)).toBe('3. Rebase this branch onto origin/main.');
+      expect(prompt).not.toContain('origin/origin/');
+      const checksIndex = prompt.indexOf('4. Run the targeted checks');
+      const confirmIndex = prompt.indexOf(
+        'Wait for explicit human confirmation before pushing or changing any GitHub PR base',
+      );
+      const retargetIndex = prompt.indexOf("retarget this PR's base to main");
+      expect(checksIndex).toBeGreaterThan(-1);
+      expect(confirmIndex).toBeGreaterThan(checksIndex);
+      expect(retargetIndex).toBeGreaterThan(confirmIndex);
+    },
+  );
+
+  it.each([
+    'release/#7-hotfix',
+    '\ufeffrelease',
+    'feat/\u200fbase',
+    '\u00a0release',
+    'release\u3000',
+    '\u3164release',
+    'release\ufe0f',
+    'release\ud800',
+  ])(
+    'drops the merged base clause for an unusable binding ref %s',
+    (baseRefName) => {
+      const upstream = session('up', {
+        worktree: {
+          slug: 'up',
+          path: '/wt/up',
+          branch: 'feat/up',
+          baseBranch: 'main',
+        },
+        prs: [
+          pr(11, {
+            state: 'merged',
+            headRefName: 'feat/up',
+            baseRefName,
+            activity: {
+              observedAt: '2026-12-14T00:00:00Z',
+              headSha: UPSTREAM_SHA,
+            },
+          }),
+        ],
+      });
+      const target = session('down', {
+        worktree: {
+          slug: 'down',
+          path: '/wt/down',
+          branch: 'feat/down',
+          baseBranch: 'feat/up',
+        },
+        prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('upstream-merged-retarget');
+
+      const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
+      expect(step(prompt)).toContain(
+        '3. Read the base branch of upstream PR #11 and rebase this branch onto it',
+      );
+      expect(prompt).not.toContain('origin/main');
+      expect(prompt).not.toContain('base to main');
+    },
+  );
+
+  it('treats different invalid merged snapshot refs as conflicting', () => {
+    const left = pr(11, {
+      state: 'merged',
+      headRefName: 'feat/up',
+      baseRefName: '\u3164main',
     });
-    const target = session('down', {
-      worktree: {
-        slug: 'down',
-        path: '/wt/down',
-        branch: 'feat/down',
-        baseBranch: 'feat/up',
-      },
-      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    expect(
+      conflictingUpstreamPrs([left, { ...left, baseRefName: '\u3164release' }]),
+    ).toBe(true);
+    expect(
+      conflictingUpstreamPrs([left, { ...left, baseRefName: '\u3164main' }]),
+    ).toBe(false);
+    const bom = pr(11, {
+      state: 'merged',
+      headRefName: 'feat/up',
+      baseRefName: '\ufeffmain',
     });
-    const lifecycle = deriveStackLifecycle([upstream, target], target);
-    expect(lifecycle?.state).toBe('upstream-merged-retarget');
-    const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
-    expect(step(prompt)).toBe('3. Rebase this branch onto origin/main.');
-    expect(prompt).not.toContain('origin/origin/');
-    const checksIndex = prompt.indexOf('4. Run the targeted checks');
-    const confirmIndex = prompt.indexOf(
-      'Wait for explicit human confirmation before pushing or changing any GitHub PR base',
+    expect(
+      conflictingUpstreamPrs([bom, { ...bom, baseRefName: '\ufeffrelease' }]),
+    ).toBe(true);
+    expect(conflictingUpstreamPrs([bom, { ...bom, baseRefName: 'main' }])).toBe(
+      true,
     );
-    const retargetIndex = prompt.indexOf("retarget this PR's base to main");
-    expect(checksIndex).toBeGreaterThan(-1);
-    expect(confirmIndex).toBeGreaterThan(checksIndex);
-    expect(retargetIndex).toBeGreaterThan(confirmIndex);
+    const hiddenOnly = pr(11, {
+      state: 'merged',
+      headRefName: '\ufeff',
+      baseRefName: 'main',
+    });
+    expect(
+      conflictingUpstreamPrs([hiddenOnly, { ...hiddenOnly, headRefName: '' }]),
+    ).toBe(true);
   });
 
-  it('drops the merged base clause when the binding base ref is unusable', () => {
-    const upstream = session('up', {
-      worktree: {
-        slug: 'up',
-        path: '/wt/up',
-        branch: 'feat/up',
-        baseBranch: 'main',
-      },
-      prs: [
-        pr(11, {
-          state: 'merged',
-          headRefName: 'feat/up',
-          baseRefName: 'release/#7-hotfix',
-          activity: {
-            observedAt: '2026-12-14T00:00:00Z',
-            headSha: UPSTREAM_SHA,
-          },
-        }),
-      ],
-    });
-    const target = session('down', {
-      worktree: {
-        slug: 'down',
-        path: '/wt/down',
-        branch: 'feat/down',
-        baseBranch: 'feat/up',
-      },
-      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
-    });
-    const lifecycle = deriveStackLifecycle([upstream, target], target);
-    expect(lifecycle?.state).toBe('upstream-merged-retarget');
-
-    const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
-    expect(step(prompt)).toContain(
-      '3. Read the base branch of upstream PR #11 and rebase this branch onto it',
-    );
-    expect(prompt).not.toContain('origin/main');
-    expect(prompt).not.toContain('base to main');
-  });
+  it.each(['\ufeff', '\u3000', '\u00a0'])(
+    'does not fall back to worktree base for a hidden-only merged base %j',
+    (baseRefName) => {
+      const upstream = session('up', {
+        worktree: {
+          slug: 'up',
+          path: '/wt/up',
+          branch: 'feat/up',
+          baseBranch: 'main',
+        },
+        prs: [
+          pr(11, {
+            state: 'merged',
+            headRefName: 'feat/up',
+            baseRefName,
+          }),
+        ],
+      });
+      const target = session('down', {
+        worktree: {
+          slug: 'down',
+          path: '/wt/down',
+          branch: 'feat/down',
+          baseBranch: 'feat/up',
+        },
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('upstream-merged-retarget');
+      const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target)!;
+      expect(step(prompt)).toContain(
+        '3. Read the base branch of upstream PR #11 and rebase this branch onto it',
+      );
+      expect(prompt).not.toContain('origin/main');
+    },
+  );
 
   it('drops a leading-dash merged base ref', () => {
     const upstream = session('up', {
@@ -595,6 +724,26 @@ describe('retargeting a reused branch', () => {
       }),
     ).toBeUndefined();
   });
+
+  it.each(['\ufeffrelease/1', '\u3000release/1', '\u00a0main'])(
+    'fails closed when the target head is a hidden alias of the destination: %j',
+    (headRefName) => {
+      const old = session('old', {
+        prs: [
+          {
+            ...merged,
+            baseRefName: headRefName.includes('main')
+              ? 'main'
+              : merged.baseRefName,
+          },
+        ],
+      });
+      const hidden = { ...child, headRefName };
+      const down = session('child', { prs: [hidden], baseCommit: OTHER_SHA });
+      expect(deriveStackLifecycle([old, down], down)).toBeUndefined();
+      expect(pendingRetarget([old, down], down)).toBeUndefined();
+    },
+  );
 
   it('hides a retarget whose destination is the target PR head branch', () => {
     const upstream = session('up', {

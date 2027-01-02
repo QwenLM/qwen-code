@@ -5213,6 +5213,9 @@ export function registerSessionRoutes(
           res.status(409).json({
             code: 'sub_session_send_refused',
             error: error.message,
+            ...(error instanceof SubSessionLaunchRefusal
+              ? { reason: error.code }
+              : {}),
           });
           return;
         }

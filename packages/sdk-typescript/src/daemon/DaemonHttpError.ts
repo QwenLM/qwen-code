@@ -32,6 +32,39 @@ export class DaemonHttpError extends Error {
   }
 }
 
+const SUB_SESSION_SEND_PREFLIGHT_REFUSAL = Symbol.for(
+  'qwen-code.daemon.subSessionSendPreflightRefusal',
+);
+
+// Preflight failures in `sendToSubSession` happen before the POST, so callers
+// must treat them as retryable refusals, not uncertain delivery. Marking the
+// original error preserves its type, status body, and message for callers.
+export function markSubSessionSendPreflightRefusal<T>(error: T): T {
+  if (
+    error !== null &&
+    (typeof error === 'object' || typeof error === 'function')
+  ) {
+    try {
+      Object.defineProperty(error, SUB_SESSION_SEND_PREFLIGHT_REFUSAL, {
+        value: true,
+        configurable: true,
+      });
+    } catch {
+      // A frozen error cannot carry the marker; the caller still rethrows it.
+    }
+  }
+  return error;
+}
+
+export function isSubSessionSendPreflightRefusal(error: unknown): boolean {
+  return (
+    error !== null &&
+    (typeof error === 'object' || typeof error === 'function') &&
+    (error as Record<symbol, unknown>)[SUB_SESSION_SEND_PREFLIGHT_REFUSAL] ===
+      true
+  );
+}
+
 // Kept local (instead of reusing `isRecord` from `acpTransportUtils.ts` or
 // `ui/utils.ts`) so this leaf module stays dependency-free: those modules
 // pull the ACP route table / UI helpers into the budgeted browser bundles.

@@ -199,6 +199,38 @@ describe('session-pr-retarget-route', () => {
     expect(untrustedRes.status).toBe(403);
   });
 
+  it('rejects both actions before reading or retargeting a PR on a disallowed host', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    const selected = createRuntimeWithDirs(tmpRoot, 'selected', false, true);
+    seedSessionWithPrs(selected, sessionId, [OPEN_PR]);
+    const isAllowedHost = vi.fn(async () => false);
+    const getRetargetInfo = vi.fn();
+    const retargetPr = vi.fn();
+    const { app } = createApp({
+      runtimes: [primary, selected],
+      isAllowedHost,
+      getRetargetInfo,
+      retargetPr,
+    });
+    const base = `/workspaces/${selected.workspaceId}/session/${sessionId}/prs/102`;
+    const info = await request(app).get(`${base}/retarget-info`).expect(403);
+    const update = await request(app)
+      .post(`${base}/retarget`)
+      .send({ baseBranch: 'main', expectedBaseRefName: 'feat/parent' })
+      .expect(403);
+    expect(info.body.code).toBe('pr_host_not_allowed');
+    expect(update.body.code).toBe('pr_host_not_allowed');
+    expect(isAllowedHost).toHaveBeenCalledTimes(2);
+    expect(isAllowedHost).toHaveBeenCalledWith(
+      'github.com',
+      selected.workspaceCwd,
+      selected.env.effectiveEnv,
+      { allowWorkspaceRemote: false },
+    );
+    expect(getRetargetInfo).not.toHaveBeenCalled();
+    expect(retargetPr).not.toHaveBeenCalled();
+  });
+
   it('retargets a bound PR, refreshes sidecar best-effort, and maps 409 pr_base_mismatch', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     seedSessionWithPrs(primary, sessionId, [OPEN_PR]);
@@ -360,6 +392,27 @@ describe('session-pr-retarget-route', () => {
       .post(`${base}/102/retarget`)
       .send({ baseBranch: '--bad', expectedBaseRefName: 'feat/parent' });
     expect(badRef.status).toBe(400);
+    for (const field of ['baseBranch', 'expectedBaseRefName']) {
+      for (const ref of [
+        '\ufeffrelease',
+        'release\ufeff',
+        '\u00a0release',
+        'release\u3000',
+        'release\u3164',
+        'release\ufe0f',
+        '\ud800release',
+      ]) {
+        const hiddenRef = await request(app)
+          .post(`${base}/102/retarget`)
+          .send({
+            baseBranch: 'main',
+            expectedBaseRefName: 'feat/parent',
+            [field]: ref,
+          })
+          .expect(400);
+        expect(hiddenRef.body.code).toBe('invalid_pr_action');
+      }
+    }
 
     const merged = await request(app)
       .post(`${base}/101/retarget`)

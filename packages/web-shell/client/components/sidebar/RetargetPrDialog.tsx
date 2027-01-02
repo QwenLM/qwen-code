@@ -35,6 +35,7 @@ import {
   buildManualRetargetSyncPrompt,
   isStackSyncDeliveryUncertainError,
   isValidTargetBranchName,
+  normalizedStackBranch,
   type SessionPrStackRetargetContext,
   type StackSyncFollowUpHandler,
 } from './session-pr-stack-context';
@@ -56,14 +57,6 @@ export interface RetargetPrDialogProps {
 }
 
 type RetargetMode = 'sync' | 'direct';
-
-function normalizeBranchName(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed) return undefined;
-  return trimmed.startsWith('origin/')
-    ? trimmed.slice('origin/'.length)
-    : trimmed;
-}
 
 function isBaseMismatchError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -103,7 +96,7 @@ export function RetargetPrDialog({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<{ detail?: string }>();
   const [data, setData] = useState<DaemonSessionPrRetargetInfo>();
-  const [selectedBranch, setSelectedBranch] = useState('');
+  const [selectedBranch, setSelectedBranch] = useState<string>();
   const [useCustomBranch, setUseCustomBranch] = useState(false);
   const [customBranch, setCustomBranch] = useState('');
   const [busyAction, setBusyAction] = useState<'direct' | 'sync' | null>(null);
@@ -113,12 +106,14 @@ export function RetargetPrDialog({
 
   const requestGenRef = useRef(0);
   const actionGenRef = useRef(0);
+  const userPickedModeRef = useRef(false);
+  const userPickedSelectionRef = useRef(false);
+  const autoSelectionRef = useRef<string | undefined>(undefined);
+  const previousRecommendedRef = useRef<string | undefined>(undefined);
   const retargetActionsRef = useRef(retargetActions);
   retargetActionsRef.current = retargetActions;
   const prRef = useRef(pr);
   prRef.current = pr;
-  const recommendedRef = useRef(stackContextProp?.recommendedBaseBranch);
-  recommendedRef.current = stackContextProp?.recommendedBaseBranch;
   const canDirectApiRef = useRef(canDirectApi);
   canDirectApiRef.current = canDirectApi;
   const initialModeRef = useRef(initialMode);
@@ -142,17 +137,15 @@ export function RetargetPrDialog({
     const ordered: string[] = [];
     const seen = new Set<string>();
     const add = (branch: string | undefined) => {
-      const trimmed = branch?.trim();
-      if (!trimmed || seen.has(trimmed)) return;
+      if (!branch || !isValidTargetBranchName(branch)) return;
+      const trimmed = branch.trim();
+      if (seen.has(trimmed)) return;
       if (trimmed === currentBase) return;
       if (sameRepoHead && trimmed === sameRepoHead) return;
       seen.add(trimmed);
       ordered.push(trimmed);
     };
-    const recommended = stackContextProp?.recommendedBaseBranch?.trim();
-    if (recommended && isValidTargetBranchName(recommended)) {
-      add(recommended);
-    }
+    add(stackContextProp?.recommendedBaseBranch);
     add(data?.defaultBranch);
     for (const branch of data?.branches ?? []) {
       add(branch);
@@ -179,7 +172,10 @@ export function RetargetPrDialog({
     try {
       const result = await actions.getRetargetInfo(prRef.current);
       if (requestGenRef.current !== generation) return;
-      if (result.state === 'open' && !result.baseRefName?.trim()) {
+      if (
+        result.state === 'open' &&
+        (!result.baseRefName || !isValidTargetBranchName(result.baseRefName))
+      ) {
         setData(undefined);
         setLoadError({});
         return;
@@ -187,31 +183,10 @@ export function RetargetPrDialog({
       setBaseMismatch(false);
       setData(result);
       if (keepSelection) return;
-      const currentBase = result.baseRefName;
-      const sameRepoHead =
-        result.isCrossRepository === false
-          ? (result.headRefName ?? prRef.current.headRefName)
-          : undefined;
-      const liveBranches = new Set(result.branches);
-      const recommended = recommendedRef.current?.trim();
-      const preferredCandidates = [
-        recommended,
-        result.defaultBranch,
-        ...result.branches,
-      ].filter(
-        (item): item is string =>
-          typeof item === 'string' &&
-          item.trim().length > 0 &&
-          isValidTargetBranchName(item) &&
-          (item === recommended ||
-            liveBranches.has(item) ||
-            item === result.defaultBranch) &&
-          item !== currentBase &&
-          (!sameRepoHead || item !== sameRepoHead),
-      );
-      const initialChoice = preferredCandidates[0] ?? '';
-      setSelectedBranch(initialChoice);
-      setUseCustomBranch(initialChoice === '');
+      userPickedSelectionRef.current = false;
+      autoSelectionRef.current = undefined;
+      setSelectedBranch(undefined);
+      setUseCustomBranch(false);
     } catch (error) {
       if (requestGenRef.current !== generation) return;
       setData(undefined);
@@ -227,6 +202,10 @@ export function RetargetPrDialog({
     if (!open) {
       requestGenRef.current += 1;
       hadStackedTargetRef.current = false;
+      userPickedModeRef.current = false;
+      userPickedSelectionRef.current = false;
+      autoSelectionRef.current = undefined;
+      previousRecommendedRef.current = undefined;
       actionGenRef.current += 1;
       setData(undefined);
       setLoading(false);
@@ -241,6 +220,10 @@ export function RetargetPrDialog({
       return undefined;
     }
     actionGenRef.current += 1;
+    userPickedModeRef.current = false;
+    userPickedSelectionRef.current = false;
+    autoSelectionRef.current = undefined;
+    previousRecommendedRef.current = undefined;
     setMode(initialModeRef.current());
     setData(undefined);
     setSelectedBranch('');
@@ -258,30 +241,75 @@ export function RetargetPrDialog({
     };
   }, [open, pr.number, pr.url, loadRetargetInfo]);
 
-  const currentBase = canDirectApi ? data?.baseRefName : pr.baseRefName;
-  const currentHead = data?.headRefName ?? pr.headRefName;
+  useEffect(() => {
+    if (
+      open &&
+      !userPickedModeRef.current &&
+      canSessionSync &&
+      stackContextProp?.needsRetargetAfterUpstreamMerge
+    ) {
+      setMode('sync');
+    }
+  }, [open, canSessionSync, stackContextProp?.needsRetargetAfterUpstreamMerge]);
+
+  const base = canDirectApi ? data?.baseRefName : pr.baseRefName;
+  const currentBase = base && isValidTargetBranchName(base) ? base : undefined;
+  const head = data?.headRefName ?? pr.headRefName;
+  const currentHead = head && isValidTargetBranchName(head) ? head : undefined;
   const stackContext = useMemo(() => {
     if (!stackContextProp) return undefined;
-    const defaultBranch = normalizeBranchName(data?.defaultBranch);
+    const defaultBranch = normalizedStackBranch(data?.defaultBranch);
     if (
       defaultBranch &&
-      (normalizeBranchName(currentBase) === defaultBranch ||
-        normalizeBranchName(stackContextProp.upstreamPr?.headRefName) ===
+      (normalizedStackBranch(currentBase) === defaultBranch ||
+        normalizedStackBranch(stackContextProp.upstreamPr?.headRefName) ===
           defaultBranch)
     ) {
       return undefined;
     }
     return stackContextProp;
   }, [currentBase, data?.defaultBranch, stackContextProp]);
+  // The live read also resolves the parent's recommendation. Follow a newly
+  // arrived recommendation until the user picks a branch themselves.
+  useEffect(() => {
+    if (!data || selectedBranch !== undefined) return;
+    const initial = candidateBranches[0] ?? '';
+    autoSelectionRef.current = initial;
+    setSelectedBranch(initial);
+    setUseCustomBranch(candidateBranches.length === 0);
+  }, [data, selectedBranch, candidateBranches]);
+  const recommendedBaseBranch = stackContextProp?.recommendedBaseBranch;
+  useEffect(() => {
+    const previous = previousRecommendedRef.current;
+    previousRecommendedRef.current = recommendedBaseBranch;
+    if (!data || userPickedSelectionRef.current) return;
+    if (!recommendedBaseBranch || recommendedBaseBranch === previous) return;
+    if (!candidateBranches.includes(recommendedBaseBranch)) return;
+    if (
+      selectedBranch === autoSelectionRef.current ||
+      selectedBranch === data.defaultBranch ||
+      (useCustomBranch && candidateBranches.length > 0)
+    ) {
+      autoSelectionRef.current = recommendedBaseBranch;
+      setSelectedBranch(recommendedBaseBranch);
+      setUseCustomBranch(false);
+    }
+  }, [
+    candidateBranches,
+    data,
+    recommendedBaseBranch,
+    selectedBranch,
+    useCustomBranch,
+  ]);
   const showCustomBranch = useCustomBranch || candidateBranches.length === 0;
   const targetBranch = showCustomBranch
     ? customBranch.trim()
-    : candidateBranches.includes(selectedBranch)
+    : selectedBranch && candidateBranches.includes(selectedBranch)
       ? selectedBranch
       : '';
 
   const targetBranchValid =
-    isValidTargetBranchName(targetBranch) &&
+    isValidTargetBranchName(showCustomBranch ? customBranch : targetBranch) &&
     targetBranch !== currentBase &&
     !(data?.isCrossRepository === false && targetBranch === currentHead);
 
@@ -291,12 +319,14 @@ export function RetargetPrDialog({
   // from the known upstream PR relationship (even when the branch list is
   // truncated) so a live base change cannot redirect the prompt elsewhere.
   const syncTargetBranch = useMemo(() => {
-    const trimmed = stackContext?.recommendedBaseBranch?.trim();
-    return trimmed && isValidTargetBranchName(trimmed) ? trimmed : undefined;
+    const branch = stackContext?.recommendedBaseBranch;
+    return branch && isValidTargetBranchName(branch)
+      ? branch.trim()
+      : undefined;
   }, [stackContext?.recommendedBaseBranch]);
 
-  const liveBaseKey = normalizeBranchName(currentBase);
-  const upstreamHeadKey = normalizeBranchName(
+  const liveBaseKey = normalizedStackBranch(currentBase);
+  const upstreamHeadKey = normalizedStackBranch(
     stackContextProp?.upstreamPr?.headRefName,
   );
   const syncNoLongerNeeded =
@@ -536,7 +566,11 @@ export function RetargetPrDialog({
                   value="sync"
                   checked={mode === 'sync'}
                   disabled={busyAction !== null}
+                  onClick={() => {
+                    userPickedModeRef.current = true;
+                  }}
                   onChange={() => {
+                    userPickedModeRef.current = true;
                     setMode('sync');
                     setSubmitError(undefined);
                   }}
@@ -559,7 +593,11 @@ export function RetargetPrDialog({
                   value="direct"
                   checked={mode === 'direct'}
                   disabled={busyAction !== null}
+                  onClick={() => {
+                    userPickedModeRef.current = true;
+                  }}
                   onChange={() => {
+                    userPickedModeRef.current = true;
                     setMode('direct');
                     setSubmitError(undefined);
                   }}
@@ -744,6 +782,8 @@ export function RetargetPrDialog({
                           aria-expanded={useCustomBranch}
                           disabled={busyAction !== null}
                           onClick={() => {
+                            userPickedModeRef.current = true;
+                            userPickedSelectionRef.current = true;
                             setUseCustomBranch((prev) => !prev);
                             setSubmitError(undefined);
                           }}
@@ -760,7 +800,31 @@ export function RetargetPrDialog({
                         disabled={
                           busyAction !== null || data.viewerCanUpdate === false
                         }
+                        onPointerDown={() => {
+                          userPickedModeRef.current = true;
+                          userPickedSelectionRef.current = true;
+                        }}
+                        onKeyDown={(event) => {
+                          if (
+                            ![
+                              'ArrowUp',
+                              'ArrowDown',
+                              'Home',
+                              'End',
+                              'PageUp',
+                              'PageDown',
+                              'Enter',
+                              ' ',
+                            ].includes(event.key)
+                          ) {
+                            return;
+                          }
+                          userPickedModeRef.current = true;
+                          userPickedSelectionRef.current = true;
+                        }}
                         onChange={(event) => {
+                          userPickedModeRef.current = true;
+                          userPickedSelectionRef.current = true;
                           setSelectedBranch(event.target.value);
                           setSubmitError(undefined);
                         }}
@@ -804,6 +868,8 @@ export function RetargetPrDialog({
                           'sidebar.sessionPrRetargetCustomPlaceholder',
                         )}
                         onChange={(event) => {
+                          userPickedModeRef.current = true;
+                          userPickedSelectionRef.current = true;
                           setUseCustomBranch(true);
                           setCustomBranch(event.target.value);
                           setSubmitError(undefined);
@@ -906,7 +972,11 @@ export function RetargetPrDialog({
               className="max-md:min-h-11"
               disabled={!canSubmitDirect}
               data-web-shell-retarget-submit-direct=""
-              onClick={() => void handleDirectSubmit()}
+              onClick={() => {
+                userPickedModeRef.current = true;
+                userPickedSelectionRef.current = true;
+                void handleDirectSubmit();
+              }}
             >
               {busyAction === 'direct' ? (
                 <Spinner className="size-3.5" />

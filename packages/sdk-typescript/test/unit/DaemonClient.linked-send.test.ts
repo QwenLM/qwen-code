@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+import { isSubSessionSendPreflightRefusal } from '../../src/daemon/DaemonHttpError.js';
 
 describe('sendToSubSession with a Managed target', () => {
   const feature = 'session_sub_session_send_managed';
@@ -183,5 +184,87 @@ describe('sendToSubSession on a linked daemon', () => {
       client.sendToSubSession('main-1', { ...target, prompt: 'look' }),
     ).rejects.toThrow(TypeError);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('marks preflight failures but not POST failures', async () => {
+    const invalid = new DaemonClient({
+      baseUrl,
+      fetch: vi.fn(),
+    });
+    const invalidError = await invalid
+      .sendToSubSession('main-1', {
+        prompt: 'look',
+        workspace: 'managed:bad space',
+      })
+      .catch((error: unknown) => error);
+    expect(invalidError).toBeInstanceOf(TypeError);
+    expect(isSubSessionSendPreflightRefusal(invalidError)).toBe(true);
+
+    const preflightDown = new DaemonClient({
+      baseUrl,
+      fetch: vi.fn(async () => {
+        throw new TypeError('preflight offline');
+      }),
+    });
+    const preflightError = await preflightDown
+      .sendToSubSession('main-1', {
+        daemon: 'peer',
+        workspace: '/work/b',
+        prompt: 'look',
+      })
+      .catch((error: unknown) => error);
+    expect(isSubSessionSendPreflightRefusal(preflightError)).toBe(true);
+
+    const bindingChanged = new DaemonClient({
+      baseUrl,
+      fetch: vi.fn(async () =>
+        Response.json({
+          features: ['session_sub_session_send_managed'],
+          managedSubSessionBinding: 'other',
+        }),
+      ),
+    });
+    const bindingError = await bindingChanged
+      .sendToSubSession('main-1', {
+        prompt: 'look',
+        workspace: 'managed:ws',
+        managedSubSessionBinding: 'here',
+      })
+      .catch((error: unknown) => error);
+    expect(bindingError).toBeInstanceOf(Error);
+    expect((bindingError as Error).message).toContain('binding');
+    expect(isSubSessionSendPreflightRefusal(bindingError)).toBe(true);
+
+    const lostPost = new DaemonClient({
+      baseUrl,
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({ features: ['session_sub_session_send_daemon'] }),
+        )
+        .mockRejectedValueOnce(new TypeError('lost response')),
+    });
+    const lostError = await lostPost
+      .sendToSubSession('main-1', {
+        daemon: 'peer',
+        workspace: '/work/b',
+        prompt: 'look',
+      })
+      .catch((error: unknown) => error);
+    expect(lostError).toBeInstanceOf(TypeError);
+    expect(isSubSessionSendPreflightRefusal(lostError)).toBe(false);
+
+    const nonStringWorkspace = await new DaemonClient({
+      baseUrl,
+      fetch: vi.fn(),
+    })
+      .sendToSubSession('main-1', {
+        daemon: 'peer',
+        workspace: 7 as unknown as string,
+        prompt: 'look',
+      })
+      .catch((error: unknown) => error);
+    expect(nonStringWorkspace).toBeInstanceOf(TypeError);
+    expect(isSubSessionSendPreflightRefusal(nonStringWorkspace)).toBe(true);
   });
 });

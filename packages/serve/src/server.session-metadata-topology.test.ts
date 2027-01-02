@@ -43,7 +43,10 @@ import {
 } from './workspace-registry.js';
 import type { WorkspaceGenerationGuard } from './workspace-registry.js';
 import type { AddressInfo } from 'node:net';
-import type { SubSessionLauncher } from './create-sub-session.js';
+import {
+  SubSessionLaunchRefusal,
+  type SubSessionLauncher,
+} from './create-sub-session.js';
 import { ManagedLocalSubSessionClientError } from './managed-local-sub-session.js';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 
@@ -2016,6 +2019,24 @@ describe('createServeApp session side-task and fork topology', () => {
         { prompt: 'p' },
       );
       expect(res.status).toBe(404);
+    });
+
+    it('409 forwards a pre-dispatch launch refusal reason', async () => {
+      const res = await post(
+        appWithLauncher(async () => {
+          throw new SubSessionLaunchRefusal(
+            'too_many',
+            'Too many concurrent sub-sessions.',
+          );
+        }),
+        { prompt: 'p' },
+      );
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual({
+        code: 'sub_session_send_refused',
+        reason: 'too_many',
+        error: 'Too many concurrent sub-sessions.',
+      });
     });
 
     it('501 when the runtime has no launcher', async () => {

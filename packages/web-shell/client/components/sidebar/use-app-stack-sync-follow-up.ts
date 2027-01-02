@@ -14,12 +14,7 @@ import { useStackSyncFollowUp } from './SessionStackSyncCard';
 
 export interface AppStackSyncFollowUpOptions {
   enabled?: boolean;
-  runSendCommand: (command: {
-    ok: true;
-    sessionId: string;
-    message: string;
-    workspace?: string;
-  }) => Promise<boolean>;
+  runSendCommand: Parameters<typeof useStackSyncFollowUp>[0];
   t: (key: string) => string;
   connectionRef: RefObject<{
     sessionId?: string;

@@ -24,6 +24,10 @@ import { ProjectHooksApprovalCard } from './components/ProjectHooksApprovalCard.
 import { useDaemonAvailability } from './daemon/availability-context.js';
 import { isDaemonUnavailableError } from './daemon/availability.js';
 import {
+  isFollowUpRefused,
+  matchesFollowUpTarget,
+} from './components/overview/sub-session-follow-up-batch.js';
+import {
   beginLocalCommand,
   finishLocalCommand,
   clearPendingLocalCommands,
@@ -13259,7 +13263,7 @@ export function App({
       command: SendCommand,
       commitAccepted?: ComposerSubmitCommit,
       isCurrentDraft?: ComposerSubmitMetadata['isCurrentDraft'],
-    ) => {
+    ): Promise<boolean | 'uncertain'> => {
       const callerSessionId = connection.sessionId;
       const callerCwd = connection.workspaceCwd;
       if (!callerSessionId || !callerCwd) return false;
@@ -13359,6 +13363,13 @@ export function App({
           },
           connection.clientId,
         );
+        if (
+          command.sessionId &&
+          !matchesFollowUpTarget(result?.sessionId, command.sessionId)
+        ) {
+          pushToast('warning', t('sidebar.stackSync.deliveryUncertain'));
+          return 'uncertain';
+        }
         commitAccepted?.();
         if (!linked && !managed) {
           sessionCatalogController.sessionCreated(
@@ -13386,6 +13397,11 @@ export function App({
           });
           pushToast('warning', message);
           return false;
+        }
+        if (dispatchStarted && command.sessionId && !isFollowUpRefused(error)) {
+          if (appMountedRef.current)
+            pushToast('warning', t('sidebar.stackSync.deliveryUncertain'));
+          return 'uncertain';
         }
         if (appMountedRef.current)
           pushToast('error', extractErrorDetail(error));

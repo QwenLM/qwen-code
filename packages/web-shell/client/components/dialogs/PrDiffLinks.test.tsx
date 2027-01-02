@@ -110,6 +110,17 @@ describe('PR layer diff', () => {
       ),
     ).toBe(true);
   });
+  it.each(['\ufefflower', '\u00a0lower', '\u3164lower'])(
+    'does not match a branch with an unsafe leading char: %j',
+    (headRefName) => {
+      const poisonedUp: DaemonSessionSummary = {
+        ...up,
+        prs: [{ ...lower, headRefName }],
+      };
+      const view = detail([poisonedUp, down], pr);
+      expect(view?.textContent ?? '').not.toContain('Upstream vs. downstream');
+    },
+  );
   const ref = { number: 1, url: `${repo}/pull/1` };
   const delivery = { ...down.prs![0]!, dependsOnPrs: [ref] };
   const selectedMain = { ...pr, baseRefName: 'main' };

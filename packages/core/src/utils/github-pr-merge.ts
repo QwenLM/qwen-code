@@ -29,6 +29,7 @@ import {
   hasDisallowedMessageControlChar,
   isValidGitHubHeadSha,
   parseGitHubPullRequestTarget,
+  trimGitHubRef,
   type GitHubPrActionFailureReason,
 } from './github-pr-actions.js';
 
@@ -359,16 +360,8 @@ function parseMergeStateStatus(
 }
 
 function normalizeRefName(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > REF_NAME_MAX ||
-    hasAnyControlChar(trimmed)
-  ) {
-    return undefined;
-  }
-  return trimmed;
+  const trimmed = trimGitHubRef(raw);
+  return trimmed && trimmed.length <= REF_NAME_MAX ? trimmed : undefined;
 }
 
 function normalizeLogin(raw: unknown): string | undefined {

@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { StackPrInfo, StackSession } from './session-stack-lifecycle';
+import { StackSyncDeliveryUncertainError } from './session-pr-stack-context';
 const catalog = vi.hoisted(() => ({
   sessions: [] as DaemonSessionSummary[],
 }));
@@ -574,6 +575,85 @@ describe('SessionStackSyncCard confirmation gate', () => {
       release!();
       await pending;
     });
+  });
+  it('does not offer a blind retry when delivery is uncertain', async () => {
+    const { upstream, downstream } = makeStack();
+    catalog.sessions = [upstream, downstream];
+    const send = vi.fn().mockResolvedValue('uncertain');
+    let deliver!: ReturnType<typeof useStackSyncFollowUp>;
+    function Probe() {
+      deliver = useStackSyncFollowUp(
+        send,
+        (key) => key,
+        () => upstream,
+        () => 'accepted',
+      );
+      return null;
+    }
+    const probeContainer = document.createElement('div');
+    document.body.append(probeContainer);
+    const root = createRoot(probeContainer);
+    mountedRoots.push(root);
+    act(() => root.render(<Probe />));
+    const { trigger, button, panel } = renderCard(upstream, {
+      onSendSyncFollowUp: (id, prompt) => deliver(id, prompt),
+    });
+    act(() => trigger()!.click());
+    await act(async () => button('session-stack-sync-confirm')!.click());
+    expect(panel()?.querySelector('[role="alert"]')?.textContent).toContain(
+      'check the session before retrying',
+    );
+    expect(panel()?.textContent).not.toContain('Send failed');
+    expect(panel()?.textContent).not.toContain('Sync request sent');
+    expect(button('session-stack-sync-confirm')).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(panel()).toBeNull();
+    act(() => trigger()!.click());
+    expect(panel()?.querySelector('[role="alert"]')).not.toBeNull();
+    expect(button('session-stack-sync-confirm')).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+    act(() => button('session-stack-sync-cancel')!.click());
+    act(() => trigger()!.click());
+    expect(button('session-stack-sync-confirm')?.disabled).toBe(false);
+  });
+  it('treats a handler-returned uncertain result as delivery unknown', async () => {
+    const { upstream, downstream } = makeStack();
+    catalog.sessions = [upstream, downstream];
+    const send = vi.fn().mockResolvedValue('uncertain');
+    const { trigger, button, panel } = renderCard(upstream, {
+      onSendSyncFollowUp: send,
+    });
+    act(() => trigger()!.click());
+    await act(async () => button('session-stack-sync-confirm')!.click());
+    expect(panel()?.querySelector('[role="alert"]')?.textContent).toContain(
+      'check the session before retrying',
+    );
+    expect(button('session-stack-sync-confirm')).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it('shows a late uncertain result on reopen if the send was still pending at dismissal', async () => {
+    const { upstream, downstream } = makeStack();
+    catalog.sessions = [upstream, downstream];
+    const pending = Promise.withResolvers<void>();
+    const { trigger, button, panel } = renderCard(upstream, {
+      onSendSyncFollowUp: () => pending.promise,
+    });
+    act(() => trigger()!.click());
+    act(() => button('session-stack-sync-confirm')!.click());
+    act(() => button('session-stack-sync-cancel')!.click());
+    await act(async () =>
+      pending.reject(new StackSyncDeliveryUncertainError('unknown')),
+    );
+    act(() => trigger()!.click());
+    expect(panel()?.querySelector('[role="alert"]')?.textContent).toContain(
+      'check the session before retrying',
+    );
+    expect(button('session-stack-sync-confirm')).toBeNull();
   });
   it('surfaces a failure and allows a retry', async () => {
     const { upstream, downstream } = makeStack();

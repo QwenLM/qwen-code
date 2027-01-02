@@ -41,8 +41,15 @@ import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { trimmedBranch } from '../sidebar/session-stack';
+import { isValidTargetBranchName } from '../sidebar/session-pr-stack-context';
 import { parseGitHubPrUrl, usePrLinkOpener } from '../pr-panel/pr-link';
 import styles from './GitHubPrDetailView.module.css';
+
+function safeDisplayBranch(value: string | undefined): string | undefined {
+  const branch = value ? trimmedBranch(value) : undefined;
+  return branch && isValidTargetBranchName(branch) ? branch : undefined;
+}
 
 function daemonErrorMessage(err: unknown): string | null {
   if (err && typeof err === 'object') {
@@ -258,8 +265,12 @@ export function GitHubPrDetailViewContent({
   const effectiveTitle = liveDecision?.title || pr.title;
   const effectiveUrl = liveDecision?.url || pr.url;
   const effectiveAuthor = liveDecision?.author || pr.author;
-  const effectiveHeadRefName = liveDecision?.headRefName ?? pr.headRefName;
-  const effectiveBaseRefName = liveDecision?.baseRefName ?? pr.baseRefName;
+  const effectiveHeadRefName = safeDisplayBranch(
+    liveDecision?.headRefName ?? pr.headRefName,
+  );
+  const effectiveBaseRefName = safeDisplayBranch(
+    liveDecision?.baseRefName ?? pr.baseRefName,
+  );
   const effectiveUpdatedAt = liveDecision?.updatedAt
     ? Math.floor(Date.parse(liveDecision.updatedAt) / 1000)
     : pr.updatedAt;

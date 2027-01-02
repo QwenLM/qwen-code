@@ -14,6 +14,7 @@ import {
   flush,
   mockConnection,
   mockSessionActions,
+  mockWorkspace,
   rawEnqueuePrompt,
   renderApp,
   testState,
@@ -22,6 +23,150 @@ import {
 const prompt = 'Stack sync request from the Web Shell.';
 const sync = () =>
   testState.sendStackSyncFollowUp!('session-1', prompt, '/tmp/project');
+
+describe('App stack sync to a downstream session', () => {
+  const send = () =>
+    testState.sendStackSyncFollowUp!('session-2', prompt, '/tmp/project');
+
+  it('does not report a lost or mismatched acknowledgement as refusal or success', async () => {
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    const post = mockWorkspace.client.sendToSubSession
+      .mockReset()
+      .mockRejectedValueOnce(new TypeError('lost response'))
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          409,
+          { code: 'sub_session_send_refused' },
+          'timeout after dispatch',
+        ),
+      )
+      .mockResolvedValueOnce({ sessionId: 'wrong-target' });
+    renderApp({ language: 'en' });
+    await flush();
+    await act(async () => {
+      for (let i = 1; i <= 3; i++) {
+        await expect(send()).rejects.toMatchObject({
+          name: 'StackSyncDeliveryUncertainError',
+        });
+        expect(post).toHaveBeenCalledTimes(i);
+      }
+    });
+    expect(post).toHaveBeenCalledWith(
+      'session-1',
+      { prompt, targetSessionId: 'session-2' },
+      'client-1',
+    );
+    expect(editorClear).not.toHaveBeenCalled();
+  });
+
+  it('treats an SDK-marked preflight refusal as retryable', async () => {
+    const { DaemonClient } = await import('@qwen-code/sdk/daemon');
+    const preflight = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: vi.fn(async () => {
+        throw new TypeError('preflight offline');
+      }),
+    });
+    const marked = await preflight
+      .sendToSubSession('session-1', {
+        prompt,
+        daemon: 'peer',
+        workspace: '/tmp/project',
+      })
+      .catch((error: unknown) => error);
+    const bindingChanged = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: vi.fn(async () =>
+        Response.json({
+          features: ['session_sub_session_send_managed'],
+          managedSubSessionBinding: 'other',
+        }),
+      ),
+    });
+    const bindingError = await bindingChanged
+      .sendToSubSession('session-1', {
+        prompt,
+        workspace: 'managed:ws',
+        managedSubSessionBinding: 'here',
+      })
+      .catch((error: unknown) => error);
+    const capabilitiesDown = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: vi.fn(async () => Response.json({}, { status: 500 })),
+    });
+    const capabilitiesError = await capabilitiesDown
+      .sendToSubSession('session-1', {
+        prompt,
+        daemon: 'peer',
+        workspace: '/tmp/project',
+      })
+      .catch((error: unknown) => error);
+    const post = mockWorkspace.client.sendToSubSession
+      .mockReset()
+      .mockRejectedValueOnce(marked)
+      .mockRejectedValueOnce(bindingError)
+      .mockRejectedValueOnce(capabilitiesError)
+      .mockResolvedValueOnce({ sessionId: 'session-2' });
+    renderApp({ language: 'en' });
+    await flush();
+    await act(async () => {
+      await expect(send()).rejects.toThrow('not accepted');
+      await expect(send()).rejects.toThrow('not accepted');
+      await expect(send()).rejects.toThrow('not accepted');
+      await expect(send()).resolves.toBeUndefined();
+    });
+    expect(post).toHaveBeenCalledTimes(4);
+  });
+
+  it('treats local launch refusal reasons and binding mismatches as retryable', async () => {
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    const post = mockWorkspace.client.sendToSubSession
+      .mockReset()
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          409,
+          { code: 'sub_session_send_refused', reason: 'too_many' },
+          'Too many concurrent sub-sessions.',
+        ),
+      )
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          409,
+          { code: 'managed_sub_session_binding_mismatch' },
+          'binding changed',
+        ),
+      )
+      .mockResolvedValueOnce({ sessionId: 'session-2' });
+    renderApp({ language: 'en' });
+    await flush();
+    await act(async () => {
+      await expect(send()).rejects.toMatchObject({ name: 'Error' });
+      await expect(send()).rejects.toMatchObject({ name: 'Error' });
+      await expect(send()).resolves.toBeUndefined();
+    });
+    expect(post).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps preflight and explicit rejections retryable', async () => {
+    const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
+    const post = mockWorkspace.client.sendToSubSession
+      .mockReset()
+      .mockRejectedValueOnce(new DaemonHttpError(403, {}, 'denied'))
+      .mockResolvedValueOnce({ sessionId: 'session-2' });
+    const onSubmitBefore = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('host refusal'));
+    renderApp({ language: 'en', onSubmitBefore });
+    await flush();
+    await act(async () => {
+      await expect(send()).rejects.toThrow('not accepted');
+      expect(post).not.toHaveBeenCalled();
+      await expect(send()).rejects.toThrow('not accepted');
+      await expect(send()).resolves.toBeUndefined();
+    });
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('App stack sync in the current session', () => {
   it('queues only the sync prompt without clearing an unrelated draft', async () => {

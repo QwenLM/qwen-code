@@ -262,7 +262,7 @@ const TRUNK_BRANCH_NAMES = new Set([
 
 /** True when `value` names the repository trunk rather than a stack branch. */
 export function isStackTrunkBranch(value: string | undefined): boolean {
-  const trimmed = value?.trim();
+  const trimmed = trimmedBranch(value);
   if (!trimmed) return false;
   return (
     TRUNK_BRANCH_NAMES.has(trimmed) ||
@@ -328,14 +328,73 @@ export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
   return `${canonicalPrHost(parsed.host)}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }
 
-function isBranchName(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0;
+// Only ASCII space is padding. Git permits other space characters in refs.
+const BRANCH_EDGE_SPACE = /^ *[^\S ]|[^\S ] *$/u;
+const BRANCH_UNSAFE_CHAR = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+const BRANCH_DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+const BRANCH_EMOJI_BASE = /\p{Extended_Pictographic}/u;
+const BRANCH_EMOJI_MODIFIER = /\p{Emoji_Modifier}/u;
+const KEYCAP_BASE = /^[0-9#*]$/;
+
+function hasUnsafeBranchCharacter(value: string): boolean {
+  if (BRANCH_UNSAFE_CHAR.test(value)) return true;
+  const chars = Array.from(value);
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index]!;
+    if (!BRANCH_DEFAULT_IGNORABLE.test(char)) continue;
+    if (char !== '\uFE0E' && char !== '\uFE0F') return true;
+    const previous = chars[index - 1];
+    const beforePrevious = chars[index - 2];
+    const next = chars[index + 1];
+    const afterEmoji =
+      previous !== undefined &&
+      (BRANCH_EMOJI_BASE.test(previous) ||
+        (BRANCH_EMOJI_MODIFIER.test(previous) &&
+          beforePrevious !== undefined &&
+          BRANCH_EMOJI_BASE.test(beforePrevious)));
+    const afterKeycapBase =
+      previous !== undefined && KEYCAP_BASE.test(previous) && next === '\u20E3';
+    if (!afterEmoji && !afterKeycapBase) return true;
+  }
+  return false;
 }
 
-function trimmedBranch(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return isBranchName(trimmed) ? trimmed : undefined;
+export function trimmedBranch(value: unknown): string | undefined {
+  if (
+    typeof value !== 'string' ||
+    BRANCH_EDGE_SPACE.test(value) ||
+    hasUnsafeBranchCharacter(value)
+  )
+    return undefined;
+  return value.trim() || undefined;
+}
+
+const ASCII_BLANK_REF = /^ *$/;
+
+export function hasProvidedBranchRef(value: unknown): boolean {
+  return typeof value === 'string' && !ASCII_BLANK_REF.test(value);
+}
+
+export function hasUnsupportedBranchRef(value: unknown): boolean {
+  return hasProvidedBranchRef(value) && trimmedBranch(value) === undefined;
+}
+
+export function hasUnsupportedTargetRefs(
+  session: DaemonSessionSummary,
+  handoffs?: HandedOffPrIndex,
+): boolean {
+  const prs = sessionPrs(session);
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (!isDelivery(pr) || handoffs?.isHandedOffPr(session, pr)) continue;
+    const rawBase = pr.baseRefName;
+    if (trimmedBranch(rawBase) === undefined) {
+      if (hasUnsupportedBranchRef(rawBase)) return true;
+      continue;
+    }
+    return hasUnsupportedBranchRef(pr.headRefName);
+  }
+  return false;
 }
 
 function isActivePrState(pr: DaemonSessionPrInfo): boolean {
@@ -366,8 +425,9 @@ function sameDeclarationSnapshot(
 
 function normalizedSnapshotBranch(value: unknown): string {
   if (typeof value !== 'string') return '';
-  const trimmed = value.trim();
-  return trimmed ? trimmed.replace(/^origin\//, '') : '';
+  const branch = trimmedBranch(value);
+  if (branch) return branch.replace(/^origin\//, '');
+  return hasUnsupportedBranchRef(value) ? value : '';
 }
 
 function normalizedSnapshotSha(value: unknown): string | undefined {
@@ -711,8 +771,13 @@ function latestPrBaseRef(
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr) || handoffs?.isHandedOffPr(session, pr)) continue;
-    const base = trimmedBranch(pr.baseRefName);
-    if (!base) continue;
+    if (hasUnsupportedBranchRef(pr.headRefName)) return undefined;
+    const rawBase = pr.baseRefName;
+    const base = trimmedBranch(rawBase);
+    if (!base) {
+      if (hasUnsupportedBranchRef(rawBase)) return undefined;
+      continue;
+    }
     const repo = prRepoKey(pr);
     if (repo === undefined) return undefined;
     return { repo, base };
@@ -965,6 +1030,7 @@ export function collectStackCandidates(
   };
   for (const session of rows) {
     const downstream = session.sessionId;
+    if (hasUnsupportedTargetRefs(session, handoffs)) continue;
     const declaration = explicitDeclarationPlan(session, handoffs);
     if (!declaration.suppressBranch) {
       const prBase = latestPrBaseRef(session, handoffs);

@@ -100,7 +100,10 @@ import {
 } from './query-suffixes.js';
 import type { DaemonStatusRequestOptions } from './query-suffixes.js';
 import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
-import { DaemonHttpError } from './DaemonHttpError.js';
+import {
+  DaemonHttpError,
+  markSubSessionSendPreflightRefusal,
+} from './DaemonHttpError.js';
 import {
   abortTimeout,
   composeAbortSignals,
@@ -4978,39 +4981,43 @@ export class DaemonClient {
   ): Promise<DaemonSubSessionSendResult> {
     const { prompt, daemon, workspace, targetSessionId } = req;
     const binding = req.managedSubSessionBinding;
-    const selector = workspace?.trim();
-    if (selector?.startsWith('managed:') || binding !== undefined) {
-      if (
-        !selector ||
-        !/^managed:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(selector) ||
-        daemon !== undefined
-      ) {
-        throw new TypeError(
-          'Managed sends require a valid managed:<workspaceId> without daemon',
-        );
+    try {
+      const selector = workspace?.trim();
+      if (selector?.startsWith('managed:') || binding !== undefined) {
+        if (
+          !selector ||
+          !/^managed:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(selector) ||
+          daemon !== undefined
+        ) {
+          throw new TypeError(
+            'Managed sends require a valid managed:<workspaceId> without daemon',
+          );
+        }
+        const feature = 'session_sub_session_send_managed';
+        const caps = await this.capabilities();
+        if (!normalizeCapabilityFeatures(caps.features)?.includes(feature)) {
+          throw new DaemonCapabilityMissingError(
+            feature,
+            `daemon does not advertise the ${feature} feature`,
+          );
+        }
+        if (
+          binding !== undefined &&
+          (!binding.trim() || caps.managedSubSessionBinding !== binding)
+        ) {
+          throw new Error('Managed sub-session binding changed');
+        }
+      } else if (daemon !== undefined) {
+        if (typeof daemon !== 'string' || !daemon.trim()) {
+          throw new TypeError('daemon must be a non-empty link name');
+        }
+        if (typeof workspace !== 'string' || !workspace.trim()) {
+          throw new TypeError('A linked send requires a workspace');
+        }
+        await this.requireCapability('session_sub_session_send_daemon');
       }
-      const feature = 'session_sub_session_send_managed';
-      const caps = await this.capabilities();
-      if (!normalizeCapabilityFeatures(caps.features)?.includes(feature)) {
-        throw new DaemonCapabilityMissingError(
-          feature,
-          `daemon does not advertise the ${feature} feature`,
-        );
-      }
-      if (
-        binding !== undefined &&
-        (!binding.trim() || caps.managedSubSessionBinding !== binding)
-      ) {
-        throw new Error('Managed sub-session binding changed');
-      }
-    } else if (daemon !== undefined) {
-      if (typeof daemon !== 'string' || !daemon.trim()) {
-        throw new TypeError('daemon must be a non-empty link name');
-      }
-      if (typeof workspace !== 'string' || !workspace.trim()) {
-        throw new TypeError('A linked send requires a workspace');
-      }
-      await this.requireCapability('session_sub_session_send_daemon');
+    } catch (error) {
+      throw markSubSessionSendPreflightRefusal(error);
     }
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/sub-sessions`,

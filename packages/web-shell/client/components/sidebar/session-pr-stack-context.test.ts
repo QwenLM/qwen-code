@@ -74,6 +74,100 @@ describe('session-pr-stack-context', () => {
     expect(ctx.recommendedBaseBranch).toBe('main');
     expect(ctx.syncFollowUpPrompt).toContain('git status');
   });
+  it('does not recommend or echo refs containing format characters', () => {
+    const { upstreamPr, downstreamPr, parent, child } = stackPair('merged');
+    upstreamPr.baseRefName = '\ufeffmain';
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      downstreamPr,
+    );
+    expect(ctx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx.recommendedBaseBranch).toBeUndefined();
+    expect(ctx.syncFollowUpPrompt).toBeUndefined();
+    const unsafe = { ...downstreamPr, baseRefName: 'feat/\u200fparent' };
+    const hint = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      unsafe,
+      'main',
+    );
+    expect(hint.baseRefName).toBeUndefined();
+    expect(hint.isStackedTarget).toBe(false);
+    expect(buildManualRetargetSyncPrompt(unsafe, '\ufeffmain')).not.toContain(
+      'origin/main',
+    );
+  });
+  it('does not match an upstream head containing a format character to the ordinary downstream base', () => {
+    const { upstreamPr, downstreamPr, parent, child } = stackPair('merged');
+    upstreamPr.headRefName = '\ufefffeat/parent';
+    const childCtx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      downstreamPr,
+      'main',
+    );
+    expect(childCtx.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(childCtx.recommendedBaseBranch).toBeUndefined();
+    expect(childCtx.upstreamPr).toBeUndefined();
+    const parentCtx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      parent,
+      upstreamPr,
+      'main',
+    );
+    expect(parentCtx.downstreamOpenPrs).toEqual([]);
+  });
+  it('does not infer a stack for an open child with an unsafe head even on a known upstream base', () => {
+    const { parent, child, downstreamPr } = stackPair('open');
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      { ...downstreamPr, headRefName: '\ufefffeat/child' },
+      'main',
+    );
+    expect(ctx.targetsOpenUpstreamPr).toBe(false);
+    expect(ctx.isStackedTarget).toBe(false);
+    expect(ctx.upstreamPr).toBeUndefined();
+  });
+  it('does not infer a stack from an empty head sentinel', () => {
+    const { parent, child, downstreamPr } = stackPair('open');
+    const ctx = deriveSessionPrStackRetargetContext(
+      [parent, child],
+      child,
+      { ...downstreamPr, headRefName: '' },
+      'main',
+    );
+    expect(ctx.targetsOpenUpstreamPr).toBe(false);
+    expect(ctx.isStackedTarget).toBe(false);
+    expect(ctx.upstreamPr).toBeUndefined();
+  });
+  it('keeps an explicit empty head sentinel when the catalog holds the PR', () => {
+    const parent = makeSession('parent', [
+      pr(101, {
+        state: 'merged',
+        headRefName: 'feat/parent',
+        baseRefName: 'main',
+      }),
+    ]);
+    const child = makeSession('child', [
+      pr(102, { headRefName: 'feat/child', baseRefName: 'feat/parent' }),
+    ]);
+    const ctx = deriveSessionPrStackRetargetContextForPr(
+      [parent, child],
+      {
+        number: 102,
+        url: child.prs![0]!.url,
+        headRefName: '',
+        baseRefName: 'feat/parent',
+        state: 'open',
+      },
+      'main',
+    );
+    expect(ctx?.targetsOpenUpstreamPr).toBe(false);
+    expect(ctx?.isStackedTarget).toBe(false);
+    expect(ctx?.upstreamPr).toBeUndefined();
+  });
   it('detects open upstream target and lists open downstream PRs', () => {
     const { upstreamPr, downstreamPr, parent, child } = stackPair('open');
     const childCtx = deriveSessionPrStackRetargetContext(
@@ -124,13 +218,41 @@ describe('session-pr-stack-context', () => {
     expect(ctx.isStackedTarget).toBe(false);
   });
   it('validates branches and builds an ordered manual sync prompt', () => {
-    for (const valid of ['main', 'release/2.0']) {
+    for (const valid of [
+      'main',
+      'release/2.0',
+      '功能/中文',
+      'fix/\u2764\ufe0f',
+      'fix/1\ufe0f\u20e3',
+      'fix/\u{1F44D}\u{1F3FD}\ufe0f',
+    ]) {
       expect({ valid, ok: isValidTargetBranchName(valid) }).toEqual({
         valid,
         ok: true,
       });
     }
-    for (const invalid of ['--evil', 'feat..bar', 'HEAD']) {
+    for (const invalid of [
+      '--evil',
+      'feat..bar',
+      'HEAD',
+      '\ufeffmain',
+      'feat/\u00adsoft',
+      'feat/\u200eltr',
+      'feat/\u200frtl',
+      'feat/\u206fcontrol',
+      'feat/\u{e0001}tag',
+      'feat/\u3164hangul',
+      'feat/\u034fcgj',
+      'feat/\ufe0fvs',
+      'feat/\ud800child',
+      'feat bar',
+      'feat\nbar',
+      'feat\u0000bar',
+      '\u00a0main',
+      'main\u00a0',
+      ' \u00a0main',
+      'main\u3000 ',
+    ]) {
       expect({ invalid, ok: isValidTargetBranchName(invalid) }).toEqual({
         invalid,
         ok: false,

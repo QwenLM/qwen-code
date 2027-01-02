@@ -301,6 +301,55 @@ describe('github-pr-decision', () => {
         expect(decision.viewerPermission).toBe(expected);
       }
     });
+    it.each([
+      '\ufeffmain',
+      '\u00a0main',
+      'main\u3000',
+      'ma\u200ein',
+      'main\u2028',
+      'main\u3164',
+      'main\ufe0f',
+      'feat/a b',
+      'feat/a~b',
+      'feat/a..b',
+      '\ud800main',
+      'feat/a\u2028b',
+      'feat/a\u2029b',
+    ])('omits unsafe branch refs without trimming them to main: %j', (ref) => {
+      const decision = parseDecision(
+        decisionPayload({
+          repoOverrides: { defaultBranchRef: { name: ref } },
+          pullRequest: { headRefName: ref, baseRefName: ref },
+        }),
+      );
+      expect(decision.headRefName).toBeUndefined();
+      expect(decision.baseRefName).toBeUndefined();
+      expect(decision.defaultBranch).toBeUndefined();
+    });
+    it('omits an unsafe head while preserving a safe base', () => {
+      const decision = parseDecision(
+        decisionPayload({
+          pullRequest: {
+            headRefName: '\ufefffeat/a',
+            baseRefName: 'feat/upstream',
+          },
+        }),
+      );
+      expect(decision.headRefName).toBeUndefined();
+      expect(decision.baseRefName).toBe('feat/upstream');
+    });
+    it('keeps a valid emoji variation-selector branch ref', () => {
+      const decision = parseDecision(
+        decisionPayload({
+          pullRequest: {
+            headRefName: 'fix/\u2764\ufe0f',
+            baseRefName: 'main',
+          },
+        }),
+      );
+      expect(decision.headRefName).toBe('fix/\u2764\ufe0f');
+      expect(decision.baseRefName).toBe('main');
+    });
     it('omits invalid optional identity fields and bounds labels', () => {
       const labels = Array.from({ length: 60 }, (_, index) => ({
         name: `label-${index}${index === 0 ? '\u0000' : ''}`,

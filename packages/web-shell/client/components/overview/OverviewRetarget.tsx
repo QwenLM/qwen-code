@@ -24,10 +24,11 @@ import {
   pendingRetarget,
   type PendingStackRetarget,
 } from '../sidebar/session-stack-lifecycle';
+import { isStackSyncDeliveryUncertainError } from '../sidebar/session-pr-stack-context';
 import { Button } from '../ui/button';
 import { isLiveVoiceCard, type SessionCard } from './overview-model';
 
-type Receipt = 'sending' | 'sent' | { failed: string };
+type Receipt = 'sending' | 'sent' | 'uncertain' | { failed: string };
 
 class RetargetDiscardError extends Error {}
 
@@ -42,6 +43,7 @@ interface RetargetContextValue extends RetargetScope {
   receipts: ReadonlyMap<string, Receipt>;
   inFlight: ReadonlySet<string>;
   submit: (row: RetargetRow) => Promise<void>;
+  acknowledge: (key: string) => void;
 }
 
 const RetargetContext = createContext<RetargetContextValue | null>(null);
@@ -114,6 +116,10 @@ export function OverviewRetargetProvider({
           await current.send(id, decision.instruction);
           setReceipts((prev) => new Map(prev).set(key, 'sent'));
         } catch (error) {
+          if (isStackSyncDeliveryUncertainError(error)) {
+            setReceipts((prev) => new Map(prev).set(key, 'uncertain'));
+            return;
+          }
           claimed.current.delete(key);
           setReceipts((prev) => {
             const next = new Map(prev);
@@ -136,6 +142,15 @@ export function OverviewRetargetProvider({
     },
     [callerId, workspaceCwd, sessions, send],
   );
+  const acknowledge = useCallback((key: string) => {
+    setReceipts((previous) => {
+      if (previous.get(key) !== 'uncertain') return previous;
+      claimed.current.delete(key);
+      const next = new Map(previous);
+      next.delete(key);
+      return next;
+    });
+  }, []);
   const value = useMemo<RetargetContextValue>(
     () => ({
       callerId,
@@ -145,8 +160,18 @@ export function OverviewRetargetProvider({
       receipts,
       inFlight,
       submit,
+      acknowledge,
     }),
-    [callerId, workspaceCwd, sessions, send, receipts, inFlight, submit],
+    [
+      callerId,
+      workspaceCwd,
+      sessions,
+      send,
+      receipts,
+      inFlight,
+      submit,
+      acknowledge,
+    ],
   );
   return (
     <RetargetContext.Provider value={value}>
@@ -266,6 +291,7 @@ export function OverviewRetarget({
       receipt={scope.receipts.get(row.key)}
       busy={scope.inFlight.has(targetLockKey(workspaceCwd, row.id))}
       onConfirm={() => void scope.submit(row)}
+      onAcknowledge={() => scope.acknowledge(row.key)}
     />
   ));
 }
@@ -276,12 +302,14 @@ function RetargetAction({
   receipt,
   busy,
   onConfirm,
+  onAcknowledge,
 }: {
   row: RetargetRow;
   restoreFocus: { current: RetargetFocus | null };
   receipt?: Receipt;
   busy: boolean;
   onConfirm: () => void;
+  onAcknowledge: () => void;
 }) {
   const { t } = useI18n();
   const [confirming, setConfirming] = useState(false);
@@ -321,7 +349,7 @@ function RetargetAction({
         ? !restoreFocus.current || restoreFocus.current.id === id
         : !mountedRef.current &&
           !active.closest('[data-web-shell-overview-stack-details]');
-      const failed = receipt !== undefined && typeof receipt === 'object';
+      const failed = receipt === 'uncertain' || typeof receipt === 'object';
       if (shouldFocus) {
         if (sending || receipt === 'sent') statusRef.current?.focus();
         else if (failed) alertRef.current?.focus();
@@ -346,7 +374,32 @@ function RetargetAction({
           {t('sidebar.stackSync.failed', { error: receipt.failed })}
         </p>
       )}
-      {receipt === 'sent' || sending ? (
+      {receipt === 'uncertain' && !sending ? (
+        <>
+          <p
+            role="alert"
+            tabIndex={-1}
+            ref={alertRef}
+            className="text-destructive"
+          >
+            {t('sidebar.stackSync.deliveryUncertain')}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="pointer-coarse:min-h-11"
+            data-testid="overview-retarget-acknowledge"
+            onClick={() => {
+              focusAfterRender.current = 'trigger';
+              setConfirming(false);
+              onAcknowledge();
+            }}
+          >
+            {t('sidebar.stackSync.close')}
+          </Button>
+        </>
+      ) : receipt === 'sent' || sending ? (
         <p role="status" tabIndex={-1} ref={statusRef}>
           #{targetPr.number} ·{' '}
           {t(

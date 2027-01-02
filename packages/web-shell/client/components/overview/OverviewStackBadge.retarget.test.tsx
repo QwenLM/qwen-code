@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import { StackSyncDeliveryUncertainError } from '../sidebar/session-pr-stack-context';
 import { deriveSessionCards } from './overview-model';
 import { OverviewStackBadge } from './OverviewStackBadge';
 import { OverviewRetarget, OverviewRetargetProvider } from './OverviewRetarget';
@@ -647,6 +648,30 @@ describe('overview stack retarget', () => {
     expect(portal.textContent).toContain('Sync request sent');
     expect(action('trigger')).toBeNull();
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains an uncertain receipt until explicitly acknowledged without offering a second send', async () => {
+    send.mockRejectedValueOnce(new StackSyncDeliveryUncertainError('unknown'));
+    render();
+    await click(0);
+    await click('trigger');
+    await click('confirm');
+    await closeWithEscape(0);
+    await click(1);
+    const alert = portal.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('check the session before retrying');
+    expect(document.activeElement).toBe(alert);
+    expect(action('trigger')).toBeNull();
+    expect(action('confirm')).toBeNull();
+    expect(action('acknowledge')).not.toBeNull();
+    expect(send).toHaveBeenCalledOnce();
+    await click('acknowledge');
+    expect(portal.querySelector('[role="alert"]')).toBeNull();
+    expect(document.activeElement).toBe(action('trigger'));
+    expect(send).toHaveBeenCalledOnce();
+    await click('trigger');
+    await click('confirm');
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('invalidates confirmation on base change and permits retry only after rejection', async () => {

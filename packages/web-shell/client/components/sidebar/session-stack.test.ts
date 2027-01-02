@@ -10,6 +10,7 @@ import {
   selectStackMemberDeliveryPr,
   sortSessionStackSiblings,
   stackDeliveryUrl,
+  trimmedBranch,
   type SessionStackInfo,
 } from './session-stack';
 import { deriveStackLifecycle } from './session-stack-lifecycle';
@@ -70,6 +71,174 @@ describe('sameStackPrSnapshot', () => {
       }),
     ).toBe(true);
   });
+
+  it('treats blank snapshot branch refs like absent ones', () => {
+    expect(
+      sameStackPrSnapshot(
+        { ...base, headRefName: '   ' },
+        { ...base, headRefName: undefined },
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps rejected snapshot refs distinct instead of collapsing them', () => {
+    expect(
+      sameStackPrSnapshot(
+        { ...base, headRefName: '\ufefffeat/a' },
+        { ...base, headRefName: '\u00a0feat/b' },
+      ),
+    ).toBe(false);
+    expect(
+      sameStackPrSnapshot(
+        { ...base, headRefName: '\ufefffeat/a' },
+        { ...base, headRefName: undefined },
+      ),
+    ).toBe(false);
+    for (const hidden of ['\ufeff', '\u3000', '\u00a0']) {
+      expect(
+        sameStackPrSnapshot(
+          { ...base, headRefName: hidden },
+          { ...base, headRefName: undefined },
+        ),
+      ).toBe(false);
+    }
+  });
+});
+
+describe('unsafe stack branch refs', () => {
+  it.each([
+    '\ufeff',
+    '\u00a0',
+    '\u3000',
+    '\u2028',
+    '\u3164',
+    '\ufe0f',
+    '\ud800',
+  ])(
+    'does not derive a stack edge by trimming %s from an upstream head',
+    (prefix) => {
+      const parent = session('parent', {
+        prs: [pr(1, { head: `${prefix}feat/parent`, base: 'main' })],
+      });
+      const child = session('child', {
+        prs: [pr(2, { head: 'feat/child', base: 'feat/parent' })],
+      });
+      expect(deriveSessionStacks([parent, child]).size).toBe(0);
+      expect(deriveStackLifecycle([parent, child], child)).toBeUndefined();
+      const clean = pr(1, { head: 'feat/parent', base: 'main' });
+      expect(
+        sameStackPrSnapshot(clean, { ...clean, baseRefName: `${prefix}main` }),
+      ).toBe(false);
+      expect(
+        sameStackPrSnapshot(
+          parent.prs![0]!,
+          pr(1, { head: 'feat/parent', base: 'main' }),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
+    'feat\u0001parent',
+    ' \u3000feat/parent',
+    'feat/parent\u3000 ',
+    '\u3000feat/parent',
+    'feat/parent\u3000',
+  ])('rejects control or padded hybrid ref %j', (value) => {
+    expect(trimmedBranch(value)).toBeUndefined();
+  });
+
+  it('keeps an allowed interior non-breaking space', () => {
+    expect(trimmedBranch('feat\u00a0parent')).toBe('feat\u00a0parent');
+  });
+
+  it.each(['\ufeff', '\u3000'])(
+    'does not derive a worktree stack edge from a %j padded baseBranch',
+    (prefix) => {
+      const parent = session('parent', {
+        worktree: {
+          slug: 'p',
+          path: '/wt/p',
+          branch: 'feat/parent',
+          baseBranch: 'main',
+        },
+      });
+      const child = session('child', {
+        worktree: {
+          slug: 'c',
+          path: '/wt/c',
+          branch: 'feat/child',
+          baseBranch: `${prefix}feat/parent`,
+        },
+      });
+      expect(deriveSessionStacks([parent, child]).size).toBe(0);
+      expect(deriveStackLifecycle([parent, child], child)).toBeUndefined();
+    },
+  );
+
+  it.each(['\ufeff', '\u3000', '\u00a0'])(
+    'fails closed when the target PR has an unsafe head or base (%j)',
+    (prefix) => {
+      const parent = session('parent', {
+        worktree: {
+          slug: 'p',
+          path: '/wt/p',
+          branch: 'feat/parent',
+          baseBranch: 'main',
+        },
+        prs: [pr(1, { head: 'feat/parent', base: 'main' })],
+      });
+      for (const refs of [
+        { head: `${prefix}feat/child`, base: 'feat/parent' },
+        { head: 'feat/child', base: `${prefix}feat/parent` },
+        { head: prefix, base: 'feat/parent' },
+        { head: 'feat/child', base: prefix },
+      ]) {
+        const child = session('child', {
+          worktree: {
+            slug: 'c',
+            path: '/wt/c',
+            branch: 'feat/child',
+            baseBranch: 'feat/parent',
+          },
+          prs: [pr(2, refs)],
+        });
+        expect(deriveSessionStacks([parent, child]).size).toBe(0);
+        expect(deriveStackLifecycle([parent, child], child)).toBeUndefined();
+      }
+    },
+  );
+
+  it.each(['\ufeff', '\u3000', '\u00a0', '\u2028'])(
+    'does not fall back to an older PR base when the newest base is hidden-only (%j)',
+    (hidden) => {
+      const parent = session('parent', {
+        prs: [pr(1, { head: 'feat/parent', base: 'main' })],
+      });
+      const child = session('child', {
+        prs: [
+          pr(2, { head: 'feat/child', base: 'feat/parent' }),
+          pr(3, { head: 'feat/child2', base: hidden }),
+        ],
+      });
+      expect(deriveSessionStacks([parent, child]).size).toBe(0);
+      expect(deriveStackLifecycle([parent, child], child)).toBeUndefined();
+    },
+  );
+});
+
+it('does not fall back to an older PR base when the newest base is unsafe', () => {
+  const parent = session('parent', {
+    prs: [pr(1, { head: 'feat/parent', base: 'main' })],
+  });
+  const child = session('child', {
+    prs: [
+      pr(2, { head: 'feat/child-old', base: 'feat/parent' }),
+      pr(3, { head: 'feat/child-new', base: 'feat/par\u200bent' }),
+    ],
+  });
+  expect(deriveSessionStacks([parent, child]).get('child')).toBeUndefined();
+  expect(deriveStackLifecycle([parent, child], child)).toBeUndefined();
 });
 
 describe('stackDeliveryUrl', () => {

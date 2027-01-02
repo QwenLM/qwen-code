@@ -22,6 +22,7 @@ import {
   prBindingIdentity,
   prRepoKey,
   stackBranchInferenceSuppressed,
+  trimmedBranch,
 } from './session-stack';
 import {
   branchRefToken,
@@ -111,14 +112,9 @@ export function useStackCatalogSessions(
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/+@#-]{1,255}$/;
 
 export function isValidTargetBranchName(raw: string): boolean {
-  const value = raw.trim();
-  if (!value || value.length > 255) return false;
-  for (const ch of value) {
-    const code = ch.charCodeAt(0);
-    if (code <= 31 || code === 127) return false;
-  }
+  const value = trimmedBranch(raw);
+  if (!value || value.length > 255 || value.includes(' ')) return false;
   if (
-    /\s/.test(value) ||
     value === '@' ||
     value === 'HEAD' ||
     value.startsWith('-') ||
@@ -184,8 +180,10 @@ function sessionLabelOf(session: DaemonSessionSummary): string {
   return session.displayName?.trim() || session.sessionId.slice(0, 8);
 }
 
-function normalizedStackBranch(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
+export function normalizedStackBranch(
+  value: string | undefined,
+): string | undefined {
+  const trimmed = trimmedBranch(value);
   if (!trimmed) return undefined;
   return trimmed.startsWith('origin/')
     ? trimmed.slice('origin/'.length)
@@ -253,8 +251,8 @@ export function deriveSessionPrStackRetargetContext(
   trunkOptions?: StackTrunkOptions,
 ): SessionPrStackRetargetContext {
   const prRepo = prRepoKey(displayedPr);
-  const baseRefName = displayedPr.baseRefName?.trim() || undefined;
-  const headRefName = displayedPr.headRefName?.trim() || undefined;
+  const baseRefName = trimmedBranch(displayedPr.baseRefName);
+  const headRefName = trimmedBranch(displayedPr.headRefName);
   const normalizedDefaultBranch = resolveDefaultBranch(trunkOptions);
   const isPrefetchProbe =
     normalizedDefaultBranch === STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL;
@@ -308,6 +306,8 @@ export function deriveSessionPrStackRetargetContext(
 
   if (
     isTerminal ||
+    (displayedPr.baseRefName !== undefined && !baseRefName) ||
+    (displayedPr.headRefName !== undefined && !headRefName) ||
     !isDelivery(displayedPr) ||
     baseIsResolvedTrunk ||
     unresolvedFallbackBaseMightBeTrunk
@@ -520,16 +520,13 @@ export function deriveSessionPrStackRetargetContext(
 }
 
 function promptBranchToken(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
+  if (!raw || !isValidTargetBranchName(raw)) return undefined;
+  const trimmed = trimmedBranch(raw);
+  if (!trimmed) return undefined;
   // Git accepts `$`, `;`, backticks and friends in a ref, and this prompt puts
   // refs in a command position. A ref outside this safe set is dropped rather
   // than escaped, matching buildStackSyncFollowUpPrompt's refToken rule.
-  if (
-    !isValidTargetBranchName(trimmed) ||
-    !SAFE_BRANCH_RE.test(trimmed) ||
-    trimmed.startsWith('#')
-  ) {
+  if (!SAFE_BRANCH_RE.test(trimmed) || trimmed.startsWith('#')) {
     return undefined;
   }
   return `\`${trimmed}\``;
@@ -714,8 +711,8 @@ export function deriveSessionPrStackRetargetContextForPr(
   const displayedPr: DaemonSessionPrInfo = {
     ...(matched?.pr ?? { number: pr.number, url: pr.url }),
     url: pr.url,
-    ...(pr.headRefName ? { headRefName: pr.headRefName } : {}),
-    ...(pr.baseRefName ? { baseRefName: pr.baseRefName } : {}),
+    ...(pr.headRefName !== undefined ? { headRefName: pr.headRefName } : {}),
+    ...(pr.baseRefName !== undefined ? { baseRefName: pr.baseRefName } : {}),
     ...(normalizedState ? { state: normalizedState } : {}),
   };
   return deriveSessionPrStackRetargetContext(

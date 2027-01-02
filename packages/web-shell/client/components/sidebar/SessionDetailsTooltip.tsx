@@ -83,7 +83,11 @@ import {
   usePrConsoleOpener,
 } from '../SessionPrBadge';
 import { stackMemberSummary, StackPrSignal } from '../StackPrStatus';
-import { isDelivery, selectStackMemberDeliveryPr } from './session-stack';
+import {
+  isDelivery,
+  selectStackMemberDeliveryPr,
+  trimmedBranch,
+} from './session-stack';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import { usePrDiscussionOptional } from '../pr/PrDiscussionContext';
@@ -99,7 +103,6 @@ import {
   isFallbackFeatureBranchName,
   useStackCatalogSessions,
   useStackSyncFollowUpHandler,
-  type SessionPrStackRetargetContext,
   type StackSyncFollowUpHandler,
 } from './session-pr-stack-context';
 import {
@@ -243,7 +246,9 @@ function SessionPrDetailGroup({
   onOpenPrConsole,
   onRefreshPr,
   prActions,
-  stackContext,
+  stackSessions,
+  defaultBranch,
+  waitsForResolvedDefaultBranch,
   onSendSyncFollowUp,
   refreshing,
   refreshError,
@@ -263,7 +268,9 @@ function SessionPrDetailGroup({
   onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
-  stackContext?: SessionPrStackRetargetContext;
+  stackSessions: readonly DaemonSessionSummary[];
+  defaultBranch?: string;
+  waitsForResolvedDefaultBranch: boolean;
   onSendSyncFollowUp?: StackSyncFollowUpHandler;
   refreshing: boolean;
   refreshError?: { url: string; message: string };
@@ -282,6 +289,21 @@ function SessionPrDetailGroup({
   const openExternalLink = useExternalLinkOpener();
   const prDiscussion = usePrDiscussionOptional();
   const openPrLink = usePrLinkOpener();
+  const stackContext = useMemo(() => {
+    if (!defaultBranch && waitsForResolvedDefaultBranch) return undefined;
+    return deriveSessionPrStackRetargetContext(
+      stackSessions,
+      session,
+      pr,
+      defaultBranch,
+    );
+  }, [
+    stackSessions,
+    session,
+    pr,
+    defaultBranch,
+    waitsForResolvedDefaultBranch,
+  ]);
   const attention = derivePrAttention(session.sessionId, pr);
   const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
   const autofix = useAutofixPrOptional();
@@ -805,7 +827,7 @@ export function SessionDetailsContent({
       void promise
         .then((info) => {
           if (requested !== requestedDefaultBranches.current) return;
-          const defaultBranch = info?.defaultBranch?.trim();
+          const defaultBranch = trimmedBranch(info?.defaultBranch);
           if (!defaultBranch) return;
           setStackDefaultBranchByPrUrl((current) =>
             current[candidate.url] === defaultBranch
@@ -1104,18 +1126,12 @@ export function SessionDetailsContent({
       onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
       prActions={prActions}
-      stackContext={(() => {
-        const defaultBranch =
-          stackDefaultBranchByPrUrl[pr.url] ??
-          stackDefaultBranchByPrUrl[catalogPr.url];
-        if (!defaultBranch && waitsForResolvedDefaultBranch) return undefined;
-        return deriveSessionPrStackRetargetContext(
-          effectiveStackSessions,
-          session,
-          pr,
-          defaultBranch ? { defaultBranch } : undefined,
-        );
-      })()}
+      stackSessions={effectiveStackSessions}
+      defaultBranch={
+        stackDefaultBranchByPrUrl[pr.url] ??
+        stackDefaultBranchByPrUrl[catalogPr.url]
+      }
+      waitsForResolvedDefaultBranch={waitsForResolvedDefaultBranch}
       onSendSyncFollowUp={resolvedSendSyncFollowUp}
       refreshing={refreshingPrUrls.has(pr.url)}
       refreshError={refreshError}

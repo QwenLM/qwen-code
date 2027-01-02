@@ -151,6 +151,45 @@ describe('MergePrDialog', () => {
     return { portalRoot, handlers, onOpenChange, onActionCompleted, render };
   }
 
+  it.each(['feat/\u200bchild', 'feat/\u3164child'])(
+    'still identifies a safe merge destination when the head is unsafe: %j',
+    async (headRefName) => {
+      const { portalRoot } = renderDialog({
+        mergeInfo: makeMergeInfo({
+          headRefName,
+          baseRefName: 'main',
+        }),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const summary = portalRoot.querySelector(
+        '[data-web-shell-merge-pr-summary]',
+      )?.textContent;
+      expect(summary).toContain('→ main');
+      expect(summary).not.toContain('child');
+    },
+  );
+
+  it.each(['feat/\u200fparent', 'feat/\u3164parent'])(
+    'does not render a misleading ref summary with invisible refs: %j',
+    async (baseRefName) => {
+      const { portalRoot } = renderDialog({
+        mergeInfo: makeMergeInfo({ baseRefName }),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const summary = portalRoot.querySelector(
+        '[data-web-shell-merge-pr-summary]',
+      );
+      expect(summary?.textContent).toContain(
+        'feat(web-shell): add PR merge dialog',
+      );
+      expect(summary?.textContent).not.toContain(baseRefName);
+    },
+  );
+
   it('loads merge info, defaults to squash, hides commit fields for rebase, and submits immediate merge', async () => {
     const { portalRoot, handlers, onOpenChange, onActionCompleted } =
       renderDialog();

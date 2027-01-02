@@ -54,6 +54,8 @@ function makeMergeInfoGraphqlPayload(overrides?: {
   state?: string;
   isDraft?: boolean;
   headRefOid?: string;
+  headRefName?: string;
+  baseRefName?: string;
   mergeable?: string;
   mergeStateStatus?: string;
   isMergeQueueEnabled?: boolean;
@@ -85,8 +87,8 @@ function makeMergeInfoGraphqlPayload(overrides?: {
           isDraft: overrides?.isDraft ?? false,
           title: 'feat(web-shell): support PR merge actions',
           headRefOid: overrides?.headRefOid ?? 'a'.repeat(40),
-          headRefName: 'feat/pr-merge',
-          baseRefName: 'main',
+          headRefName: overrides?.headRefName ?? 'feat/pr-merge',
+          baseRefName: overrides?.baseRefName ?? 'main',
           mergeable: overrides?.mergeable ?? 'MERGEABLE',
           mergeStateStatus: overrides?.mergeStateStatus ?? 'CLEAN',
           ...(overrides?.isMergeQueueEnabled !== undefined
@@ -147,6 +149,51 @@ describe('github-pr-merge', () => {
     expect(
       normalizeMergeCommitMessage('a'.repeat(GITHUB_PR_MERGE_MESSAGE_MAX + 1)),
     ).toBeUndefined();
+  });
+
+  it.each([
+    '\ufefffeat/parent',
+    'feat/parent\u00a0',
+    'feat/\u3164parent',
+    'feat/\ufe0fparent',
+    'feat/a b',
+    'feat/\ud800parent',
+    'feat/a\u2028b',
+    'feat/a\u2029b',
+  ])('omits unsafe ref fields without trimming them', async (ref) => {
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({
+        headRefName: ref,
+        baseRefName: ref,
+      }),
+    });
+    const result = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') {
+      expect(result.headRefName).toBeUndefined();
+      expect(result.baseRefName).toBeUndefined();
+    }
+  });
+
+  it('omits an unsafe head while preserving a safe base', async () => {
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({
+        headRefName: '\ufefffeat/a',
+        baseRefName: 'feat/upstream',
+      }),
+    });
+    const result = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') {
+      expect(result.headRefName).toBeUndefined();
+      expect(result.baseRefName).toBe('feat/upstream');
+    }
   });
 
   it('fetches normalized merge info including allowed methods and auto-merge state', async () => {

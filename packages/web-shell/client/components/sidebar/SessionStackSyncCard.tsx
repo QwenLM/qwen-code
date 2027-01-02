@@ -44,6 +44,7 @@ import {
 } from './session-stack-lifecycle';
 import {
   StackSyncDeliveryUncertainError,
+  isStackSyncDeliveryUncertainError,
   type StackSyncFollowUpHandler,
   type StackSyncSubmitOutcome,
 } from './session-pr-stack-context';
@@ -113,7 +114,7 @@ export function useStackSyncFollowUp(
     sessionId: string;
     message: string;
     workspace?: string;
-  }) => Promise<boolean>,
+  }) => Promise<boolean | 'uncertain'>,
   t: (key: string) => string,
   getCurrentSession?: () => {
     sessionId?: string;
@@ -159,6 +160,11 @@ export function useStackSyncFollowUp(
         message: prompt,
         ...(targetWorkspaceCwd ? { workspace: targetWorkspaceCwd } : {}),
       });
+      if (sent === 'uncertain') {
+        throw new StackSyncDeliveryUncertainError(
+          t('sidebar.stackSync.deliveryUncertain'),
+        );
+      }
       if (!sent) throw new Error(t('sidebar.stackSync.refused'));
     },
     [getCurrentSession, runSendCommand, submitCurrentSession, t],
@@ -1142,6 +1148,7 @@ function StackSyncPanel({
     setLocalSent(value);
     if (retarget) onRetargetSentChange?.(value);
   };
+  const [deliveryUnknown, setDeliveryUnknown] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const sendingRef = useRef(false);
   const { lifecycle, target } = downstream;
@@ -1191,7 +1198,8 @@ function StackSyncPanel({
       : `${t('sidebar.stackSync.action')} · ${stateLabel}${countSuffix}`);
 
   const confirm = async () => {
-    if (sendingRef.current || !instruction || receipt) return;
+    if (sendingRef.current || !instruction || receipt || deliveryUnknown)
+      return;
     sendingRef.current = true;
     setSending(true);
     setError(undefined);
@@ -1208,12 +1216,19 @@ function StackSyncPanel({
         setQueuedInstruction(instruction);
         return;
       }
-      if (result === 'uncertain') return;
+      if (result === 'uncertain') {
+        setDeliveryUnknown(true);
+        return;
+      }
       if (retarget && retargetSent !== undefined) return;
       setSent(true);
       onSent?.();
     } catch (sendError) {
-      setError(extractErrorDetail(sendError));
+      if (isStackSyncDeliveryUncertainError(sendError)) {
+        setDeliveryUnknown(true);
+      } else {
+        setError(extractErrorDetail(sendError));
+      }
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -1305,13 +1320,17 @@ function StackSyncPanel({
             {receipt}
           </p>
         ) : null}
-        {error ? (
+        {deliveryUnknown ? (
+          <p className={styles.error} role="alert">
+            {t('sidebar.stackSync.deliveryUncertain')}
+          </p>
+        ) : error ? (
           <p className={styles.error} role="alert">
             {t('sidebar.stackSync.failed', { error })}
           </p>
         ) : null}
         <div className={styles.actions}>
-          {prompt && !receipt ? (
+          {prompt && !receipt && !deliveryUnknown ? (
             <Button
               size="sm"
               disabled={sending}
@@ -1329,10 +1348,11 @@ function StackSyncPanel({
             data-testid="session-stack-sync-cancel"
             onClick={() => {
               if (retarget && receipt) onRetargetSentChange?.(false);
+              if (deliveryUnknown) setDeliveryUnknown(false);
               setOpen(false);
             }}
           >
-            {receipt || !prompt
+            {receipt || deliveryUnknown || !prompt
               ? t('sidebar.stackSync.close')
               : t('sidebar.stackSync.cancel')}
           </Button>

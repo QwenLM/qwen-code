@@ -81,12 +81,10 @@ import {
   type SessionPrRetargetHandlers,
 } from '../sidebar/session-pr-actions';
 import {
-  STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL,
-  deriveSessionPrStackRetargetContextForPr,
   formatPrMergeSuccess,
-  hasStackRelationship,
   useStackCatalogSessions,
 } from '../sidebar/session-pr-stack-context';
+import { useWorkspacePrStack } from '../sidebar/use-workspace-pr-stack';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -613,12 +611,8 @@ export function PrPanelView({
   const [expandedReportIds, setExpandedReportIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const [retargetDefaultBranch, setRetargetDefaultBranch] = useState<
-    string | undefined
-  >(undefined);
 
   const summaryTabRef = useRef<HTMLButtonElement>(null);
-  const retargetDefaultBranchKeyRef = useRef<string | undefined>(undefined);
   const decisionGenRef = useRef(0);
   const decisionAbortRef = useRef<AbortController | null>(null);
   const decisionResponseRef = useRef<DaemonGitHubPrDecisionResponse | null>(
@@ -1931,70 +1925,6 @@ export function PrPanelView({
         : null,
     [effectivePrUrl, decision],
   );
-  const defaultBranch = decision?.defaultBranch ?? retargetDefaultBranch;
-  const rawStackContext = useMemo(
-    () =>
-      dialogPr
-        ? deriveSessionPrStackRetargetContextForPr(catalogSessions, {
-            number: dialogPr.number,
-            url: dialogPr.url,
-            headRefName: dialogPr.headRefName,
-            baseRefName: dialogPr.baseRefName,
-            state: dialogPr.state,
-          })
-        : undefined,
-    [catalogSessions, dialogPr],
-  );
-  const probeStackContext = useMemo(
-    () =>
-      dialogPr
-        ? deriveSessionPrStackRetargetContextForPr(
-            catalogSessions,
-            {
-              number: dialogPr.number,
-              url: dialogPr.url,
-              headRefName: dialogPr.headRefName,
-              baseRefName: dialogPr.baseRefName,
-              state: dialogPr.state,
-            },
-            { defaultBranch: STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL },
-          )
-        : undefined,
-    [dialogPr, catalogSessions],
-  );
-  const stackContext = useMemo(() => {
-    if (!dialogPr) return undefined;
-    if (defaultBranch) {
-      return deriveSessionPrStackRetargetContextForPr(
-        catalogSessions,
-        {
-          number: dialogPr.number,
-          url: dialogPr.url,
-          headRefName: dialogPr.headRefName,
-          baseRefName: dialogPr.baseRefName,
-          state: dialogPr.state,
-        },
-        { defaultBranch },
-      );
-    }
-    if (retargetSupported) return undefined;
-    if (!rawStackContext?.needsRetargetAfterUpstreamMerge) {
-      return rawStackContext;
-    }
-    return {
-      ...rawStackContext,
-      isStackedTarget: rawStackContext.targetsOpenUpstreamPr,
-      needsRetargetAfterUpstreamMerge: false,
-      recommendedBaseBranch: undefined,
-      syncFollowUpPrompt: undefined,
-    };
-  }, [
-    catalogSessions,
-    defaultBranch,
-    dialogPr,
-    rawStackContext,
-    retargetSupported,
-  ]);
 
   const handleAfterMutation = useCallback(
     (resultText?: string, kind: 'success' | 'error' = 'success') => {
@@ -2098,54 +2028,16 @@ export function PrPanelView({
     [client, workspaceCwd, prNumber, selector],
   );
 
-  const needsStackDefault = hasStackRelationship(probeStackContext);
-  const dialogDefaultBranchKey = dialogPr
-    ? `${workspaceCwd}:${dialogPr.number}:${dialogPr.url}`
-    : undefined;
-  useEffect(() => {
-    setRetargetDefaultBranch(undefined);
-    retargetDefaultBranchKeyRef.current = undefined;
-  }, [dialogDefaultBranchKey]);
-  useEffect(() => {
-    if (
-      !retargetSupported ||
-      !dialogPr ||
-      !dialogDefaultBranchKey ||
-      decision?.defaultBranch ||
-      retargetDefaultBranch ||
-      !needsStackDefault ||
-      retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey
-    ) {
-      return;
-    }
-    retargetDefaultBranchKeyRef.current = dialogDefaultBranchKey;
-    let cancelled = false;
-    void Promise.resolve(retargetHandlers.getRetargetInfo(dialogPr))
-      .then((info) => {
-        if (cancelled) return;
-        const branch = info?.defaultBranch?.trim();
-        if (branch) setRetargetDefaultBranch(branch);
-      })
-      .catch(() => {
-        if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
-          retargetDefaultBranchKeyRef.current = undefined;
-        }
-      });
-    return () => {
-      cancelled = true;
-      if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
-        retargetDefaultBranchKeyRef.current = undefined;
-      }
-    };
-  }, [
-    decision?.defaultBranch,
-    dialogDefaultBranchKey,
-    dialogPr,
-    retargetDefaultBranch,
-    retargetHandlers,
+  const { stackContext, retargetActions } = useWorkspacePrStack({
+    workspaceCwd,
+    sessions: catalogSessions,
+    pr: dialogPr,
+    decisionDefault: decision?.defaultBranch,
     retargetSupported,
-    needsStackDefault,
-  ]);
+    mergeDialogOpen,
+    retargetDialogOpen,
+    actions: retargetHandlers,
+  });
 
   const runDirectAction = async (
     actionKey: string,
@@ -3288,7 +3180,7 @@ export function PrPanelView({
           open={retargetDialogOpen}
           onOpenChange={setRetargetDialogOpen}
           pr={dialogPr}
-          retargetActions={retargetHandlers}
+          retargetActions={retargetActions}
           stackContext={stackContext}
           onRetargeted={(outcome) => {
             handleAfterMutation(

@@ -152,6 +152,36 @@ describe('workspace-github-pr-retarget route', () => {
     expect(onPrMutated).toHaveBeenLastCalledWith(primary.workspaceCwd, 102);
   });
 
+  it('rejects both actions before reading or retargeting a PR on a disallowed host', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    const selected = createRuntimeWithDirs(tmpRoot, 'selected', false, true);
+    const isAllowedHost = vi.fn(async () => false);
+    const getRetargetInfo = vi.fn();
+    const retargetPr = vi.fn();
+    const { app } = createApp({
+      runtimes: [primary, selected],
+      isAllowedHost,
+      getRetargetInfo,
+      retargetPr,
+    });
+    const base = `/workspaces/${selected.workspaceId}/github/prs/102`;
+    const info = await request(app).get(`${base}/retarget-info`).expect(400);
+    const update = await request(app)
+      .post(`${base}/retarget`)
+      .send({ baseBranch: 'main', expectedBaseRefName: 'feat/parent' })
+      .expect(400);
+    expect(info.body.code).toBe('invalid_pr_reference');
+    expect(update.body.code).toBe('invalid_pr_reference');
+    expect(isAllowedHost).toHaveBeenCalledTimes(2);
+    expect(isAllowedHost).toHaveBeenCalledWith(
+      'github.com',
+      selected.workspaceCwd,
+      selected.env.effectiveEnv,
+    );
+    expect(getRetargetInfo).not.toHaveBeenCalled();
+    expect(retargetPr).not.toHaveBeenCalled();
+  });
+
   it('rejects untrusted workspaces and invalid bodies', async () => {
     const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
     const untrusted = createRuntimeWithDirs(tmpRoot, 'untrusted', false, false);
@@ -178,6 +208,27 @@ describe('workspace-github-pr-retarget route', () => {
         unexpected: 1,
       });
     expect(badBody.status).toBe(400);
+    for (const field of ['baseBranch', 'expectedBaseRefName']) {
+      for (const ref of [
+        '\ufeffrelease',
+        'release\ufeff',
+        '\u00a0release',
+        'release\u3000',
+        'release\u3164',
+        'release\ufe0f',
+        '\ud800release',
+      ]) {
+        const hiddenRef = await request(app)
+          .post(`/workspaces/${primary.workspaceId}/github/prs/102/retarget`)
+          .send({
+            baseBranch: 'main',
+            expectedBaseRefName: 'feat/parent',
+            [field]: ref,
+          })
+          .expect(400);
+        expect(hiddenRef.body.code).toBe('invalid_pr_action');
+      }
+    }
     expect(retargetPr).not.toHaveBeenCalled();
   });
 

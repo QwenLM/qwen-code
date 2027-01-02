@@ -22,6 +22,7 @@ import {
   isValidGitHubReviewId,
   normalizeDismissReviewMessage,
   parseGitHubPullRequestTarget,
+  trimGitHubRef,
   updateGitHubPullRequestBranch,
 } from './github-pr-actions.js';
 
@@ -132,6 +133,30 @@ describe('github-pr-actions', () => {
           'x'.repeat(GITHUB_PR_DISMISS_MESSAGE_MAX + 1),
         ),
       ).toBeUndefined();
+    });
+
+    it('trims only ASCII edge padding and rejects invisible or malformed refs', () => {
+      expect(trimGitHubRef(' main ')).toBe('main');
+      expect(trimGitHubRef('feat/修复\u3000问题')).toBe('feat/修复\u3000问题');
+      expect(trimGitHubRef('fix/\u2764\ufe0f')).toBe('fix/\u2764\ufe0f');
+      for (const invalid of [
+        'main\u3000 ',
+        'main\u00a0 ',
+        ' \u00a0main',
+        'main\u2028x',
+        'feat/a\u2029b',
+        'feat/a\u2028b',
+        'feat/a b',
+        'feat/a~b',
+        'feat/a..b',
+        'main\u3164',
+        'main\ufe0f',
+        '\ud800main',
+        'main\u00a0',
+        'bad\u0000ref',
+      ]) {
+        expect(trimGitHubRef(invalid)).toBeUndefined();
+      }
     });
   });
 

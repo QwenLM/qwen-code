@@ -13,10 +13,14 @@ import {
   collectStackCandidates,
   exactDeclaredDependency,
   hasConflictingStackSnapshots,
+  hasProvidedBranchRef,
+  hasUnsupportedBranchRef,
+  hasUnsupportedTargetRefs,
   isDelivery,
   isStackTrunkBranch,
   prBindingIdentity,
   prRepoKey,
+  trimmedBranch,
   type HandedOffPrIndex,
 } from './session-stack';
 
@@ -87,12 +91,6 @@ function shortBranchName(value: string): string {
   return value.startsWith('origin/') ? value.slice('origin/'.length) : value;
 }
 
-function nonEmpty(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : undefined;
-}
-
 /**
  * A stack edge must come from a binding that is this session's own delivery
  * unit. Review and verification bindings belong to somebody else's PR, so
@@ -113,14 +111,23 @@ function stackPr(session: StackSession): StackPrInfo | undefined {
 }
 
 function ownBranch(session: StackSession): string | undefined {
-  return nonEmpty(session.worktree?.branch) ?? nonEmpty(session.branch?.name);
+  return (
+    trimmedBranch(session.worktree?.branch) ??
+    trimmedBranch(session.branch?.name)
+  );
 }
 
 function baseBranch(session: StackSession): string | undefined {
   return (
-    nonEmpty(session.worktree?.baseBranch) ??
-    nonEmpty(session.branch?.baseBranch)
+    trimmedBranch(session.worktree?.baseBranch) ??
+    trimmedBranch(session.branch?.baseBranch)
   );
+}
+
+function trimBaseCommit(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
 }
 
 function baseCommit(session: StackSession): string | undefined {
@@ -129,9 +136,9 @@ function baseCommit(session: StackSession): string | undefined {
   // marks it live-only for plain sessions (not restored across a daemon
   // restart), so a cold plain row has none and stays unknown.
   return (
-    nonEmpty(session.worktree?.baseCommit) ??
-    nonEmpty(session.branch?.baseCommit) ??
-    nonEmpty(session.baseCommit)
+    trimBaseCommit(session.worktree?.baseCommit) ??
+    trimBaseCommit(session.branch?.baseCommit) ??
+    trimBaseCommit(session.baseCommit)
   );
 }
 
@@ -169,21 +176,28 @@ function branchBaseMatches(
   );
 }
 
+function snapshotRefName(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const branch = trimmedBranch(value);
+  if (branch) return shortBranchName(branch);
+  return hasUnsupportedBranchRef(value) ? `raw:${value}` : '';
+}
+
 export function conflictingUpstreamPrs(matches: StackPrInfo[]): boolean {
   const first = matches[0];
   if (first?.state !== 'merged') return hasConflictingStackSnapshots(matches);
   // A merged PR's checks and declarations can drift between refreshes without
   // changing the retarget destination. Active PRs still need the full snapshot.
   const identity = prBindingIdentity(first)?.url ?? first.url;
-  const head = shortBranchName(nonEmpty(first.headRefName) ?? '');
-  const base = shortBranchName(nonEmpty(first.baseRefName) ?? '');
+  const head = snapshotRefName(first.headRefName);
+  const base = snapshotRefName(first.baseRefName);
   return matches.some(
     (pr) =>
       pr.state !== 'merged' ||
       pr.number !== first.number ||
       (prBindingIdentity(pr)?.url ?? pr.url) !== identity ||
-      shortBranchName(nonEmpty(pr.headRefName) ?? '') !== head ||
-      shortBranchName(nonEmpty(pr.baseRefName) ?? '') !== base,
+      snapshotRefName(pr.headRefName) !== head ||
+      snapshotRefName(pr.baseRefName) !== base,
   );
 }
 
@@ -219,7 +233,7 @@ function matchingUpstreamPrs(
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr) || handoffs?.isHandedOffPr(candidate, pr)) continue;
-    const head = nonEmpty(pr.headRefName);
+    const head = trimmedBranch(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
     if (targetRepo && prRepoKey(pr) !== targetRepo) continue;
@@ -353,7 +367,7 @@ export function conflictingBranchUpstreamSnapshots(
       const list = byIdentity.get(identity) ?? [];
       list.push(pr);
       byIdentity.set(identity, list);
-      const head = nonEmpty(pr.headRefName);
+      const head = trimmedBranch(pr.headRefName);
       if (
         head &&
         shortBranchName(head) === branch &&
@@ -379,11 +393,16 @@ function baseNamingPr(
   session: StackSession,
   handoffs?: HandedOffPrIndex,
 ): StackPrInfo | undefined {
+  if (hasUnsupportedTargetRefs(session, handoffs)) return undefined;
   const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr) || handoffs?.isHandedOffPr(session, pr)) continue;
-    if (!nonEmpty(pr.baseRefName)) continue;
+    const rawBase = pr.baseRefName;
+    if (!trimmedBranch(rawBase)) {
+      if (hasUnsupportedBranchRef(rawBase)) return undefined;
+      continue;
+    }
     if (!prRepoKey(pr)) return undefined;
     return pr;
   }
@@ -396,8 +415,8 @@ function explicitEdgeHasGitEvidence(
 ): boolean {
   const targetRepo = prRepoKey(targetPr);
   if (!targetRepo || targetRepo !== prRepoKey(upstreamPr)) return false;
-  const base = nonEmpty(targetPr.baseRefName);
-  const head = nonEmpty(upstreamPr.headRefName);
+  const base = trimmedBranch(targetPr.baseRefName);
+  const head = trimmedBranch(upstreamPr.headRefName);
   if (!base || !head) return false;
   const shortBase = shortBranchName(base);
   const shortHead = shortBranchName(head);
@@ -424,7 +443,7 @@ function ambiguousHead(
   pr: StackPrInfo,
   handoffs?: HandedOffPrIndex,
 ) {
-  const head = nonEmpty(pr.headRefName);
+  const head = trimmedBranch(pr.headRefName);
   const repo = prRepoKey(pr);
   if (!head || !repo) return false;
   return inferredEdge(candidates, shortBranchName(head), repo, handoffs)
@@ -581,8 +600,9 @@ function resolveUpstreamEdge(
       ? workspaceSessions
       : [...workspaceSessions, target],
   );
+  if (hasUnsupportedTargetRefs(target, handoffs)) return undefined;
   const targetPr = baseNamingPr(target, handoffs);
-  const targetBase = nonEmpty(targetPr?.baseRefName);
+  const targetBase = trimmedBranch(targetPr?.baseRefName);
   const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
   const candidates = workspaceSessions.filter(
     (session) => session.sessionId !== target.sessionId,
@@ -750,8 +770,8 @@ export function deriveStackLifecycle(
   // A retarget request is satisfied once the downstream PR no longer targets
   // the upstream branch. Without this the merged prompt keeps asking for a
   // retarget the operator already performed.
-  const downstreamBase = nonEmpty(targetPr?.baseRefName);
-  const upstreamHead = nonEmpty(upstreamPr?.headRefName);
+  const downstreamBase = trimmedBranch(targetPr?.baseRefName);
+  const upstreamHead = trimmedBranch(upstreamPr?.headRefName);
   // An absent upstream head removes this evidence tier; it must not make the
   // request permanent. A merged binding never re-enters the refresh sweep, so
   // its head ref can stay absent forever.
@@ -888,7 +908,7 @@ function refToken(value: string | undefined): string {
 export function branchRefToken(value: string | undefined): string {
   if (typeof value !== 'string' || value.search(CONTROL_OR_BACKTICK) >= 0)
     return '';
-  const trimmed = nonEmpty(value);
+  const trimmed = trimmedBranch(value);
   return trimmed ? refToken(shortBranchName(trimmed)) : '';
 }
 
@@ -987,6 +1007,14 @@ export function pendingRetarget(
   if (lifecycle?.state !== 'upstream-merged-retarget') return;
   const { upstreamPr, targetPr } = lifecycle;
   if (!upstreamPr || !targetPr?.state) return;
+  if (
+    hasUnsupportedBranchRef(targetPr.headRefName) ||
+    hasUnsupportedBranchRef(targetPr.baseRefName) ||
+    hasUnsupportedBranchRef(upstreamPr.headRefName) ||
+    hasUnsupportedBranchRef(upstreamPr.baseRefName)
+  ) {
+    return;
+  }
   const repo = prRepoKey(targetPr);
   const from = branchRefToken(targetPr.baseRefName);
   const to = branchRefToken(upstreamPr.baseRefName);
@@ -1078,8 +1106,11 @@ export function buildStackSyncFollowUpPrompt(
       ? `Run git fetch origin refs/heads/${upstreamRef}. If it fails, stop and report.`
       : 'Run git fetch origin. If it fails, stop and report.';
   if (state === 'upstream-merged-retarget') {
+    const upstreamPrBase = upstreamPr?.baseRefName;
     const mergedBase = branchRefToken(
-      nonEmpty(upstreamPr?.baseRefName) ?? baseBranch(upstream),
+      hasProvidedBranchRef(upstreamPrBase)
+        ? upstreamPrBase
+        : baseBranch(upstream),
     );
     lines.push(
       `Upstream state: merged${headSha ? ` at commit ${headSha}` : ''}.`,

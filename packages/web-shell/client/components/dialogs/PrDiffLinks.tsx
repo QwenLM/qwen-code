@@ -20,6 +20,7 @@ import {
   hasConflictingStackSnapshots,
   isDelivery,
   prBindingIdentity as bindingIdentity,
+  trimmedBranch,
 } from '../sidebar/session-stack';
 import { deriveStackLifecycle } from '../sidebar/session-stack-lifecycle';
 import styles from './GitHubPrDetailView.module.css';
@@ -67,8 +68,7 @@ function staleSha(value?: unknown) {
 }
 
 function branchName(value?: unknown) {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
+  const trimmed = trimmedBranch(value);
   return trimmed ? trimmed.replace(/^origin\//, '') : undefined;
 }
 
