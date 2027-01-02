@@ -106,25 +106,28 @@ test('renders collapsed child status, aligned branches, 5th-root expansion and t
   await expect(row('Release Coordination')).toBeVisible();
   await expect(row('Fifth Root Parent')).toBeVisible();
 
-  // Collapsed parent carries count badge + approval rollup, and Activity bell lights up.
+  // Collapsed parent carries count badge + multi-status rollup, and Activity bell lights up.
   const firstBadge = row('Release Coordination').locator(
     '[data-web-shell-session-tree-count]',
   );
-  await expect(firstBadge).toHaveText('1·2');
+  await expect(firstBadge).toHaveText('1 1 2');
   await expect(firstBadge).toHaveAccessibleName(
-    '2 sub-sessions · Waiting for approval: 1',
+    '2 sub-sessions · Running: 1 · Waiting for approval: 1',
   );
   await expect(firstBadge).toHaveAttribute('data-child-status', 'approval');
+  await expect(firstBadge).toHaveAttribute('data-child-status-multi', 'true');
   await expect(page.locator('[data-activity-attention]')).toBeVisible();
 
   await maybeShot(page, 'desktop-collapsed.png');
 
-  // Expand the 1st and 5th roots: 5th root children must not be clipped by preview limit 5.
+  // Expand the 1st and 5th roots: 5th root children must not be clipped by preview limit 5,
+  // and expanding keeps the parent's sub-session status rollup visible.
   const chevron = firstBadge.locator('[class*="sessionTreeChevron"]');
   await chevron.click();
   await expect(row('Approval Sub-task')).toBeVisible();
   await expect(row('Background Audit')).toBeVisible();
-  await expect(firstBadge).not.toHaveAttribute('data-child-status');
+  await expect(firstBadge).toHaveAttribute('data-child-status', 'approval');
+  await expect(firstBadge).toHaveText('1 1 2');
 
   await row('Fifth Root Parent')
     .locator('[class*="sessionTreeToggle"]')

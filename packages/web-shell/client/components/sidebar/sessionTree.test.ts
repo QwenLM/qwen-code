@@ -5,7 +5,9 @@ import {
   buildSessionTree,
   countSessionTreeRoots,
   findSessionTreeRootIndex,
+  mergeContinuationChildStatusCounts,
   readSessionTreeExpanded,
+  resolveLiveChildStatusSummary,
   resolveSessionTreePreview,
   resolveSessionTreeVisibleRootCount,
   sliceSessionTreeRows,
@@ -286,6 +288,157 @@ describe('buildSessionTree', () => {
       isSessionUnread: unread,
     });
     expect(rows[0]!.childStatus).toBe('input');
+    expect(rows[0]!.childStatusCounts).toEqual({
+      total: 2,
+      running: 0,
+      approval: 0,
+      input: 1,
+      continuation: 0,
+      error: 0,
+      unread: 1,
+      idle: 0,
+    });
+  });
+
+  it('computes mutually exclusive childStatusCounts summing to total and attaches them only to parents', () => {
+    const unreadIds = new Set(['u-1', 'u-2']);
+    const children = [
+      session('r-1', 'p', { hasActivePrompt: true }),
+      session('r-2', 'p', { hasRunningBackgroundTasks: true }),
+      session('a-1', 'p', {
+        isWaitingForPermission: true,
+        hasActivePrompt: true,
+      }),
+      session('q-1', 'p', { isWaitingForUserQuestion: true }),
+      session('e-1', 'p', { hasTurnError: true }),
+      session('u-1', 'p'),
+      session('u-2', 'p'),
+      session('i-1', 'p'),
+      session('i-2', 'p'),
+      session('i-3', 'p'),
+    ];
+    const summary = summarizeSessionTreeChildStatus(children, (s) =>
+      unreadIds.has(s.sessionId),
+    );
+    expect(summary).toEqual({
+      status: 'approval',
+      count: 1,
+      counts: {
+        total: 10,
+        running: 2,
+        approval: 1,
+        input: 1,
+        continuation: 0,
+        error: 1,
+        unread: 2,
+        idle: 3,
+      },
+    });
+    const { total, ...buckets } = summary.counts;
+    expect(Object.values(buckets).reduce((sum, n) => sum + n, 0)).toBe(total);
+
+    const rows = buildSessionTree(
+      [session('solo'), session('p'), ...children],
+      {
+        isSessionUnread: (s) => unreadIds.has(s.sessionId),
+      },
+    );
+    expect(rows[0]!.childStatusCounts).toBeUndefined();
+    expect(rows[1]!.childStatusCounts).toEqual(summary.counts);
+  });
+
+  it('merges scheduled-task continuation counts into childStatusCounts without negative idle', () => {
+    const base = {
+      total: 5,
+      running: 1,
+      approval: 1,
+      input: 0,
+      continuation: 0,
+      error: 0,
+      unread: 0,
+      idle: 3,
+    };
+    expect(mergeContinuationChildStatusCounts(base, 2)).toEqual({
+      ...base,
+      continuation: 2,
+      idle: 1,
+    });
+    expect(mergeContinuationChildStatusCounts(base, 0)).toBe(base);
+    expect(mergeContinuationChildStatusCounts(base, 10)).toEqual({
+      ...base,
+      continuation: 3,
+      idle: 0,
+    });
+    const overlapping = {
+      total: 4,
+      running: 1,
+      approval: 0,
+      input: 0,
+      continuation: 0,
+      error: 1,
+      unread: 1,
+      idle: 1,
+    };
+    const merged = mergeContinuationChildStatusCounts(overlapping, 3);
+    expect(merged).toEqual({
+      total: 4,
+      running: 1,
+      approval: 0,
+      input: 0,
+      continuation: 3,
+      error: 0,
+      unread: 0,
+      idle: 0,
+    });
+    const { total, ...buckets } = merged;
+    expect(Object.values(buckets).reduce((sum, n) => sum + n, 0)).toBe(total);
+    // Repeated merges stay idempotent and preserve sum === total.
+    const once = mergeContinuationChildStatusCounts(base, 1);
+    expect(mergeContinuationChildStatusCounts(once, 1)).toBe(once);
+    const grown = mergeContinuationChildStatusCounts(once, 2);
+    expect(grown).toEqual({ ...base, continuation: 2, idle: 1 });
+  });
+
+  it('classifies exact continuationSessionIds in one pass without stealing unrelated idle children and resolves live child summaries', () => {
+    const parent = session('run-1', undefined, {
+      sourceType: 'default',
+      sourceId: 'scheduled_task_run:t1',
+    });
+    const errorAndCont = session('c-1', 'run-1', {
+      hasTurnError: true,
+      needsContinuation: true,
+    });
+    const pureIdle = session('c-2', 'run-1');
+    const summary = summarizeSessionTreeChildStatus(
+      [errorAndCont, pureIdle],
+      undefined,
+      new Set(['c-1']),
+    );
+    expect(summary).toEqual({
+      status: 'continuation',
+      count: 1,
+      counts: {
+        total: 2,
+        running: 0,
+        approval: 0,
+        input: 0,
+        continuation: 1,
+        error: 0,
+        unread: 0,
+        idle: 1,
+      },
+    });
+
+    const live = resolveLiveChildStatusSummary(parent, [
+      parent,
+      errorAndCont,
+      pureIdle,
+      session('other-ws', 'run-1', { workspaceCwd: '/other' }),
+    ]);
+    expect(live).toEqual({
+      childSessionCount: 2,
+      childStatusCounts: summary.counts,
+    });
   });
 
   it('counts, slices, and indexes expanded trees by top-level root budget', () => {

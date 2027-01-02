@@ -80,13 +80,15 @@ export function groupedScheduledTaskWaiting(
       parentSessionId && runIds.has(parentSessionId) && !runIds.has(sessionId),
   );
   const { hint, continuations } = summarizeWaiting(children, t);
-  const continuationByRun = new Map<string, number>();
-  for (const { parentSessionId } of continuations) {
+  const continuationByRun = new Map<string, Set<string>>();
+  for (const { parentSessionId, sessionId } of continuations) {
     if (parentSessionId) {
-      continuationByRun.set(
-        parentSessionId,
-        (continuationByRun.get(parentSessionId) ?? 0) + 1,
-      );
+      let ids = continuationByRun.get(parentSessionId);
+      if (!ids) {
+        ids = new Set<string>();
+        continuationByRun.set(parentSessionId, ids);
+      }
+      ids.add(sessionId);
     }
   }
   return { hint, continuationByRun };

@@ -1,4 +1,5 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { mergeContinuationChildStatusCounts } from './sessionTree';
 import type { SessionTreeControllers } from './useSessionTree';
 
 // Mirrors `SCHEDULED_TASK_RUN_SOURCE_ID_PREFIX` in
@@ -68,9 +69,14 @@ export function isScheduledTaskSession(session: DaemonSessionSummary): boolean {
   );
 }
 
+export type ScheduledTaskContinuationByRun = ReadonlyMap<
+  string,
+  number | ReadonlySet<string>
+>;
+
 export function withScheduledTaskRoots(
   tree: SessionTreeControllers,
-  continuationByRun?: ReadonlyMap<string, number>,
+  continuationByRun?: ScheduledTaskContinuationByRun,
 ): SessionTreeControllers {
   return {
     ...tree,
@@ -88,21 +94,52 @@ export function withScheduledTaskRoots(
         runs.set(session.sessionId, session);
         return { ...session, parentSessionId: undefined };
       });
+      const continuationSessionIds = new Set<string>();
+      const scalarCounts = new Map<string, number>();
+      if (continuationByRun) {
+        for (const [runId, entry] of continuationByRun) {
+          if (typeof entry === 'number') {
+            if (entry > 0) scalarCounts.set(runId, entry);
+          } else {
+            for (const childId of entry) continuationSessionIds.add(childId);
+          }
+        }
+      }
       return tree
-        .buildRows(groupSessions, { revealEditingParent: true })
+        .buildRows(groupSessions, {
+          revealEditingParent: true,
+          ...(continuationSessionIds.size > 0
+            ? { continuationSessionIds }
+            : {}),
+        })
         .map((row) => {
           const run = runs.get(row.session.sessionId);
           const result = run ? { ...row, session: run } : row;
-          const count = continuationByRun?.get(row.session.sessionId);
-          if (
-            count &&
-            row.childStatus !== 'approval' &&
-            row.childStatus !== 'input'
-          ) {
+          const count = scalarCounts.get(row.session.sessionId);
+          if (count) {
+            const childStatusCounts = result.childStatusCounts
+              ? mergeContinuationChildStatusCounts(
+                  result.childStatusCounts,
+                  count,
+                )
+              : undefined;
+            const effectiveCount = childStatusCounts
+              ? childStatusCounts.continuation
+              : count;
+            const promoteStatus =
+              effectiveCount > 0 &&
+              row.childStatus !== 'approval' &&
+              row.childStatus !== 'input';
             return {
               ...result,
-              childStatus: 'continuation' as const,
-              childStatusCount: count,
+              ...(promoteStatus
+                ? {
+                    childStatus: 'continuation' as const,
+                    childStatusCount: effectiveCount,
+                    completedChildGoals: undefined,
+                  }
+                : {}),
+              ...(childStatusCounts ? { childStatusCounts } : {}),
             };
           }
           return result;

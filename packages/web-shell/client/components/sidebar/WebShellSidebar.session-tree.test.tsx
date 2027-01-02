@@ -280,9 +280,20 @@ describe('WebShellSidebar session tree enhancements', () => {
       )!;
     const children = () =>
       container.querySelectorAll('[data-session-tree-depth="1"]');
-    expect(toggle().textContent).toBe('2·54');
+    expect(toggle().textContent).toBe('2 54');
+    expect(
+      toggle().querySelector('[data-child-status-segment="running"]')
+        ?.textContent,
+    ).toBe('2');
+    expect(toggle().querySelector('[data-child-total="54"]')?.textContent).toBe(
+      '54',
+    );
     act(() => click(toggle()));
     expect(children()).toHaveLength(5);
+    expect(
+      toggle().querySelector('[data-child-status-segment="running"]')
+        ?.textContent,
+    ).toBe('2');
     expect(rowOf('Task 52')).toBeDefined();
     expect(rowOf('Task 53')).toBeDefined();
     expect(more().textContent).toContain('49');
@@ -470,10 +481,11 @@ describe('WebShellSidebar session tree enhancements', () => {
       '[data-web-shell-session-tree-count]',
     );
     expect(badge?.tagName).toBe('BUTTON');
-    expect(badge?.textContent).toBe('1·2');
+    expect(badge?.textContent).toBe('1 1 2');
     expect(badge?.getAttribute('data-child-status')).toBe('approval');
+    expect(badge?.getAttribute('data-child-status-multi')).toBe('true');
     expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
-      '2 sub-sessions · Waiting for approval: 1',
+      '2 sub-sessions · Running: 1 · Waiting for approval: 1',
     );
     // Parent rows keep ordinary top-level left alignment (no sessionTreeRow)
     // and reserve hover-action width so the inline toggle pill never shifts on hover.
@@ -489,10 +501,11 @@ describe('WebShellSidebar session tree enhancements', () => {
     const expandedBadge = container.querySelector<HTMLElement>(
       '[data-web-shell-session-tree-count]',
     );
-    expect(expandedBadge?.textContent).toBe('2');
-    expect(expandedBadge?.getAttribute('data-child-status')).toBeNull();
+    expect(expandedBadge?.textContent).toBe('1 1 2');
+    expect(expandedBadge?.getAttribute('data-child-status')).toBe('approval');
+    expect(expandedBadge?.getAttribute('data-child-status-multi')).toBe('true');
     expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
-      '2 sub-sessions',
+      '2 sub-sessions · Running: 1 · Waiting for approval: 1',
     );
     expect(rowOf('Running child')?.className).toMatch(/sessionTreeRow/);
   });

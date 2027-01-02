@@ -169,6 +169,7 @@ export function SelectableSessionRow({
         checked && styles.selectionRowChecked,
       )}
       data-workspace-row={workspaceRowKey}
+      data-has-tree-toggle={hasChildren ? 'true' : undefined}
       {...treeAttrs}
       {...treeRowFocusHandlers<HTMLDivElement>(tree)}
     >

@@ -25,6 +25,7 @@ import {
   type SessionDetailsParentInfo,
 } from './SessionDetailsTooltip';
 import type { SessionStackDetails } from './SessionTreeControls';
+import type { SessionTreeChildStatusCounts } from './sessionTree';
 import styles from './WebShellSidebar.module.css';
 
 export type SessionActionSheetItemId =
@@ -88,6 +89,7 @@ export interface SessionActionSheetProps {
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
+  childStatusCounts?: SessionTreeChildStatusCounts;
   stack?: SessionStackDetails;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -112,6 +114,7 @@ export function SessionActionSheet({
   workspaceLabel,
   parentSession,
   childSessionCount,
+  childStatusCounts,
   stack,
   readOnly = false,
   onRefreshPr,
@@ -351,6 +354,7 @@ export function SessionActionSheet({
                 workspaceLabel={workspaceLabel}
                 parentSession={parentSession}
                 childSessionCount={childSessionCount}
+                childStatusCounts={childStatusCounts}
                 stack={stack}
                 readOnly={readOnly}
                 onRefreshPr={onRefreshPr}
