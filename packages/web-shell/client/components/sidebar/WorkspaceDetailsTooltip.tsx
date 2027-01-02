@@ -8,6 +8,7 @@ import {
   type ComponentType,
   type ReactElement,
 } from 'react';
+import { flushSync } from 'react-dom';
 import {
   BlocksIcon,
   CheckIcon,
@@ -369,6 +370,14 @@ export function WorkspaceDetailsTooltip({
   }, [pickerAvailable]);
   // The content is portaled, so "focus stayed inside" spans two trees: the
   // anchor (header row) and the popover content.
+  const anchorFocusTarget = (): HTMLElement | null => {
+    const anchor = anchorRef.current;
+    if (!(anchor instanceof HTMLElement)) return null;
+    return anchor.matches('button,[tabindex]')
+      ? anchor
+      : anchor.querySelector<HTMLElement>('button,[tabindex]');
+  };
+
   const containsFocusTarget = (node: EventTarget | null): boolean =>
     node instanceof Node &&
     (anchorRef.current?.contains(node) === true ||
@@ -464,7 +473,22 @@ export function WorkspaceDetailsTooltip({
         showArrow
         role="dialog"
         aria-label={label}
-        onOpenAutoFocus={(event) => event.preventDefault()}
+        tabIndex={-1}
+        onOpenAutoFocus={(event) => {
+          // Hover must not steal focus; a keyboard-opened card focuses the
+          // scroll container itself so arrow keys can reach every row.
+          event.preventDefault();
+          if (!openedByHoverRef.current) contentRef.current?.focus();
+        }}
+        onEscapeKeyDown={(event) => {
+          if (openedByHoverRef.current) return;
+          event.preventDefault();
+          // Commit the unmount before handing focus back, so Radix's own
+          // restore cannot drop it on <body>.
+          flushSync(() => close(false));
+          const target = anchorFocusTarget();
+          if (target) window.setTimeout(() => target.focus(), 0);
+        }}
         // Belt-and-braces for the nested picker. Radix already keeps a press
         // inside a React descendant off this layer's own outside path, so this
         // covers a dismissal arriving by some other route (a focus move) while

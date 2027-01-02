@@ -455,6 +455,7 @@ describe('WorkspaceDetailsTooltip', () => {
     const details = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(details).not.toBeNull();
     expect(details?.textContent).toContain('/work/qwen-code');
+    expect(document.activeElement).toBe(details);
   });
 
   it('announces a successful open through a live region', async () => {
@@ -706,6 +707,18 @@ describe('WorkspaceDetailsTooltip menu suppression', () => {
       await vi.advanceTimersByTimeAsync(400);
     });
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('[role="dialog"]'));
+
+    await act(async () => {
+      document
+        .querySelector('[role="dialog"]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger());
   });
 
   it('closes and cancels hover without stealing focus, then restores hover and focus opening', async () => {
