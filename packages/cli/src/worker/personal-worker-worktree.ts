@@ -272,10 +272,18 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
       const exD: Obj = { parentDir, suggestedParents };
       return fail(409, D1, hint ? { ...exD, hint } : exD, hint);
     }
-    const rCmd = g.m(true, 'for-each-ref', '--format=%(refname)', ref);
-    const refOut = await rCmd.catch(() => null);
-    if (refOut === null) return fail(500, 'worktree_git_failed');
-    if (ex !== (refOut.trim() === ref))
+    // Match the exact ref from the full list: a prefix match would confuse
+    // `foo` with `foo/bar`, and a case-folded sibling is the same physical
+    // ref on a case-insensitive store even when one side is packed.
+    const headsOut = await g
+      .m(true, 'for-each-ref', '--format=%(refname)', 'refs/heads')
+      .catch(() => null);
+    if (headsOut === null) return fail(500, 'worktree_git_failed');
+    const names = headsOut.split('\n').filter(Boolean);
+    const exists = names.includes(ref);
+    if (names.some((n) => n !== ref && n.toLowerCase() === ref.toLowerCase()))
+      return fail(409, 'worktree_branch_conflict');
+    if (ex !== exists)
       return ex ? refErr() : fail(409, 'worktree_branch_conflict');
     if (ex) {
       const wtC = g.m(true, 'worktree', 'list', '--porcelain');
@@ -311,20 +319,35 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
       throw error;
     }
     const { markerId } = await workspaceIdentity(dst);
+    // Release only what this request reserved or created. A killed `worktree
+    // add` can leave a registered entry behind, so drop that entry by path
+    // before the empty reservation; never prune repository-wide.
+    const release = async (dropRef: boolean) => {
+      const cg = rGit(l, Date.now() + 5_000);
+      const list = await trim(
+        cg.m(true, 'worktree', 'list', '--porcelain'),
+      ).catch(() => '');
+      if (list.split('\n').includes(`worktree ${dst}`))
+        await okGit(cg.m(false, 'worktree', 'remove', '--force', '--', dst));
+      if ((await checkId(dst, markerId, rs)) === 'ok')
+        await rmdir(dst).catch(() => {});
+      // A failed CAS means the ref belongs to someone else: never touch it.
+      if (dropRef && !ex)
+        await okGit(cg.m(false, 'update-ref', '-d', ref, baseCommit));
+    };
     // Create a new branch with an explicit compare-and-swap so its ownership
     // is provable: `worktree add -b` can create the ref and then fail, and a
     // later rollback cannot tell that ref from one someone else created.
     if (!ex) {
       const zero = '0'.repeat(baseCommit.length);
-      if (!(await okGit(g.m(false, 'update-ref', ref, baseCommit, zero))))
+      if (!(await okGit(g.m(false, 'update-ref', ref, baseCommit, zero)))) {
+        await release(false);
         return fail(409, 'worktree_branch_conflict');
+      }
     }
     const add = ['worktree', 'add', '--', dst, branch];
     if (!(await okGit(g.m(false, ...add)))) {
-      // Release only what this request reserved or created.
-      if ((await checkId(dst, markerId, rs)) === 'ok')
-        await rmdir(dst).catch(() => {});
-      if (!ex) await okGit(g.m(false, 'update-ref', '-d', ref, baseCommit));
+      await release(true);
       return fail(409, 'worktree_create_failed');
     }
     try {
@@ -343,6 +366,7 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
         mainRepoRoot,
       });
     } catch {
+      await release(true);
       return scopeErr();
     }
   });
@@ -694,8 +718,14 @@ async function handleRemove(p: Req, rs: Roots, dl: number) {
         initial?.trim() === branch ||
         trunks.includes(branch) ||
         (names.length === 1 && names[0] === ref);
+      // A case-folded sibling is the same physical ref on a case-insensitive
+      // store (loose over packed). `branch -D` would delete both, so refuse.
+      const folded = names.some(
+        (n) => n !== ref && n.toLowerCase() === ref.toLowerCase(),
+      );
       if (isDefault) reason = 'branch_is_default';
       else if (
+        folded ||
         !names.includes(ref) ||
         remote === null ||
         initial === null ||
