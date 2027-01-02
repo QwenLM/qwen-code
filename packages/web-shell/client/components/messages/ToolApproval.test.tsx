@@ -1643,6 +1643,32 @@ describe('ToolApproval accessibility', () => {
     expect(onConfirm).toHaveBeenCalledWith('req-1', 'reject');
   });
 
+  it('ignores composing Escape in the approval panel', () => {
+    render(undefined);
+    for (const configure of [
+      (event: KeyboardEvent) =>
+        Object.defineProperty(event, 'isComposing', { value: true }),
+      (event: KeyboardEvent) =>
+        Object.defineProperty(event, 'keyCode', { value: 229 }),
+    ]) {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      configure(event);
+      const option = optionButtons()[0]!;
+      option.focus();
+      act(() => {
+        option.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(onConfirm).not.toHaveBeenCalled();
+    }
+    pressKey(optionButtons()[0]!, 'Escape');
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith('req-1', 'reject');
+  });
+
   it.each(['proceed_always_user', 'proceed_always_project'])(
     'submits %s only on menu selection and guards duplicate approval',
     (scope) => {

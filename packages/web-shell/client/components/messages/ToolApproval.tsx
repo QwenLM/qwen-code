@@ -17,6 +17,7 @@ import {
   type PlanApprovalConfig,
 } from './PlanApprovalFooter';
 import { useI18n } from '../../i18n';
+import { isImeComposingEscape } from '../overlays/overlay-stack';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { GoalApprovalContent } from './GoalApprovalContent';
 import { PlanExecutionView } from './PlanExecutionView';
@@ -698,6 +699,7 @@ export function ToolApproval({
   // the focused option natively; digits confirm by position; Escape rejects.
   const handleKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (isImeComposingEscape(e.nativeEvent)) return;
       if (
         e.defaultPrevented ||
         (e.target instanceof Element &&

@@ -1795,6 +1795,25 @@ it('localizes managed.gitChanges keys in every non-EN full managed catalog', () 
   expect(enT(sKey, { base: 'b', count: 7 })).toMatch(/· 7 files$/);
 });
 
+it('localizes new managed Inbox guidance keys in every non-EN full managed catalog', () => {
+  const keys = [
+    'managed.response.statusFailed',
+    'managed.question.retryUnavailable',
+  ] as const;
+  const catalogs = { 'zh-CN': ZH, 'zh-TW': ZH_TW, ja: JA, ru: RU, ar: AR };
+  const enT = getTranslator('en');
+  for (const key of keys) {
+    const en = enT(key);
+    for (const [lang, catalog] of Object.entries(catalogs)) {
+      expect(Object.hasOwn(catalog, key), `${lang}:${key}`).toBe(true);
+      const text = getTranslator(lang as WebShellLanguage)(key);
+      expect(text).not.toBe(en);
+      expect(text).not.toBe(key);
+      if (lang === 'zh-TW') expect(text).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+    }
+  }
+});
+
 const SETTINGS_NAV_KEYS = [
   'settings.category.Review',
   'settings.localControl.openDaemonStatus',

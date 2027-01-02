@@ -2550,7 +2550,9 @@ function collectPendingPage(
       throw new Error('Invalid Action');
     }
     for (const item of toPendingAction(action)) {
-      actions.set(`${item.sessionId}:${item.actionId}`, item);
+      const key = JSON.stringify([item.sessionId, item.actionId]);
+      if (actions.has(key)) item.inboxResponseEligible = false;
+      actions.set(key, item);
     }
   }
   if (!page.hasMore) return undefined;
@@ -2578,6 +2580,15 @@ function toPendingAction(action: JavaAgentAction): ManagedAgentPendingAction[] {
       toolName: action.toolName,
       inputRevision: action.inputRevision,
       policyRevision: action.policyRevision,
+      ...(typeof action.inboxResponseEligible === 'boolean'
+        ? {
+            inboxResponseEligible:
+              action.inboxResponseEligible &&
+              action.source.kind === 'tool_call' &&
+              action.source.id === action.functionCallId &&
+              action.decisionReceiptId === undefined,
+          }
+        : {}),
       createdAt: action.createdAt,
       expiresAt: action.expiresAt,
       ...(action.responseFailureCode

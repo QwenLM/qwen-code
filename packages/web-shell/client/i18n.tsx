@@ -437,8 +437,12 @@ const EN: Messages = {
     'Keep each text answer within 8192 characters and all answers within 32 KiB.',
   'managed.question.failed':
     'The answer could not be confirmed. Retry the same answers or refresh to check their status.',
+  'managed.question.retryUnavailable':
+    'The original answer is no longer available here. Open the session to retry or check its status.',
   'managed.question.forbidden':
     "Only the Session's owner or a Workspace operator can answer these questions.",
+  'managed.response.statusFailed':
+    'The decision could not be confirmed. Check its status or open the session.',
   'managed.approval.failed':
     'The approval answer could not be confirmed. Retry the same option or refresh to check its status.',
   'managed.approval.loadFailed': 'Pending requests could not be loaded.',

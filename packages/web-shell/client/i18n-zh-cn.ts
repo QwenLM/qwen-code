@@ -421,8 +421,11 @@ export const ZH: Messages = {
     '每个文本答案最多 8192 个字符，全部答案最多 32 KiB。',
   'managed.question.failed':
     '尚未确认回答结果，请重试相同的答案或刷新查看状态。',
+  'managed.question.retryUnavailable':
+    '原始回答在此页面已不可用。请打开会话重试或查看状态。',
   'managed.question.forbidden':
     '只有会话所有者或工作区操作员可以回答这些问题。',
+  'managed.response.statusFailed': '无法确认决定结果。请检查状态或打开会话。',
   'managed.approval.failed':
     '无法确认审批回答的结果。请重试同一选项，或刷新以查看状态。',
   'managed.approval.loadFailed': '待处理请求加载失败。',

@@ -710,6 +710,7 @@ export interface ManagedAgentOperationSettlement
   extends ManagedAgentOperationAdmission {
   readonly status: components['schemas']['WebShellOperation']['status'];
   readonly failureCode?: string | null;
+  readonly actionResolution?: components['schemas']['WebShellActionResolution'];
 }
 
 export interface ManagedAgentOperationObserver {
@@ -757,6 +758,7 @@ export interface ManagedWorkspaceRegistration {
 }
 
 interface ManagedAgentActionIdentity {
+  inboxResponseEligible?: boolean;
   actionId: string;
   sessionId: string;
   /** Public Turn ID; absent when the Turn could not be resolved. */

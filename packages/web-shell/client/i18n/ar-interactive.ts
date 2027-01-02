@@ -323,8 +323,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'اجعل كل إجابة نصية ضمن 8192 حرفًا وجميع الإجابات ضمن 32 KiB.',
   'managed.question.failed':
     'تعذر تأكيد الإجابة. أعد إرسال الإجابات نفسها أو حدّث للتحقق من حالتها.',
+  'managed.question.retryUnavailable':
+    'الإجابة الأصلية لم تعد متاحة هنا. افتح الجلسة لإعادة المحاولة أو التحقق من الحالة.',
   'managed.question.forbidden':
     'فقط مالك الجلسة أو مشغّل مساحة العمل يمكنه الإجابة عن هذه الأسئلة.',
+  'managed.response.statusFailed':
+    'تعذر تأكيد القرار. تحقق من حالته أو افتح الجلسة.',
   'managed.approval.failed':
     'تعذر تأكيد إجابة الموافقة. أعد محاولة الخيار نفسه أو حدّث للتحقق من حالته.',
   'managed.approval.loadFailed': 'تعذر تحميل الطلبات المعلقة.',

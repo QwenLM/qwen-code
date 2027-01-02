@@ -346,8 +346,12 @@ export const ZH_TW: Record<string, MessageValue> = {
     '每個文字答案最多 8192 個字元，全部答案最多 32 KiB。',
   'managed.question.failed':
     '尚未確認回答結果，請重試相同的答案或重新整理檢視狀態。',
+  'managed.question.retryUnavailable':
+    '原始回答在此頁面已無法使用。請開啟工作階段重試或查看狀態。',
   'managed.question.forbidden':
     '只有會話所有者或工作區操作員可以回答這些問題。',
+  'managed.response.statusFailed':
+    '無法確認決定結果。請檢查狀態或開啟工作階段。',
   'managed.approval.failed':
     '無法確認審批回答的結果。請重試同一選項，或重新整理以檢視狀態。',
   'managed.approval.loadFailed': '待處理請求載入失敗。',

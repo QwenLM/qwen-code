@@ -22,6 +22,7 @@ import {
   type ManagedTask,
   type ManagedTaskPage,
 } from './managed-agent-provider';
+import { inboxTarget } from './managed-inbox-target';
 import { getManagedClientId } from './managed-session-storage';
 import {
   currentResponseSequence,
@@ -111,6 +112,7 @@ export interface ManagedFleetRecoverySummary {
 }
 
 export interface ManagedFleetPendingItem {
+  readonly inboxTarget?: string;
   readonly provider: 'managed';
   readonly actionId: string;
   readonly kind: 'approval' | 'question';
@@ -319,6 +321,7 @@ export function normalizeManagedPendingActions(
       return {
         provider: 'managed',
         actionId: action.actionId,
+        inboxTarget: inboxTarget(action, session.sessionId),
         kind: isQuestion ? 'question' : 'approval',
         actionSessionId: action.sessionId,
         ownerSessionId: session.sessionId,

@@ -54,21 +54,20 @@ export function toManagedPermissionRequest(
   const inputPreview =
     action.kind === 'question' ? undefined : action.inputPreview;
   let rawInput = tool?.args;
-  if (
-    !rawInput &&
-    action.toolName === 'exit_plan_mode' &&
-    inputPreview &&
-    !inputPreview.truncated
-  ) {
+  if (!rawInput && inputPreview && !inputPreview.truncated) {
     try {
       const preview: unknown = JSON.parse(inputPreview.text);
       if (preview && typeof preview === 'object' && !Array.isArray(preview)) {
-        const input = (preview as Record<string, unknown>)['input'];
+        const record = preview as Record<string, unknown>;
+        const input = record['input'];
         if (
           input &&
           typeof input === 'object' &&
           !Array.isArray(input) &&
-          typeof (input as Record<string, unknown>)['plan'] === 'string'
+          (action.toolName === 'exit_plan_mode'
+            ? typeof (input as Record<string, unknown>)['plan'] === 'string'
+            : action.toolName === 'write_file' &&
+              record['toolName'] === action.toolName)
         )
           rawInput = input as Record<string, unknown>;
       }

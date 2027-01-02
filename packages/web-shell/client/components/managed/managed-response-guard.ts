@@ -14,7 +14,10 @@ interface Attempt {
   sessionId: string;
   identity?: string | symbol;
   version: string;
-  fingerprint: string;
+  answerKey: string;
+  inboxTarget?: string;
+  forbidden?: boolean;
+  deliveryFailed?: boolean;
   expiresAt: number;
   sequence: number;
   busy: boolean;
@@ -236,11 +239,40 @@ export function canResumeResponse(
   );
 }
 
+export function inboxResponseState(
+  provider: ManagedAgentProvider,
+  clientId: string,
+  action: ManagedAgentPendingAction,
+  locator: string,
+) {
+  const scope = reservations(provider);
+  if (scope.expired.has(terminalKey(provider, action))) return 'blocked';
+  const entry = scope.attempts.get(target(provider, action));
+  if (!entry) return 'ready';
+  if (
+    entry.ended ||
+    entry.deliveryFailed ||
+    entry.clientId !== clientId ||
+    entry.identity !== provider.actions?.responseScope?.identity ||
+    entry.version !== actionVersion(action) ||
+    (entry.inboxTarget && entry.inboxTarget !== locator)
+  )
+    return 'blocked';
+  if (entry.forbidden) return 'forbidden';
+  if (entry.busy) return 'busy';
+  if (entry.operationId) return 'check';
+  if (action.kind === 'question') return 'retry';
+  if (entry.answerKey === `${action.actionId}:allow`) return 'allow';
+  if (entry.answerKey === `${action.actionId}:deny`) return 'deny';
+  return 'blocked';
+}
+
 export async function sendManagedResponse(
   provider: ManagedAgentProvider,
   action: ManagedAgentPendingAction,
-  response: ManagedAgentActionResponse,
-  command: ManagedAgentCommandOptions & ManagedAgentOperationObserver,
+  response: ManagedAgentActionResponse | undefined,
+  command: ManagedAgentCommandOptions &
+    ManagedAgentOperationObserver & { inboxTarget?: string },
 ): Promise<boolean> {
   const reader = provider.actions;
   const now = Date.now();
@@ -253,7 +285,7 @@ export async function sendManagedResponse(
     !Number.isSafeInteger(action.inputRevision) ||
     command.signal?.aborted ||
     !Number.isFinite(action.expiresAt) ||
-    action.expiresAt <= now
+    (response !== undefined && action.expiresAt <= now)
   )
     return false;
   const key = target(provider, action);
@@ -263,39 +295,47 @@ export async function sendManagedResponse(
   if (expired.has(version)) return false;
   const original = scope.get(key);
   const answerKey =
-    action.kind === 'question' && typeof response !== 'string'
-      ? questionResponseKey(action, response.answers)
-      : action.kind !== 'question' &&
-          typeof response === 'string' &&
-          action.options.some((o) => o.id === response)
-        ? `${action.actionId}:${response}`
-        : undefined;
-  if (!answerKey || answerKey !== command.idempotencyKey) return false;
-  const fingerprint = JSON.stringify([
-    action.kind ?? 'permission',
-    action.inputRevision,
-    action.policyRevision,
-    action.functionCallId,
-    action.expiresAt,
-    answerKey,
-  ]);
+    response === undefined
+      ? original?.operationId && original.answerKey
+      : action.kind === 'question' && typeof response !== 'string'
+        ? questionResponseKey(action, response.answers)
+        : action.kind !== 'question' &&
+            typeof response === 'string' &&
+            action.options.some((o) => o.id === response)
+          ? `${action.actionId}:${response}`
+          : undefined;
+  if (
+    !answerKey ||
+    (response !== undefined && answerKey !== command.idempotencyKey)
+  )
+    return false;
+  const currentVersion = actionVersion(action);
+  if (
+    original?.forbidden ||
+    (command.inboxTarget &&
+      original?.inboxTarget &&
+      original.inboxTarget !== command.inboxTarget)
+  )
+    return false;
   if (
     original &&
     (original.busy ||
       original.ended ||
       original.identity !== reader.responseScope?.identity ||
       original.clientId !== command.clientId ||
-      original.fingerprint !== fingerprint)
+      original.version !== currentVersion ||
+      original.answerKey !== answerKey)
   )
     return false;
   const attempt: Attempt = original
-    ? { ...original }
+    ? { ...original, inboxTarget: original.inboxTarget ?? command.inboxTarget }
     : {
         clientId: command.clientId,
         sessionId: action.sessionId,
         identity: reader.responseScope?.identity,
-        version: actionVersion(action),
-        fingerprint,
+        version: currentVersion,
+        answerKey,
+        inboxTarget: command.inboxTarget,
         sequence: responseSequence,
         expiresAt: action.expiresAt,
         busy: true,
@@ -306,6 +346,7 @@ export async function sendManagedResponse(
   if (operationId && !reader.confirmResponse) return false;
   attempt.busy = true;
   scope.set(key, attempt);
+  for (const listener of listeners) listener();
   let settled: ManagedAgentOperationSettlement | undefined;
   function finishSettlement(
     result: ManagedAgentOperationSettlement,
@@ -329,7 +370,7 @@ export async function sendManagedResponse(
       expired.add(version);
       discardAttempt(scope, key, attempt);
     }
-    if (!attempt.busy && attempt.ended) {
+    if (!attempt.busy) {
       for (const listener of listeners) listener();
     }
   }
@@ -355,6 +396,14 @@ export async function sendManagedResponse(
       )
         throw new Error('Managed response settlement mismatch');
       if (
+        attempt.inboxTarget &&
+        result.status === 'completed' &&
+        (result.actionResolution?.actionId !== action.actionId ||
+          result.actionResolution.outcome !== 'decided' ||
+          !result.actionResolution.decisionReceiptId?.trim())
+      )
+        throw new Error('Managed response target mismatch');
+      if (
         result.status !== 'completed' &&
         result.status !== 'failed' &&
         result.status !== 'cancelled'
@@ -363,6 +412,7 @@ export async function sendManagedResponse(
         return;
       }
       settled = result;
+      attempt.deliveryFailed = result.status !== 'completed';
       // Some providers supply the failure code only when the request rejects.
       if (result.status === 'failed' && !result.failureCode && attempt.busy)
         return;
@@ -375,10 +425,13 @@ export async function sendManagedResponse(
         ...command,
         ...observer,
       });
-    } else {
+    } else if (response !== undefined) {
       await reader.respond(action, response, { ...command, ...observer });
     }
-    if ((attempt.operationId || settled) && settled?.status !== 'completed')
+    if (
+      (attempt.inboxTarget || attempt.operationId || settled) &&
+      settled?.status !== 'completed'
+    )
       throw new Error('Managed response not confirmed');
     return true;
   } catch (error) {
@@ -389,6 +442,12 @@ export async function sendManagedResponse(
     if (settled?.status === 'failed') {
       if (!settled.failureCode && scope.get(key) === attempt)
         finishSettlement(settled, code);
+    } else if (
+      attempt.inboxTarget &&
+      !attempt.operationId &&
+      code === 'action_forbidden'
+    ) {
+      attempt.forbidden = true;
     } else if (code === 'action_response_decision_expired') {
       expired.add(version);
       discardAttempt(scope, key, attempt, 'failed');
@@ -409,8 +468,6 @@ export async function sendManagedResponse(
   } finally {
     attempt.sequence = ++responseSequence;
     attempt.busy = false;
-    if (attempt.ended || expired.has(version)) {
-      for (const listener of listeners) listener();
-    }
+    for (const listener of listeners) listener();
   }
 }
