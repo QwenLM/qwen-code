@@ -184,6 +184,7 @@ import {
   acceptedInputSequence,
   hasPendingWakePark,
   readHostedClassifierUserText,
+  shownWakeSource,
   unansweredPrompts,
   unsettledInputs,
 } from './wake-recovery.js';
@@ -1063,6 +1064,7 @@ export async function executeHostedTurn(
           markHostedTurn('inputCommitted');
           parentUuid = inputRecord.uuid;
         }
+        const wakeSource = shownWakeSource(session, promptId);
         const messageRecord = (
           type: 'assistant' | 'tool_result',
           parts: Part[],
@@ -1074,6 +1076,9 @@ export async function executeHostedTurn(
         ) =>
           record(session, sessionId, type, parentUuid, {
             daemonPromptId: promptId,
+            ...(type === 'assistant' && wakeSource !== undefined
+              ? { hostedWakeSource: wakeSource }
+              : {}),
             model,
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
