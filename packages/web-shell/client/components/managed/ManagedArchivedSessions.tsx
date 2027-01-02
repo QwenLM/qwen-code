@@ -1,15 +1,30 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import { useI18n } from '../../i18n';
+import { PrConsoleOpenerContext } from '../SessionPrBadge';
+import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
 import { Button } from '../ui/button';
 import {
   ListErrorRetry,
   ListLoadMore,
 } from '../../sidebar-core/AsyncListFeedback';
+import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
   ManagedSessionSearchMatch,
 } from './managed-agent-provider';
+import {
+  buildManagedSessionDetailsModel,
+  formatManagedSessionFolder,
+  formatManagedSessionStatusLabel,
+} from './managed-session-details';
 import {
   collectManagedArchivedWorkspaceOptions,
   collectManagedSearchHits,
@@ -342,10 +357,13 @@ export function ManagedArchivedSessions({
   workspaceFilter,
   workspaceNames,
   onSelectSession,
+  getRefreshPrsAction,
   renderSessionActions,
   onSessionsChange,
   onFetchedSessions,
   onStatusChange,
+  onListsCompleteChange,
+  navigationRef,
 }: {
   provider: ManagedAgentProvider;
   clientId: string;
@@ -355,10 +373,15 @@ export function ManagedArchivedSessions({
   workspaceFilter?: string;
   workspaceNames?: ReadonlyMap<string, string>;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
+  getRefreshPrsAction?: (
+    session: ManagedAgentSessionSummary,
+  ) => (() => Promise<void> | void) | undefined;
   renderSessionActions: (session: ManagedAgentSessionSummary) => ReactNode;
   onSessionsChange: (sessions: ManagedAgentSessionSummary[]) => void;
   onFetchedSessions?: (sessions: ManagedAgentSessionSummary[]) => void;
   onStatusChange?: (status: ManagedArchivedSessionsStatus) => void;
+  onListsCompleteChange?: (complete: boolean) => void;
+  navigationRef?: Ref<HTMLDivElement>;
 }) {
   const { t } = useI18n();
   const trimmedQuery = (searchQuery ?? '').trim();
@@ -536,6 +559,20 @@ export function ManagedArchivedSessions({
     () => onSessionsChange(combinedSessions),
     [onSessionsChange, combinedSessions],
   );
+  // The archived page is "search hits union the unfiltered first page", so both
+  // sources must settle before absence can mean deletion.
+  const archivedListsComplete =
+    !unfiltered.loading &&
+    !search.loading &&
+    !unfiltered.error &&
+    !search.error &&
+    !unfiltered.nextCursor &&
+    !search.nextCursor &&
+    !search.truncated;
+  useEffect(
+    () => onListsCompleteChange?.(archivedListsComplete),
+    [onListsCompleteChange, archivedListsComplete],
+  );
   // Hold the host callback in a ref: it is commonly an inline arrow whose
   // identity changes on every host render, and re-running on that identity
   // would emit a fresh status object forever (render → emit → render).
@@ -576,7 +613,7 @@ export function ManagedArchivedSessions({
   ]);
 
   return (
-    <div data-managed-archived-sessions>
+    <div ref={navigationRef} data-managed-archived-sessions tabIndex={-1}>
       {useContentSearch && search.truncated && !activeError && (
         <p
           className="px-2.5 pb-1.5 text-xs text-muted-foreground"
@@ -593,49 +630,83 @@ export function ManagedArchivedSessions({
           match?.field === 'content' && match.snippet
             ? match.snippet
             : undefined;
+        const label = session.title || session.sessionId;
+        const workspaceLabel = session.workspace?.workspaceId
+          ? workspaceNames?.get(session.workspace.workspaceId)
+          : undefined;
+        const folder = formatManagedSessionFolder(session, workspaceLabel, t);
+        const detailsModel = buildManagedSessionDetailsModel({
+          session,
+          label,
+          folder,
+          completedUnread: false,
+          statusLabel: formatManagedSessionStatusLabel(session, t),
+          onRefreshPrs: getRefreshPrsAction?.(session),
+        });
         return (
-          <div key={session.sessionId} className="flex min-w-0 items-center">
-            <Button
-              variant={
-                active && sessionId === session.sessionId
-                  ? 'secondary'
-                  : 'ghost'
-              }
-              className="h-auto min-w-0 flex-1 justify-start py-2 text-start"
-              aria-current={
-                active && sessionId === session.sessionId ? 'page' : undefined
-              }
-              onClick={() =>
-                onSelectSession(
-                  session.sessionId,
-                  session.workspace?.workspaceId,
-                )
+          <PrConsoleOpenerContext.Provider
+            key={session.sessionId}
+            value={undefined}
+          >
+            <SessionDetailsTooltip
+              session={detailsModel.session}
+              sidebarRow
+              disablePrActions
+              label={detailsModel.label}
+              time={detailsModel.time}
+              completedUnread={detailsModel.completedUnread}
+              statusLabel={detailsModel.statusLabel}
+              childSessionCount={detailsModel.childSessionCount}
+              onRefreshPr={detailsModel.onRefreshPr}
+              details={
+                session.worktree ? (
+                  <ManagedWorktreeStatus worktree={session.worktree} />
+                ) : undefined
               }
             >
-              {contentSnippet ? (
-                <span className="flex min-w-0 flex-1 flex-col items-start">
-                  <span className="w-full truncate">
-                    {session.title || session.sessionId}
-                  </span>
-                  <span
-                    className="mt-0.5 w-full truncate text-xs font-normal text-muted-foreground"
-                    data-managed-search-snippet
-                  >
-                    <ManagedHighlightText
-                      text={contentSnippet}
-                      range={archivedSnippetRanges.get(session.sessionId)}
-                      prefixWindowChars={SNIPPET_PREFIX_CHARS}
-                    />
-                  </span>
-                </span>
-              ) : (
-                <span className="truncate">
-                  {session.title || session.sessionId}
-                </span>
-              )}
-            </Button>
-            {renderSessionActions(session)}
-          </div>
+              <div className="flex min-w-0 items-center">
+                <Button
+                  data-managed-session-id={session.sessionId}
+                  variant={
+                    active && sessionId === session.sessionId
+                      ? 'secondary'
+                      : 'ghost'
+                  }
+                  className="h-auto min-w-0 flex-1 justify-start py-2 text-start"
+                  aria-current={
+                    active && sessionId === session.sessionId
+                      ? 'page'
+                      : undefined
+                  }
+                  onClick={() =>
+                    onSelectSession(
+                      session.sessionId,
+                      session.workspace?.workspaceId,
+                    )
+                  }
+                >
+                  {contentSnippet ? (
+                    <span className="flex min-w-0 flex-1 flex-col items-start">
+                      <span className="w-full truncate">{label}</span>
+                      <span
+                        className="mt-0.5 w-full truncate text-xs font-normal text-muted-foreground"
+                        data-managed-search-snippet
+                      >
+                        <ManagedHighlightText
+                          text={contentSnippet}
+                          range={archivedSnippetRanges.get(session.sessionId)}
+                          prefixWindowChars={SNIPPET_PREFIX_CHARS}
+                        />
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="truncate">{label}</span>
+                  )}
+                </Button>
+                {renderSessionActions(session)}
+              </div>
+            </SessionDetailsTooltip>
+          </PrConsoleOpenerContext.Provider>
         );
       })}
       {activeLoading && <p role="status">{t('managed.loading')}</p>}

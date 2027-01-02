@@ -16,6 +16,7 @@ import {
   attachToolOutputProvenance,
   getExecShellReadKey,
   getShellReadKey,
+  getShellStallKeys,
   getToolOutputProvenance,
   measureToolOutput,
 } from './tool-output-size.js';
@@ -167,6 +168,37 @@ describe('getShellReadKey', () => {
       await expect(
         getShellReadKey({ command: 'cat fixture.txt' }, result),
       ).resolves.toBeDefined();
+      await expect(
+        getShellStallKeys(
+          { command: "cat fixture.json | jq -r '.writer.table'" },
+          result,
+        ),
+      ).resolves.toEqual({ shellReadKey: expect.any(String) });
+      // Unsafe jq flags or environment disclosure stay unknown, never read-only.
+      for (const unsafeJq of [
+        "cat fixture.json | jq 'env'",
+        "cat fixture.json | jq '$ENV'",
+        'jq -f filter.jq fixture.json',
+        'jq --argfile extra secret.json . fixture.json',
+        'jq \'import "mod" as m; .\' fixture.json',
+      ]) {
+        await expect(
+          getShellStallKeys({ command: unsafeJq }, result),
+        ).resolves.toEqual({ shellUnknownKey: expect.any(String) });
+      }
+      // Custom CLI + inline parser stays unknown (never read-only), writes get neither key.
+      await expect(
+        getShellStallKeys(
+          {
+            command:
+              'my-cli get-resource --id 123 2>/dev/null | python3 -c "import sys; print(sys.stdin.read())"',
+          },
+          result,
+        ),
+      ).resolves.toEqual({ shellUnknownKey: expect.any(String) });
+      await expect(
+        getShellStallKeys({ command: 'cat fixture.txt >> log' }, result),
+      ).resolves.toEqual({});
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

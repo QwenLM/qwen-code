@@ -1550,6 +1550,58 @@ function makeWorkflowOptions(
 }
 
 describe('local workflow listing reliability', () => {
+  it('keeps owner-scoped capture eligibility on cached local history rows', async () => {
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-capture-ws-')),
+    );
+    const runtimeBaseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-capture-rt-')),
+    );
+    const workflowDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    await fs.mkdir(workflowDir, { recursive: true });
+    const owner = 'a5aa07cb-19b0-4d66-aa05-3153ce68066b';
+    await fs.writeFile(
+      path.join(workflowDir, 'wf_aa000010.json'),
+      JSON.stringify({
+        runId: 'wf_aa000010',
+        parentSessionId: owner.toUpperCase(),
+        description: 'capture',
+        meta: null,
+        status: 'completed',
+        script: 'return 1;',
+        startTime: 1000,
+        endTime: 1001,
+        phases: [],
+        phaseVisits: [],
+        dispatches: [],
+        agentsDispatched: 0,
+        agentsCompleted: 0,
+        agentsRespawned: 0,
+        tokensSpent: 0,
+        tokenBudgetTotal: null,
+        perPhaseTokens: [],
+        recentLogs: [],
+        events: [],
+      }),
+      'utf8',
+    );
+    const opts = makeWorkflowOptions(workspaceCwd, runtimeBaseDir);
+    const tasks = await opts.readLocalWorkflowHistory!({
+      workspaceCwd,
+      effectiveCwd: workspaceCwd,
+      anchor: 'workspace',
+    });
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({
+      id: 'wf_aa000010',
+      parentSessionId: owner.toUpperCase(),
+      captureAvailable: true,
+    });
+  });
+
   it('never caches an empty listing produced by a failed directory read', async () => {
     const workspaceCwd = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-emfile-ws-')),

@@ -266,6 +266,19 @@ button.row:disabled {
   gap: 6px;
 }
 
+.taskLabel[data-managed] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.taskLabel[data-managed] .agentTag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: 5px;
+}
+
 .agentName,
 .taskName {
   min-width: 0;

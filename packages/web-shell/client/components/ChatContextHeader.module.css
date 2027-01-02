@@ -274,6 +274,18 @@ button.stackEntry:focus-visible {
   }
 }
 
+.header > [data-web-shell-chat-model] {
+  flex: 0 1 auto;
+  max-width: min(18%, 160px);
+  margin-inline: 8px;
+}
+
+@container (max-width: 600px) {
+  .header > [data-web-shell-chat-model] {
+    display: none;
+  }
+}
+
 .location {
   display: flex;
   min-width: 0;
