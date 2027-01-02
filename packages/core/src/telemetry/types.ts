@@ -579,20 +579,23 @@ export enum LoopType {
  * Only TURN_TOOL_CALL_CAP and GLOBAL_TOOL_CALL_DUPLICATE carry a reason.
  */
 export enum LoopReason {
-  /** model.maxToolCallsPerTurn, set or default, was exceeded. */
+  /** The built-in default per-turn safety cap was exceeded. */
+  DEFAULT_CAP = 'default_cap',
+  /** An explicit model.maxToolCallsPerTurn setting was exceeded. */
   EXPLICIT_CAP = 'explicit_cap',
   /** The duplicate provider tool-call id breaker. */
   PROVIDER_DUPLICATE_ID = 'provider_duplicate_id',
 }
 
 /**
- * Detail of a loop stop beyond its LoopType. The tool-call numbers are set
- * only for TURN_TOOL_CALL_CAP: the calls counted when it fired and the cap.
+ * Detail of a loop stop beyond its LoopType. The tool-call numbers and summary
+ * are set only for TURN_TOOL_CALL_CAP.
  */
 export interface LoopStopDetail {
   loopReason?: LoopReason;
   toolCallCount?: number;
   toolCallLimit?: number;
+  toolCallSummary?: string;
 }
 
 export class LoopDetectedEvent implements BaseTelemetryEvent {

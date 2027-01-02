@@ -348,3 +348,52 @@ it.each([
     expect(unreadable).not.toHaveProperty('data.usage');
   },
 );
+
+it('propagates default_cap and toolCallSummary on Hosted loop_detected turn_error events', async () => {
+  const managed = await open('loop-summary');
+  const summary =
+    'read_file ×759, grep_search ×217, 0 writes, repeated read: autofix-pr.ts ×161';
+  await managed.sink.write({
+    uuid: messageId,
+    parentUuid: null,
+    sessionId,
+    timestamp: new Date().toISOString(),
+    cwd: root,
+    version: 'test',
+    type: 'system',
+    subtype: 'turn_result',
+    systemPayload: {
+      promptId,
+      state: 'error',
+      stopReason: 'loop_detected',
+      endedAt: Date.now(),
+      loopStop: {
+        loopType: 'turn_tool_call_cap',
+        loopReason: 'default_cap',
+        toolCallCount: 1001,
+        toolCallLimit: 1000,
+        toolCallSummary: summary,
+      },
+      error: {
+        code: 'loop_detected',
+        message: `The turn reached the default per-turn safety limit (1000 tool calls). Tool calls: ${summary}.`,
+      },
+    },
+  } as Parameters<typeof managed.sink.write>[0]);
+  const settled = managed.authority.lastEventOfKind('turn.settled')!.sequence;
+  const { page } = routes(managed);
+  const [reported] = await page(settled - 1);
+  expect(reported).toMatchObject({
+    type: 'turn_error',
+    promptId,
+    data: {
+      code: 'loop_detected',
+      errorKind: 'loop_detected',
+      loopType: 'turn_tool_call_cap',
+      loopReason: 'default_cap',
+      toolCallCount: 1001,
+      toolCallLimit: 1000,
+      toolCallSummary: summary,
+    },
+  });
+});

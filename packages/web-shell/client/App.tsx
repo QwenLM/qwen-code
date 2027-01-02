@@ -364,7 +364,7 @@ import type {
   PendingApproval,
   PendingQuestion,
 } from './chat-core/contract';
-import { ChatSurface } from './chat-core/ChatSurface';
+import { ChatSurface, insertRecoveryPrompt } from './chat-core/ChatSurface';
 import type { TableComposer } from './components/table-selection/TableSelectionAction';
 import {
   isAnalysisTarget,
@@ -25787,6 +25787,16 @@ export function App({
     },
     [expandMobileComposerIfCollapsed],
   );
+  const lastInsertedRecoveryPromptRef = useRef<string | undefined>(undefined);
+  const handleInsertRecoveryPrompt = useCallback(
+    (text: string) => {
+      expandMobileComposerIfCollapsed();
+      const editor = editorRef.current;
+      if (!editor) return;
+      insertRecoveryPrompt(editor, text, lastInsertedRecoveryPromptRef);
+    },
+    [expandMobileComposerIfCollapsed],
+  );
   const prPanelIntegration = prPanel.usePrPanelIntegration({
     managedMode,
     activeWorkspaceCwd,
@@ -32101,6 +32111,11 @@ export function App({
                                 }
                                 showRetryHint={showCurrentRetryHint}
                                 onRetryClick={handleRetry}
+                                onInsertPrompt={
+                                  !composerDisabled && !sessionWriteBlocked
+                                    ? handleInsertRecoveryPrompt
+                                    : undefined
+                                }
                                 failedPromptMessageId={visibleFailedPromptBlock?.id}
                                 failedPromptStatus={visibleFailedPromptBlock ? failedPrompt?.reason : undefined}
                                 onRetryFailedPrompt={handleFailedPromptRetry}

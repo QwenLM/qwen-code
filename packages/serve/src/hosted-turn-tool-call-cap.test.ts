@@ -146,10 +146,48 @@ it('applies the remaining allowance to prepared model events across a retry', ()
     code: 'loop_detected',
     detail: {
       loopType: LoopType.TURN_TOOL_CALL_CAP,
-      loopReason: LoopReason.EXPLICIT_CAP,
+      loopReason: LoopReason.DEFAULT_CAP,
       toolCallCount: 1001,
       toolCallLimit: 1000,
+      toolCallSummary: 'read_file ×2, 0 writes',
     },
   });
-  expect(failure?.message).toContain('`model.maxToolCallsPerTurn` (1000)');
+  expect(failure?.message).toContain(
+    'default per-turn safety limit (1000 tool calls)',
+  );
+  expect(failure?.message).toContain('Tool calls: read_file ×2, 0 writes.');
+  expect(failure?.message).toContain('`settings.json`');
+});
+
+it('reports explicit_cap when maxToolCallsPerTurn is explicitly configured', () => {
+  const config = {
+    getMaxToolCallsPerTurn: () => 50,
+    isMaxToolCallsPerTurnExplicit: () => true,
+  } as Config;
+  const cap = new TurnToolCallCap(config);
+  cap.reset('prompt-1', 50);
+  const failure = countPreparedHostedToolCall(cap, new Set(), {
+    type: LlmEventType.ToolCallRequest,
+    value: {
+      callId: 'over-explicit',
+      name: 'read_file',
+      args: { file_path: '/repo/src/index.ts' },
+      isClientInitiated: false,
+      prompt_id: 'prompt-1',
+    },
+  });
+  expect(failure).toBeInstanceOf(HostedLoopDetectedError);
+  expect(failure).toMatchObject({
+    code: 'loop_detected',
+    detail: {
+      loopType: LoopType.TURN_TOOL_CALL_CAP,
+      loopReason: LoopReason.EXPLICIT_CAP,
+      toolCallCount: 51,
+      toolCallLimit: 50,
+      toolCallSummary: 'read_file ×1, 0 writes',
+    },
+  });
+  expect(failure?.message).toContain('`model.maxToolCallsPerTurn` (50)');
+  expect(failure?.message).toContain('Tool calls: read_file ×1, 0 writes.');
+  expect(failure?.message).toContain('in `settings.json`');
 });

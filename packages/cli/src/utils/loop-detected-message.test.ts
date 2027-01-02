@@ -17,7 +17,7 @@ import {
 } from './loop-detected-message.js';
 
 describe('formatLoopDetectedMessage', () => {
-  it('names the explicit cap and its value', () => {
+  it('names the explicit cap and its value in settings.json', () => {
     expect(
       formatLoopDetectedMessage({
         loopType: LoopType.TURN_TOOL_CALL_CAP,
@@ -26,8 +26,37 @@ describe('formatLoopDetectedMessage', () => {
         toolCallLimit: 3,
       }),
     ).toBe(
-      'Loop detection halted the run (turn_tool_call_cap: the turn reached the per-turn tool-call limit set by `model.maxToolCallsPerTurn` (3)). Raise `model.maxToolCallsPerTurn`, or set it to 0 to disable the cap.',
+      'Loop detection halted the run (turn_tool_call_cap: the turn reached the per-turn tool-call limit set by `model.maxToolCallsPerTurn` (3)). Raise `model.maxToolCallsPerTurn` in `settings.json`, or set it to 0 to disable the cap.',
     );
+  });
+
+  it('distinguishes the default per-turn safety cap and includes toolCallSummary', () => {
+    const message = formatLoopDetectedMessage({
+      loopType: LoopType.TURN_TOOL_CALL_CAP,
+      loopReason: LoopReason.DEFAULT_CAP,
+      toolCallCount: 1001,
+      toolCallLimit: 1000,
+      toolCallSummary:
+        'read_file ×759, grep_search ×217, 0 writes, repeated read: autofix-pr.ts ×161',
+    });
+    expect(message).toBe(
+      'Loop detection halted the run (turn_tool_call_cap: the turn reached the default per-turn safety limit (1000 tool calls)). Tool calls: read_file ×759, grep_search ×217, 0 writes, repeated read: autofix-pr.ts ×161. Continue with a follow-up instruction, or set `model.maxToolCallsPerTurn` in `settings.json` to adjust the limit (0 disables it).',
+    );
+    expect(message).not.toContain('limit set by `model.maxToolCallsPerTurn`');
+  });
+
+  it('appends toolCallSummary for explicit_cap when present', () => {
+    const message = formatLoopDetectedMessage({
+      loopType: LoopType.TURN_TOOL_CALL_CAP,
+      loopReason: LoopReason.EXPLICIT_CAP,
+      toolCallCount: 51,
+      toolCallLimit: 50,
+      toolCallSummary: 'read_file ×51, 0 writes, repeated read: a.ts ×10',
+    });
+    expect(message).toContain(
+      'Tool calls: read_file ×51, 0 writes, repeated read: a.ts ×10.',
+    );
+    expect(message).toContain('in `settings.json`');
   });
 
   it('names the provider id breaker', () => {

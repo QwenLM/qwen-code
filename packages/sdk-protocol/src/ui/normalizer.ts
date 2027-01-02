@@ -1743,12 +1743,14 @@ function parseDaemonLoopStop(data: unknown): DaemonLoopStop | undefined {
   const loopReason = getString(data, 'loopReason');
   const toolCallCount = getFiniteNumber(data, 'toolCallCount');
   const toolCallLimit = getFiniteNumber(data, 'toolCallLimit');
+  const toolCallSummary = getString(data, 'toolCallSummary');
   if (!loopType && !loopReason) return undefined;
   return {
     ...(loopType ? { loopType } : {}),
     ...(loopReason ? { loopReason } : {}),
     ...(toolCallCount !== undefined ? { toolCallCount } : {}),
     ...(toolCallLimit !== undefined ? { toolCallLimit } : {}),
+    ...(toolCallSummary ? { toolCallSummary } : {}),
   };
 }
 

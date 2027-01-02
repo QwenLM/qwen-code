@@ -151,6 +151,12 @@ import {
   withRequestedSubSessionSelection,
 } from './create-sub-session-selection.js';
 import {
+  appendStructuredTurnError,
+  applySubSessionTurnError,
+  formatSubSessionRejectedTurnError,
+  toSubSessionDispatchError,
+} from './create-sub-session-turn-error.js';
+import {
   resolveLinkedWorkspace,
   streamLinkedLaunch,
   type DaemonLinkError,
@@ -1249,17 +1255,12 @@ async function awaitFirstTurn(
           break;
         }
       } else if (e.type === 'turn_error') {
-        const d = e.data as { promptId?: string; message?: string };
+        const d = e.data as
+          | ({ promptId?: string; message?: string } & Record<string, unknown>)
+          | undefined;
         if (d?.promptId === promptId) {
           stopReason = 'error';
-          if (d.message && !truncated) {
-            const suffix = `${acc ? '\n' : ''}[turn error] ${d.message}`;
-            if (acc.length + suffix.length <= MAX_RESULT_CHARS) {
-              acc += suffix;
-            } else {
-              truncated = true;
-            }
-          }
+          ({ acc, truncated } = applySubSessionTurnError(acc, truncated, d));
           break;
         }
       }
@@ -1366,7 +1367,7 @@ async function followSentTurn(
   let turnSettled = false;
   let turnOutcome:
     | { ok: true; stopReason: string }
-    | { ok: false; message: string }
+    | { ok: false; message: string; isStructuredTurnStop: boolean }
     | undefined;
 
   const clearBudgetTimer = (): void => {
@@ -1458,6 +1459,16 @@ async function followSentTurn(
   const turnOutcomeNow = (): SentDrainOutcome | undefined => {
     if (turnOutcome === undefined) return undefined;
     if (!turnOutcome.ok) {
+      if (turnOutcome.isStructuredTurnStop) {
+        return {
+          result: appendStructuredTurnError(
+            acc,
+            turnOutcome.message,
+            truncated,
+          ),
+          stopReason: 'error',
+        };
+      }
       return {
         result: `sub-session dispatch failed: ${turnOutcome.message}`,
         stopReason: 'error',
@@ -1501,9 +1512,11 @@ async function followSentTurn(
     },
     (error: unknown) => {
       if (finished || turnSettled) return;
+      const formatted = formatSubSessionRejectedTurnError(error);
       turnOutcome = {
         ok: false,
-        message: error instanceof Error ? error.message : String(error),
+        message: formatted.message,
+        isStructuredTurnStop: formatted.isStructuredTurnStop,
       };
       onTurnSettled();
     },
@@ -1583,16 +1596,11 @@ async function followSentTurn(
       return;
     }
     if (e.type === 'turn_error') {
-      const d = e.data as { promptId?: string; message?: string } | undefined;
+      const d = e.data as
+        | ({ promptId?: string; message?: string } & Record<string, unknown>)
+        | undefined;
       if (d?.promptId !== promptId) return;
-      if (d.message && !truncated) {
-        const suffix = `${acc ? '\n' : ''}[turn error] ${d.message}`;
-        if (acc.length + suffix.length <= MAX_RESULT_CHARS) {
-          acc += suffix;
-        } else {
-          truncated = true;
-        }
-      }
+      ({ acc, truncated } = applySubSessionTurnError(acc, truncated, d));
       finishWith({ result: resultText(), stopReason: 'error' });
     }
   };
@@ -2989,12 +2997,7 @@ export function createSubSessionLauncher(
           promptAdmission,
           turn.then(
             () => undefined,
-            (err) =>
-              Promise.reject(
-                new Error(
-                  `sub-session dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-                ),
-              ),
+            (err) => Promise.reject(toSubSessionDispatchError(err)),
           ),
         ]);
       }
@@ -3293,9 +3296,7 @@ export function createSubSessionLauncher(
             Promise.reject(
               err instanceof SubSessionLaunchRefusal
                 ? err
-                : new Error(
-                    `sub-session dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-                  ),
+                : toSubSessionDispatchError(err),
             ),
         );
         const firstTurn = awaitFirstTurn(

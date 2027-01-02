@@ -59,18 +59,36 @@ function localizeLoopStop(
   t: Translator,
 ): string | undefined {
   const limit = loop.toolCallLimit;
+  const summary =
+    typeof loop.toolCallSummary === 'string' &&
+    loop.toolCallSummary.trim().length > 0
+      ? loop.toolCallSummary.trim()
+      : undefined;
+  let base: string | undefined;
   if (
+    loop.loopType === 'turn_tool_call_cap' &&
+    loop.loopReason === 'default_cap' &&
+    limit !== undefined
+  ) {
+    base = t('error.loopDetected.defaultCap', { limit });
+  } else if (
     loop.loopType === 'turn_tool_call_cap' &&
     loop.loopReason === 'explicit_cap' &&
     limit !== undefined
   ) {
-    return t('error.loopDetected.explicitCap', { limit });
-  }
-  if (
+    base = t('error.loopDetected.explicitCap', { limit });
+  } else if (
     loop.loopType === 'global_tool_call_duplicate' &&
     loop.loopReason === 'provider_duplicate_id'
   ) {
-    return t('error.loopDetected.providerDuplicateId');
+    base = t('error.loopDetected.providerDuplicateId');
   }
-  return undefined;
+  if (!base) {
+    return summary
+      ? `${t('error.loopDetected')}\n${t('error.loopDetected.toolCallSummary', { summary })}`
+      : undefined;
+  }
+  return summary
+    ? `${base}\n${t('error.loopDetected.toolCallSummary', { summary })}`
+    : base;
 }

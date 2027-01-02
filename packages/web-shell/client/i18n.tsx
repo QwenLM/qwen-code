@@ -3955,8 +3955,22 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Model response stream was interrupted. Please retry.',
   'error.loopDetected':
     'The model got stuck while using tools or reached a safety limit, so this turn was stopped. Your session is still open—try a more specific instruction to continue.',
+  'error.loopDetected.defaultCap': (vars) =>
+    `This turn reached the default safety limit of ${vars?.limit} tool calls, so it was stopped. Your session is still open—send a follow-up instruction to continue, or ask for a summary first.`,
   'error.loopDetected.explicitCap': (vars) =>
-    `This turn reached the limit of ${vars?.limit} tool calls set by model.maxToolCallsPerTurn, so it was stopped. Your session is still open—raise the limit in your settings, or send a new instruction to continue.`,
+    `This turn reached the limit of ${vars?.limit} tool calls set by model.maxToolCallsPerTurn, so it was stopped. Your session is still open—adjust model.maxToolCallsPerTurn in settings.json, or send a new instruction to continue.`,
+  'error.loopDetected.toolCallSummary': (vars) =>
+    `Tool calls: ${vars?.summary}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'error.loopDetected.continueAction': 'Continue implementation',
+        'error.loopDetected.continuePrompt':
+          'Stop repeating exploratory reads. Use the context already gathered and proceed directly to implementing the remaining changes.',
+        'error.loopDetected.summarizeAction': 'Summarize progress',
+        'error.loopDetected.summarizePrompt':
+          'Do not call more tools. Briefly summarize what you have confirmed so far, the changes already made, and the remaining steps.',
+      }),
   'error.loopDetected.providerDuplicateId':
     'The model service sent a tool call that had already run, so this turn was stopped instead of running it again. Your session is still open—send a new message to continue.',
   'shell.command': 'Shell Command',

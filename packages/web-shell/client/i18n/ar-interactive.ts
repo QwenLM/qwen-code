@@ -5772,4 +5772,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'لا يوجد رد من daemon. قد تكون عمليات التجاهل السابقة قد حُفظت بالفعل؛ حدّث القائمة قبل إعادة المحاولة.',
   'markdownTable.readability.cellDialogTitle': (v) =>
     v?.column ? `قيمة الحقل الحالية · ${v.column}` : 'قيمة الحقل الحالية',
+  'error.loopDetected.continueAction': 'متابعة التنفيذ',
+  'error.loopDetected.continuePrompt':
+    'توقّف عن تكرار القراءة الاستكشافية. استخدم السياق الذي جمعته بالفعل وانتقل مباشرة إلى تنفيذ التغييرات المتبقية.',
+  'error.loopDetected.summarizeAction': 'تلخيص التقدم الحالي',
+  'error.loopDetected.summarizePrompt':
+    'لا تستدعِ مزيداً من الأدوات. لخّص بإيجاز ما تم تأكيده حتى الآن والتغييرات المنجزة والخطوات المتبقية.',
 };

@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { LoopType } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import {
+  LoopReason,
+  LoopType,
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
 import type { LoopStopDetail } from '@qwen-code/qwen-code-core/telemetry/types.js';
 
 /** What the CLI knows about a loop-protection stop. */
@@ -14,10 +17,18 @@ export type LoopStop = { loopType?: LoopType } & LoopStopDetail;
 export const LOOP_DETECTED_FALLBACK_MESSAGE =
   'A potential loop was detected. This can happen due to repetitive tool calls or other model behavior. The request has been halted.';
 
+function summary(stop: LoopStop): string {
+  const text =
+    typeof stop.toolCallSummary === 'string' ? stop.toolCallSummary.trim() : '';
+  return text ? ` Tool calls: ${text}.` : '';
+}
+
 function hint(stop: LoopStop): string {
-  return stop.loopType === LoopType.TURN_TOOL_CALL_CAP
-    ? ' Raise `model.maxToolCallsPerTurn`, or set it to 0 to disable the cap.'
-    : '';
+  if (stop.loopType !== LoopType.TURN_TOOL_CALL_CAP) return '';
+  if (stop.loopReason === LoopReason.DEFAULT_CAP) {
+    return ' Continue with a follow-up instruction, or set `model.maxToolCallsPerTurn` in `settings.json` to adjust the limit (0 disables it).';
+  }
+  return ' Raise `model.maxToolCallsPerTurn` in `settings.json`, or set it to 0 to disable the cap.';
 }
 
 /** The cause of a stop in plain words. Undefined for an unknown loop type. */
@@ -29,6 +40,9 @@ export function describeLoopStop(
       return 'the provider replayed a tool call id that had already run';
     case LoopType.TURN_TOOL_CALL_CAP: {
       const limit = stop.toolCallLimit;
+      if (stop.loopReason === LoopReason.DEFAULT_CAP) {
+        return `the turn reached the default per-turn safety limit${limit !== undefined ? ` (${limit} tool calls)` : ''}`;
+      }
       return `the turn reached the per-turn tool-call limit set by \`model.maxToolCallsPerTurn\`${limit !== undefined ? ` (${limit})` : ''}`;
     }
     case LoopType.STALLED_TOOL_CALLS:
@@ -44,7 +58,7 @@ export function describeLoopStop(
 export function formatLoopDetectedMessage(stop: LoopStop | undefined): string {
   const cause = describeLoopStop(stop);
   const detail = cause ? ` (${stop?.loopType}: ${cause})` : '';
-  return `Loop detection halted the run${detail}.${hint(stop ?? {})}`;
+  return `Loop detection halted the run${detail}.${summary(stop ?? {})}${hint(stop ?? {})}`;
 }
 
 /** Interactive variant: keeps the generic sentence when the type is unknown. */

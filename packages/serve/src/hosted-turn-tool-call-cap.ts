@@ -12,16 +12,30 @@ import {
 } from '@qwen-code/qwen-code-core/core/turn.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type { TurnToolCallCap } from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
-import { LoopType } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import {
+  LoopReason,
+  LoopType,
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
 
 export type HostedLoopStop = NonNullable<ServerLlmLoopDetectedEvent['value']>;
 
 export function hostedLoopStopMessage(stop?: HostedLoopStop): string {
   if (stop?.loopType !== LoopType.TURN_TOOL_CALL_CAP)
     return 'Loop detection halted the Hosted Harness turn.';
+  const summaryText =
+    typeof stop.toolCallSummary === 'string' && stop.toolCallSummary.trim()
+      ? ` Tool calls: ${stop.toolCallSummary.trim()}.`
+      : '';
+  if (stop.loopReason === LoopReason.DEFAULT_CAP) {
+    const limit =
+      stop.toolCallLimit === undefined
+        ? ''
+        : ` (${stop.toolCallLimit} tool calls)`;
+    return `The turn reached the default per-turn safety limit${limit}.${summaryText} Continue with a follow-up instruction, or set \`model.maxToolCallsPerTurn\` in \`settings.json\` to adjust the limit (0 disables it).`;
+  }
   const limit =
     stop.toolCallLimit === undefined ? '' : ` (${stop.toolCallLimit})`;
-  return `The turn reached the per-turn tool-call limit set by \`model.maxToolCallsPerTurn\`${limit}. Raise \`model.maxToolCallsPerTurn\`, or set it to 0 to disable the cap.`;
+  return `The turn reached the per-turn tool-call limit set by \`model.maxToolCallsPerTurn\`${limit}.${summaryText} Raise \`model.maxToolCallsPerTurn\` in \`settings.json\`, or set it to 0 to disable the cap.`;
 }
 
 export class HostedLoopDetectedError extends Error {

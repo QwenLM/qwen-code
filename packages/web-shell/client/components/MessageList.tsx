@@ -312,6 +312,7 @@ export interface MessageListProps {
   includeSubagentToolUsageInMetrics?: boolean;
   showRetryHint?: boolean;
   onRetryClick?: () => void;
+  onInsertPrompt?: (prompt: string) => void;
   failedPromptMessageId?: string;
   failedPromptStatus?: 'failed' | 'uncertain';
   onRetryFailedPrompt?: () => void;
@@ -3722,6 +3723,7 @@ export const MessageList = memo(
       includeSubagentToolUsageInMetrics = true,
       showRetryHint = false,
       onRetryClick,
+      onInsertPrompt,
       failedPromptMessageId,
       failedPromptStatus,
       onRetryFailedPrompt,
@@ -7009,6 +7011,7 @@ export const MessageList = memo(
               workspaceCwd={workspaceCwd}
               showRetryHint={showRetryHint}
               onRetryClick={onRetryClick}
+              onInsertPrompt={onInsertPrompt}
               sendFailed={
                 displayItem.message.role === 'user' &&
                 displayItem.message.id === failedPromptMessageId
@@ -7147,6 +7150,7 @@ export const MessageList = memo(
         workspaceCwd,
         showRetryHint,
         onRetryClick,
+        onInsertPrompt,
         failedPromptMessageId,
         failedPromptStatus,
         onRetryFailedPrompt,

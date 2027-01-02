@@ -934,6 +934,8 @@ export interface DaemonTurnErrorData {
   toolCallCount?: number;
   /** For `turn_tool_call_cap`: the limit that applied. */
   toolCallLimit?: number;
+  /** For `turn_tool_call_cap`: compact one-line tool-call breakdown. */
+  toolCallSummary?: string;
   promptId?: string;
   [key: string]: unknown;
 }

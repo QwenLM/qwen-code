@@ -2901,6 +2901,7 @@ export class Config {
   private readonly agentsSettings: AgentsCollabSettings;
   private readonly worktreeSettings: WorktreeSettings;
   private readonly maxToolCallsPerTurn: number;
+  private readonly maxToolCallsPerTurnExplicit: boolean;
   private readonly skipStartupContext: boolean;
   private readonly bareMode: boolean;
   private readonly safeMode: boolean;
@@ -3408,6 +3409,9 @@ export class Config {
     this.interactive = params.interactive ?? false;
     this.trustedFolder = params.trustedFolder;
     this.trustFileDecisionBelowIdeRoot = params.trustFileDecisionBelowIdeRoot;
+    this.maxToolCallsPerTurnExplicit =
+      params.maxToolCallsPerTurn !== undefined &&
+      params.maxToolCallsPerTurn !== null;
     this.maxToolCallsPerTurn = validateMaxToolCallsPerTurn(
       params.maxToolCallsPerTurn,
     );
@@ -12752,6 +12756,10 @@ export class Config {
       return Number.POSITIVE_INFINITY;
     }
     return this.maxToolCallsPerTurn;
+  }
+
+  isMaxToolCallsPerTurnExplicit(): boolean {
+    return this.maxToolCallsPerTurnExplicit;
   }
 
   getSkipStartupContext(): boolean {

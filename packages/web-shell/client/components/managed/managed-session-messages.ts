@@ -796,13 +796,42 @@ function appendManagedEvents(
             : typeof data['code'] === 'string'
               ? data['code']
               : undefined;
+        const loopType =
+          typeof data['loopType'] === 'string' ? data['loopType'] : undefined;
+        const loopReason =
+          typeof data['loopReason'] === 'string'
+            ? data['loopReason']
+            : undefined;
+        const loop =
+          loopType || loopReason
+            ? {
+                ...(loopType ? { loopType } : {}),
+                ...(loopReason ? { loopReason } : {}),
+                ...(typeof data['toolCallCount'] === 'number'
+                  ? { toolCallCount: data['toolCallCount'] }
+                  : {}),
+                ...(typeof data['toolCallLimit'] === 'number'
+                  ? { toolCallLimit: data['toolCallLimit'] }
+                  : {}),
+                ...(typeof data['toolCallSummary'] === 'string'
+                  ? { toolCallSummary: data['toolCallSummary'] }
+                  : {}),
+              }
+            : undefined;
         pushMessage({
           id,
           role: 'system',
           variant: 'error',
           source: 'turn_error',
           content: data['message'],
-          ...(errorKind ? { data: { errorKind } } : {}),
+          ...(errorKind || loop
+            ? {
+                data: {
+                  ...(errorKind ? { errorKind } : {}),
+                  ...(loop ? { loop } : {}),
+                },
+              }
+            : {}),
           timestamp: event.at,
         });
       }

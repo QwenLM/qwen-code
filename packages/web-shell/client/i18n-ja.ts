@@ -3860,8 +3860,22 @@ ${v.url}`
     'モデルの応答ストリームが中断されました。再試行してください。',
   'error.loopDetected':
     'モデルがツールの使用中に行き詰まったか、安全上の上限に達したため、このターンを停止しました。セッションは引き続き開いています。続行するには、より具体的な指示をお試しください。',
+  'error.loopDetected.defaultCap': (vars) =>
+    `このターンはデフォルトの安全上限（ツール呼び出し ${vars?.limit} 回）に達したため停止しました。セッションは引き続き開いています—続けて進める指示を送るか、まず現在の進捗をまとめてもらってください。`,
   'error.loopDetected.explicitCap': (vars) =>
-    `このターンは次の上限に達しました ${vars?.limit}ツール呼び出し回数の上限(model.maxToolCallsPerTurn で設定)に達したため、停止しました。セッションは引き続き開いています—設定で上限を引き上げるか、新しい指示を送信して続行してください。`,
+    `このターンは model.maxToolCallsPerTurn で設定されたツール呼び出し回数の上限（${vars?.limit} 回）に達したため停止しました。セッションは引き続き開いています—settings.json で model.maxToolCallsPerTurn を調整するか、新しい指示を送信して続行してください。`,
+  'error.loopDetected.toolCallSummary': (vars) =>
+    `ツール呼び出し：${vars?.summary}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'error.loopDetected.continueAction': '実装を続行',
+        'error.loopDetected.continuePrompt':
+          '重複した探索読み取りを止め、すでに把握しているコンテキストをもとに残りの変更を直接実装してください。',
+        'error.loopDetected.summarizeAction': '現在の進捗をまとめる',
+        'error.loopDetected.summarizePrompt':
+          'これ以上ツールを呼び出さず、これまでに確認できた結論、完了済みの変更、残りの手順を簡潔にまとめてください。',
+      }),
   'error.loopDetected.providerDuplicateId':
     'モデルサービスがすでに実行済みのツール呼び出しを送信したため、再実行せずにこのターンを停止しました。セッションは引き続き開いています。続行するには新しいメッセージを送信してください。',
   'shell.command': 'シェルコマンド',
