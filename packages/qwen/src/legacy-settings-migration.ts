@@ -15,11 +15,14 @@ import {
   type ProviderIds,
 } from './legacy-providers.js';
 import {
+  DEFAULT_BASE_URL_BY_PROTOCOL,
   addNewKeys,
   createModelLookup,
   dropRepeatedNewKeys,
   isNonEmptyString,
   isRecord,
+  normalizeProtocol,
+  providerHasModel,
   type LegacyMigrationScope,
   type ModelLookup,
   type SettingsRoot,
@@ -30,6 +33,11 @@ export interface LegacyMigrationOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /** Declare an `openai` provider from OPENAI_* variables (user scope). */
   readonly envAuth?: boolean;
+  /**
+   * Keep the synthesized env-only `openai` provider out of `target.providers`
+   * while still translating `model.name` and preferences against it.
+   */
+  readonly omitEnvProvider?: boolean;
   /** Raw user settings, whose providers name the models of project files. */
   readonly user?: SettingsRoot;
   /** The ids that the user file's providers keep while the process runs. */
@@ -54,20 +62,47 @@ function addEnvOpenAIProvider(
   ) {
     return false;
   }
+  const security = isRecord(target['security']) ? target['security'] : {};
+  const auth = isRecord(security['auth']) ? security['auth'] : {};
+  const rawSelectedType = isNonEmptyString(auth['selectedType'])
+    ? auth['selectedType'].trim()
+    : undefined;
+  const selectedProtocol =
+    rawSelectedType !== undefined
+      ? normalizeProtocol(rawSelectedType)
+      : undefined;
+  if (
+    rawSelectedType !== undefined &&
+    selectedProtocol !== 'openai' &&
+    selectedProtocol !== 'openai-responses'
+  ) {
+    return false;
+  }
   const settingsEnv = isRecord(target['env']) ? target['env'] : {};
   const lookup = (name: string): string | undefined =>
     [env[name], settingsEnv[name]].find(isNonEmptyString)?.trim();
   const apiKey = lookup('OPENAI_API_KEY');
-  const baseUrl = lookup('OPENAI_BASE_URL');
+  const wantsResponses =
+    lookup('OPENAI_WIRE_API')?.toLowerCase() === 'responses';
+  const protocol =
+    selectedProtocol === 'openai-responses' ||
+    (selectedProtocol === undefined && wantsResponses)
+      ? 'openai-responses'
+      : 'openai';
+  const baseUrl =
+    lookup('OPENAI_BASE_URL') ??
+    (protocol === 'openai-responses' && wantsResponses
+      ? DEFAULT_BASE_URL_BY_PROTOCOL['openai-responses']
+      : undefined);
+  const configuredModel = extractConfiguredModelName(target);
   const envModel = lookup('OPENAI_MODEL') ?? lookup('QWEN_MODEL');
-  if (!apiKey || !baseUrl || !envModel) {
+  const model = configuredModel ?? envModel;
+  if (!apiKey || !baseUrl || !model) {
     return false;
   }
-  const configuredModel = extractConfiguredModelName(target);
-  const model = configuredModel ?? envModel;
   target['providers'] = {
     openai: {
-      protocol: 'openai',
+      protocol,
       baseUrl,
       apiKey: '${OPENAI_API_KEY}',
       model,
@@ -149,6 +184,41 @@ export function createViewLookup(
 }
 
 /**
+ * Resolves an in-memory env-only `openai` provider setting from raw user
+ * settings and `OPENAI_*` variables, returning `undefined` whenever user
+ * settings already declare any provider or env auth does not apply.
+ */
+export function resolveEnvOpenAIProviderSetting(
+  raw: SettingsRoot,
+  options: Pick<LegacyMigrationOptions, 'env' | 'providerIds'> = {},
+  cliModel?: string,
+): CustomProviderSetting | undefined {
+  const copy = structuredClone(raw);
+  const env = options.env ?? process.env;
+  addProviders(copy, options.providerIds);
+  if (!addEnvOpenAIProvider(copy, env)) {
+    return undefined;
+  }
+  addProviders(copy, options.providerIds);
+  resolveProviderEnvApiKeysInMemory(copy, env);
+  const providers = copy['providers'];
+  if (!isRecord(providers) || !isRecord(providers['openai'])) {
+    return undefined;
+  }
+  const provider = providers['openai'] as unknown as CustomProviderSetting;
+  const trimmedCliModel = cliModel?.trim();
+  if (
+    trimmedCliModel &&
+    !trimmedCliModel.includes('/') &&
+    !providerHasModel(provider as unknown as SettingsRoot, trimmedCliModel)
+  ) {
+    const models = Array.isArray(provider.models) ? provider.models : [];
+    provider.models = [...models, { model: trimmedCliModel }];
+  }
+  return provider;
+}
+
+/**
  * Applies the 0.28 -> Harness settings migration in place, for the settings in
  * memory only: files keep the 0.28 keys.
  *
@@ -169,6 +239,7 @@ export function applyLegacySettingsMigration(
   // 1. Providers and model routing, then OPENAI_* environment auth (opt-in),
   // whose provider gets routing too.
   let changed = addProviders(target, ids);
+  const hadEmptyProviders = isRecord(target['providers']);
   const usesEnvAuth =
     isUser && options.envAuth === true && addEnvOpenAIProvider(target, env);
   if (usesEnvAuth) {
@@ -210,6 +281,14 @@ export function applyLegacySettingsMigration(
 
   // 4. Environment expansion
   if (isUser && resolveProviderEnvApiKeysInMemory(target, env)) changed = true;
+
+  if (usesEnvAuth && options.omitEnvProvider) {
+    if (hadEmptyProviders) {
+      target['providers'] = {};
+    } else {
+      delete target['providers'];
+    }
+  }
   return changed;
 }
 
