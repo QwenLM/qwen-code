@@ -328,12 +328,15 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
         const list = await trim(
           cg.m(true, 'worktree', 'list', '--porcelain'),
         ).catch(() => '');
-        // A SIGKILLed add leaves `locked initializing`, which only a second
-        // -f removes. The path was reserved by this request.
-        if (list.split('\n').includes(`worktree ${dst}`))
+        if (list.split('\n').includes(`worktree ${dst}`)) {
+          // A prunable entry cannot be removed while an empty directory
+          // occupies its path; `-f -f` also clears a SIGKILLed
+          // `locked initializing` entry.
+          await rmdir(dst).catch(() => {});
           await okGit(
             cg.m(false, 'worktree', 'remove', '--force', '--force', '--', dst),
           );
+        }
       }
       if ((await checkId(dst, markerId, rs)) === 'ok')
         await rmdir(dst).catch(() => {});

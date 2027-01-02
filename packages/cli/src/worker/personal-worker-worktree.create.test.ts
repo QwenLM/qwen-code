@@ -11,6 +11,7 @@ import {
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -123,6 +124,21 @@ it('keeps a self-created branch that advanced before cleanup', async () => {
   });
   expect((await create()).errorCode).toBe('worktree_create_failed');
   expect(git('rev-parse', 'refs/heads/topic')).toBe(tip);
+});
+
+it('clears a registered entry left by a killed add before rolling back the ref', async () => {
+  const repo = await fixture();
+  const { git, create, parentPath } = await repo('one');
+  const dst = join(parentPath, '.qwen-worker-worktrees', 'demo', 'topic');
+  await mkdir(join(parentPath, '.qwen-worker-worktrees', 'demo'), {
+    recursive: true,
+  });
+  git('worktree', 'add', '-q', '-b', 'stale', dst);
+  await rename(dst, `${dst}-away`);
+  const reply = await create();
+  expect(reply.errorCode).toBe('worktree_create_failed');
+  expect(git('worktree', 'list', '--porcelain')).not.toContain(dst);
+  expect(() => git('rev-parse', '--verify', 'refs/heads/topic')).toThrow();
 });
 
 it('releases the reserved directory when the branch CAS fails', async () => {
