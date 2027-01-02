@@ -15,7 +15,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { WebSocketServer } from 'ws';
 import { parseArguments } from '../config/parse-arguments.js';
-import { PersonalWorkerAgent } from '../worker/personal-worker-agent.js';
+import {
+  PERSONAL_WORKER_PROTOCOL_VERSION,
+  PersonalWorkerAgent,
+} from '../worker/personal-worker-agent.js';
 import { connectPersonalWorker, workerCommand } from './worker.js';
 
 const tempDirs: string[] = [];
@@ -554,5 +557,58 @@ describe('managed worker parent IPC disconnect', () => {
     const start = await runStart(false);
     expect(start).toHaveBeenCalledTimes(1);
     expect(start.mock.calls[0]?.[0]?.aborted).toBe(true);
+  });
+});
+
+describe('worker status', () => {
+  it('prints clientVersion and protocolVersion in worker status JSON output', async () => {
+    const root = await makeTempDir('qwen-pw-status-');
+    const config = path.join(root, 'worker.json');
+    await fs.writeFile(
+      config,
+      JSON.stringify({
+        version: 1,
+        serverUrl: 'http://127.0.0.1:18080',
+        nodeId: 'pw_node_status',
+        deviceToken: 'status-test-token',
+        displayName: 'Status Node',
+        allowedRoots: [root],
+        allowShell: false,
+      }),
+    );
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: unknown) => {
+      output += String(chunk);
+      return true;
+    }) as typeof process.stdout.write);
+    const previousCliVersion = process.env['CLI_VERSION'];
+    process.env['CLI_VERSION'] = '0.99.1-test';
+    try {
+      await yargs(['worker', 'status', `--config=${config}`])
+        .command(workerCommand)
+        .exitProcess(false)
+        .fail((message, error) => {
+          throw error ?? new Error(message);
+        })
+        .parseAsync();
+    } finally {
+      if (previousCliVersion === undefined) {
+        delete process.env['CLI_VERSION'];
+      } else {
+        process.env['CLI_VERSION'] = previousCliVersion;
+      }
+    }
+
+    const parsed = JSON.parse(output) as Record<string, unknown>;
+    expect(parsed['nodeId']).toBe('pw_node_status');
+    // The version describes the querying CLI, not the worker config, so it is
+    // nested the same way `worker service status` reports it.
+    expect(parsed['queryingCli']).toEqual({
+      clientVersion: '0.99.1-test',
+      protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
+    });
+    expect(parsed['clientVersion']).toBeUndefined();
+    expect(parsed['protocolVersion']).toBeUndefined();
+    expect(parsed['deviceToken']).toBeUndefined();
   });
 });

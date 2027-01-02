@@ -312,6 +312,7 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
           key={sessions.workspaceId}
           workspaceId={sessions.workspaceId}
           displayName={sessions.displayName}
+          allowChat={admin === false && sessions.canCreateSession === true}
           token={token}
           onUnauthorized={onUnauthorized}
           onRevoked={refreshAfterDenial}

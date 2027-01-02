@@ -183,6 +183,7 @@ export function useHeaderPrSession({
   sidebarPage: string;
 }): {
   activeSession: DaemonSessionSummary | undefined;
+  retargetSession: DaemonSessionSummary | undefined;
   headerSession: DaemonSessionSummary | undefined;
   openable: readonly DaemonSessionPrInfo[];
 } {
@@ -191,13 +192,14 @@ export function useHeaderPrSession({
     isChatEmptyState,
     sessionPrHeaderItemVisible,
   });
-  const activeSession = useMemo(
+  const retargetSession = useMemo(
     () =>
-      eligible
+      (mainView === 'chat' || mainView === 'split') && !isChatEmptyState
         ? resolveHeaderPrSession(summary, sessionId, hasActivePrompt)
         : undefined,
-    [eligible, summary, sessionId, hasActivePrompt],
+    [mainView, isChatEmptyState, summary, sessionId, hasActivePrompt],
   );
+  const activeSession = eligible ? retargetSession : undefined;
   const openable = useMemo(
     () => openableSessionPrs(activeSession?.prs ?? []),
     [activeSession],
@@ -215,6 +217,7 @@ export function useHeaderPrSession({
   );
   return {
     activeSession,
+    retargetSession,
     headerSession: sidebarVisible && !watch ? undefined : activeSession,
     openable,
   };

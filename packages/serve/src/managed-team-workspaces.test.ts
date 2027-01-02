@@ -7,8 +7,9 @@
 import { randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { createTeamAuth } from './managed-team-auth.js';
+import type { TeamTextModel } from './managed-team-text-model.js';
 import type { TeamUser, TeamUsers } from './managed-team-users.js';
 
 const { debugLogger } = vi.hoisted(() => ({
@@ -23,7 +24,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
   createDebugLogger: () => debugLogger,
 }));
 
-it('signs discovery and explicit empty creation as the member, and restricts grant writes to the owner', async () => {
+function setup(model?: TeamTextModel) {
   const admin: TeamUser = {
     actorId: randomUUID(),
     username: 'admin',
@@ -47,13 +48,18 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
     resetPassword: vi.fn(),
     setEnabled: vi.fn(),
   };
-  const { router } = createTeamAuth(users, 'setup', {
-    actorId: admin.actorId,
-    tenantId: 'tenant',
-    signingKey: 'test',
-    javaUrl: 'http://127.0.0.1:12345',
-    agentId: 'qwen-code',
-  });
+  const { router } = createTeamAuth(
+    users,
+    'setup',
+    {
+      actorId: admin.actorId,
+      tenantId: 'tenant',
+      signingKey: 'test',
+      javaUrl: 'http://127.0.0.1:12345',
+      agentId: 'qwen-code',
+    },
+    model,
+  );
   const api = request(express().use('/team', router));
   const post = (route: string, token: string, body: object) =>
     api
@@ -67,6 +73,11 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
       .expect(200);
     return r.body.token as string;
   }
+  return { member, admin, post, api, login };
+}
+
+it('signs discovery and explicit empty creation as the member, and restricts grant writes to the owner', async () => {
+  const { member, admin, post, api, login } = setup();
   const a = await login('admin');
   const m = await login('alice');
   const fetch = vi
@@ -269,4 +280,166 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
   } finally {
     fetch.mockRestore();
   }
+});
+
+it.each([true, false])(
+  'filters chat capability on query and share when enabled=%s',
+  async (enabled) => {
+    const { login, post } = setup(enabled ? vi.fn<TeamTextModel>() : undefined);
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    onTestFinished(() => {
+      fetch.mockRestore();
+    });
+    for (const user of ['alice', 'admin']) {
+      const token = await login(user);
+      const show = enabled && user === 'alice';
+      const active = {
+        sessionId: randomUUID(),
+        mine: true,
+        shared: false,
+        canShare: true,
+      };
+      const closed = { ...active, sessionId: randomUUID() };
+      const data = [
+        { ...active, canChat: true },
+        { ...closed, canChat: false },
+      ];
+      fetch.mockResolvedValueOnce(Response.json({ data }));
+      await post('sessions/query', token, {
+        workspaceId: 'w',
+        limit: 50,
+      }).expect(200, { data: show ? data : [active, closed] });
+      fetch.mockResolvedValueOnce(
+        Response.json({ shared: false, canChat: true }),
+      );
+      await post('sessions/share', token, {
+        workspaceId: 'w',
+        sessionId: active.sessionId,
+        shared: false,
+      }).expect(
+        200,
+        show ? { shared: false, canChat: true } : { shared: false },
+      );
+    }
+  },
+);
+
+it.each(['READER', 'NONE'])(
+  'stops a pending chat when an operator grant changes to %s',
+  async (role) => {
+    const model = vi.fn<TeamTextModel>(
+      (_, signal) =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    const { member, login, post } = setup(model);
+    const admin = await login('admin');
+    const alice = await login('alice');
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ members: [] }));
+    onTestFinished(() => {
+      fetch.mockRestore();
+    });
+    fetch.mockResolvedValueOnce(Response.json({ version: 'v1', messages: [] }));
+    const running = post('sessions/chat', alice, {
+      workspaceId: 'w',
+      sessionId: randomUUID(),
+      requestId: randomUUID(),
+      text: 'Hello',
+    }).then((response) => response);
+    await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
+    const grant = { workspaceId: 'w', actorId: member.actorId };
+    await post('members/set', admin, { ...grant, role: 'OPERATOR' }).expect(
+      200,
+    );
+    expect(model.mock.calls[0][1].aborted).toBe(false);
+    await post('members/set', admin, { ...grant, role }).expect(200);
+    const revoked = await running;
+    expect(revoked.status).toBe(409);
+    expect(revoked.body).toEqual({ error: 'session_not_chattable' });
+    expect(model.mock.calls[0][1].aborted).toBe(true);
+  },
+);
+
+it('aborts an in-flight chat model when the member logs out', async () => {
+  const model = vi.fn<TeamTextModel>(
+    (_, signal) =>
+      new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+      }),
+  );
+  const { login, post, api } = setup(model);
+  const alice = await login('alice');
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ version: 'v1', messages: [] }));
+  onTestFinished(() => {
+    fetch.mockRestore();
+  });
+  const running = post('sessions/chat', alice, {
+    workspaceId: 'w',
+    sessionId: randomUUID(),
+    requestId: randomUUID(),
+    text: 'Hello',
+  }).then((response) => response);
+  await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
+  await api
+    .post('/team/auth/logout')
+    .auth(alice, { type: 'bearer' })
+    .send({})
+    .expect(204);
+  expect(model.mock.calls[0][1].aborted).toBe(true);
+  const loggedOut = await running;
+  expect(loggedOut.status).toBe(401);
+  expect(loggedOut.body).toEqual({ error: 'invalid_credentials' });
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('enforces the 32KB chat body parser only on accepted chat route spellings', async () => {
+  const model = vi.fn<TeamTextModel>().mockResolvedValue('reply');
+  const { api, login } = setup(model);
+  const alice = await login('alice');
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) =>
+      Response.json(
+        String(url).endsWith('chat-context')
+          ? { version: 'v1', messages: [] }
+          : { saved: true },
+      ),
+    );
+  onTestFinished(() => {
+    fetch.mockRestore();
+  });
+  const text = '汉'.repeat(3500);
+  for (const route of ['sessions/chat', 'sessions/chat/', 'SESSIONS/CHAT']) {
+    const res = await api
+      .post(`/team/workspaces/${route}`)
+      .auth(alice, { type: 'bearer' })
+      .send({
+        workspaceId: 'w',
+        sessionId: randomUUID(),
+        requestId: randomUUID(),
+        text,
+      });
+    expect(res.status).toBe(200);
+  }
+  const before = fetch.mock.calls.length;
+  await api
+    .post('/team/workspaces/sessions/chat')
+    .auth(alice, { type: 'bearer' })
+    .send({
+      workspaceId: 'w',
+      sessionId: randomUUID(),
+      requestId: randomUUID(),
+      text: 'a'.repeat(33_000),
+    })
+    .expect(400, { error: 'invalid_input' });
+  await api
+    .post('/team/auth/login')
+    .send({ username: 'alice', password: 'x'.repeat(9000) })
+    .expect(400, { error: 'invalid_input' });
+  expect(fetch).toHaveBeenCalledTimes(before);
 });

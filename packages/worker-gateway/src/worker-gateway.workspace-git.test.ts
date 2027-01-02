@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWorkerGateway } from './index.js';
 import {
   actorHeaders,
@@ -22,6 +22,8 @@ afterEach(async () => {
 
 async function setupBoundWorkspace(options?: {
   capabilities?: readonly string[];
+  markerId?: string | null;
+  duringRead?: () => void;
   onWorkspaceGit?: (request: Record<string, unknown>) => {
     status: number;
     headers?: Record<string, string>;
@@ -50,6 +52,7 @@ async function setupBoundWorkspace(options?: {
   const deviceToken = String(enrolled.json['deviceToken']);
 
   const gitRequests: Array<Record<string, unknown>> = [];
+  const fileRequests: Array<Record<string, unknown>> = [];
   const worker = await connectSimulatedWorker({
     publicUrl: gateway.publicUrl,
     deviceToken,
@@ -67,7 +70,25 @@ async function setupBoundWorkspace(options?: {
           body: JSON.stringify({
             allowed: true,
             canonicalRoot: '/Users/alice/qwen-code',
+            ...(options?.markerId === null
+              ? {}
+              : { markerId: options?.markerId ?? 'bound-directory' }),
             displayName: 'qwen-code',
+          }),
+        };
+      }
+      if (request['kind'] === 'WORKSPACE_FILES') {
+        fileRequests.push(request);
+        options?.duringRead?.();
+        return {
+          status: 200,
+          body: JSON.stringify({
+            files: {
+              protocolVersion: 1,
+              directory: '.',
+              entries: [],
+              truncated: false,
+            },
           }),
         };
       }
@@ -131,13 +152,166 @@ async function setupBoundWorkspace(options?: {
     worker,
     workspace,
     gitRequests,
+    fileRequests,
     providerHeaders: {
       Authorization: 'Bearer git-provider-token-1234',
     },
   };
 }
 
+describe('Worker Gateway Provider POST /workspace-files', () => {
+  const files = {
+    protocolVersion: 1,
+    operation: 'query',
+    query: '',
+    directory: '.',
+    scopeRevision: 'a'.repeat(64),
+  };
+  function request(workspace: Record<string, unknown>) {
+    return {
+      protocolVersion: 1,
+      scope: {
+        tenantId: 'tenant-git',
+        actorId: 'actor-git',
+        workspaceId: workspace['workspaceId'],
+        cwdRelative: 'src',
+      },
+      storage: {
+        providerId: workspace['providerId'],
+        physicalKey: workspace['physicalKey'],
+        registrationRevision: workspace['registrationRevision'],
+        mountRoot: workspace['virtualMountRoot'],
+      },
+      files,
+    };
+  }
+  it('requires a new capability, not list-dir or Git', async () => {
+    const { gateway, workspace, providerHeaders, fileRequests } =
+      await setupBoundWorkspace();
+    const result = await postJson(
+      `${gateway.providerUrl}/workspace-files`,
+      request(workspace),
+      providerHeaders,
+    );
+    expect(result.status).toBe(409);
+    expect(result.json['error']).toMatchObject({
+      code: 'workspace_files_unsupported',
+    });
+    expect(fileRequests).toHaveLength(0);
+  });
+  it('derives the physical root from registration and checks scope before and after relay', async () => {
+    const change = vi.fn<() => void>();
+    const { gateway, workspace, providerHeaders, fileRequests, worker } =
+      await setupBoundWorkspace({
+        capabilities: ['workspace/files/1'],
+        duringRead: change,
+      });
+    const url = `${gateway.providerUrl}/workspace-files`;
+    const body = request(workspace);
+    const send = (fields: Record<string, unknown> = {}) =>
+      postJson(url, { ...body, ...fields }, providerHeaders);
+    expect((await postJson(url, body)).status).toBe(401);
+    for (const scope of [
+      { actorId: 'other' },
+      { tenantId: 'other' },
+      { workspaceId: 'missing' },
+    ]) {
+      const denied = await send({ scope: { ...body.scope, ...scope } });
+      expect(denied.status).toBe(404);
+      expect(denied.json['error']).toMatchObject({
+        code: 'external_storage_registration_not_found',
+      });
+    }
+    const badCwd = await send({
+      scope: { ...body.scope, cwdRelative: '../secret' },
+    });
+    expect(badCwd.status).toBe(400);
+    expect(badCwd.json['error']).toMatchObject({
+      code: 'invalid_request',
+    });
+    for (const storage of [
+      { registrationRevision: 2 },
+      { mountRoot: '/x' },
+      { providerId: 'other' },
+      { physicalKey: 'other' },
+    ]) {
+      expect(
+        (await send({ storage: { ...body.storage, ...storage } })).status,
+      ).toBe(409);
+    }
+    for (const operation of ['save', 'upload', 'read-editor', 'instructions']) {
+      expect((await send({ files: { ...files, operation } })).status).toBe(400);
+    }
+    expect(fileRequests).toHaveLength(0);
+    expect((await send({ canonicalRoot: '/x' })).status).toBe(200);
+    expect(JSON.parse(String(fileRequests[0]!['body']))).toEqual({
+      protocolVersion: 1,
+      canonicalRoot: '/Users/alice/qwen-code',
+      markerId: 'bound-directory',
+      cwdRelative: 'src',
+      files,
+    });
+    const original = gateway.store.findWorkspaceById(
+      'tenant-git',
+      String(workspace['workspaceId']),
+    )!;
+    const lookup = vi.spyOn(gateway.store, 'findWorkspaceById');
+    change.mockImplementationOnce(() => {
+      lookup.mockReturnValueOnce({ ...original, registrationRevision: 2 });
+    });
+    const stale = await send();
+    expect(stale.status).toBe(409);
+    expect(stale.json['error']).toMatchObject({
+      code: 'external_storage_registration_mismatch',
+    });
+    expect(stale.json['files']).toBeUndefined();
+    lookup.mockReturnValueOnce({ ...original, markerId: null });
+    expect((await send()).status).toBe(409);
+    expect(fileRequests).toHaveLength(2);
+    change.mockImplementationOnce(() => {
+      lookup.mockReturnValueOnce({ ...original, markerId: 'replaced' });
+    });
+    expect((await send()).status).toBe(409);
+    lookup.mockRestore();
+    await worker.close();
+    expect((await send()).status).toBe(503);
+  });
+});
+
 describe('Worker Gateway Provider POST /workspace-git', () => {
+  it('keeps legacy marker-less git registrations working without relaying markerId', async () => {
+    const { gateway, workspace, gitRequests, providerHeaders } =
+      await setupBoundWorkspace({ markerId: null });
+    const response = await postJson(
+      `${gateway.providerUrl}/workspace-git`,
+      {
+        protocolVersion: 1,
+        scope: {
+          tenantId: 'tenant-git',
+          workspaceId: String(workspace['workspaceId']),
+          cwdRelative: '.',
+        },
+        storage: {
+          providerId: String(workspace['providerId']),
+          physicalKey: String(workspace['physicalKey']),
+          registrationRevision: Number(workspace['registrationRevision']),
+          mountRoot: String(workspace['virtualMountRoot']),
+        },
+        git: { protocolVersion: 1, operation: 'capabilities' },
+      },
+      providerHeaders,
+    );
+    expect(response.status).toBe(200);
+    expect(response.json).toEqual({ workspaceGit: 1 });
+    expect(gitRequests).toHaveLength(1);
+    expect(JSON.parse(String(gitRequests[0]!['body']))).toEqual({
+      protocolVersion: 1,
+      canonicalRoot: '/Users/alice/qwen-code',
+      cwdRelative: '.',
+      git: { protocolVersion: 1, operation: 'capabilities' },
+    });
+  });
+
   it('relays capabilities and read operations when storage registration and worker capability match', async () => {
     const { gateway, workspace, gitRequests, providerHeaders } =
       await setupBoundWorkspace();
