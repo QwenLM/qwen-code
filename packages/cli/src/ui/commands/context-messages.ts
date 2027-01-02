@@ -30,6 +30,7 @@ import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/utils/api-histo
 import {
   consumeGuardedBudget,
   DEFAULT_GUARDED_JSON_NODES,
+  MAX_SAFE_JSON_NODES,
   safeArrayLength,
   safeIsArray,
   safeReadOwn,
@@ -41,6 +42,7 @@ import {
 import {
   consumeBilledSkillBody,
   estimateFunctionResponseTokens,
+  estimateSafeJsonTokens,
   resolveContextSnapshot,
   safeJsonStringify,
   safeMediaPartForEstimate,
@@ -332,7 +334,7 @@ function walkMediaDetection(value: unknown, seen: WeakSet<object>): boolean {
   const state = { hasMedia: false };
   walkGuardedJson(value, {
     budget: {
-      remaining: DEFAULT_GUARDED_JSON_NODES,
+      remaining: MAX_SAFE_JSON_NODES,
       chars: DETECTION_CHAR_BUDGET,
     },
     seen,
@@ -491,7 +493,7 @@ function detectFunctionResponseMedia(part: Part): boolean {
     const length = safeArrayLength(nested) ?? 0;
     if (length > 0) {
       const partsBudget = {
-        remaining: DEFAULT_GUARDED_JSON_NODES,
+        remaining: MAX_SAFE_JSON_NODES,
         chars: DETECTION_CHAR_BUDGET,
       };
       const partsState = { hasMedia: false };
@@ -517,7 +519,7 @@ function detectFunctionResponseMedia(part: Part): boolean {
     }
   }
   const responseBudget = {
-    remaining: DEFAULT_GUARDED_JSON_NODES,
+    remaining: MAX_SAFE_JSON_NODES,
     chars: DETECTION_CHAR_BUDGET,
   };
   const responseState = { hasMedia: false };
@@ -626,7 +628,7 @@ function projectPart(
     const callRecord = part.functionCall as unknown as Record<string, unknown>;
     const rawName = safeReadOwn(callRecord, 'name');
     label = typeof rawName === 'string' && rawName ? rawName : 'Tool call';
-    estimatedTokens = countText(safeJsonStringify(part.functionCall));
+    estimatedTokens = estimateSafeJsonTokens(part.functionCall, countText);
     messagesTokens = estimatedTokens;
     const sanitized = sanitizeFunctionCallWithMeta(part, imageTokenEstimate);
     hasMedia = sanitized.hasMedia;
@@ -1059,7 +1061,6 @@ export interface ContextMessagePreview {
   itemKey: string;
   part?: string;
   title: string;
-  subtitle: string;
   format: 'markdown' | 'json' | 'text';
   content: string;
   estimatedTokens: number;
@@ -1105,7 +1106,6 @@ export function readContextMessagePreview(
       itemKey,
       part,
       title: `Message #${index} · ${projectedPart.summary.label}`,
-      subtitle: `role: ${entry.role} · kind: ${projectedPart.summary.kind} · ≈ ${projectedPart.summary.estimatedTokens} tokens`,
       format: json ? 'json' : 'text',
       content: rendered.content,
       estimatedTokens: projectedPart.summary.estimatedTokens,
@@ -1145,7 +1145,6 @@ export function readContextMessagePreview(
     category: 'messages',
     itemKey,
     title: `Message #${index} · ${entry.kind}`,
-    subtitle: `role: ${entry.role} · ${entry.partCount} parts · ≈ ${entry.estimatedTokens} tokens`,
     format: 'markdown',
     content,
     estimatedTokens: entry.estimatedTokens,

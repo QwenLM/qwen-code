@@ -450,6 +450,10 @@ describe('serve execution-sandbox guards', () => {
         );
         expect(capsRes.body.features).not.toContain('session_pr_actions');
         expect(capsRes.body.features).not.toContain('session_pr_merge');
+        expect(capsRes.body.features).not.toContain('session_pr_retarget');
+        expect(capsRes.body.features).not.toContain(
+          'workspace_github_pr_retarget',
+        );
 
         // Blocked host-side routes return 400 unsupported_operation.
         for (const [method, url, body] of [
@@ -673,6 +677,7 @@ describe('serve execution-sandbox guards', () => {
         'workspace_skills_config_runtime',
         'skill_archive_install',
         'skill_zip_file_source',
+        'workspace_skill_files',
       ]) {
         expect(features).not.toContain(forbidden);
       }
@@ -931,6 +936,7 @@ describe('serve execution-sandbox guards', () => {
       ['workspace_skills_config_runtime', { workspaceRuntimeAvailable: true }],
       ['skill_archive_install', { workspaceRuntimeAvailable: true }],
       ['skill_zip_file_source', { workspaceRuntimeAvailable: true }],
+      ['workspace_skill_files', { workspaceRuntimeAvailable: true }],
     ];
 
     it.each(suppressed)(

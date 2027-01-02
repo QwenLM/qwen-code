@@ -13,7 +13,6 @@ const NON_EMPTY_DECISIONS = {
   workspace_artifact_library_stream: ['artifacts'],
   session_set_model: ['modelSelection'],
   session_context_usage: ['contextUsage'],
-  session_context_usage_content: ['contextUsageContent'],
   session_context_usage_messages: ['contextUsageMessages'],
   session_tasks: ['tasks'],
   session_agents: ['tasks'],

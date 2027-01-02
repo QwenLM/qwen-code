@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react';
 import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import { formatContextTokens } from '../../utils/formatTokenCount';
 import { CopyValueButton } from '../tasks/CopyValueButton';
 import { Button } from '../ui/button';
 import type { ContextInspectRequest } from './contextUsageView';
@@ -38,12 +39,15 @@ export function createContextPreview(
         item.category === category &&
         item.itemKey === itemKey &&
         (item.part ?? 'all') === (part ?? 'all')
-      )
+      ) {
+        failed = false;
         return item;
+      }
     } catch {
       // Never expose raw daemon errors in a prompt preview.
     }
     failed = true;
+    result = undefined;
     return null;
   }
   // Keep just this tab's latest request across focus changes and StrictMode remounts.
@@ -76,6 +80,7 @@ export function ContextItemPreview({
   const [item, setItem] = useState<Item | null>();
   useEffect(() => {
     let active = true;
+    setItem(undefined);
     void preview.read().then((value) => {
       if (active) setItem(value);
     });
@@ -117,15 +122,19 @@ export function ContextItemPreview({
               category !== 'memoryFiles' &&
               ` · ${item.title}`}
             {' · '}
-            {item.format} · ≈ {item.estimatedTokens} {t('contextUsage.tokens')}
+            {messages.formats[item.format]} · ≈{' '}
+            {formatContextTokens(item.estimatedTokens)}{' '}
+            {t('contextUsage.tokens')}
           </div>
-          {item.subtitle && <div>{item.subtitle}</div>}
           {item.note && (
             <div className="text-muted-foreground">{item.note}</div>
           )}
           {item.truncated && (
             <div role="status">
-              {messages.truncated}: {item.byteLength} / {item.totalBytes}
+              {messages.truncated}:{' '}
+              {item.truncation === 'elided'
+                ? `≥ ${item.byteLength}`
+                : `${item.byteLength} / ${item.totalBytes ?? item.byteLength}`}
             </div>
           )}
           <pre

@@ -270,6 +270,7 @@ import {
   type AcpSessionRestoreProfiler,
 } from './acp-session-start-profiler.js';
 import {
+  assertSessionHasNoActiveHarnessTranscript,
   createSessionRestoreDiagnosticProfiler,
   loadSessionSettingsForRestore,
   resolvePersistedSessionIdForRestore,
@@ -814,10 +815,13 @@ import {
   BTW_STREAM_TIMEOUT_MS,
 } from './btw-generation.js';
 
+import { readRunBudget, type RunBudget } from './workflow-run-budget.js';
+
 type SessionOwnedWorkflowTool = {
   buildSessionOwnedBackground(
     params: Omit<WorkflowParams, 'run_in_background'>,
     workflowName?: string,
+    budget?: RunBudget,
   ): {
     execute(signal: AbortSignal): Promise<WorkflowToolResult>;
   };
@@ -861,10 +865,15 @@ async function startSessionOwnedWorkflow(
   tool: SessionOwnedWorkflowTool,
   params: Omit<WorkflowParams, 'run_in_background'>,
   workflowName: string | undefined,
+  budget?: RunBudget,
 ): Promise<WorkflowToolResult> {
   let invocation;
   try {
-    invocation = tool.buildSessionOwnedBackground(params, workflowName);
+    invocation = tool.buildSessionOwnedBackground(
+      params,
+      workflowName,
+      ...(budget ? [budget] : []),
+    );
   } catch (error) {
     throw RequestError.invalidParams(
       { errorKind: 'workflow_invalid_params' },
@@ -7002,10 +7011,17 @@ class QwenAgent implements Agent {
             worktreeRoot !== undefined
               ? new SessionService(params.cwd, { worktreeRoot })
               : new SessionService(params.cwd);
-          return resolvePersistedSessionIdForRestoreCached(
+          const resolved = await resolvePersistedSessionIdForRestoreCached(
             sessionService,
             sessionId,
           );
+          if (resolved) {
+            await assertSessionHasNoActiveHarnessTranscript(
+              sessionService,
+              resolved,
+            );
+          }
+          return resolved;
         }),
       );
       if (!persistedSessionId) {
@@ -7535,10 +7551,17 @@ class QwenAgent implements Agent {
             worktreeRoot !== undefined
               ? new SessionService(params.cwd, { worktreeRoot })
               : new SessionService(params.cwd);
-          return resolvePersistedSessionIdForRestoreCached(
+          const resolved = await resolvePersistedSessionIdForRestoreCached(
             sessionService,
             sessionId,
           );
+          if (resolved) {
+            await assertSessionHasNoActiveHarnessTranscript(
+              sessionService,
+              resolved,
+            );
+          }
+          return resolved;
         }),
       );
       if (!persistedSessionId) {
@@ -10573,6 +10596,7 @@ class QwenAgent implements Agent {
         agentStepId: true,
         workflowStepId: true,
         runSavedArgs: true,
+        runSavedBudget: true,
         runScript: true,
         nameOnly: config.isWorkflowNameOnly?.() === true,
         retryHistorical: true,
@@ -10701,11 +10725,12 @@ class QwenAgent implements Agent {
     let metaError: string | undefined;
     try {
       definition = extractAndStripMeta(script);
-    } catch (error) {
-      metaError = error instanceof Error ? error.message : String(error);
+    } catch {
+      metaError = 'Invalid workflow metadata.';
     }
     const preview =
-      definition && buildSavedWorkflowPreview(definition.stripped, config);
+      definition &&
+      buildSavedWorkflowPreview(definition.stripped, config, script);
     return envelope({
       v: STATUS_SCHEMA_VERSION,
       sessionId,
@@ -15298,7 +15323,14 @@ class QwenAgent implements Agent {
             'Invalid or missing taskId',
           );
         }
-        const action = params['action'];
+        const budgeted = params['action'] === 'run-saved-with-budget';
+        if (!budgeted && params['budget'] !== undefined) {
+          throw RequestError.invalidParams(
+            { errorKind: 'workflow_invalid_params' },
+            'A budget requires run-saved-with-budget',
+          );
+        }
+        const action = budgeted ? 'run-saved' : params['action'];
         if (
           action !== 'pause' &&
           action !== 'resume' &&
@@ -15310,7 +15342,7 @@ class QwenAgent implements Agent {
         ) {
           throw RequestError.invalidParams(
             undefined,
-            'action must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", or "run-script"',
+            'action must be "pause", "resume", "retry", "rerun", "delete-history", "run-saved", "run-saved-with-budget", or "run-script"',
           );
         }
         // What the two start actions run with. A retry or rerun replays the
@@ -15402,6 +15434,7 @@ class QwenAgent implements Agent {
                 workflowTool,
                 { ...startInput, scriptPath: savedWorkflow.scriptPath },
                 savedWorkflow.name,
+                budgeted ? readRunBudget(params['budget'], config) : undefined,
               );
               const startedTask = result.workflowRunId
                 ? registry.get(result.workflowRunId)

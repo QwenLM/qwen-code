@@ -6406,15 +6406,21 @@ async function runQwenServeImpl(
     // closure check doesn't trace create-sub-session's transitive deps.
     const [
       { createSubSessionLauncher, createSubSessionWorkspaceIndex },
+      { createManagedLocalSubSessionCoordinatorFromWebOptions },
       scheduledTaskRoutes,
       { createAutofixWatchWiring },
       { createSubSessionWorktreeRestorerFactory },
     ] = await Promise.all([
       import('./create-sub-session.js'),
+      import('./managed-local-sub-session.js'),
       import('./routes/scheduled-tasks.js'),
       import('./autofix-watch-wiring.js'),
       import('./server/session-restore.js'),
     ]);
+    const managedLocalSubSessions =
+      createManagedLocalSubSessionCoordinatorFromWebOptions(
+        deps.managedLocalWeb,
+      );
     const resolveSessionAccess = (source: string, directory: string) =>
       runtime.resolveSessionAccess(
         workspaceRegistryForPersistence.current,
@@ -6536,6 +6542,7 @@ async function runQwenServeImpl(
         runtimeBootSettings?.merged.serve ?? {},
       ),
       resolveWorkspace: subSessionWorkspaces.resolve,
+      managedLocal: managedLocalSubSessions,
       isTrusted: (bridge) =>
         subSessionWorkspaces.isTrusted(boundWorkspace, bridge),
       getWorktreeRoot: () =>
@@ -7235,6 +7242,7 @@ async function runQwenServeImpl(
           secondarySettings?.merged.serve ?? {},
         ),
         resolveWorkspace: subSessionWorkspaces.resolve,
+        managedLocal: managedLocalSubSessions,
         isTrusted: (bridge) =>
           subSessionWorkspaces.isTrusted(workspaceInput.cwd, bridge),
         getWorktreeRoot: () =>
@@ -8039,6 +8047,7 @@ async function runQwenServeImpl(
         getDiskSpaceSnapshot: diskSpace.getSnapshot,
         boundWorkspace: cwd,
         workspaceId: wsHash,
+        managedLocal: managedLocalSubSessions,
         runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,
         ...(provenance === 'live-conversation'
           ? {
@@ -9134,6 +9143,9 @@ async function runQwenServeImpl(
       getPrWatchDiagnostics: () => getPrWatchDiagnosticsSnapshot?.(),
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
+      managedSubSessionBinding: managedLocalSubSessions?.available
+        ? randomUUID()
+        : undefined,
       disableChannels: channelsDisabled,
       ...(runtime.mountHostedHarnessSubsystem
         ? { mountHostedHarnessSubsystem: runtime.mountHostedHarnessSubsystem }

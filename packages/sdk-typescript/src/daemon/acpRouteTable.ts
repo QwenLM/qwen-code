@@ -497,20 +497,15 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       extractParams: (segs, _b, _m, q) => {
         const params: Record<string, unknown> = { sessionId: segs[0] };
         for (const [key, value] of q ?? []) {
-          if (
-            ![
-              'category',
-              'itemKey',
-              'part',
-              'maxBytes',
-              'snapshotRevision',
-            ].includes(key) ||
-            Object.hasOwn(params, key) ||
-            (key === 'maxBytes' && !/^\d+$/.test(value))
-          ) {
-            throw new TypeError('Invalid context item parameters');
+          if (Object.hasOwn(params, key)) {
+            const existing = params[key];
+            params[key] = Array.isArray(existing)
+              ? [...existing, value]
+              : [existing, value];
+            continue;
           }
-          params[key] = key === 'maxBytes' ? Number(value) : value;
+          params[key] =
+            key === 'maxBytes' && /^\d+$/.test(value) ? Number(value) : value;
         }
         return params;
       },

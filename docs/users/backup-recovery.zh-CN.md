@@ -89,7 +89,7 @@ qwen backup create --to "$target" "${opts[@]}" --managed-data-dir /srv/managed
 
 只读查询 OSS 时，给 STS 凭据授予列举仓库前缀下 `snapshots/`、读取 `repository.json` 和清单的权限。只有 `doctor` 还需读取 `objects/` 下被引用的数据块。这些查询均不需要写入、删除或 `GetBucketVersioning` 权限。
 
-**清单可读不代表快照可恢复。** `status`、`list` 和 `list --stats` 只认证可见清单，不读取数据块，无法发现数据块缺失或未发布的对象。列举也不是原子操作。
+**清单可读不代表快照可恢复。** `status`、`list`、`list --stats` 和 `prune --dry-run` 只认证可见清单，不读取数据块，无法发现数据块缺失或未发布的对象。列举也不是原子操作。
 
 **最近一次备份是什么时候？** 用 `status` 查询单个仓库：
 
@@ -106,8 +106,8 @@ qwen backup status --backup-config /srv/private/schedule.json
 JSON 报告标明 `"verification": "manifests-only"`。请按配置顺序逐项对应 `targets`，报告不含名称或目标 ID。`snapshotCount` 只统计通过认证的清单。`latest` 给出最新一份的 `snapshotId`、`createdAt` 和 `ageSeconds`。比较的是创建时间而非完成时间，手动快照和 Managed 快照也算在内。结果不反映守护进程运行状态、下次执行时间或历史失败记录。
 
 - **退出 0**：直接查询时为 `available`（不设时限），或配置中的所有目标均为 `fresh`。距最新快照创建超过 `intervalMinutes` 分钟才为 `stale`。`ageSeconds` 虽向下取整，判断仍精确到毫秒。
-- **退出 1，有报告**：任一目标为 `stale`、`empty`（无快照）、`incomplete`（跳过部分清单，或时间戳在未来，后一种情况显示 `"ageSeconds": null`）或 `unavailable`（例如密钥错误、缺少 OSS 参数、OSS 凭据无效或过期、`intervalMinutes` 无效、存储出错或清单全部不可读）。`unavailable` 不含计数或错误详情，后续目标仍会检查。
-- **退出 1，无报告**：直接查询时检查是否缺少 `--from`、`--repository-id` 或 `--key-file`。这些参数及 OSS 参数均不能与 `--backup-config` 混用。出现 `Cannot load private --backup-config` 时，请检查私有调度配置文件和共用的数据根目录。
+- **退出 1，有报告**：任一目标为 `stale`、`empty`（无快照）、`incomplete`（跳过部分清单，或时间戳在未来，后一种情况显示 `"ageSeconds": null`）或 `unavailable`（例如密钥错误或不可读、OSS 凭据无效或过期、存储出错或清单全部不可读；在 `--backup-config` 模式下，单个目标的失败如 `intervalMinutes` 无效仍各自隔离为 `unavailable`）。`unavailable` 不含计数或错误详情，后续目标仍会检查。
+- **退出 1，无报告**：直接查询时检查是否缺少、为空或重复传入 `--key-file`（密钥文件本身的内容在打开目标时检查），缺少、为空或重复传入 `--oss-credentials-file`（其文件内容同理），传入缺失或无效 `--from`（路径或 URI 形式）、`--repository-id` 或 `--oss-region`，或共享数据根目录检查失败。不要将仓库/OSS 参数与 `--backup-config` 混用，也不要对目录 `--from` 传入 OSS 参数。出现 `Cannot load private --backup-config` 时，请检查私有调度配置文件和共用的数据根目录。
 
 **该恢复哪份快照？** [用 `list`](#恢复到新目录) 比较 `snapshotId`、`createdAt`、`sources` 和 `fileCount`。数组不按日期排序。退出 0 既可能返回空数组 `[]`，也可能只返回部分结果并在 stderr 告警。只有取回清单后解码或校验失败才能跳过。若全部清单都被跳过、已列出的清单消失、存储或分页出错，`list` 退出 1。
 
@@ -120,6 +120,8 @@ qwen backup list --stats --from "$target" "${opts[@]}"
 报告标明 `"dataBlocksVerified": false`，`snapshots` 按 `createdAt` 从早到晚排序（按 UTC 毫秒），同一毫秒内按小写十六进制 `snapshotId` 的码位升序排列（与区域设置无关）。每行增加 `logicalBytes`（明文文件大小之和）和 `growthBytes`（本次减去上次，可为负，首行为 `null`）。`totalLogicalBytes` 在每份快照中重复计算相同内容。**不要用这些数值估算磁盘占用或 OSS 费用。**
 
 完整报告退出 0，空仓库也一样（`snapshotCount` 和 `totalLogicalBytes` 均为零）。与普通 `list` 不同，哪怕只有一份清单无效，统计也会退出 1，不返回部分报告。已列出的清单缺失、读取或列举失败、总数超过 `Number.MAX_SAFE_INTEGER` 时也一样。
+
+**保留规则会淘汰哪些快照？** 运行 `qwen backup prune --dry-run [--keep-last N] [--keep-daily N] [--keep-weekly N] [--keep-monthly N] --from "$target" "${opts[@]}"`，必须显式传入一次 `--dry-run`（没有 `--apply`），且至少指定一项保留参数。每个已传入的保留参数必须只出现一次，且为规范的十进制正安全整数（`1` 到 `Number.MAX_SAFE_INTEGER`）。`--keep-last N` 保留最近 `N` 份快照（含边界并列及各来源最新快照）；`--keep-daily`、`--keep-weekly`、`--keep-monthly` 分别按 UTC 日（`YYYY-MM-DD`）、UTC ISO-8601 周（`YYYY-Www`，周一至周日）和 UTC 月（`YYYY-MM`）分桶，每桶保留最近 `N` 个有快照桶的最新时刻及其并列快照。报告包含 `"dryRun": true`、已启用的策略字段（`keepLast` / `keepDaily` / `keepWeekly` / `keepMonthly`）、`kept` 和 `candidates`（各含 `snapshotId` 与 `logicalBytes`）、`"dataBlocksVerified": false` 及警告。`kept` 与 `candidates` 均按 `createdAt` 最新在前排序，同毫秒并列按 `snapshotId` 码位降序。命令不会删除或写入任何内容，也不读取数据块。若某快照时间戳晚于预览开始时刻（例如枚举期间刚发布），警告末尾会追加时钟偏差提示（给出受影响总数，最多列出前 10 个快照 ID）。`kept` 的数量可能超过 `N`：已启用规则取并集，且每个来源（`global`、`user-memory`、`project-memory`、`sessions`、`managed`）最新的快照（含并列）以及最新一份纯普通数据快照（不含会话、不含 Managed）也会被保留。`candidates` **不是**可安全删除的清单，`logicalBytes` 也不代表可释放空间或 OSS 计费。分页失败、已列出的清单缺失或无效、来源未知或时间异常时，退出 1 且不返回部分报告。在 OSS 上，存储错误只显示通用阶段失败信息，而本地预览策略错误（创建时间或来源异常）还会显示受影响的 `snapshotId`。
 
 **数据块是否完好？** [运行 `doctor`](#只校验仓库而不恢复) 校验可见快照及其数据块。在 Linux 上可加 `--restore-parent DIR` 检查中断的恢复暂存。只有 `"ok": true` 才退出 0；退出 1 也可能是仓库为空、发现残留、扫描起点被拒或检查未完成。即使校验通过，也无法发现历史缺失，不能替代恢复演练。
 

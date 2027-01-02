@@ -18,8 +18,13 @@ import {
   createContextPreview,
   type OpenContextPreview,
 } from './ContextItemPreview';
-import { restoreContextMessagesTab } from './context-messages-tabs';
+import {
+  bindSecondaryContextUsageActions,
+  restoreContextMessagesTab,
+} from './context-messages-tabs';
 import type { TranscriptContextInspector } from './contextUsageView';
+
+export { bindSecondaryContextUsageActions };
 
 export type OpenContextMessages = (
   ownerId: string,

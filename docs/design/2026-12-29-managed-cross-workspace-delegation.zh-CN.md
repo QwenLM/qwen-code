@@ -2,8 +2,10 @@
 
 [English](2026-12-29-managed-cross-workspace-delegation.md) | [简体中文](2026-12-29-managed-cross-workspace-delegation.zh-CN.md)
 
-状态：Slice 1 和 Slice 2 已实现，默认关闭（日期：2026-12-30）。对应 Issue：[#22906](https://github.com/QwenLM/qwen-code/issues/22906)。
+状态：Slice 1 和 Slice 2 已实现，并由 Slice 3 的故障测试覆盖，默认关闭（日期：2026-12-31）。对应 Issue：[#22906](https://github.com/QwenLM/qwen-code/issues/22906)。
 问题描述的基线：`main` @ `5cfafb5fa2e5`。
+
+[来源轮次策略](2027-01-01-a1-delegation-policy.zh-CN.md)取代 §4.4–4.6、§4.10 原有的锁、授权与通知规则。创建时先锁来源再查回执；跟进按稳定顺序锁两个会话。两者都在事务内复核授权和来源轮次策略，通知须回溯到该轮次。
 
 本文规定 Slice 1，即委托到一个新建的 Session，以及 Slice 2，即跟进已有 Session（§4.10）。文中 **A** 指发起委托的 Workspace 和 Session，**B** 指目标。
 
@@ -145,9 +147,13 @@ Slice 2 完成后才能关闭该 Issue。
 2. Harness 调用端点。
 3. 服务查找账本行。如果已存在，就按该行回答，不再做其他事。
 4. 服务检查 §4.1 的条件、是否已请求停止、操作人（§4.5）和审批模式（§4.6）。
-5. 服务调用标准 Workspace 创建：以操作人为创建者，使用内置 `qwen-code` Agent（Workspace 没有自己的 Agent），目标 Workspace 取根目录，传入 `name`、`prompt`、生效的审批模式，以及由 A 的 Session ID 和 `childRunId` 派生的幂等键。B 的默认 Skill pins、平台包、模型和指令按普通新 Session 的方式解析。
+5. 服务调用标准 Workspace 创建：以操作人为创建者，使用内置 `qwen-code` Agent（Workspace 没有自己的 Agent），目标 Workspace 取默认项目目录，传入 `name`、`prompt`、生效的审批模式，以及由 A 的 Session ID 和 `childRunId` 派生的幂等键。B 的默认 Skill pins、平台包、模型和指令按普通新 Session 的方式解析。
 6. 创建事务还会检查另一个人的权限，并插入账本行。两者都在该事务的第一个 Workspace 锁之后执行，从而遵守 `insertWorkspaceSessionCommand` 中说明的 InnoDB 读视图规则。
 7. 端点返回目标 Session ID 和 Turn ID，Harness 把它们提交到 A 的记录。`sent` 带着任务 ID 和目标 ID 返回给模型，`first-turn` 开始等待。
+
+**项目目录（D9，2026-12-31）。** 仅在新建 Session 时，使用操作人通过权限检查后取得的 B 摘要中的 `defaultCwdRelative`。[本机导入](2026-10-21-managed-local-directory-import.zh-CN.md)或[选择已有目录](2026-10-16-managed-workspace-directory-selection.zh-CN.md)时，存储根可能是 `projects`，用户选中的项目却是 `projects/L`。此时从 `L` 启动，而不是 `.`。选择根时仍用 `.`。工作目录不是新的权限边界，工具不接受路径。普通 Session 创建省略目录或显式传 `.` 时仍使用 `.`。
+
+创建摘要仍包含所选目录。即使旧委托创建在 `.`，第 3 步也会返回已提交的 Session ID 和 Turn ID；并发派发以先提交的账本行为准（§4.4）。重放和跟进（§4.10）都不改变既有 Session 的目录。
 
 除此之外没有任何内容从 A 带到 B。特别是 A 的 Agent 定义、模型、权限规则、Session Skills 和 [Shell 环境变量](https://github.com/QwenLM/qwen-code/pull/22813) 都留在 A。
 
@@ -240,7 +246,7 @@ Plan 模式与 daemon 不同：daemon 的函数可能返回 Plan；这里从 Pla
 
 Turn 完成但没有文本时，投递一句说明这一情况的固定文案。Turn 失败、被 B 中其他人取消，或 Session 被删除，都让委托以 `target_failed` 结束。处于 `RECOVERY_BLOCKED` 的 Turn 尚未结束，中继会继续观察。
 
-`first-turn` 的等待使用与 `agent` 工具相同的子任务等待计数，因此等待中的 Turn 不占 Turn 名额（[Turn 名额设计](2026-12-06-managed-harness-turn-slots.zh-CN.md) §4.5）。那里的论证假设链条只有一层；这里 A 可能等待 B，而 B 又在等待自己的子代理，但链条仍然有限，因为由委托创建的 Session 不能再委托。Harness 重启后，这一等待与前台子任务的等待以同样方式恢复，并受 A 的 Turn 截止时间约束。
+`first-turn` 的等待使用与 `agent` 工具相同的子任务等待计数，因此等待中的 Turn 不占 Turn 名额（[Turn 名额设计](2026-12-06-managed-harness-turn-slots.zh-CN.md) §4.5）。那里的论证假设链条只有一层；这里 A 可能等待 B，而 B 又在等待自己的子代理，但链条仍然有限，因为由委托创建的 Session 不能再委托。Harness 重启后，这一等待与前台子任务的等待以同样方式恢复，并受 A 的 Turn 截止时间约束。如果加载时需要重新启动已批准的调用，加载会在该调用开始等待时就返回：中继只能把结果投递给已加载的 Session。
 
 External Workspace 同一时刻只有一个持有者，而 Session 在等待期间不会放开挂载。如果两个 Session 互相等待对方 External Workspace 里的工作，就永远不会结束。因此在这类 Workspace 上，只要 A 持有挂载，或同一轮工具调用需要挂载，`first-turn` 调用就会被拒绝，答复会建议改用 `sent`。除 agent、workflow 和其他委派之外，同一轮里的任何调用都算作需要挂载，这与等待 agent 或 workflow 时的规则一致。因此，有些本来可以等待的组合也会被拒绝，例如同时发送一条消息。
 
@@ -347,17 +353,18 @@ External Workspace 同一时刻只有一个持有者，而 Session 在等待期�
 3. **权限。** 覆盖 §4.5 表格的每一行，并依次让每个人缺少权限。所有不可见的目标产生相同的拒绝。运行期间任何一人失去 B 的读权限时，B 的文本都不会送到 A。审批矩阵逐格测试，并覆盖 Plan 模式和 `owner_only` 发起方。
 4. **现有读取方。** 存在未结束的行时，资源回收、外部 Workspace 退役和 worktree 移除暂缓；进入终态后继续。
 5. **真实进程端到端。** A 和 B 有不同的指令、Skills 和文件。两种模式都返回正确的结果和 ID。B 中的 Action 让 A 的任务显示 `waiting`，并在 B 中回答。运行期间取消不影响 B 的 Workspace 中的另一个 Turn，且 B 的 Session 保持 `ACTIVE`。Turn 名额上限为 1 时，同一 Harness 上的 `first-turn` 委托能够完成。
-6. **故障。** Slice 1 中丢弃端点的应答，并在运行期间重启 Java 和两个 Harness。Slice 3 中在每两次提交之间的每一步停止。
+6. **故障。** Slice 1 中丢弃端点的应答，并在运行期间重启 Java 和两个 Harness。Slice 3 中，对新建和已有的 Session，分别在每两次提交之间的每一步停止，并在此时杀死 Harness 或重启 Java。
 7. **不变的路径。** 现有的 `agent`、workflow 和关闭测试套件在不修改断言的情况下通过。
 8. **跟进的准入（H2 和 MySQL）。** §4.10 的每个条件依次不满足；所有不可用的 Session 产生相同的拒绝；任何情况都不创建 Session。审批矩阵逐格测试。派发与提前取消并发、派发与派发并发，都恰好留下一行，且只有该行指明 Turn 时 Turn 才存在。
 9. **忙碌与递归。** 三个忙碌错误码都不留下行；Session 空闲后中继启动该 Turn，超过上限后放弃。即使更早的等待者多于一次扫描的数量，中继也会启动 Session 已空闲的那一个。等待期间停止不会启动任何内容。被跟进的 Turn 不能委托，而同一 Session 中由人启动的下一个 Turn 可以。中继最后一次尝试读不到目标 Turn 时保留该行。
 10. **真实进程端到端跟进。** A 以两种模式分别跟进一个由它委托创建的 Session 和一个由人在 B 中创建的 Session。第二个 Turn 能依据第一个 Turn 的上下文回答。B 中的 Session 数量不变。
+11. **项目目录。** 分别向根工作区和导入的 `projects/L` 派发，检查新 Session 的目录为 `.` 和 `L`。无权时不创建。重放新旧委托都不得多建 Turn，跟进旧 Session 后其目录仍为 `.`。
 
 ## 验收标准
 
 配置项打开时以下各条全部成立，Slice 1 才算完成：
 
-- 来自 A 的委托在 B 中执行，使用 B 的目录、指令、Skills 和工具，A 的绑定不变。
+- 来自 A 的新建委托在 B 的默认项目目录中执行，使用 B 的指令、Skills 和工具，A 的绑定不变。
 - `first-turn` 返回它启动的 Turn 的结果。`sent` 立即返回任务 ID 和目标 ID，其结果之后恰好唤醒 A 一次。
 - 如果 A 的 Session 所有者或该 Turn 的提交人没有 B 的权限，调用得到的拒绝与目标 Workspace 不存在时相同，且不创建任何内容。
 - 如果 Turn 结束时两人中有任何一人已不能读 B，A 得不到 B 的任何文本。
@@ -383,3 +390,4 @@ External Workspace 同一时刻只有一个持有者，而 Session 在等待期�
 - **从唤醒中委托。** 循环和监视器可以用设置者的身份委托，但要先在唤醒上记录设置者。
 - **收紧单个 Turn。** Slice 2 改为拒绝（§4.10）。
 - **把失败的 `sent` 委托告知 A。** daemon 会这样做。这里的失败没有可接受的结果，需要单独的通知记录。
+- **展示 A 对 `sent` 结果的回复。** 由唤醒启动的 Turn 不进入公开事件流，循环和后台代理也是如此，因此 Web Shell 不显示这条回复，只显示已完成的任务和目标 Session。

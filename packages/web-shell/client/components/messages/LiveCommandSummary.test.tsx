@@ -121,7 +121,56 @@ it('labels concurrent activity separately without leaking arguments or polling o
   expect(button.textContent).not.toContain('Session background');
 });
 
-it('only requests output age for non-build commands', async () => {
+it.each([
+  ['npx vitest run', ' Tests  1 failed | 1 passed (4)'],
+  [
+    'pnpm exec playwright test',
+    'Running 4 tests using 2 workers\n  ✘  3 private › secret (5ms)\n  ✓  1 private › first (3ms)',
+  ],
+])(
+  'shows linked test results for %s without exposing titles',
+  async (command, outputTail) => {
+    getTaskRuntime.mockReset().mockResolvedValue({
+      ...runtime,
+      runtime: { ...runtime.runtime, outputTail, outputBytes: 120 },
+    });
+    const button = await renderWait(
+      [{ ...build, command }],
+      `Wait for ${BUILD_ID}`,
+    );
+    expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, { tailBytes: 65536 });
+    expect(button.textContent).toContain('Tests 2/4');
+    if (command === 'npx vitest run') {
+      expect(button.textContent).toContain('1 failed');
+    } else {
+      expect(button.textContent).not.toMatch(/\bfailed\b/);
+    }
+    expect(button.outerHTML).not.toMatch(/private|secret/);
+    expect(
+      button.querySelector<HTMLElement>('[class*="track"] > span')!.style.width,
+    ).toBe('50%');
+  },
+);
+
+it('keeps the timer for a linked Playwright line reporter position', async () => {
+  const outputTail = 'Running 2 tests using 1 worker\n[2/2] private › secret';
+  getTaskRuntime.mockReset().mockResolvedValue({
+    ...runtime,
+    runtime: { ...runtime.runtime, outputTail, outputBytes: 80 },
+  });
+  const button = await renderWait(
+    [{ ...build, command: 'playwright test --reporter=line' }],
+    `Wait for ${BUILD_ID}`,
+  );
+  expect(button.textContent).toContain('Current test 2/2');
+  expect(
+    parseFloat(
+      button.querySelector<HTMLElement>('[class*="track"] > span')!.style.width,
+    ),
+  ).toBeLessThan(100);
+});
+
+it('only requests output age for opaque test scripts', async () => {
   getTaskRuntime.mockReset().mockResolvedValue(runtime);
   await renderWait([{ ...build, command: 'npm test' }], `Wait for ${BUILD_ID}`);
   expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, { tailBytes: 1 });
@@ -621,12 +670,10 @@ it('shows the command and description without assignment values or argument tail
 
 it('replaces the icon and visible running label only while collapsed', () => {
   const button = render(shell);
-  const spinner = button.querySelector('[data-slot="spinner"]');
+  const spinner = button.querySelector('[data-running-ring]');
   expect(spinner?.getAttribute('role')).toBe('status');
   expect(spinner?.getAttribute('aria-label')).toBe('Loading');
-  expect(spinner?.querySelector('circle')?.getAttribute('stroke-opacity')).toBe(
-    '0.22',
-  );
+  expect(spinner?.getAttribute('data-slot')).toBe('spinner');
   expect(spinner?.getAttribute('width')).toBe('14');
   expect(spinner?.getAttribute('class')).toContain(
     'motion-reduce:animate-none',
@@ -640,7 +687,7 @@ it('replaces the icon and visible running label only while collapsed', () => {
   });
   expect(button.querySelector('time')?.textContent).toBe('1m 23s');
   act(() => button.click());
-  expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
+  expect(button.querySelector('[data-running-ring]')).toBeNull();
   expect(button.querySelector('[class*="liveCommands"]')).toBeNull();
 });
 
@@ -662,7 +709,7 @@ it('shares a clock, keeps the reason at zero and removes rows only on status upd
   expect(times()).toEqual(['9s', '4s']);
   expect(button.querySelectorAll('[data-waiting]')).toHaveLength(1);
   expect(button.querySelectorAll('[data-has-command]')).toHaveLength(1);
-  expect(button.querySelector('[data-slot="spinner"]')).not.toBeNull();
+  expect(button.querySelector('[data-running-ring]')).not.toBeNull();
   expect(button.querySelector('[data-waiting] bdi')?.textContent).toBe(
     'Allow sync',
   );
@@ -840,7 +887,7 @@ it.each(['sleep 6', 'sleep 2m', 'sleep 2h'])(
     const button = render({ ...wait, args: { command } });
     expect(button.textContent).not.toContain(command);
     expect(button.querySelector('.lucide-clock')).not.toBeNull();
-    expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
+    expect(button.querySelector('[data-running-ring]')).toBeNull();
     act(() => button.click());
     expect(container.textContent).toContain(command);
   },

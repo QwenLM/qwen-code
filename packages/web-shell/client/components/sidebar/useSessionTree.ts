@@ -526,6 +526,7 @@ export function useSessionTree(
       isLastChild: row.isLastChild,
       childStatus: row.childStatus,
       childStatusCount: row.childStatusCount,
+      completedChildGoals: row.completedChildGoals,
       ...(row.stack ? { stack: row.stack } : {}),
       onToggle: () => toggle(row.session.sessionId),
       onRowFocus: (element: HTMLElement) =>

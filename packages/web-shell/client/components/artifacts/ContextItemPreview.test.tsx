@@ -252,21 +252,195 @@ it('reads once across remounts, copies only text and hides stale content on refr
   expect(writeClipboardText).toHaveBeenCalledWith(content);
   await act(async () => container.querySelector('button')!.click());
   expect(read).toHaveBeenCalledTimes(2);
-  expect(container.textContent).toContain('Refresh the context panel');
+  expect(container.textContent).toContain(
+    'Item unavailable. Refresh to try again.',
+  );
   expect(container.textContent).not.toContain('private');
   expect(container.querySelector('pre')).toBeNull();
 });
 
-it('rejects a foreign session and ignores late completion after closing the source tab', async () => {
+it('rejects a foreign session response', async () => {
+  const foreign = createContextPreview(
+    request,
+    'primary',
+    async () => response,
+  );
+  const view = root();
+  await act(async () =>
+    view.render(
+      <I18nProvider language="en">
+        <ContextItemPreview preview={foreign} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.querySelector('pre')).toBeNull();
+  expect(container.textContent).toContain(
+    'Item unavailable. Refresh to try again.',
+  );
+});
+
+it('ignores late completion after the preview prop switches', async () => {
   const late = Promise.withResolvers<typeof response>();
   const first = createContextPreview(request, 'other', () => late.promise);
-  const second = createContextPreview(request, 'primary', async () => response);
+  const pending = Promise.withResolvers<typeof response>();
+  const second = createContextPreview(
+    request,
+    'primary',
+    () => pending.promise,
+  );
   const view = root();
-  act(() => view.render(<ContextItemPreview key="other" preview={first} />));
   await act(async () =>
-    view.render(<ContextItemPreview key="primary" preview={second} />),
+    view.render(
+      <I18nProvider language="en">
+        <ContextItemPreview preview={first} />
+      </I18nProvider>,
+    ),
+  );
+  await act(async () =>
+    view.render(
+      <I18nProvider language="en">
+        <ContextItemPreview preview={second} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain('Loading...');
+  expect(container.querySelector<HTMLButtonElement>('button')?.disabled).toBe(
+    true,
   );
   await act(async () => late.resolve(response));
   expect(container.querySelector('pre')).toBeNull();
-  expect(container.textContent).toContain('Refresh the context panel');
+  expect(container.textContent).toContain('Loading...');
+  await act(async () => pending.resolve({ ...response, sessionId: 'primary' }));
+  expect(container.querySelector('pre')?.textContent).toBe(content);
+});
+
+it('shows loading instead of stale unavailable when a failed preview is replaced', async () => {
+  const first = createContextPreview(request, 'other', async () => {
+    throw new Error('fail');
+  });
+  const retry = Promise.withResolvers<typeof response>();
+  const second = createContextPreview(request, 'other', () => retry.promise);
+  const view = root();
+  await act(async () =>
+    view.render(
+      <I18nProvider language="en">
+        <ContextItemPreview preview={first} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain(
+    'Item unavailable. Refresh to try again.',
+  );
+  await act(async () =>
+    view.render(
+      <I18nProvider language="en">
+        <ContextItemPreview preview={second} />
+      </I18nProvider>,
+    ),
+  );
+  expect(container.textContent).toContain('Loading...');
+  expect(container.textContent).not.toContain(
+    'Item unavailable. Refresh to try again.',
+  );
+  expect(container.querySelector<HTMLButtonElement>('button')?.disabled).toBe(
+    true,
+  );
+  await act(async () => retry.resolve(response));
+  expect(container.querySelector('pre')?.textContent).toBe(content);
+});
+
+it('rejects responses whose item identity does not match the request', async () => {
+  const mismatches = [
+    { category: 'builtinTools' },
+    { itemKey: 'other' },
+  ] as const;
+  for (const mismatch of mismatches) {
+    const preview = createContextPreview(request, 'other', async () => ({
+      ...response,
+      item: { ...response.item, ...mismatch },
+    }));
+    expect(await preview.read()).toBeNull();
+  }
+  const bodyRequest = {
+    category: 'skills',
+    itemKey: 'review',
+    part: 'body',
+    label: 'review',
+  } as const;
+  const wrongPart = createContextPreview(bodyRequest, 'other', async () => ({
+    ...response,
+    item: {
+      ...response.item,
+      category: 'skills',
+      itemKey: 'review',
+      part: 'all',
+    },
+  }));
+  expect(await wrongPart.read()).toBeNull();
+});
+
+it('localizes the format label and formats token counts in the preview header', async () => {
+  const preview = createContextPreview(request, 'other', async () => ({
+    ...response,
+    item: {
+      ...response.item,
+      title: 'System prompt',
+      format: 'markdown',
+      estimatedTokens: 53600,
+    },
+  }));
+  const view = root();
+  await act(async () =>
+    view.render(
+      <I18nProvider language="ja">
+        <ContextItemPreview preview={preview} />
+      </I18nProvider>,
+    ),
+  );
+  const text = container.textContent ?? '';
+  expect(text).toContain('53.6k');
+  expect(text).not.toContain('53600');
+  expect(text).not.toContain('markdown');
+  expect(text).toContain('マークダウン');
+  expect(text).not.toContain('System prompt');
+  expect((text.match(/システムプロンプト/g) ?? []).length).toBe(1);
+});
+
+it('renders elided truncation as a lower bound without a fabricated total', async () => {
+  const preview = createContextPreview(request, 'other', async () => ({
+    ...response,
+    item: {
+      ...response.item,
+      content: 'x',
+      truncated: true,
+      truncation: 'elided' as const,
+      byteLength: 90049,
+      totalBytes: undefined,
+    },
+  }));
+  const view = root();
+  await act(async () =>
+    view.render(
+      <I18nProvider language="en">
+        <ContextItemPreview preview={preview} />
+      </I18nProvider>,
+    ),
+  );
+  const text = container.textContent ?? '';
+  expect(text).toContain('≥ 90049');
+  expect(text).not.toContain('90049 / 90050');
+});
+
+it('retries a failed read on the next read while keeping successful reads cached', async () => {
+  const read = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('failed'))
+    .mockResolvedValueOnce(response);
+  const preview = createContextPreview(request, 'other', read);
+  expect(await preview.read()).toBeNull();
+  expect(preview.failed).toBe(true);
+  expect(await preview.read()).toEqual(response.item);
+  expect(preview.failed).toBe(false);
+  expect(await preview.read()).toEqual(response.item);
+  expect(read).toHaveBeenCalledTimes(2);
 });

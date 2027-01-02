@@ -39,10 +39,13 @@ export interface ServeCapabilityDescriptor {
 export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
 export const SESSION_PR_ACTIONS_CAPABILITY = 'session_pr_actions' as const;
 export const SESSION_PR_MERGE_CAPABILITY = 'session_pr_merge' as const;
+export const SESSION_PR_RETARGET_CAPABILITY = 'session_pr_retarget' as const;
 export const WORKSPACE_GITHUB_PR_DECISION_CAPABILITY =
   'workspace_github_pr_decision' as const;
 export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
+export const WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY =
+  'workspace_github_pr_retarget' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
 export const SCHEDULED_TASK_WEBHOOKS_CAPABILITY =
@@ -97,6 +100,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_sub_session_send: { since: 'v1' },
   // Older daemons ignore `daemon` on this route and would send locally.
   session_sub_session_send_daemon: { since: 'v1' },
+  session_sub_session_send_managed: { since: 'v1' },
   session_prompt: { since: 'v1' },
   session_references: { since: 'v1' },
   session_turn_status: { since: 'v1' },
@@ -329,6 +333,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // Native archive sources also support owner-scoped installation receipts.
   skill_archive_install: { since: 'v1' },
   skill_zip_file_source: { since: 'v1' },
+  // Inline multi-file Skill browsing/editing, creation from template, and
+  // GitHub source refresh on /workspace/config/skills and
+  // /workspaces/:workspace/config/skills.
+  workspace_skill_files: { since: 'v1' },
   // `GET /brand` — the Web Shell's product name and logo, resolved from the
   // operator settings scopes. Unconditional because the route is registered
   // unconditionally. Advertised so a host can preflight rather than issue the
@@ -408,6 +416,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // (`review`, `state`, `labels`, `rerun-failed-checks`, `merge-info`,
   // `merge`, `auto-merge`, `update-branch`, `blocking-reviews`, `dismiss`).
   workspace_github_pr_actions: { since: 'v1' },
+  // Workspace-scoped GitHub PR base-branch retarget inspection and mutation
+  // (`GET`/`POST /workspaces/:workspace/github/prs/:number/retarget-info` and
+  // `/retarget`) with live `expectedBaseRefName` concurrency verification.
+  workspace_github_pr_retarget: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/:number/discussion` returns one PR's
   // bounded full discussion (description, issue comments, reviews, and review
   // threads with cursor pagination), and `POST .../comments` posts a new issue
@@ -778,6 +790,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // enable auto-merge (`POST .../prs/:number/auto-merge`), and disable
   // auto-merge (`POST .../prs/:number/auto-merge/disable`).
   session_pr_merge: { since: 'v1' },
+  // Workspace-qualified GitHub PR base-branch retarget inspection and mutation
+  // on a session's bound pull request (`GET .../prs/:number/retarget-info` and
+  // `POST .../prs/:number/retarget`) with live `expectedBaseRefName` check.
+  session_pr_retarget: { since: 'v1' },
   // Explicit removal of a bound pull request via `unbindPr` on the session
   // metadata PATCH routes and ACP `_qwen/session/update_metadata`. Clients
   // gate unbind UI and `/pr` unbind commands on this tag so older daemons

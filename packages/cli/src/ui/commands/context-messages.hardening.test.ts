@@ -21,6 +21,7 @@ import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/utils/api-histor
 import { walkGuardedJson } from './context-json-sanitize.js';
 import {
   estimateFunctionResponseTokens,
+  estimateSafeJsonTokens,
   safeJsonStringify,
 } from './contextCommand.js';
 import { readContextUsageMessages } from './context-messages.js';
@@ -175,7 +176,9 @@ describe('context message projection hardening', () => {
       part: '0',
     });
     expect(bigDetail?.content).toContain('(truncated)');
-    expect(bigDetail?.totalBytes).toBeLessThan(200_000);
+    expect(bigDetail?.truncation).toBe('elided');
+    expect(bigDetail?.totalBytes).toBeUndefined();
+    expect(bigDetail?.byteLength).toBeLessThan(200_000);
     // Token-estimation stringify keeps its distinct 4 MiB budget.
     expect(safeJsonStringify({ blob: bigBlob })).toContain(bigBlob);
   });
@@ -508,5 +511,71 @@ describe('context message projection hardening', () => {
     );
     expect(estimates[3]).toBeGreaterThan(1);
     expect(estimates).toEqual(estimates.map(() => estimates[3]));
+  });
+
+  it('prices char-capped estimation payloads at the payload char/token rate', async () => {
+    const content = 'a'.repeat(5 * 1024 * 1024 + 256 * 1024);
+    const call = {
+      id: 'call-big',
+      name: 'write_file',
+      args: { path: '/tmp/out', content },
+    };
+    const countText = estimateContextTextTokens;
+    const expected = countText(JSON.stringify(call));
+    const estimated = estimateSafeJsonTokens(call, countText);
+    expect(Math.abs(estimated - expected) / expected).toBeLessThan(0.05);
+    const status = await readContextUsageMessages(
+      fixture([{ role: 'model', parts: [{ functionCall: call }] }]),
+      {},
+    );
+    const entryEstimated = status.entries[0]?.estimatedTokens ?? 0;
+    expect(Math.abs(entryEstimated - expected) / expected).toBeLessThan(0.05);
+  });
+
+  it('detects media after a 20 000-node array ahead of inlineData within the bounded detection budget', async () => {
+    const items = Array.from({ length: 20_000 }, (_, index) => index);
+    const config = fixture([
+      {
+        role: 'user',
+        parts: [
+          {
+            functionCall: {
+              id: 'call-nodes',
+              name: 'upload',
+              args: {
+                items,
+                inlineData: {
+                  mimeType: 'image/png',
+                  data: 'NODE_HEAVY_MEDIA_SECRET',
+                },
+              },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'resp-nodes',
+              name: 'capture',
+              response: {
+                items,
+                inlineData: {
+                  mimeType: 'image/jpeg',
+                  data: 'RESP_NODE_HEAVY_SECRET',
+                },
+              },
+            },
+          },
+        ],
+      },
+    ]);
+    const status = await readContextUsageMessages(config, {});
+    expect(status.entries.map((entry) => entry.hasMedia)).toEqual([true, true]);
+    const serialized = JSON.stringify(status);
+    expect(serialized).not.toContain('NODE_HEAVY_MEDIA_SECRET');
+    expect(serialized).not.toContain('RESP_NODE_HEAVY_SECRET');
   });
 });

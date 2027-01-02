@@ -104,6 +104,59 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
     settingsRuntime.resetHomeEnvBootstrapForTesting();
   });
 
+  it.each(['plain', 'managed-only/team', 'missing credentials'])(
+    'omits Managed send and binding for %s',
+    async (mode) => {
+      vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
+        makeFakeBridge,
+      );
+      const handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir!,
+          token: 'query-wiring-token',
+          requireAuth: true,
+          serveWebShell: false,
+        },
+        {
+          preheatBridge: false,
+          daemonLogBaseDir: path.join(tmpDir!, 'debug'),
+          managedLocalWeb:
+            mode === 'plain'
+              ? undefined
+              : {
+                  javaUrl: 'http://127.0.0.1:18080',
+                  signingKey: mode === 'missing credentials' ? '' : 'test',
+                  tenantId: 'tenant',
+                  actorId: 'actor',
+                  agentId: 'qwen-code',
+                  productScope: 'local',
+                  managedOnly: mode === 'managed-only/team',
+                },
+        },
+      );
+      try {
+        const headers = { Authorization: 'Bearer query-wiring-token' };
+        const caps = await fetch(`${handle.url}/capabilities`, { headers });
+        expect(caps.status).toBe(200);
+        const body = await caps.json();
+        expect(body.features).not.toContain('session_sub_session_send_managed');
+        expect(body).not.toHaveProperty('managedSubSessionBinding');
+        if (mode !== 'plain') {
+          const boot = await fetch(`${handle.url}/managed/boot`, { headers });
+          expect(boot.status).toBe(200);
+          expect(await boot.json()).not.toHaveProperty(
+            'managedSubSessionBinding',
+          );
+        }
+      } finally {
+        await handle.close();
+      }
+    },
+  );
+
   it('routes each workspace bridge to its own launcher querier', async () => {
     const root = tmpDir!;
     const primary = path.join(root, 'ws-primary');
@@ -157,14 +210,34 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
         mode: 'http-bridge',
         workspace: [primary, secondary],
         token: 'query-wiring-token',
+        requireAuth: true,
         serveWebShell: false,
       },
       {
         preheatBridge: false,
+        managedLocalWeb: {
+          javaUrl: 'http://127.0.0.1:18080',
+          signingKey: 'test',
+          tenantId: 'tenant',
+          actorId: 'actor',
+          agentId: 'qwen-code',
+          productScope: 'local',
+        },
         daemonLogBaseDir: path.join(root, 'debug'),
       },
     );
     try {
+      const headers = { Authorization: 'Bearer query-wiring-token' };
+      const caps = await fetch(`${handle.url}/capabilities`, { headers });
+      const boot = await fetch(`${handle.url}/managed/boot`, { headers });
+      expect(caps.status).toBe(200);
+      expect(boot.status).toBe(200);
+      const { managedSubSessionBinding } = await boot.json();
+      expect(managedSubSessionBinding).toMatch(/\S/);
+      expect(await caps.json()).toMatchObject({
+        features: expect.arrayContaining(['session_sub_session_send_managed']),
+        managedSubSessionBinding,
+      });
       // Boot wires the primary and the secondary runtime bridges.
       expect(createBridge).toHaveBeenCalledTimes(2);
       const [primaryOpts, secondaryOpts] = createBridge.mock.calls.map(
@@ -227,6 +300,10 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
       );
       for (const cwd of [primary, secondary, tertiary]) {
         const options = launcherOptions.get(canonicalizeWorkspace(cwd));
+        expect(options?.managedLocal?.available).toBe(true);
+        expect(options?.managedLocal).toBe(
+          launcherOptions.get(canonicalizeWorkspace(primary))?.managedLocal,
+        );
         expect(typeof options?.restoreColdWorktreeSession).toBe('function');
         expect(typeof options?.isRecoveryReady).toBe('function');
         expect(options?.isRecoveryReady?.()).toBe(true);

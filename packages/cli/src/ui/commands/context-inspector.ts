@@ -5,6 +5,7 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core';
+import { t } from '../../i18n/index.js';
 import { resolveContextSnapshot } from './contextCommand.js';
 import { readContextMessagePreview } from './context-messages.js';
 
@@ -22,14 +23,27 @@ interface Preview {
   category: Category;
   itemKey: string;
   title: string;
-  subtitle?: string;
   format: 'markdown' | 'json' | 'text';
   estimatedTokens: number;
   content: string;
   note?: string;
   part?: string;
-  absolutePath?: string;
   truncated?: boolean;
+}
+
+export interface ContextUsageItemResult {
+  category: Category;
+  itemKey: string;
+  title: string;
+  format: 'markdown' | 'json' | 'text';
+  estimatedTokens: number;
+  content: string;
+  note?: string;
+  part?: string;
+  byteLength: number;
+  totalBytes?: number;
+  truncated: boolean;
+  truncation?: 'bytes' | 'elided';
 }
 
 const MAX_BYTES = 256 * 1024;
@@ -43,7 +57,7 @@ export async function readContextUsageItem(
     maxBytes?: number;
     snapshotRevision?: string;
   },
-) {
+): Promise<ContextUsageItemResult | undefined> {
   const item = await preview(
     config,
     opts.category,
@@ -57,13 +71,19 @@ export async function readContextUsageItem(
   const totalBytes = Buffer.byteLength(item.content);
   const limit = Math.min(MAX_BYTES, Math.max(1024, opts.maxBytes ?? MAX_BYTES));
   if (totalBytes <= limit) {
+    if (elided) {
+      return {
+        ...publicItem,
+        byteLength: totalBytes,
+        truncation: 'elided' as const,
+        truncated: true,
+      };
+    }
     return {
       ...publicItem,
       byteLength: totalBytes,
-      // The sanitizer elided part of the payload; exact original bytes are
-      // unknown, so report at least one omitted byte rather than walking it.
-      totalBytes: elided ? totalBytes + 1 : totalBytes,
-      truncated: elided,
+      totalBytes,
+      truncated: false,
     };
   }
   // Buffer.write stops before the first incomplete UTF-8 code point.
@@ -73,7 +93,9 @@ export async function readContextUsageItem(
     ...publicItem,
     content: buffer.toString('utf8', 0, byteLength),
     byteLength,
-    totalBytes,
+    ...(elided
+      ? { truncation: 'elided' as const }
+      : { totalBytes, truncation: 'bytes' as const }),
     truncated: true,
   };
 }
@@ -106,9 +128,9 @@ async function preview(
         ? rawContent
         : mediaGuidance || appendPrompt || sessionStart
           ? [
-              section('Base system prompt', base),
-              section('Media guidance', mediaGuidance),
-              section('Appended system prompt', appendPrompt),
+              section(t('Base system prompt'), base),
+              section(t('Media guidance'), mediaGuidance),
+              section(t('Appended system prompt'), appendPrompt),
               section('SessionStart', sessionStart),
             ]
               .filter(Boolean)
@@ -117,11 +139,13 @@ async function preview(
       return {
         category,
         itemKey,
-        title: 'System prompt',
+        title: t('System prompt'),
         format: 'markdown',
         content,
         estimatedTokens: tokens,
-        note: 'Instruction files and auto memory are shown and counted separately.',
+        note: t(
+          'Instruction files and auto memory are shown and counted separately.',
+        ),
       };
     }
     case 'instructionFiles': {
@@ -136,7 +160,6 @@ async function preview(
         format: 'markdown',
         content: file.content,
         estimatedTokens: file.detail.tokens,
-        absolutePath: file.detail.absolutePath,
       };
     }
     case 'memoryFiles': {
@@ -144,15 +167,16 @@ async function preview(
       const { policy, catalog, tokens } = resolved.autoMemory;
       if (!tokens) return undefined;
       const content = [
-        section('Auto-memory instructions', policy),
+        section(t('Auto-memory instructions'), policy),
         ...catalog.map(({ text, update, pending }) => {
-          const kind = update ? 'update' : 'snapshot';
-          return section(
-            pending
-              ? `Pending catalog ${kind} (next turn)`
-              : `Memory catalog ${kind}`,
-            text,
-          );
+          const heading = pending
+            ? update
+              ? t('Pending catalog update (next turn)')
+              : t('Pending catalog snapshot (next turn)')
+            : update
+              ? t('Memory catalog update')
+              : t('Memory catalog snapshot');
+          return section(heading, text);
         }),
       ]
         .filter(Boolean)
@@ -160,7 +184,7 @@ async function preview(
       return {
         category,
         itemKey,
-        title: 'Auto memory',
+        title: t('Auto memory'),
         format: 'markdown',
         content,
         estimatedTokens: tokens,
@@ -239,8 +263,13 @@ async function preview(
         };
       }
       const content = [
-        section('Skill listing', listing?.content),
-        section(`Loaded body (~${bodyTokens} tokens)`, body),
+        section(t('Skill listing'), listing?.content),
+        section(
+          t('Loaded body (~{{tokens}} tokens)', {
+            tokens: String(bodyTokens),
+          }),
+          body,
+        ),
       ]
         .filter(Boolean)
         .join('\n\n');

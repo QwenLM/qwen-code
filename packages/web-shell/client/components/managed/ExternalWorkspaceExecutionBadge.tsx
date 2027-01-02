@@ -8,13 +8,14 @@ export interface ExternalWorkspaceExecutionBadgeProps {
   readonly summary: ManagedAgentSessionSummary | undefined;
   readonly language: Parameters<typeof getComputeNodesMessages>[0];
   readonly compact?: boolean;
+  readonly filePreview?: boolean;
 }
 
 export const ExternalWorkspaceExecutionBadge = React.forwardRef<
   HTMLSpanElement,
   ExternalWorkspaceExecutionBadgeProps
 >(function ExternalWorkspaceExecutionBadge(
-  { summary, language, compact = false },
+  { summary, language, compact = false, filePreview = false },
   ref,
 ) {
   if (summary?.workspace?.filesSupported !== false) {
@@ -40,6 +41,7 @@ export const ExternalWorkspaceExecutionBadge = React.forwardRef<
         ? copy.sessionModeExternalShellDisabledReason
         : copy.sessionModeExternalFilesTooltip;
   const userControlsTooltip = copy.sessionModeExternalUserControls({
+    filePreview,
     terminal: summary.capabilities.terminal === true,
     userShell: summary.capabilities.userShell === true,
   });
@@ -70,6 +72,7 @@ export function buildManagedSessionHeaderLocation(params: {
   readonly summary: ManagedAgentSessionSummary;
   readonly language: Parameters<typeof getComputeNodesMessages>[0];
   readonly baseLocation: ReactNode;
+  readonly filePreview: boolean;
 }): ReactNode {
   const { summary, language, baseLocation } = params;
   const hasExternalBadge = summary.workspace?.filesSupported === false;
@@ -77,6 +80,7 @@ export function buildManagedSessionHeaderLocation(params: {
     <ExternalWorkspaceExecutionBadge
       summary={summary}
       language={language}
+      filePreview={params.filePreview}
       compact
     />
   ) : null;

@@ -163,4 +163,14 @@ final class SessionImportRows {
         int value = rs.getInt(column);
         return rs.wasNull() ? null : value;
     }
+
+    static boolean isSshStorage(JdbcTemplate jdbc, String tenantId, String storageId) {
+        if (StringUtils.isBlank(storageId)) {
+            return false;
+        }
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_storage WHERE tenant_id = ? AND storage_id = ? AND storage_kind = 'SSH_LOCAL'",
+                Long.class, tenantId, storageId);
+        return count != null && count == 1L;
+    }
 }

@@ -168,6 +168,9 @@ describe('GET /session/:id/context-usage/item', () => {
       'category=systemPrompt&part=body',
       'category=systemPrompt&itemKey=bad',
       'category=systemPrompt&category=skills',
+      'category=systemPrompt&unknown=1',
+      'category=systemPrompt&sessionId=other',
+      'category=systemPrompt&_meta=x',
       ...['0', '-1', '3.5', '1e5', '9007199254740992', ''].map(
         (v) => `category=systemPrompt&maxBytes=${v}`,
       ),

@@ -44,6 +44,10 @@ import type {
   WorkspaceIsolationClass,
 } from './types.js';
 import { directorySpace, sanitizeResources } from './worker-resources.js';
+import {
+  executeWorkspaceWorktree,
+  type WorktreeReq,
+} from './worker-worktree.js';
 
 const MAX_DISPLAY_NAME_LENGTH = 128;
 const MAX_CONNECTION_ID_LENGTH = 64;
@@ -52,7 +56,7 @@ const DEFAULT_ENROLLMENT_TOKEN_TTL_MS = 15 * 60_000;
 const DEFAULT_MAX_PENDING_PAIRINGS = 1_000;
 const DEFAULT_MAX_PAIRING_ATTEMPTS = 240;
 const DEFAULT_PAIRING_POLL_INTERVAL_SECONDS = 3;
-const DEFAULT_OFFLINE_GRACE_MS = 45_000;
+export const DEFAULT_OFFLINE_GRACE_MS = 45_000;
 const DEFAULT_PAIRING_RETENTION_MS = 60 * 60_000;
 const DEFAULT_MAX_NODES_PER_ACTOR = 20;
 const DEFAULT_MAX_NODES_PER_TENANT = 500;
@@ -642,16 +646,13 @@ export class WorkerService {
   }
 
   isNodeOnline(node: WorkerNodeRecord, hasActiveStream: boolean): boolean {
-    if (node.status !== 'ACTIVE') {
+    if (node.status !== 'ACTIVE' || node.lastHeartbeatAt <= 0) {
       return false;
     }
-    if (hasActiveStream) {
-      return true;
-    }
-    if (node.onlineState !== 'ONLINE' || node.lastHeartbeatAt <= 0) {
+    if (this.#now() - node.lastHeartbeatAt > this.#offlineGraceMs) {
       return false;
     }
-    return this.#now() - node.lastHeartbeatAt <= this.#offlineGraceMs;
+    return hasActiveStream || node.onlineState === 'ONLINE';
   }
 
   getResources(node: WorkerNodeRecord): WorkerResourceSnapshot | undefined {
@@ -976,7 +977,7 @@ export class WorkerService {
     };
   }
 
-  #requireOnlineNode(
+  #requireOwnedActiveNode(
     tenantId: string,
     actorId: string,
     nodeId: string,
@@ -989,6 +990,15 @@ export class WorkerService {
         'Personal worker device was not found.',
       );
     }
+    return node;
+  }
+
+  #requireOnlineNode(
+    tenantId: string,
+    actorId: string,
+    nodeId: string,
+  ): WorkerNodeRecord {
+    const node = this.#requireOwnedActiveNode(tenantId, actorId, nodeId);
     if (
       !this.isNodeOnline(
         node,
@@ -1205,7 +1215,11 @@ export class WorkerService {
       timeoutMs: this.#controlTimeoutMs,
     });
     const current = this.requireOwnedWorkspace(tenantId, actorId, workspaceId);
-    const active = this.#requireOnlineNode(tenantId, actorId, current.nodeId);
+    const active = this.#requireOwnedActiveNode(
+      tenantId,
+      actorId,
+      current.nodeId,
+    );
     if (
       current.registrationRevision !== ws.registrationRevision ||
       current.markerId !== ws.markerId ||
@@ -1226,7 +1240,9 @@ export class WorkerService {
         'Personal worker could not inspect Git.',
       );
     }
-    const { branch, changed, diff } = parseWorkerJsonObject(reply.body);
+    const { branch, changed, diff, isWorktree } = parseWorkerJsonObject(
+      reply.body,
+    );
     if (
       (branch !== null &&
         (typeof branch !== 'string' ||
@@ -1236,6 +1252,9 @@ export class WorkerService {
       typeof changed !== 'number' ||
       !Number.isSafeInteger(changed) ||
       changed < 0 ||
+      (operation === 'status' &&
+        isWorktree !== undefined &&
+        typeof isWorktree !== 'boolean') ||
       (operation === 'diff' &&
         (typeof diff !== 'string' || Buffer.byteLength(diff) > 512 * 1024))
     ) {
@@ -1247,7 +1266,17 @@ export class WorkerService {
     }
     return operation === 'diff'
       ? { branch, changed, diff }
-      : { branch, changed };
+      : typeof isWorktree === 'boolean'
+        ? { branch, changed, isWorktree }
+        : { branch, changed };
+  }
+
+  workspaceWorktree(req: WorktreeReq) {
+    const online = (t: string, a: string, n: string) =>
+      this.#requireOnlineNode(t, a, n);
+    const c1 = { service: this, store: this.#store, relay: this.#relay };
+    const c2 = { java: this.#javaClient, timeout: this.#controlTimeoutMs };
+    return executeWorkspaceWorktree({ ...c1, ...c2, online }, req);
   }
 
   manageWorkspace(
@@ -1289,7 +1318,7 @@ export class WorkerService {
       if (
         !name ||
         name.length > MAX_DISPLAY_NAME_LENGTH ||
-        /\p{Cc}/u.test(displayName)
+        DISALLOWED_DISPLAY_CONTROL_TEST_RE.test(displayName)
       ) {
         throw new GatewayError(
           400,
@@ -1313,6 +1342,11 @@ export class WorkerService {
     displayName?: string;
     isolationClass?: WorkspaceIsolationClass;
     idempotencyKey?: string;
+    worktree?: {
+      sourceWorkspaceId: string;
+      markerId: string;
+      onBindingStart: () => void;
+    };
   }): Promise<PersonalWorkspaceRecord> {
     const node = this.#requireOnlineNode(
       params.tenantId,
@@ -1374,6 +1408,19 @@ export class WorkerService {
       node.nodeId,
       canonicalRoot,
     );
+    const { worktree } = params;
+    if (
+      worktree &&
+      (existing ||
+        canonicalRoot !== params.path ||
+        markerId !== worktree.markerId)
+    ) {
+      throw new GatewayError(
+        409,
+        'workspace_changed',
+        'Worktree changed during registration.',
+      );
+    }
     if (existing) {
       if (existing.markerId && markerId && existing.markerId !== markerId) {
         throw new GatewayError(
@@ -1473,14 +1520,29 @@ export class WorkerService {
         requestId: newRequestId(),
       });
 
-      const materialized = await this.#javaClient.materializeExternalWorkspace({
+      const input = {
         tenantId: params.tenantId,
         registeredAliasId: workspaceId,
         displayName: cleanName,
         ownerActorId: params.actorId,
         idempotencyKey: materializeKey,
         requestId: newRequestId(),
-      });
+      };
+      // Java can commit before the response reaches us. Replay the same receipt
+      // once for a worktree, since retrying create would collide with its branch.
+      worktree?.onBindingStart();
+      let materialized;
+      try {
+        materialized =
+          await this.#javaClient.materializeExternalWorkspace(input);
+      } catch (error) {
+        if (!worktree || (error instanceof GatewayError && error.status < 500))
+          throw error;
+        materialized = await this.#javaClient.materializeExternalWorkspace({
+          ...input,
+          requestId: newRequestId(),
+        });
+      }
       const returnedName = materialized['displayName'];
       if (
         typeof returnedName === 'string' &&
@@ -1507,6 +1569,7 @@ export class WorkerService {
       displayName: resolvedDisplayName,
       isolationClass,
       markerId,
+      ...(worktree ? { sourceWorkspaceId: worktree.sourceWorkspaceId } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -1709,32 +1772,52 @@ function sanitizeDisplayName(
   displayName: string | undefined,
   platform: string | undefined,
 ): string {
-  let trimmed = displayName?.trim() ?? '';
-  if (trimmed.length === 0) {
-    trimmed = platform?.trim() || 'Personal Device';
+  const cleaned = sanitizeShort(displayName, MAX_DISPLAY_NAME_LENGTH);
+  if (cleaned.length > 0) {
+    return cleaned;
   }
-  return trimmed.slice(0, MAX_DISPLAY_NAME_LENGTH);
+  const fallback = sanitizeShort(platform, MAX_DISPLAY_NAME_LENGTH);
+  return fallback || 'Personal Device';
 }
 
 function sanitizeWorkspaceDisplayName(
   displayName: string | undefined,
   rawPath: string,
 ): string {
-  const trimmed = displayName?.trim() ?? '';
+  const trimmed = sanitizeShort(displayName, MAX_DISPLAY_NAME_LENGTH);
   if (trimmed.length > 0) {
-    return trimmed.slice(0, MAX_DISPLAY_NAME_LENGTH);
+    return trimmed;
   }
   const stripped = rawPath.replace(/[\\/]+$/, '');
   const idx = Math.max(stripped.lastIndexOf('/'), stripped.lastIndexOf('\\'));
   const base = idx >= 0 ? stripped.slice(idx + 1) : stripped;
-  return (base.trim() || 'Local Workspace').slice(0, MAX_DISPLAY_NAME_LENGTH);
+  const cleanedBase = sanitizeShort(base, MAX_DISPLAY_NAME_LENGTH);
+  return cleanedBase || 'Local Workspace';
 }
+
+// Strips control characters, bidirectional overrides/isolates, and invisible
+// format characters that can spoof UI text. ZWJ/ZWNJ (U+200C/U+200D) and the
+// emoji TAG block are deliberately preserved so joined emoji and scripts survive.
+// The stateful `g` variant is only for replace(); validation uses the
+// stateless variant because `.test()` on a `g` regex mutates `lastIndex`.
+const DISALLOWED_DISPLAY_CONTROL_SOURCE = String.raw`[\p{Cc}\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2028\u2029\uFEFF]`;
+const DISALLOWED_DISPLAY_CONTROL_RE = new RegExp(
+  DISALLOWED_DISPLAY_CONTROL_SOURCE,
+  'gu',
+);
+const DISALLOWED_DISPLAY_CONTROL_TEST_RE = new RegExp(
+  DISALLOWED_DISPLAY_CONTROL_SOURCE,
+  'u',
+);
 
 function sanitizeShort(value: string | undefined, maxLength: number): string {
   if (!value) {
     return '';
   }
-  return value.trim().slice(0, maxLength);
+  return value
+    .replace(DISALLOWED_DISPLAY_CONTROL_RE, '')
+    .trim()
+    .slice(0, maxLength);
 }
 
 function sanitizeStringList(

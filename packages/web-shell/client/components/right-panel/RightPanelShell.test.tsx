@@ -111,6 +111,22 @@ describe('RightPanelShell', () => {
     expect(reveal).toHaveBeenCalledTimes(1);
   });
 
+  it('does not reveal a tab when the tab strip does not overflow', async () => {
+    await render();
+    const list = container.querySelector('[role="tablist"]')!;
+    const [first, second] =
+      list.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    const reveal = vi.fn();
+    Object.defineProperties(list, {
+      scrollWidth: { value: 240 },
+      clientWidth: { value: 240 },
+    });
+    second.parentElement!.scrollIntoView = reveal;
+    first.focus();
+    await render({ activeTabId: 'tab-2' });
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
   it('omits the icon slot for icon-less tabs', async () => {
     await render({
       tabs: [{ id: 'tab-1', title: 'No icon' }],

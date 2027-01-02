@@ -124,7 +124,6 @@ const item = {
     category: 'messages' as const,
     itemKey: '0',
     title: 'Message #0 · user',
-    subtitle: 'role: user · 2 parts · ≈ 10 tokens',
     format: 'markdown' as const,
     content: '<img src=x>hello',
     estimatedTokens: 10,
@@ -349,11 +348,19 @@ describe('ContextMessagesPanel', () => {
     expect(stale.container.querySelector('pre')?.textContent).toBe(
       '<img src=x>hello',
     );
-    await act(async () => buttonByText(stale.container, 'Load more')!.click());
+    const staleLoadMore = buttonByText(
+      stale.container,
+      'Load more',
+    ) as HTMLButtonElement;
+    staleLoadMore.focus();
+    await act(async () => staleLoadMore.click());
     expect(stale.container.textContent).toContain('Context changed');
     expect(stale.container.textContent).not.toContain('#1');
     expect(stale.container.querySelector('pre')).toBeNull();
     expect(buttonByText(stale.container, 'Load more')).toBeUndefined();
+    expect(staleLoadMore.isConnected).toBe(true);
+    expect(staleLoadMore.textContent).toBe('Refresh');
+    expect(document.activeElement).toBe(staleLoadMore);
     expect(buttonByText(stale.container, '#0')?.disabled).toBe(true);
 
     const networkFail = vi
@@ -554,8 +561,10 @@ describe('ContextMessagesPanel', () => {
     await act(async () => buttonByText(container, 'Load more')!.click());
     const inFlight = Array.from(container.querySelectorAll('button')).find(
       (button) => button.textContent === 'Loading...',
-    );
-    expect(inFlight?.getAttribute('aria-disabled')).toBe('true');
+    ) as HTMLButtonElement;
+    expect(inFlight.getAttribute('aria-disabled')).toBe('true');
+    inFlight.click();
+    expect(readMessages).toHaveBeenCalledTimes(2);
 
     await act(async () => buttonByText(container, 'Tools')!.click());
     expect(readMessages).toHaveBeenLastCalledWith({
@@ -604,8 +613,6 @@ describe('ContextMessagesPanel', () => {
     const loadMore = buttonByText(container, 'Load more') as HTMLButtonElement;
     expect(loadMore).toBeDefined();
     expect(loadMore.disabled).toBe(true);
-    loadMore.click();
-    expect(readMessages).toHaveBeenCalledTimes(2);
     await act(async () => resolveReload(firstPage));
     const recovered = buttonByText(container, 'Load more') as HTMLButtonElement;
     expect(recovered.disabled).toBe(false);
@@ -644,6 +651,31 @@ describe('ContextMessagesPanel', () => {
     await act(async () => buttonByText(itemView.container, '#0')!.click());
     expect(itemView.container.textContent).toContain('Message unavailable');
     expect(itemView.container.querySelector('pre')).toBeNull();
+  });
+
+  it('renders elided message detail truncation as a lower bound', async () => {
+    const readItem = vi.fn().mockResolvedValue({
+      ...item,
+      item: {
+        ...item.item,
+        truncated: true,
+        truncation: 'elided' as const,
+        byteLength: 90049,
+        totalBytes: undefined,
+      },
+    });
+    const { container } = render(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={vi.fn().mockResolvedValue(status())}
+        readItem={readItem}
+      />,
+    );
+    await act(async () => {});
+    await act(async () => buttonByText(container, '#0')!.click());
+    const text = container.textContent ?? '';
+    expect(text).toContain('≥ 90049');
+    expect(text).not.toContain('90049 / 90050');
   });
 
   it('does not fetch when readItem is missing and preserves state across reader closure re-renders', async () => {

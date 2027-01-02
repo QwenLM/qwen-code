@@ -45,15 +45,14 @@ export interface DaemonSessionContextUsageItemStatus {
     itemKey: string;
     part?: string;
     title: string;
-    subtitle?: string;
     format: 'markdown' | 'json' | 'text';
     content: string;
     estimatedTokens: number;
     byteLength: number;
-    totalBytes: number;
+    totalBytes?: number;
     truncated: boolean;
+    truncation?: 'bytes' | 'elided';
     note?: string;
-    absolutePath?: string;
   };
 }
 

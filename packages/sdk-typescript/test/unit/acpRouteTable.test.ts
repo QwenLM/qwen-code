@@ -1312,19 +1312,30 @@ describe('acpRouteTable – query param coercion', () => {
   );
 
   it.each([
-    'maxbytes=1024',
-    'maxBytes=',
-    'maxBytes=1e5',
-    'maxBytes=1&maxBytes=2',
-    'snapshotRevision=v1&snapshotRevision=v2',
-  ])('rejects malformed context item query %s before ACP dispatch', (query) => {
-    expect(() =>
-      extract(
+    ['maxbytes=1024', { maxbytes: '1024' }],
+    ['maxBytes=', { maxBytes: '' }],
+    ['maxBytes=1e5', { maxBytes: '1e5' }],
+    ['maxBytes=1&maxBytes=2', { maxBytes: [1, '2'] }],
+    [
+      'snapshotRevision=v1&snapshotRevision=v2',
+      { snapshotRevision: ['v1', 'v2'] },
+    ],
+  ])(
+    'forwards malformed context item query %s for daemon validation',
+    (query, expected) => {
+      const { method, params } = extract(
         `/session/s1/context-usage/item?category=messages&itemKey=0&${query}`,
         'GET',
-      ),
-    ).toThrow('Invalid context item parameters');
-  });
+      );
+      expect(method).toBe('_qwen/session/context_usage_item');
+      expect(params).toMatchObject({
+        sessionId: 's1',
+        category: 'messages',
+        itemKey: '0',
+        ...expected,
+      });
+    },
+  );
 
   it('GET context-usage/messages coerces pagination and filter params', () => {
     expect(

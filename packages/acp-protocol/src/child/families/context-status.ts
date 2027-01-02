@@ -460,15 +460,14 @@ export interface ServeSessionContextUsageItemStatus {
     itemKey: string;
     part?: string;
     title: string;
-    subtitle?: string;
     format: 'markdown' | 'json' | 'text';
     content: string;
     estimatedTokens: number;
     byteLength: number;
-    totalBytes: number;
+    totalBytes?: number;
     truncated: boolean;
+    truncation?: 'bytes' | 'elided';
     note?: string;
-    absolutePath?: string;
   };
 }
 
@@ -501,6 +500,7 @@ export interface SessionSupportedCommandsResult {
     workflowStepId: boolean;
     /** Whether `run-saved` reads `args` and `sourceRef` from the request. */
     runSavedArgs?: boolean;
+    runSavedBudget?: boolean;
     /** Whether the `run-script` action exists. */
     runScript?: boolean;
     /**

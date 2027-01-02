@@ -729,7 +729,9 @@ it('survives throwing getters, deep nesting, node-budget truncation, Date/boxed 
     part: '0',
   });
   expect(detail?.truncated).toBe(true);
-  expect(detail!.byteLength).toBeLessThan(detail!.totalBytes);
+  expect(detail?.truncation).toBe('elided');
+  expect(detail?.totalBytes).toBeUndefined();
+  expect(detail?.byteLength).toBeGreaterThan(0);
   expect(detail?.content).toContain('(unreadable)');
   expect(detail?.content).toContain('(max depth)');
   expect(detail?.content).toContain('2027-01-02T00:00:00.000Z');
@@ -938,5 +940,8 @@ it('keeps hasMedia true for large responses with image parts and caps mimeType, 
     itemKey: '0',
     part: '0',
   });
-  expect(boundedDetail?.totalBytes).toBeLessThan(200_000);
+  expect(boundedDetail?.truncated).toBe(true);
+  expect(boundedDetail?.truncation).toBe('elided');
+  expect(boundedDetail?.totalBytes).toBeUndefined();
+  expect(boundedDetail?.byteLength).toBeLessThan(200_000);
 });

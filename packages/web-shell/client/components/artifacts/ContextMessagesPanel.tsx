@@ -347,7 +347,7 @@ export function ContextMessagesPanel({
                 ? copy.unavailable
                 : copy.stale}
           </span>
-          {activeError !== 'load_more' && (
+          {activeError === 'load' && (
             <Button
               type="button"
               size="sm"
@@ -355,7 +355,7 @@ export function ContextMessagesPanel({
               disabled={loading || loadingMore}
               onClick={() => void loadFirst()}
             >
-              {activeError === 'stale' ? t('common.refresh') : copy.retry}
+              {copy.retry}
             </Button>
           )}
         </div>
@@ -478,11 +478,6 @@ export function ContextMessagesPanel({
                             label={activeSelected.item.title}
                           />
                         </div>
-                        {activeSelected.item.subtitle && (
-                          <div className="text-xs text-muted-foreground">
-                            {activeSelected.item.subtitle}
-                          </div>
-                        )}
                         {activeSelected.item.note && (
                           <div className="text-xs text-muted-foreground">
                             {activeSelected.item.note}
@@ -490,8 +485,13 @@ export function ContextMessagesPanel({
                         )}
                         {activeSelected.item.truncated && (
                           <div role="status" className="text-xs">
-                            {copy.truncated}: {activeSelected.item.byteLength} /{' '}
-                            {activeSelected.item.totalBytes}
+                            {copy.truncated}:{' '}
+                            {activeSelected.item.truncation === 'elided'
+                              ? `≥ ${activeSelected.item.byteLength}`
+                              : `${activeSelected.item.byteLength} / ${
+                                  activeSelected.item.totalBytes ??
+                                  activeSelected.item.byteLength
+                                }`}
                           </div>
                         )}
                         <pre
@@ -509,7 +509,7 @@ export function ContextMessagesPanel({
           })}
         </ul>
       )}
-      {activeStatus?.hasMore && activeError !== 'stale' && (
+      {activeStatus?.hasMore && (
         <Button
           type="button"
           variant="outline"
@@ -517,13 +517,17 @@ export function ContextMessagesPanel({
           disabled={loading}
           aria-disabled={loadingMore || undefined}
           className="aria-disabled:opacity-50"
-          onClick={() => void loadMore()}
+          onClick={() =>
+            void (activeError === 'stale' ? loadFirst() : loadMore())
+          }
         >
           {loadingMore
             ? t('common.loading')
-            : activeError === 'load_more'
-              ? copy.retry
-              : copy.loadMore}
+            : activeError === 'stale'
+              ? t('common.refresh')
+              : activeError === 'load_more'
+                ? copy.retry
+                : copy.loadMore}
         </Button>
       )}
     </section>

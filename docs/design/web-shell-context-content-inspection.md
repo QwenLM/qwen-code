@@ -88,7 +88,6 @@ Notes:
 2. **`packages/serve/src/capability-parity.ts`**:
    - Both tags are registered with `NO_MANAGED_EQUIVALENT('Managed diagnostics snapshots carry bounded token aggregates only and do not expose raw session prompt or history payloads')`.
 3. **`packages/web-shell/client/daemon/chat-capabilities.ts`**:
-   - Map `session_context_usage_content` -> `contextUsageContent`.
    - Map `session_context_usage_messages` -> `contextUsageMessages`.
 4. **Backward compatibility**:
    - **Daemons without `session_context_usage_content`** include older versions, execution sandboxes and hosts whose ACP child lacks item reads. Web Shell still shows the summary and skips `GET /session/:id/context-usage/item`. Workspace instructions with an `absolutePath` keep the `onOpenMemoryFile` → `readContextInstructionFile` fallback. Other rows stay static.
@@ -97,7 +96,7 @@ Notes:
 
 ### 4.4 Shared Context Collector & Category Resolution
 
-Extract a shared read-only helper (e.g., `packages/cli/src/ui/commands/context-inspector.ts`, consumed by both `contextCommand.ts` and `acpAgent.ts`) that captures one consistent in-memory snapshot per read from `config` and `activeChat`:
+`packages/cli/src/ui/commands/contextCommand.ts` owns the shared read-only collector (`resolveContextSnapshot`), which captures one consistent in-memory snapshot per read from `config` and `activeChat` and performs `startupContext` classification. `packages/cli/src/ui/commands/context-inspector.ts` imports that collector to format one requested item and is called through `packages/cli/src/acp-integration/context-usage-item.ts` (used by `acpAgent.ts`):
 
 1. **`systemPrompt`**:
    - **Source**: Resolve the effective non-memory system prompt layers used by `LlmClient` / `LlmChat`:
@@ -223,20 +222,22 @@ export interface DaemonSessionContextUsageItemStatus {
     itemKey: string;
     part?: string;
     title: string;
-    subtitle?: string;
     format: 'markdown' | 'json' | 'text';
     content: string;
     estimatedTokens: number;
     byteLength: number;
-    totalBytes: number;
+    /** Present for `truncation: 'bytes'`; omitted when the full size is unknown. */
+    totalBytes?: number;
     truncated: boolean;
+    /** `'bytes'` for the 256 KiB clamp; `'elided'` when the bounded serializer omitted content. */
+    truncation?: 'bytes' | 'elided';
     /** Optional honesty note (e.g., pending next-turn injection, separate billing). */
     note?: string;
-    /** Optional on-disk path metadata when the item corresponds to a local file. */
-    absolutePath?: string;
   };
 }
 ```
+
+When `truncation === 'elided'` the original full byte size is not walked or fabricated; clients treat `byteLength` as a lower bound and render `≥ <byteLength>` instead of a shown/total ratio.
 
 HTTP parameter validation & error semantics for `/item`:
 
@@ -367,7 +368,7 @@ export interface ContextInspectRequest {
 ### 4.6 Size Limits, Truncation & Media/Binary Redaction
 
 - **Byte cap**: Default `MAX_CONTEXT_INSPECT_BYTES = 256 * 1024` (256 KiB), matching `readContextInstructionFile`. Requests may pass a smaller `maxBytes` (clamped to `[1024, 262_144]`).
-- **UTF-8 safe truncation**: Truncate on valid UTF-8 / UTF-16 code-point boundaries (never splitting a multi-byte sequence or surrogate pair), returning `byteLength`, `totalBytes`, and `truncated: true`. Bounded serializer elision (node/character/depth caps) also sets `truncated: true` with `byteLength < totalBytes` as a lower bound instead of re-walking unsanitized payloads.
+- **UTF-8 safe truncation**: Truncate on valid UTF-8 / UTF-16 code-point boundaries (never splitting a multi-byte sequence or surrogate pair), returning `byteLength`, `totalBytes`, `truncated: true`, and `truncation: 'bytes'` for the byte clamp. Bounded serializer elision (node/character/depth caps) also sets `truncated: true` with `truncation: 'elided'`, omitting `totalBytes` and treating `byteLength` as a lower bound (`≥ byteLength`) instead of re-walking unsanitized payloads.
 - **Media / binary parts**:
   - Top-level `part.inlineData` / `part.fileData` and nested `functionResponse.parts` media entries are never serialized as base64.
   - Project them as readable placeholders: `[media: ${mimeType || 'binary'}, ~${imageTokenEstimate} tokens (estimated)]` (for `fileData`, include `fileUri` only if safe/non-data-URI).
@@ -381,26 +382,26 @@ export interface ContextInspectRequest {
 - **`packages/core`**:
   - `packages/core/src/core/llm-chat.ts`: add a minimal read-only getter `getSessionStartContext(): string | undefined` so `context-inspector.ts` can inspect active `SessionStart` hook context without bypassing encapsulation.
 - **`packages/cli`**:
-  - New shared module `packages/cli/src/ui/commands/context-inspector.ts` (kebab-case per repo convention) implementing snapshot extraction, `startupContext` part classification, and bounded single-item content reading for the 7 non-conversation categories.
-  - `packages/cli/src/ui/commands/contextCommand.ts`: consume the shared snapshot helper so `collectContextData` populates `startupContextItems` (when `showDetails` is true), attaches deterministic `key` to `instructionFiles`/`memoryFiles`, and shares `systemPrompt` resolution.
+  - `packages/cli/src/ui/commands/contextCommand.ts`: hosts the shared read-only collector (`resolveContextSnapshot`) and `startupContext` part classification, populates `startupContextItems` (when `showDetails` is true), attaches deterministic `key` to `instructionFiles`/`memoryFiles`, and shares `systemPrompt` resolution.
+  - `packages/cli/src/ui/commands/context-inspector.ts` (kebab-case per repo convention): imports `resolveContextSnapshot` and formats one requested item with bounded single-item content reading for the 7 non-conversation categories.
   - `packages/cli/src/ui/types.ts`: add `ContextStartupDetail` and optional `startupContextItems` on `HistoryItemContextUsage` (plus optional `key` on `ContextMemoryDetail`).
   - `packages/cli/src/acp-integration/acpAgent.ts`: handle `SERVE_STATUS_EXT_METHODS.sessionContextUsageItem`.
   - `packages/cli/src/acp-integration/session/idle-session-hibernation.ts`: add `SERVE_STATUS_EXT_METHODS.sessionContextUsageItem` to `HYDRATING_ACP_EXT_METHODS`.
-- **`packages/acp-protocol`** defines the child method and validates its options.
+- **`packages/acp-protocol`** defines the child method, `ServeContextStartupDetail`, `ServeSessionContextUsageItemOptions`, `ServeSessionContextUsageItemStatus`, `parseContextUsageItemOptions`, and optional `startupContextItems`/`skillToolDefinitionTokens` on `ServeSessionContextUsage`; `packages/acp-bridge/src/status.ts` re-exports them and adds `sessionContextUsageItem` to `SERVE_STATUS_EXT_METHODS`.
 - **`packages/qwen`** keeps the usage summary but omits the optional `startupContextItems` and `skillToolDefinitionTokens` fields. Its host does not advertise item reads until the child implements them.
 - **`packages/serve`**
   - `packages/serve/src/routes/session.ts` binds the owner via `withOwnerReadSession`. The handler in `routes/context-usage-item.ts` validates query parameters and disables response caching.
   - `packages/serve/src/acp-http/dispatch.ts`: add `_qwen/session/context_usage_item` handler.
   - `packages/serve/src/server/telemetry.ts`, `packages/serve/src/capability-parity.ts`, `packages/serve/src/routes/session-route-table.test.ts`, and `packages/serve/src/__tests__/server-test-fixture.ts`.
 - **`packages/acp-bridge`**:
-  - `packages/acp-bridge/src/status.ts`: add `sessionContextUsageItem`, `ServeContextStartupDetail`, `ServeSessionContextUsageItemStatus`, optional `startupContextItems` on `ServeSessionContextUsage`.
+  - `packages/acp-bridge/src/status.ts`: re-export the `packages/acp-protocol` context-status types (`ServeContextStartupDetail`, `ServeSessionContextUsageItemStatus`, optional `startupContextItems` on `ServeSessionContextUsage`) and add `sessionContextUsageItem` to `SERVE_STATUS_EXT_METHODS`.
   - `packages/acp-bridge/src/bridgeTypes.ts` & `packages/acp-bridge/src/session/session-control-plane.ts`: add `getSessionContextUsageItem(sessionId, opts)`.
 - **`packages/sdk-typescript`**:
   - `packages/sdk-typescript/src/daemon/capabilities.ts`: add `session_context_usage_content`.
   - `packages/sdk-typescript/src/daemon/types.ts`: add `DaemonContextStartupDetail`, `DaemonSessionContextUsageItemOptions`, `DaemonSessionContextUsageItemStatus`, optional `startupContextItems`.
   - `packages/sdk-typescript/src/daemon/DaemonClient.ts` & `DaemonSessionClient.ts`: add `sessionContextUsageItem(...)` / `contextUsageItem(...)`.
 - **`packages/web-shell`**:
-  - `client/daemon/chat-capabilities.ts`, `client/daemon/session/types.ts`, `client/daemon/session/actions.ts`, `client/daemon/index.ts`, `client/daemon-react-sdk.ts`: wire `getContextUsageItem` on `DaemonSessionActions` and expose `contextUsageContent` capability.
+  - `client/daemon/chat-capabilities.ts`, `client/daemon/session/types.ts`, `client/daemon/session/actions.ts`, `client/daemon/index.ts`, `client/daemon-react-sdk.ts`: wire `getContextUsageItem` on `DaemonSessionActions`; the independent accessor is the single inspection gate (no duplicate chat-capability flag).
   - `client/components/artifacts/contextUsageView.ts`: add neutral types (`ContextStartupDetail`, `ContextInspectRequest`).
   - `client/components/artifacts/context-inspector-messages.ts`: dedicated 6-locale (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`, `ja`) message table for context inspection labels/notices so new strings do not bloat the main `i18n` bundle pulled into `packages/web-templates`.
   - `client/components/messages/ContextUsageMessage.tsx`: render `startupContextItems` under `Startup context`; enable clickable detail rows for all non-conversation categories and a subtle inspect button for `System prompt` (and `Skill tool` schema under `Skills`) when `onInspectContextItem` is supplied.
@@ -415,8 +416,8 @@ export interface ContextInspectRequest {
 - **Preview Tab behavior**:
   - Reuse `ArtifactPanel`'s `previewOnly: true` read-only viewer (or a small read-only `context_item` preview banner inside the existing read-only preview renderer showing: read-only context snapshot notice, category, estimated tokens, truncation banner when `truncated === true`, manual Refresh button, and Copy button).
   - Deduplicate tabs by `context-item:${sessionId}:${category}:${itemKey}:${part ?? 'all'}` so clicking the same item focuses its tab rather than stacking duplicates.
-  - Display the response `format` (`json`, `markdown` or `text`) alongside the original read-only text. Render the content literally without executing HTML or following links.
-  - **Stale/404 handling**: If the item disappeared between summary load and click (e.g., after compression or tool unload), display a clear inline toast/state prompting the user to refresh the Context Usage panel rather than a raw HTTP error. Clicking Inspect again retries a failed read in the same tab. Switching tabs alone does not retry. Successful previews stay cached until refresh or close.
+  - Display a localized response `format` label (`json`, `markdown` or `text`) and a formatted token count alongside the original read-only text. Render the content literally without executing HTML or following links.
+  - **Stale/404 handling**: If the item disappeared between summary load and click (e.g., after compression or tool unload), display a clear inline toast/state prompting the user to refresh/retry rather than a raw HTTP error. Failed reads are not cached: refreshing the preview or clicking Inspect again retries the failed read. Successful previews stay cached until refresh or close.
 
 ### 5.3 Multi-Workspace, Split-Pane & Secondary-Session Ownership
 
@@ -468,7 +469,7 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
   - Every message item/part request carries the `snapshotRevision` from the loaded index; if the content digest no longer matches, the server rejects the read as 404 and the panel shows an unavailable/refresh prompt instead of returning a possibly misaligned message.
   - For multi-part entries (e.g., a user turn with prepended reminders or a turn with multiple `functionResponse` parts), each part row can be fetched individually via `part=<partIndex>` so one large part does not consume the `256 KiB` budget for sibling parts.
   - Keep part controls mounted through loading, failure and retry so keyboard focus stays on the chosen control. REST, ACP HTTP and ACP WebSocket carry the same snapshot revision.
-  - Includes a Copy button and truncation notice (`byteLength / totalBytes`) when `truncated === true`.
+  - Includes a Copy button and truncation notice when `truncated === true`: `byteLength / totalBytes` for `truncation: 'bytes'`, and `≥ byteLength` for `truncation: 'elided'`.
 
 ## 7. Key Design Decisions & Rationale
 
@@ -503,14 +504,16 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
 
 ## 9. Risks & Mitigations
 
-| Risk                                                                                                | Impact                                                                                   | Mitigation                                                                                                                                                                                                                                                                   |
-| --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Live session mutates (compaction, tool/skill reload, new turn) between summary fetch and item click | Requested `itemKey` or `messages` `entryIndex` no longer matches (404 or shifted entry)  | Use stable semantic keys for Phase 1 (`declaration.name`, `server__tool`, `<kind>`, `<index>:<path>`) and include `snapshotRevision` in Phase 2; handle `404` gracefully with an inline "Context changed — Refresh" prompt instead of an error crash.                        |
-| Large tool schemas, system prompts, or tool outputs stall the daemon or browser DOM                 | Slow preview render or memory spike                                                      | Enforce strict server-side `256 KiB` default cap with UTF-8 safe truncation, serialize media as placeholders (never base64), paginate Phase 2 messages (`limit <= 100`), and fetch single message bodies strictly on demand.                                                 |
-| Secondary-session or split-pane tab reads from the wrong (primary) session                          | Cross-session data leak in UI                                                            | Bind `getContextUsageItem` and `getContextUsageMessages` to each tab's owning `sessionId` and workspace client (matching `openContextUsagePanel` and restored tabs in `App.tsx`); verify `response.sessionId === requestedSessionId` before rendering.                       |
-| Clicking `Inspect` inside a `<details>` category row accidentally toggles disclosure                | Frustrating UX / broken keyboard navigation                                              | Keep `Inspect` on non-disclosure rows (`System prompt`, `Messages`) or stop event propagation cleanly on header actions; add unit + Playwright keyboard tests covering Space/Enter behavior.                                                                                 |
-| `systemPrompt` token delta when `appendSystemPrompt` or `SessionStart` context is present           | Existing `contextCommand.test.ts` expectations could shift if base-only behavior changes | Only include optional layers when non-empty; verify all existing `contextCommand.test.ts` cases remain unchanged and add dedicated tests for sessions with `appendSystemPrompt` / `SessionStart` context.                                                                    |
-| Exporting HTML transcripts bundles new inspector code                                               | `packages/web-templates` size check fails                                                | Keep `ContextUsageMessage.tsx` changes tiny (just optional `startupContextItems` rendering and optional `onInspectContextItem` / `onOpenContextMessages` callbacks) and put all new inspector components and localization strings outside the transcript export entry graph. |
+| Risk                                                                                                | Impact                                                                                   | Mitigation                                                                                                                                                                                                                                                                                                             |
+| --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Live session mutates (compaction, tool/skill reload, new turn) between summary fetch and item click | Requested `itemKey` or `messages` `entryIndex` no longer matches (404 or shifted entry)  | Use stable semantic keys for Phase 1 (`declaration.name`, `server__tool`, `<kind>`, `<index>:<path>`) and include `snapshotRevision` in Phase 2; handle `404` gracefully with an inline "Context changed — Refresh" prompt instead of an error crash.                                                                  |
+| Large tool schemas, system prompts, or tool outputs stall the daemon or browser DOM                 | Slow preview render or memory spike                                                      | Enforce strict server-side `256 KiB` default cap with UTF-8 safe truncation, serialize media as placeholders (never base64), paginate Phase 2 messages (`limit <= 100`), and fetch single message bodies strictly on demand.                                                                                           |
+| Secondary-session or split-pane tab reads from the wrong (primary) session                          | Cross-session data leak in UI                                                            | Bind `getContextUsageItem` and `getContextUsageMessages` to each tab's owning `sessionId` and workspace client (matching `openContextUsagePanel` and restored tabs in `App.tsx`); verify `response.sessionId === requestedSessionId` before rendering.                                                                 |
+| Clicking `Inspect` inside a `<details>` category row accidentally toggles disclosure                | Frustrating UX / broken keyboard navigation                                              | Keep `Inspect` on non-disclosure rows (`System prompt`, `Messages`) or stop event propagation cleanly on header actions; unit tests pin non-disclosure placement. Phase 1 validation in this PR is unit-coverage-only; automated Playwright desktop/mobile and Space/Enter keyboard tests are deferred to a follow-up. |
+| Automated Playwright desktop/mobile browser verification is deferred for Phase 1                    | Keyboard/focus and visual regressions rely on unit tests in this PR                      | Recorded Phase 1 validation is unit-coverage-only; run the manual browser smoke flow when available and track the automated Playwright desktop + mobile suite (including Space/Enter keyboard checks) as a follow-up.                                                                                                  |
+| `packages/qwen` child omits optional context detail fields                                          | Under serve + `qwen` child, Startup context sub-rows and the Skill tool row stay absent  | Recorded field-level parity gap: `packages/qwen` omits `startupContextItems` and `skillToolDefinitionTokens` and does not advertise `sessionContextUsageItem` until implemented; both wire fields remain optional with absent-field degradation preserved.                                                             |
+| `systemPrompt` token delta when `appendSystemPrompt` or `SessionStart` context is present           | Existing `contextCommand.test.ts` expectations could shift if base-only behavior changes | Only include optional layers when non-empty; verify all existing `contextCommand.test.ts` cases remain unchanged and add dedicated tests for sessions with `appendSystemPrompt` / `SessionStart` context.                                                                                                              |
+| Exporting HTML transcripts bundles new inspector code                                               | `packages/web-templates` size check fails                                                | Keep `ContextUsageMessage.tsx` changes tiny (just optional `startupContextItems` rendering and optional `onInspectContextItem` / `onOpenContextMessages` callbacks) and put all new inspector components and localization strings outside the transcript export entry graph.                                           |
 
 ## 10. Delivery Plan, Validation & Acceptance Criteria
 
@@ -526,15 +529,15 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
 **Validation & Acceptance Criteria (Phase 1)**:
 
 - Unit tests (`packages/cli`):
-  - `context-inspector.test.ts` & `contextCommand.test.ts`: all 7 categories resolve exact content matching billed tokens; extension/parent instruction files resolve without disk access; `autoMemory` renders instructions, snapshots and incremental updates in request order; `startupContext` classifies all 6 kinds (`mcp_instructions`, `agent_roster`, `environment`, `git_snapshot`, `deferred_tools`, `other`); UTF-8 safe truncation at `maxBytes`; `404` on unknown keys; `400` on `category=messages` (until Phase 2).
-  - `acpAgent` / `idle-session-hibernation` / `serve` route tests (`session-route-table.test.ts`, owner-read isolation for secondary workspaces, ACP-HTTP dispatch).
+  - `context-inspector.test.ts` & `contextCommand.test.ts`: all 7 categories resolve exact content matching billed tokens; extension/parent instruction files resolve without disk access; `autoMemory` renders instructions, snapshots and incremental updates in request order; `startupContext` classifies all 6 kinds (`mcp_instructions`, `agent_roster`, `environment`, `git_snapshot`, `deferred_tools`, `other`); UTF-8 safe truncation at `maxBytes`; unknown keys resolve to `undefined`.
+  - `acpAgent` / `idle-session-hibernation` / `serve` route tests (`session-route-table.test.ts`, owner-read isolation for secondary workspaces, ACP-HTTP dispatch); `packages/serve/src/server.context-usage-item.test.ts` owns the route-level `400` (invalid options including `category=messages` until Phase 2) and `404` (unknown key) assertions.
 - Unit tests (`packages/sdk-typescript`, `packages/acp-bridge`):
   - Capability registry, `sessionContextUsageItem` query encoding, error propagation.
 - Unit tests (`packages/web-shell`):
   - `ContextUsageMessage.test.tsx`, `ContextUsageMessage.neutral.test.tsx`, `ContextUsagePanel.test.tsx`, `ContextUsagePanel.source.test.tsx`, `ManagedContextUsagePanel.test.tsx`, `chat-core/boundary.test.ts`, `ArtifactPanel.test.tsx`, `ContextItemPreview.test.tsx`, `App.test.tsx`, `DaemonSessionProvider.open-scheduler.test.tsx`.
   - Verify: clicking each of the 7 categories opens a deduplicated read-only tab; Managed panel renders zero inspect buttons; a daemon without `session_context_usage_content` preserves `onOpenMemoryFile` fallback and hides unsupported inspect buttons; secondary-session tab calls its own session's reader and rejects mismatched `sessionId`. Supported controls must also appear when action binding precedes negotiation on cold start.
-- E2E / Browser verification (Playwright against real built bundle, desktop + mobile):
-  - Open Context Usage panel, expand `Built-in tools`, `MCP tools`, `Instruction files` (including an extension/non-workspace item), `Auto memory`, `Skills`, `Startup context`, and click `System prompt`; verify read-only preview tab renders expected content, syntax format, truncation notice (when truncated), Copy, and Refresh without inserting transcript messages.
+- Browser verification (Phase 1 validation in this PR is unit-coverage-only; automated Playwright desktop + mobile suite, including Space/Enter keyboard checks on `Inspect`, is deferred to a follow-up):
+  - Manual smoke flow when run: open Context Usage panel, expand `Built-in tools`, `MCP tools`, `Instruction files` (including an extension/non-workspace item), `Auto memory`, `Skills`, `Startup context`, and click `System prompt`; verify read-only preview tab renders expected content, syntax format, truncation notice (when truncated), Copy, and Refresh without inserting transcript messages.
 - Build & gates: `npm run build && npm run typecheck && npm run lint`, plus `packages/web-templates` export bundle check and two consecutive clean self-audit passes.
 
 ### PR 2 — Phase 2: Structured `messages` Window Inspector

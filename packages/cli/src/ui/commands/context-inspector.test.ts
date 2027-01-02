@@ -24,6 +24,7 @@ import { buildOmniMediaGuidanceSection } from '@qwen-code/qwen-code-core/omni/me
 import { estimateContextTextTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
 import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { setLanguageAsync } from '../../i18n/index.js';
 import { collectContextData } from './contextCommand.js';
 import { readContextUsageItem } from './context-inspector.js';
 
@@ -102,6 +103,45 @@ it('shares actual non-memory system layers and never serializes bodies in usage'
   expect(summary).not.toHaveProperty('skillToolDefinitionTokens');
 });
 
+it('localizes startup labels and preview headings for non-English UI', async () => {
+  await setLanguageAsync('zh');
+  try {
+    const config = fixture([
+      {
+        role: 'user',
+        parts: [
+          {
+            text: wrapSystemReminder(
+              'The text below was supplied by the MCP server.',
+            ),
+          },
+          {
+            text: 'active-private',
+            partMetadata: { [AUTO_MEMORY_SNAPSHOT_METADATA]: true },
+          },
+        ],
+      },
+    ]);
+    const data = await collectContextData(config, true);
+    expect(data.startupContextItems?.[0]?.label).toBe('MCP 服务器指令');
+    const systemPrompt = await readContextUsageItem(config, {
+      category: 'systemPrompt',
+    });
+    expect(systemPrompt?.title).toBe('系统提示');
+    expect(systemPrompt?.content).toContain('## 基础系统提示词');
+    expect(systemPrompt?.note).toBe('指令文件与自动记忆已分别展示和计费。');
+    const memory = await readContextUsageItem(config, {
+      category: 'memoryFiles',
+      itemKey: 'auto-memory',
+    });
+    expect(memory?.title).toBe('自动记忆');
+    expect(memory?.content).toContain('## 自动记忆指令');
+    expect(memory?.content).toContain('## 记忆目录快照');
+  } finally {
+    await setLanguageAsync('en');
+  }
+});
+
 it('previews and bills the media guidance when media delivery is active', async () => {
   const config = fixture();
   config.isOmniEnabled = () => true;
@@ -161,6 +201,7 @@ it.each([1, 1024, 999999, undefined])(
       byteLength: length,
       totalBytes: length + 7,
       truncated: true,
+      truncation: 'bytes',
     });
   },
 );
@@ -357,4 +398,63 @@ it('reads rendered XML, tail commands and all distinct loaded bodies without exp
   expect((await read('cmd', 'listing'))?.content).toContain('a &amp; b');
   expect(await read('cmd', 'body')).toBeUndefined();
   expect(await read('unknown')).toBeUndefined();
+});
+
+it('returns the rendered snapshot system prompt as-is when a prompt snapshot exists', async () => {
+  const config = fixture();
+  const snapshot = {
+    model: 'model',
+    systemInstruction: 'snapshot-system-private',
+    autoMemory: '',
+    userMemory: '',
+    contents: [],
+    startupPartCount: 0,
+    declarations: [],
+    mcpNames: new Map<string, string>(),
+    workingDir: '/work',
+    loadedSkills: new Map<string, string>(),
+  };
+  const chat = {
+    getLastPromptSnapshot: () => snapshot,
+    getLastPromptTokenCount: () => 0,
+    getLastCachedContentTokenCount: () => 0,
+    getHistoryShallow: () => [],
+  };
+  Object.assign(config, {
+    getLlmClient: () => ({ isInitialized: () => true, getChat: () => chat }),
+  });
+  const item = await readContextUsageItem(config, {
+    category: 'systemPrompt',
+  });
+  expect(item?.title).toBe('System prompt');
+  expect(item?.content).toBe('snapshot-system-private');
+  expect(item?.content).not.toContain('Base system prompt');
+  const data = await collectContextData(config, true);
+  expect(data.breakdown.systemPrompt).toBe(
+    estimateContextTextTokens('snapshot-system-private'),
+  );
+});
+
+it('falls back to single-layer base system prompt when optional layers are empty', async () => {
+  const config = fixture();
+  const chat = {
+    getLastPromptTokenCount: () => 0,
+    getLastCachedContentTokenCount: () => 0,
+    getHistoryShallow: () => [],
+    getSessionStartContext: () => '',
+  };
+  Object.assign(config, {
+    getSystemPrompt: () => 'single-base-private',
+    getAppendSystemPrompt: () => '',
+    getLlmClient: () => ({ isInitialized: () => true, getChat: () => chat }),
+  });
+  const item = await readContextUsageItem(config, {
+    category: 'systemPrompt',
+  });
+  expect(item?.content).toBe('single-base-private');
+  expect(item?.content).not.toContain('Base system prompt');
+  const data = await collectContextData(config, true);
+  expect(data.breakdown.systemPrompt).toBe(
+    estimateContextTextTokens('single-base-private'),
+  );
 });

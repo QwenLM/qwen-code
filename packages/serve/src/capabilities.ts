@@ -35,6 +35,7 @@ export interface AdvertiseFeatureToggles {
   requireAuth?: boolean;
   turnExtensionStoreLeaseAvailable?: boolean;
   sessionRetireIfIdleAvailable?: boolean;
+  managedSubSessionBinding?: string;
   /**
    * Whether the daemon is serving the workspace-agent collaboration routes
    * (`agent_collaboration_v1`) for this response. Resolved from
@@ -174,6 +175,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     'session_retire_if_idle',
     (toggles) => toggles.sessionRetireIfIdleAvailable === true,
   ],
+  [
+    'session_sub_session_send_managed',
+    (toggles) => !toggles.hostedHarness && !!toggles.managedSubSessionBinding,
+  ],
   ['require_auth', (toggles) => toggles.requireAuth === true],
   [
     'turn_extension_lease_only',
@@ -201,6 +206,8 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   ['session_pr_actions', (toggles) => toggles.hostedHarness !== true],
   ['session_pr_merge', (toggles) => toggles.hostedHarness !== true],
+  ['session_pr_retarget', (toggles) => toggles.hostedHarness !== true],
+  ['workspace_github_pr_retarget', (toggles) => toggles.hostedHarness !== true],
   ['scheduled_task_webhooks', (toggles) => toggles.hostedHarness !== true],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
@@ -393,6 +400,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     (toggles) => toggles.workspaceRuntimeAvailable === true,
   ],
   [
+    'workspace_skill_files',
+    (toggles) => toggles.workspaceRuntimeAvailable === true,
+  ],
+  [
     'workspace_local_open',
     (toggles) => toggles.localPathOpenAvailable === true,
   ],
@@ -510,6 +521,8 @@ const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
   new Set<ServeFeature>([
     'session_pr_actions',
     'session_pr_merge',
+    'session_pr_retarget',
+    'workspace_github_pr_retarget',
     'workspace_session_bundle_export_v1',
     'workspace_session_bundle_export_files_v1',
     'workspace_session_import_v1',
@@ -520,6 +533,7 @@ const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
     'workspace_skills_config_runtime',
     'skill_archive_install',
     'skill_zip_file_source',
+    'workspace_skill_files',
     'scheduled_task_webhooks',
   ]);
 

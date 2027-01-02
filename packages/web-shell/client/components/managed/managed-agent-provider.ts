@@ -37,6 +37,7 @@ import type {
 import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
+import type { ManagedSessionImportsProvider } from './managed-session-import-types';
 import { isInternalPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
 import type { ManagedStatusProvider } from './status/managed-status-types';
 export type { ManagedStatusProvider } from './status/managed-status-types';
@@ -335,6 +336,7 @@ export interface ManagedSessionOptions {
   modelSelectionSupported?: boolean;
   reasoningEffortSupported?: boolean;
   models?: ManagedModelOption[];
+  sessionImportSupported?: boolean;
 }
 
 export interface ManagedSessionApproval extends ManagedSessionOptions {
@@ -589,6 +591,7 @@ export interface ManagedAgentSessionSummary {
     contextRevision?: number;
     state?: 'ready' | 'changing' | 'recovery_blocked';
     filesSupported?: boolean;
+    filePreviewSupported?: boolean;
   };
   createdAt: number;
   admittedAt: number;
@@ -1215,6 +1218,7 @@ export interface ManagedAgentProvider {
       githubPrPreviewCache?: boolean;
       githubPrListCache?: boolean;
       artifactLibrary?: boolean;
+      workspaceOrder?: boolean;
     }>;
     get(
       workspaceId: string,
@@ -1230,6 +1234,11 @@ export interface ManagedAgentProvider {
       request: { workspaceId: string; localPath?: string },
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedAgentWorkspace>;
+    getOrder?(options: ManagedAgentRequestOptions): Promise<string[]>;
+    setOrder?(
+      workspaceIds: readonly string[],
+      options: ManagedAgentRequestOptions,
+    ): Promise<string[]>;
     createWorkspace?(
       request: {
         displayName: string;
@@ -1306,6 +1315,7 @@ export interface ManagedAgentProvider {
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
   };
+  readonly sessionImports?: ManagedSessionImportsProvider;
   readonly workspaceGit?: WorkspaceGitReadClient;
   readonly gitDiscovery?: Pick<
     WorkspaceGitReadClient,

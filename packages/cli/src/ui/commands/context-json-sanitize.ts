@@ -8,11 +8,13 @@ import { types } from 'node:util';
 
 const DEFAULT_GUARDED_JSON_DEPTH = 32;
 export const DEFAULT_GUARDED_JSON_NODES = 10_000;
+export const MAX_SAFE_JSON_NODES = 250_000;
 
 export interface GuardedJsonBudget {
   remaining: number;
   chars: number;
   truncated?: boolean;
+  omittedChars?: number;
 }
 
 export interface GuardedJsonPolicy {
@@ -137,7 +139,12 @@ export function consumeGuardedBudget(
 }
 
 function clipGuardedText(text: string, budget: GuardedJsonBudget): string {
-  if (budget.remaining <= 0 || budget.chars <= 0) {
+  if (budget.chars <= 0) {
+    budget.truncated = true;
+    budget.omittedChars = (budget.omittedChars ?? 0) + text.length;
+    return '(truncated)';
+  }
+  if (budget.remaining <= 0) {
     budget.truncated = true;
     return '(truncated)';
   }
@@ -146,6 +153,8 @@ function clipGuardedText(text: string, budget: GuardedJsonBudget): string {
     budget.chars -= text.length;
     return text;
   }
+  const omitted = text.length - budget.chars;
+  budget.omittedChars = (budget.omittedChars ?? 0) + omitted;
   const kept = text.slice(0, budget.chars);
   budget.chars = 0;
   budget.truncated = true;

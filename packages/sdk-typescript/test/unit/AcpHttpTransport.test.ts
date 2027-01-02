@@ -192,6 +192,87 @@ describe('AcpHttpTransport', () => {
     }
   });
 
+  it('maps malformed context-item query parameters to a 400 DaemonHttpError through ACP HTTP', async () => {
+    const { fetch } = initAwareFetch({
+      capabilitiesResult: {
+        v: 1,
+        features: ['session_context_usage_content'],
+        modelServices: [],
+        transports: ['acp-http'],
+      },
+      subsequentReply: ({ body }) => {
+        const request = JSON.parse(body!);
+        expect(request.method).toBe('_qwen/session/context_usage_item');
+        expect(request.params).toMatchObject({
+          sessionId: 's-1',
+          category: 'systemPrompt',
+          maxBytes: '1.5',
+        });
+        return jsonResponse(200, {
+          jsonrpc: '2.0',
+          id: request.id,
+          error: { code: -32602, message: 'Invalid context item parameters' },
+        });
+      },
+    });
+    const transport = new AcpHttpTransport('http://d', undefined, fetch);
+    const client = new DaemonClient({ baseUrl: 'http://d', transport });
+    try {
+      await expect(
+        client.sessionContextUsageItem('s-1', {
+          category: 'systemPrompt',
+          maxBytes: 1.5,
+        }),
+      ).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining('Invalid context item parameters'),
+      });
+    } finally {
+      transport.dispose();
+    }
+  });
+
+  it.each([
+    ['maxBytes=1e5', '1e5'],
+    ['maxBytes=', ''],
+  ])(
+    'forwards malformed context-item query %s for daemon validation as 400',
+    async (query, expected) => {
+      const { fetch } = initAwareFetch({
+        subsequentReply: ({ body }) => {
+          const request = JSON.parse(body!);
+          expect(request.method).toBe('_qwen/session/context_usage_item');
+          expect(request.params).toMatchObject({
+            sessionId: 's-1',
+            category: 'systemPrompt',
+            maxBytes: expected,
+          });
+          return jsonResponse(200, {
+            jsonrpc: '2.0',
+            id: request.id,
+            error: {
+              code: -32602,
+              message: 'Invalid context item parameters',
+            },
+          });
+        },
+      });
+      const transport = new AcpHttpTransport('http://d', undefined, fetch);
+      try {
+        const response = await transport.fetch(
+          `http://d/session/s-1/context-usage/item?category=systemPrompt&${query}`,
+          { method: 'GET' },
+        );
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({
+          error: 'Invalid context item parameters',
+        });
+      } finally {
+        transport.dispose();
+      }
+    },
+  );
+
   it('maps SDK requireIdle close through ACP HTTP to 409 busy and 204 success', async () => {
     let busy = true;
     const { fetch, calls } = initAwareFetch({

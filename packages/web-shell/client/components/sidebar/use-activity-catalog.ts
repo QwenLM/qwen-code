@@ -267,12 +267,10 @@ export function useActivityCatalog({
             : [...result.unarchived, ...result.alreadyActive];
         if (!succeeded.includes(entry.session.sessionId))
           throw new Error('Session archive operation failed.');
-        store.patchSession(
-          entry.session.workspaceCwd,
-          entry.session.sessionId,
-          { isArchived: !undo },
-        );
-        store.invalidateWorkspace(entry.session.workspaceCwd);
+        const { sessionId, workspaceCwd } = entry.session;
+        if (undo) store.unmarkSessionsArchived([sessionId], workspaceCwd);
+        else store.markSessionsArchived([sessionId], workspaceCwd);
+        store.invalidateWorkspace(workspaceCwd);
         if (
           !undo &&
           latest.current.owner === owner &&

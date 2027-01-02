@@ -48,11 +48,13 @@ import {
 } from './context-token-counter.js';
 import {
   DEFAULT_GUARDED_JSON_NODES,
+  MAX_SAFE_JSON_NODES,
   safeArrayLength,
   safeIsArray,
   safeReadOwn,
   safeUnboxString,
   walkGuardedJson,
+  type GuardedJsonBudget,
 } from './context-json-sanitize.js';
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
@@ -299,14 +301,23 @@ function measureTailSkillListings(
 }
 
 type StartupKind = ContextStartupDetail['kind'];
-const startupLabels: Record<StartupKind, string> = {
-  mcp_instructions: 'MCP server instructions',
-  agent_roster: 'Agent roster',
-  environment: 'Environment',
-  git_snapshot: 'Git snapshot',
-  deferred_tools: 'Deferred tools',
-  other: 'Other',
-};
+function startupLabel(kind: StartupKind): string {
+  switch (kind) {
+    case 'mcp_instructions':
+      return t('MCP server instructions');
+    case 'agent_roster':
+      return t('Agent roster');
+    case 'environment':
+      return t('Environment');
+    case 'git_snapshot':
+      return t('Git snapshot');
+    case 'deferred_tools':
+      return t('Deferred tools');
+    case 'other':
+    default:
+      return t('Other');
+  }
+}
 
 function startupKind(text: string): StartupKind {
   const body = text.replace(/^<system-reminder>\s*/, '');
@@ -369,7 +380,7 @@ function measureStartupPrelude(
           detail: {
             kind,
             key: `${kind}:${ordinal}`,
-            label: startupLabels[kind],
+            label: startupLabel(kind),
             tokens,
           },
         });
@@ -393,21 +404,42 @@ function measureStartupPrelude(
  * media is charged through the same resolution-aware estimator core uses
  * for the carrier (`estimatePartChars` in `compactionInputSlimming`).
  */
-const MAX_SAFE_JSON_NODES = 250_000;
 const MAX_SAFE_JSON_CHARS = 4 * 1024 * 1024;
 
-export function safeJsonStringify(value: unknown, space?: number): string {
+function safeJsonStringifyWithMeta(
+  value: unknown,
+  space?: number,
+): { text: string; omittedChars: number } {
+  const budget: GuardedJsonBudget = {
+    remaining: MAX_SAFE_JSON_NODES,
+    chars: MAX_SAFE_JSON_CHARS,
+  };
   try {
-    const prepared = walkGuardedJson(value, {
-      budget: {
-        remaining: MAX_SAFE_JSON_NODES,
-        chars: MAX_SAFE_JSON_CHARS,
-      },
-    });
-    return JSON.stringify(prepared, null, space) ?? 'null';
+    const prepared = walkGuardedJson(value, { budget });
+    return {
+      text: JSON.stringify(prepared, null, space) ?? 'null',
+      omittedChars: budget.omittedChars ?? 0,
+    };
   } catch {
-    return '"(unserializable)"';
+    return { text: '"(unserializable)"', omittedChars: 0 };
   }
+}
+
+export function safeJsonStringify(value: unknown, space?: number): string {
+  return safeJsonStringifyWithMeta(value, space).text;
+}
+
+export function estimateSafeJsonTokens(
+  value: unknown,
+  countText: CountText,
+  space?: number,
+): number {
+  const { text, omittedChars } = safeJsonStringifyWithMeta(value, space);
+  const measured = countText(text);
+  if (omittedChars <= 0 || measured <= 0 || text.length === 0) {
+    return measured;
+  }
+  return measured + Math.ceil((measured * omittedChars) / text.length);
 }
 
 export function safeMediaPartForEstimate(part: Part): Part {
@@ -460,12 +492,13 @@ export function estimateFunctionResponseTokens(
   countText: CountText,
 ): number {
   const response = part.functionResponse as unknown as Record<string, unknown>;
-  let tokens = countText(
-    safeJsonStringify({
+  let tokens = estimateSafeJsonTokens(
+    {
       id: safeReadOwn(response, 'id'),
       name: safeReadOwn(response, 'name'),
       response: safeReadOwn(response, 'response'),
-    }),
+    },
+    countText,
   );
   // Same carrier core's slimmer strips, read the same way.
   const nested = safeReadOwn(response, 'parts');
@@ -579,7 +612,7 @@ function estimateConversationTokens(
           ) / TOKEN_TO_CHAR_RATIO,
         );
       } else if (part.functionCall) {
-        tokens += countText(safeJsonStringify(part.functionCall));
+        tokens += estimateSafeJsonTokens(part.functionCall, countText);
       } else if (part.functionResponse) {
         const responseName = safeReadOwn(
           part.functionResponse as unknown as Record<string, unknown>,

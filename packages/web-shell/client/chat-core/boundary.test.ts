@@ -14,6 +14,10 @@ const PACKAGE_ROOT = path.resolve(__dirname, '../..');
 const CLIENT_ROOT = path.resolve(__dirname, '..');
 const CHAT_CORE_DIR = __dirname;
 const MANAGED_HOST_ENTRY = path.join(CLIENT_ROOT, 'managed-host.tsx');
+const CONTEXT_USAGE_VIEW_FILE = path.join(
+  CLIENT_ROOT,
+  'components/artifacts/contextUsageView.ts',
+);
 
 const NON_CODE_ASSET_RE =
   /\.(?:css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|eot)$/i;
@@ -556,14 +560,27 @@ function findControllerKindAccesses(
   return [...lines].sort((a, b) => a - b);
 }
 
-function findChatCoreDaemonViolations(rootDir: string): {
+function findChatCoreDaemonViolations(
+  rootDir: string,
+  extraFiles: readonly string[] = [],
+): {
   files: string[];
   violations: string[];
 } {
-  const files = listSourceFilesRecursively(rootDir);
+  const rootFiles = listSourceFilesRecursively(rootDir);
+  const entries = [
+    ...rootFiles.map((file) => ({ file, fullPath: path.join(rootDir, file) })),
+    ...extraFiles.map((fullPath) => {
+      const resolved = path.resolve(fullPath);
+      return {
+        file: path.relative(rootDir, resolved).replace(/\\/g, '/'),
+        fullPath: resolved,
+      };
+    }),
+  ];
+  const files = entries.map((entry) => entry.file);
   const violations: string[] = [];
-  for (const file of files) {
-    const fullPath = path.join(rootDir, file);
+  for (const { file, fullPath } of entries) {
     const sourceText = fs.readFileSync(fullPath, 'utf8');
     for (const { specifier, isUnresolvedDynamic } of extractModuleSpecifiers(
       fullPath,
@@ -713,6 +730,36 @@ describe('chat-core and managed-host boundary guards', () => {
     expect(files.length).toBeGreaterThan(0);
     expect(files.some((f) => /\.test\.(?:[cm]?[jt]sx?)$/.test(f))).toBe(false);
     expect(violations).toEqual([]);
+  });
+
+  it('enforces zero daemon imports in the backend-neutral contextUsageView contract', () => {
+    const { files, violations } = findChatCoreDaemonViolations(CHAT_CORE_DIR, [
+      CONTEXT_USAGE_VIEW_FILE,
+    ]);
+    expect(files).toContain('../components/artifacts/contextUsageView.ts');
+    expect(violations).toEqual([]);
+  });
+
+  it('reports daemon imports in extra guarded files', () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'context-view-guard-'),
+    );
+    try {
+      const coreDir = path.join(tempDir, 'core');
+      const artifactsDir = path.join(tempDir, 'artifacts');
+      fs.mkdirSync(coreDir, { recursive: true });
+      fs.mkdirSync(artifactsDir, { recursive: true });
+      const badView = path.join(artifactsDir, 'BadView.ts');
+      fs.writeFileSync(
+        badView,
+        "import type { DaemonClient } from '@qwen-code/sdk/daemon';\nexport type X = DaemonClient;\n",
+      );
+      expect(
+        findChatCoreDaemonViolations(coreDir, [badView]).violations,
+      ).toEqual(['../artifacts/BadView.ts => @qwen-code/sdk/daemon']);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('enforces zero controller.kind reads across chat-core/**', () => {

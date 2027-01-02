@@ -11,8 +11,11 @@ import {
   type ServeSessionContextUsageItemStatus,
 } from '@qwen-code/acp-bridge/status';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { readContextUsageItem } from '../ui/commands/context-inspector.js';
 import { sessionWorkspaceRoot, workspaceCwd } from './workspace-settings.js';
+
+const debugLogger = createDebugLogger('ACP_AGENT');
 
 export async function getSessionContextUsageItem(
   params: Record<string, unknown>,
@@ -32,7 +35,12 @@ export async function getSessionContextUsageItem(
       errorKind: 'untrusted_workspace',
     });
   }
-  const item = await readContextUsageItem(config, options).catch(() => {
+  const item = await readContextUsageItem(config, options).catch((error) => {
+    debugLogger.warn(
+      `Context item read failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
     throw RequestError.internalError(undefined, 'Context item read failed');
   });
   if (!item) {
