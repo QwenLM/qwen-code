@@ -313,6 +313,61 @@ describe('web preview App integration', () => {
     view.unmount();
   });
 
+  it('does not resurrect a non-preview tab closed while restored tabs await', async () => {
+    const tasks =
+      deferred<Awaited<ReturnType<typeof mockSessionActions.getTasks>>>();
+    mockSessionActions.getTasks.mockReturnValue(tasks.promise);
+    mockConnection.capabilities.features = ['session_tasks'];
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'artifact:foo',
+          tabs: [
+            {
+              id: 'artifact:foo',
+              kind: 'artifact',
+              artifactId: 'foo',
+              title: 'Artifact',
+            },
+            {
+              id: 'scheduled:1',
+              kind: 'scheduled_task',
+              title: 'Scheduled task',
+              toolCallId: 'scheduled:session:cron:task-1',
+            },
+          ],
+        },
+      }),
+    );
+    const view = renderApp({ rightPanel: { items: ['webPreview'] } });
+    await flush();
+    await flush();
+    expect(mockSessionActions.getTasks).toHaveBeenCalled();
+    expect(testState.latestArtifactPanelProps).not.toBeNull();
+    await act(async () => {
+      testState.latestArtifactPanelProps!.onOpenArtifact!('foo');
+    });
+    await flush();
+    await act(async () => {
+      testState.latestArtifactPanelProps!.onCloseTab!('artifact:foo');
+    });
+    await flush();
+    await act(async () => {
+      tasks.resolve({ v: 1, sessionId: 'session-1', now: 1, tasks: [] });
+      await tasks.promise;
+    });
+    await flush();
+    expect(storedPanelState()?.tabs?.map((tab) => tab['id'])).not.toContain(
+      'artifact:foo',
+    );
+    expect(
+      view.container.querySelector('button[aria-label="Close Artifact"]'),
+    ).toBeNull();
+    view.unmount();
+  });
+
   it('updates the reused live tab title from a later turn', async () => {
     mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
     mockConnection.workspaceCwd = '/tmp/project';

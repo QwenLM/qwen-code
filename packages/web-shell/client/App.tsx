@@ -6409,9 +6409,11 @@ export function App({
   }, []);
   const sideTaskCatalogRequestGenerationRef = useRef(0);
   const removedSideTaskSessionIdsRef = useRef(new Set<string>());
+  const closedDuringRestoreTabIdsRef = useRef(new Set<string>());
   useLayoutEffect(() => {
     sideTaskCatalogRequestGenerationRef.current += 1;
     removedSideTaskSessionIdsRef.current.clear();
+    closedDuringRestoreTabIdsRef.current.clear();
     setSideTaskCatalog({ items: [], loaded: false });
   }, [logicalSessionKey]);
   const optimisticSideTaskIdsRef = useRef(new Set<string>());
@@ -9048,10 +9050,12 @@ export function App({
         currentById,
         tabsOpenedDuringRestore,
         removedSideTaskSessionIds: removedSideTaskSessionIdsRef.current,
+        closedTabIds: closedDuringRestoreTabIdsRef.current,
         splitViewSettled: splitViewSettledRef.current,
         mainView: mainViewRef.current,
         splitSessionIds: splitSessionIdsRef.current,
       });
+      closedDuringRestoreTabIdsRef.current.clear();
       const reclaimEmptiedPanel =
         mergedTabs.length === 0 && candidateTabs.length > 0;
       const activeTabId = mergedTabs.some(
@@ -9100,6 +9104,7 @@ export function App({
       if (cancelled) return;
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
+      closedDuringRestoreTabIdsRef.current.clear();
       console.warn('[web-shell] failed to restore right panel:', error);
     });
     return () => {
@@ -9745,6 +9750,9 @@ export function App({
       const key = artifactPanelSessionIdRef.current;
       if (key && artifactPanelRestoredSessionKeyRef.current !== key) {
         // Normal panel persistence is suspended until restore completes.
+        for (const tabId of tabIds) {
+          closedDuringRestoreTabIdsRef.current.add(tabId);
+        }
         removePendingPreviews(
           artifactPanelStateBySessionRef.current.get(key),
           tabIds,

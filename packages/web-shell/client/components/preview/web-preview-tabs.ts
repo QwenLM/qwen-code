@@ -126,6 +126,7 @@ export function restoreArtifactPanelTabs({
   currentById,
   tabsOpenedDuringRestore,
   removedSideTaskSessionIds,
+  closedTabIds,
   splitViewSettled,
   mainView,
   splitSessionIds,
@@ -134,11 +135,13 @@ export function restoreArtifactPanelTabs({
   currentById: ReadonlyMap<string, ArtifactPanelTab>;
   tabsOpenedDuringRestore: readonly ArtifactPanelTab[];
   removedSideTaskSessionIds: ReadonlySet<string>;
+  closedTabIds: ReadonlySet<string>;
   splitViewSettled: boolean;
   mainView: unknown;
   splitSessionIds: readonly string[];
 }): ArtifactPanelTab[] {
   const merged = candidateTabs.filter((tab) => {
+    if (closedTabIds.has(tab.id)) return false;
     // Another tab's async restore may have captured this preview before close.
     if (tab.kind === 'web_preview' && !currentById.has(tab.id)) return false;
     if (
