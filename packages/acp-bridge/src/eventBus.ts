@@ -87,6 +87,8 @@ export interface BridgeEvent {
   v: typeof EVENT_SCHEMA_VERSION;
   /** Frame type: `session_update`, `client_evicted`, or daemon-pushed events. */
   type: string;
+  /** Set only by the workspace publishers when fanning out across session buses. */
+  workspaceBroadcast?: true;
   /** Frame payload — opaque JSON. */
   data: unknown;
   /**

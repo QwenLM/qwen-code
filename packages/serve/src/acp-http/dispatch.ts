@@ -6413,6 +6413,7 @@ export class AcpDispatcher {
         conn.sendSession(
           sessionId,
           notification(`${QWEN_METHOD_NS}notify`, {
+            sessionId,
             kind: 'stream_error',
             error: errMsg(err),
           }),
@@ -6598,6 +6599,7 @@ export class AcpDispatcher {
         conn.sendSession(
           sessionId,
           notification(`${QWEN_METHOD_NS}notify`, {
+            sessionId,
             kind: event.type,
             data: event.data,
           }),
@@ -6612,6 +6614,7 @@ export class AcpDispatcher {
             // Spread first so a stray `kind` in event.data can't shadow the
             // discriminator the client's error handler keys on.
             ...(event.data as object),
+            sessionId,
             kind: 'stream_error',
           }),
           // Pass the bus cursor through if present; a synthetic terminal frame
@@ -6621,14 +6624,15 @@ export class AcpDispatcher {
         return;
       }
       default: {
-        // client_evicted / slow_client_warning / state_resync_required /
-        // model_switched / approval_mode_changed / … → opaque qwen notify.
+        // Only explicit workspace fan-out may omit the session. New event
+        // types on a session bus are private to that session by default.
         // `event.id` is undefined for the synthetic control frames (no SSE
         // `id:` line, so they don't burn a slot in the resume sequence) and
         // set for ring-backed daemon events.
         conn.sendSession(
           sessionId,
           notification(`${QWEN_METHOD_NS}notify`, {
+            ...(event.workspaceBroadcast ? {} : { sessionId }),
             kind: event.type,
             data: event.data,
           }),
