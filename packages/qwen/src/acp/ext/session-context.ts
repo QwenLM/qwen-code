@@ -27,6 +27,7 @@ import {
 } from '@qwen-code/core';
 import { deriveProviders } from '../../legacy-providers.js';
 import { normalizeProtocol } from '../../legacy-settings-keys.js';
+import type { RecordedModel } from '../../legacy-transcript/types.js';
 import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 import { buildSessionModesData } from './session-approval-mode.js';
@@ -691,6 +692,26 @@ export async function buildSessionModelsData(
     currentModelId,
     availableModels,
   };
+}
+
+/**
+ * The model of a live session's catalog that a 0.x session was set to.
+ * Undefined unless exactly one fits what 0.x recorded: with a guess, the
+ * conversation could be sent to another service.
+ */
+export function findRecordedModel(
+  models: readonly SessionModelEntry[],
+  recorded: RecordedModel,
+): string | undefined {
+  const modelId = recorded.modelId.replace(/^(?:\$runtime\|[^|]*\|)+/, '');
+  const endpoint = computeChannelEndpointDigest(recorded.baseUrl);
+  const matches = models.filter(
+    ({ _meta: meta = {} }) =>
+      meta['baseModelId'] === modelId &&
+      sameOrCompatibleAuthType(recorded.authType, String(meta['authType'])) &&
+      (endpoint === undefined || meta['channelBaseUrlDigest'] === endpoint),
+  );
+  return matches.length === 1 ? matches[0]!.modelId : undefined;
 }
 
 export async function buildSessionReasoningEffortOption(

@@ -18,8 +18,10 @@ import {
   resolveEffectiveCwd,
   resolveLegacyAndHarnessConfigHomes,
   resolveProjectTranscriptDirs,
+  sanitizeLegacyCwd,
 } from './legacy-paths.js';
 import { isManagedSessionFile } from './legacy-reader.js';
+import type { RecordedModel } from './types.js';
 
 export const DEFAULT_LARGE_SESSION_NOTICE_BYTES = 10 * 1024 * 1024; // 10 MiB
 
@@ -317,6 +319,61 @@ export function materializeLegacySessionByTarget(
     sessionId: match.sessionId,
     migrated: res.status === 'migrated',
   };
+}
+
+/**
+ * Converts one 0.x session of `cwd` for the daemon, which restores it by id.
+ * `none` means there is nothing to convert: the session is already converted,
+ * or it is not a 0.x session of this project.
+ */
+export function materializeLegacySessionById(
+  sessionId: string,
+  options: {
+    readonly cwd: string;
+    readonly argv?: readonly string[];
+    readonly env?: NodeJS.ProcessEnv;
+  },
+): {
+  readonly status: 'converted' | 'none' | 'managed';
+  readonly recordedModel?: RecordedModel;
+} {
+  if (!UUID_PATTERN.test(sessionId)) return { status: 'none' };
+  const { cwd, argv = process.argv.slice(2), env } = options;
+  const { legacyRuntimeDir, harnessConfigHomeDir } =
+    resolveLegacyAndHarnessConfigHomes(argv, env, undefined, cwd);
+  // The daemon reads and deletes sessions under the runtime directory only, so
+  // a converted copy elsewhere would outlive its deletion.
+  if (legacyRuntimeDir !== harnessConfigHomeDir) return { status: 'none' };
+  const dirs = resolveProjectTranscriptDirs(legacyRuntimeDir, cwd);
+  const srcPath = path.join(dirs.legacyChatsDir, `${sessionId}.jsonl`);
+  const dstPath = path.join(dirs.harnessProjectDir, `${sessionId}.jsonl`);
+  if (!fs.existsSync(srcPath) || fs.existsSync(dstPath)) {
+    return { status: 'none' };
+  }
+  // `foo-bar` and `foo_bar` share a directory. Another name means a worktree
+  // or a moved project, which 0.x keeps here on purpose.
+  const probe = probeFirstRecordCwd(srcPath);
+  if (
+    probe.kind === 'cwd' &&
+    sanitizeLegacyCwd(probe.cwd) === sanitizeLegacyCwd(cwd) &&
+    !belongsToCurrentProject(probe.cwd, cwd)
+  ) {
+    return { status: 'none' };
+  }
+  const { status, recordedModel } = materializeLegacySession({
+    sessionId,
+    srcPath,
+    dstPath,
+    legacyChatsDir: dirs.legacyChatsDir,
+    legacySubagentsDir: dirs.legacySubagentsDir,
+    harnessProjectDir: dirs.harnessProjectDir,
+    fallbackCwd: cwd,
+    omitRuntimeConfig: true,
+  });
+  if (status === 'skipped-managed') return { status: 'managed' };
+  return status === 'migrated'
+    ? { status: 'converted', recordedModel }
+    : { status: 'none' };
 }
 
 /**

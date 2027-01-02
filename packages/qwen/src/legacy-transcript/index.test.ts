@@ -12,6 +12,7 @@ import {
   filterMergedSessions,
   listMergedSessions,
   materializeCatalogItem,
+  materializeLegacySessionById,
   materializeLegacySessionByTarget,
   parseMigrationIntent,
   prepareLegacyTranscripts,
@@ -464,5 +465,129 @@ describe('prepareLegacyTranscripts & on-demand catalog', () => {
       env: { QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome },
     });
     expect(items.map((i) => i.sessionId)).toEqual([ownHarnessId]);
+  });
+
+  describe('materializeLegacySessionById', () => {
+    const id = 'abababab-abab-4bab-8bab-abababababab';
+    const prompt = {
+      uuid: 'u1',
+      type: 'user',
+      executionContext: { modelId: 'prompt-model', authType: 'anthropic' },
+      message: { role: 'user', parts: [{ text: 'hi' }] },
+    };
+    const answer = {
+      uuid: 'a1',
+      type: 'assistant',
+      model: 'fallback-model',
+      message: { role: 'model', parts: [{ text: 'hello' }] },
+    };
+    const setModel = {
+      uuid: 's1',
+      type: 'system',
+      subtype: 'session_model',
+      systemPayload: {
+        modelId: 'set-model',
+        authType: 'openai',
+        baseUrl: 'http://a/v1',
+      },
+    };
+
+    function writeSession(
+      records: Array<{ uuid: string } & Record<string, unknown>>,
+      cwd = projectCwd,
+    ) {
+      const dirs = resolveProjectTranscriptDirs(configHome, cwd);
+      const srcPath = path.join(dirs.legacyChatsDir, `${id}.jsonl`);
+      fs.mkdirSync(dirs.legacyChatsDir, { recursive: true });
+      fs.writeFileSync(
+        srcPath,
+        records
+          .map(
+            (record, i) =>
+              `${JSON.stringify({ parentUuid: records[i - 1]?.uuid ?? null, sessionId: id, cwd, ...record })}\n`,
+          )
+          .join(''),
+      );
+      return {
+        srcPath,
+        dstPath: path.join(dirs.harnessProjectDir, `${id}.jsonl`),
+      };
+    }
+
+    const convert = (env: NodeJS.ProcessEnv = {}, sessionId = id) =>
+      materializeLegacySessionById(sessionId, {
+        cwd: projectCwd,
+        argv: [],
+        env: { QWEN_HOME: configHome, QWEN_CONFIG_DIR: configHome, ...env },
+      });
+
+    it('converts a session once and leaves its model to the caller', () => {
+      const { srcPath, dstPath } = writeSession([setModel, prompt, answer]);
+      const before = fs.readFileSync(srcPath, 'utf8');
+
+      expect(convert()).toEqual({
+        status: 'converted',
+        recordedModel: {
+          modelId: 'set-model',
+          authType: 'openai',
+          baseUrl: 'http://a/v1',
+        },
+      });
+      const converted = fs.readFileSync(dstPath, 'utf8');
+      expect(converted).toContain('hello');
+      expect(converted).not.toContain('runtime-config');
+      expect(fs.readFileSync(srcPath, 'utf8')).toBe(before);
+
+      expect(convert()).toEqual({ status: 'none' });
+      expect(fs.readFileSync(dstPath, 'utf8')).toBe(converted);
+    });
+
+    it.each([
+      [
+        'the prompts',
+        [prompt, answer],
+        { modelId: 'prompt-model', authType: 'anthropic' },
+      ],
+      [
+        'the replies',
+        [{ ...prompt, executionContext: undefined }, answer],
+        { modelId: 'fallback-model' },
+      ],
+    ])(
+      'without a model setting takes it from %s',
+      (_, records, recordedModel) => {
+        writeSession(records);
+        expect(convert()).toEqual({ status: 'converted', recordedModel });
+      },
+    );
+
+    it('leaves a session of a project with the same directory name', () => {
+      const other = projectCwd.replace(/[^a-zA-Z0-9]([a-zA-Z0-9]+)$/, '_$1');
+      expect(other).not.toBe(projectCwd);
+      const { dstPath } = writeSession([prompt], other);
+      expect(convert()).toEqual({ status: 'none' });
+      expect(fs.existsSync(dstPath)).toBe(false);
+    });
+
+    it('converts nothing when the daemon reads another directory', () => {
+      const { srcPath, dstPath } = writeSession([prompt]);
+      const configDir = path.join(tmpDir, 'kernel-config');
+      expect(convert({ QWEN_CONFIG_DIR: configDir })).toEqual({
+        status: 'none',
+      });
+      expect(fs.existsSync(srcPath)).toBe(true);
+      expect(fs.existsSync(dstPath)).toBe(false);
+      expect(fs.existsSync(configDir)).toBe(false);
+    });
+
+    it('reports a managed session and ignores an id that is none', () => {
+      const { dstPath } = writeSession([
+        { uuid: 'h1', type: 'system', subtype: 'managed_session_header_v1' },
+        prompt,
+      ]);
+      expect(convert()).toEqual({ status: 'managed' });
+      expect(fs.existsSync(dstPath)).toBe(false);
+      expect(convert({}, '../escape')).toEqual({ status: 'none' });
+    });
   });
 });

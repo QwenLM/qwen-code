@@ -12,6 +12,7 @@ import type {
   LegacyTitleSidecar,
   LegacyWorktreeSidecar,
   ParsedLegacySession,
+  RecordedModel,
 } from './types.js';
 
 const HEAD_PROBE_BYTES = 4096;
@@ -282,6 +283,10 @@ export function readLegacySession(
         readonly timestampMs: number;
       }
     | undefined;
+  // A reply names the model that served it, which can be a fallback. These two
+  // name the model the session was set to.
+  let sessionModel: RecordedModel | undefined;
+  let promptModel: RecordedModel | undefined;
   let latestWorkflowMode: 'coordinator' | 'normal' | undefined;
   let latestWorktree: LegacyWorktreeSidecar | undefined;
 
@@ -332,6 +337,9 @@ export function readLegacySession(
           typeof rec.systemPayload?.['contextWindowSize'] === 'number'
             ? rec.systemPayload['contextWindowSize']
             : rec.contextWindowSize;
+        if (modelId) {
+          sessionModel = toRecordedModel(modelId, rec.systemPayload);
+        }
         if (modelId || contextWindow) {
           latestModel = {
             modelId,
@@ -348,6 +356,12 @@ export function readLegacySession(
           latestWorkflowMode = enabled ? 'coordinator' : 'normal';
         }
       } else if (rec.executionContext?.modelId || rec.model) {
+        if (rec.executionContext?.modelId) {
+          promptModel = toRecordedModel(
+            rec.executionContext.modelId,
+            rec.executionContext,
+          );
+        }
         latestModel = {
           modelId: rec.model ?? rec.executionContext?.modelId,
           contextWindow: rec.contextWindowSize ?? latestModel?.contextWindow,
@@ -430,9 +444,25 @@ export function readLegacySession(
     rewindTimestampMs,
     title: resolvedTitle,
     model: latestModel,
+    recordedModel:
+      sessionModel ??
+      promptModel ??
+      (latestModel?.modelId ? { modelId: latestModel.modelId } : undefined),
     workflowMode: latestWorkflowMode,
     worktree: latestWorktree,
     fileHistorySnapshots,
+  };
+}
+
+function toRecordedModel(
+  modelId: string,
+  route: { readonly authType?: unknown; readonly baseUrl?: unknown } = {},
+): RecordedModel {
+  const { authType, baseUrl } = route;
+  return {
+    modelId,
+    ...(typeof authType === 'string' ? { authType } : {}),
+    ...(typeof baseUrl === 'string' ? { baseUrl } : {}),
   };
 }
 

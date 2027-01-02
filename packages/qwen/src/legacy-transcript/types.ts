@@ -119,6 +119,13 @@ export interface LegacyWorktreeSidecar {
   enteredExisting?: boolean;
 }
 
+/** The model a 0.x session was set to, as 0.x names it. */
+export interface RecordedModel {
+  readonly modelId: string;
+  readonly authType?: string;
+  readonly baseUrl?: string;
+}
+
 export interface ParsedLegacySession {
   readonly sessionId: string;
   readonly cwd?: string;
@@ -134,6 +141,7 @@ export interface ParsedLegacySession {
     readonly contextWindow?: number;
     readonly timestampMs: number;
   };
+  readonly recordedModel?: RecordedModel;
   readonly workflowMode?: 'coordinator' | 'normal';
   readonly worktree?: LegacyWorktreeSidecar;
   readonly fileHistorySnapshots: readonly LegacyFileHistorySnapshot[];

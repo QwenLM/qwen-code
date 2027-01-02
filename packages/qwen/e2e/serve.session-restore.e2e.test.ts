@@ -6,6 +6,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -442,5 +443,99 @@ describe('qwen serve missing-session load and archive-generation cleanup', () =>
     });
     expect(followup.status).toBe(200);
     expect(serve.output()).not.toContain('ndjson_invalid_message');
+  });
+});
+
+describe('qwen serve with a session that 0.x recorded', () => {
+  it('continues it with its context and model, and deletes both copies', async () => {
+    const sandbox = await newSandbox();
+    const fake = await startFakeModel([
+      reply('second answer'),
+      reply('third answer'),
+    ]);
+    onTestFinished(() => fake.close());
+    const entry = (id: string) => ({
+      id,
+      baseUrl: fake.baseUrl,
+      envKey: 'FAKE_KEY',
+    });
+    await sandbox.writeUserSettings({
+      env: { FAKE_KEY: 'test' },
+      modelProviders: { openai: [entry('other-model'), entry('fake-model')] },
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'other-model' },
+    });
+    const id = await sandbox.seedLegacySession('text');
+    const legacyFile = path.join(legacyChatsDir(sandbox), `${id}.jsonl`);
+    const last = readFileSync(legacyFile, 'utf8').trim().split('\n').at(-1)!;
+    appendFileSync(
+      legacyFile,
+      `${JSON.stringify({
+        uuid: 'set-model',
+        parentUuid: (JSON.parse(last) as { uuid: string }).uuid,
+        sessionId: id,
+        cwd: sandbox.project,
+        type: 'system',
+        subtype: 'session_model',
+        systemPayload: {
+          modelId: 'fake-model',
+          authType: 'openai',
+          baseUrl: fake.baseUrl,
+        },
+      })}\n`,
+    );
+    const recorded = readFileSync(legacyFile, 'utf8');
+
+    const load = (url: string) =>
+      until('POST /session/:id/load', async () => {
+        const res = await request(`${url}/session/${id}/load`, 'POST', {});
+        return res.status === 503 ? undefined : res;
+      });
+    const prompt = async (url: string, text: string, answered: number) => {
+      const res = await request(`${url}/session/${id}/prompt`, 'POST', {
+        prompt: [{ type: 'text', text }],
+      });
+      expect(res.status).toBe(202);
+      await until(`the answer to ${text}`, async () => {
+        const status = await request(`${url}/session/${id}/status`, 'GET');
+        const body = (await status.json()) as { hasActivePrompt?: boolean };
+        return (
+          (body.hasActivePrompt === false &&
+            fake.requests.length >= answered) ||
+          undefined
+        );
+      });
+      return fake.requests[answered - 1]!;
+    };
+
+    const first = await startServe(sandbox);
+    const loaded = await load(first.url);
+    expect(loaded.status).toBe(200);
+    expect(await loaded.json()).toMatchObject({
+      state: { models: { currentModelId: 'openai/fake-model' } },
+    });
+    const second = await prompt(first.url, 'second question', 1);
+    expect(second.model).toBe('fake-model');
+    expect(second.messages.map(({ role }) => role)).toContain('assistant');
+    expect(readFileSync(legacyFile, 'utf8')).toBe(recorded);
+
+    const exited = new Promise((resolve) => first.child.once('exit', resolve));
+    first.child.kill('SIGTERM');
+    await exited;
+
+    const restarted = await startServe(sandbox);
+    expect((await load(restarted.url)).status).toBe(200);
+    const third = await prompt(restarted.url, 'third question', 2);
+    expect(third.model).toBe('fake-model');
+    expect(JSON.stringify(third.messages)).toContain('second answer');
+
+    const deleted = await request(`${restarted.url}/sessions/delete`, 'POST', {
+      sessionIds: [id],
+    });
+    expect(await deleted.json()).toMatchObject({ removed: [id] });
+    expect(
+      findFilesBySuffix(path.join(sandbox.home, '.qwen'), `${id}.jsonl`),
+    ).toEqual([]);
+    expect((await load(restarted.url)).status).toBe(404);
   });
 });

@@ -11,7 +11,11 @@ import {
   type ResumeSessionRequest,
 } from '@agentclientprotocol/sdk';
 import { AcpServer } from '@qwen-code/cli/acp';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveProjectTranscriptDirs } from '../legacy-transcript/legacy-paths.js';
 import {
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
@@ -146,5 +150,162 @@ describe('session/load and session/resume error normalization', () => {
     expect(rpcErr.code).toBe(-32603);
     expect(Buffer.byteLength(rpcErr.message, 'utf8')).toBeLessThanOrEqual(1024);
     expect(rpcErr.message.endsWith('...')).toBe(true);
+  });
+});
+
+describe('restoring a session that 0.x recorded', () => {
+  let root: string;
+  let cwd: string;
+  let dirs: ReturnType<typeof resolveProjectTranscriptDirs>;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-legacy-restore-'));
+    cwd = path.join(root, 'project');
+    const home = path.join(root, 'qwen-home');
+    vi.stubEnv('QWEN_HOME', home);
+    vi.stubEnv('QWEN_CONFIG_DIR', home);
+    vi.stubEnv('QWEN_RUNTIME_DIR', undefined);
+    dirs = resolveProjectTranscriptDirs(home, cwd);
+    fs.mkdirSync(dirs.legacyChatsDir, { recursive: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function record(modelId: string, first: object = {}) {
+    const base = { sessionId: SESSION_ID, cwd };
+    const records = [
+      {
+        uuid: 's',
+        parentUuid: null,
+        type: 'system',
+        subtype: 'session_model',
+        systemPayload: { modelId, authType: 'openai' },
+        ...first,
+      },
+      {
+        uuid: 'u',
+        parentUuid: 's',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      },
+    ];
+    fs.writeFileSync(
+      path.join(dirs.legacyChatsDir, `${SESSION_ID}.jsonl`),
+      records.map((r) => `${JSON.stringify({ ...base, ...r })}\n`).join(''),
+    );
+  }
+
+  function setup({ daemonChild = true, cliModel = '' } = {}) {
+    const { server, live, manager } = setupQwenAcpServer({
+      parentCapability: daemonChild ? 'secret' : undefined,
+    });
+    let model = 'openai/startup';
+    const config = {
+      getModel: () => model,
+      getCliModel: () => cliModel || undefined,
+      getPermissionMode: () => 'default',
+      isPlanMode: () => false,
+      getModelProviderManager: () => ({
+        listModels: async () =>
+          ['openai/startup', 'openai/recorded'].map((key) => ({
+            key,
+            source: 'openai',
+            capabilities: {},
+          })),
+      }),
+    };
+    manager['get'] = (id: string) =>
+      live.has(id) ? { requireConfig: () => config } : undefined;
+    const setModel = vi.fn(
+      async (_ctx: unknown, _id: string, request: { model: string }) => {
+        model = request.model;
+      },
+    );
+    manager['setModel'] = setModel;
+    const internals = server as unknown as {
+      getCallContext: () => object;
+      sessions: Map<string, object>;
+    };
+    internals.getCallContext = () => ({});
+    const convertedPath = path.join(
+      dirs.harnessProjectDir,
+      `${SESSION_ID}.jsonl`,
+    );
+    const converted = () => fs.existsSync(convertedPath);
+    const seen: boolean[] = [];
+    const kernelRestore = async () => {
+      seen.push(converted());
+      live.add(SESSION_ID);
+      internals.sessions.set(SESSION_ID, { host: { dispose: async () => {} } });
+      return {
+        models: { currentModelId: 'openai/startup', availableModels: [] },
+      };
+    };
+    for (const method of ['loadSession', 'resumeSession'] as const) {
+      vi.spyOn(AcpServer.prototype, method).mockImplementation(kernelRestore);
+    }
+    const params = { sessionId: SESSION_ID, cwd, mcpServers: [] };
+    return { server, setModel, params, converted, seen };
+  }
+
+  it.each(['loadSession', 'resumeSession'] as const)(
+    'converts it before %s and continues on its model',
+    async (method) => {
+      record('recorded');
+      const { server, setModel, params, seen } = setup();
+
+      const { models } = await server[method](params);
+      expect(seen).toEqual([true]);
+      expect(models?.currentModelId).toBe('openai/recorded');
+      // For this session only: the user's default model stays as it is.
+      expect(setModel).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        SESSION_ID,
+        { model: 'openai/recorded', persisted: false },
+      );
+
+      // From then on the kernel's transcript has the model.
+      await server[method](params);
+      expect(setModel).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ['its model is not configured', 'gone', {}],
+    ['the server was started with a model', 'recorded', { cliModel: 'x' }],
+  ])('keeps the startup model when %s', async (_, modelId, options) => {
+    record(modelId);
+    const { server, setModel, params } = setup(options);
+    const { models } = await server.loadSession(params);
+    expect(models?.currentModelId).toBe('openai/startup');
+    expect(setModel).not.toHaveBeenCalled();
+  });
+
+  it('still opens the session when the model is refused', async () => {
+    record('recorded');
+    const { server, setModel, params } = setup();
+    setModel.mockRejectedValue(new Error('not allowed'));
+    const { models } = await server.loadSession(params);
+    expect(models?.currentModelId).toBe('openai/startup');
+  });
+
+  it('converts nothing for a client other than the daemon', async () => {
+    record('recorded');
+    const { server, params, converted } = setup({ daemonChild: false });
+    await server.loadSession(params);
+    expect(converted()).toBe(false);
+  });
+
+  it('says why a managed session cannot be restored', async () => {
+    record('recorded', { subtype: 'managed_session_header_v1' });
+    const { server, params, seen } = setup();
+    await expect(server.loadSession(params)).rejects.toMatchObject({
+      message: expect.stringContaining('managed engine'),
+      data: { code: 'MANAGED_SESSION_NOT_SUPPORTED', sessionId: SESSION_ID },
+    });
+    expect(seen).toEqual([]);
   });
 });

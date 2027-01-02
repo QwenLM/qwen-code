@@ -21,6 +21,7 @@ import type {
   LegacyUsageMetadata,
   LegacyWorktreeSidecar,
   ParsedLegacySession,
+  RecordedModel,
 } from './types.js';
 
 const ATTACHMENT_SYSTEM_SUBTYPES = new Set([
@@ -265,6 +266,7 @@ export function convertLegacySession(
   options: {
     readonly fallbackCwd: string;
     readonly fallbackTimestampIso?: string;
+    readonly omitRuntimeConfig?: boolean;
   },
 ): HarnessTranscriptEntry[] {
   const sessionCwd = parsed.cwd || options.fallbackCwd;
@@ -804,7 +806,7 @@ export function convertLegacySession(
     });
   }
 
-  if (parsed.model) {
+  if (parsed.model && !options.omitRuntimeConfig) {
     entries.push({
       type: 'runtime-config',
       sessionId: parsed.sessionId,
@@ -948,6 +950,8 @@ export interface MaterializeResult {
     | 'skipped-empty'
     | 'skipped-managed';
   readonly entryCount: number;
+  /** Set for `migrated`. */
+  readonly recordedModel?: RecordedModel;
 }
 
 /**
@@ -965,6 +969,11 @@ export function materializeLegacySession(options: {
   readonly legacySubagentsDir?: string;
   readonly harnessProjectDir: string;
   readonly fallbackCwd: string;
+  /**
+   * For a caller that selects the model itself. A 0.x model id can equal the
+   * kernel's `<provider>/<model>` of another service, as `openai/gpt-4o` does.
+   */
+  readonly omitRuntimeConfig?: boolean;
 }): MaterializeResult {
   if (fs.existsSync(options.dstPath)) {
     if (options.legacySubagentsDir) {
@@ -991,6 +1000,7 @@ export function materializeLegacySession(options: {
   const entries = convertLegacySession(parsed, {
     fallbackCwd: options.fallbackCwd,
     fallbackTimestampIso: srcStat.mtime.toISOString(),
+    omitRuntimeConfig: options.omitRuntimeConfig,
   });
   if (entries.length === 0) {
     return { status: 'skipped-empty', entryCount: 0 };
@@ -1007,5 +1017,9 @@ export function materializeLegacySession(options: {
     );
   }
 
-  return { status: 'migrated', entryCount: entries.length };
+  return {
+    status: 'migrated',
+    entryCount: entries.length,
+    recordedModel: parsed.recordedModel,
+  };
 }
