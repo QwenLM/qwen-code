@@ -334,6 +334,9 @@ describe('ContextMessagesPanel', () => {
       )
       .mockResolvedValueOnce(
         status({ snapshotRevision: 'v2', entries: [entries[1]!] }),
+      )
+      .mockResolvedValueOnce(
+        status({ entries: [entries[0]!], filteredEntries: 1, hasMore: false }),
       );
     const staleReadItem = vi.fn().mockResolvedValue(item);
     const stale = render(
@@ -362,6 +365,15 @@ describe('ContextMessagesPanel', () => {
     expect(staleLoadMore.textContent).toBe('Refresh');
     expect(document.activeElement).toBe(staleLoadMore);
     expect(buttonByText(stale.container, '#0')?.disabled).toBe(true);
+    await act(async () => staleLoadMore.click());
+    expect(readMessages).toHaveBeenLastCalledWith({
+      offset: 0,
+      limit: 50,
+      sort: 'order',
+      filter: 'all',
+    });
+    expect(stale.container.textContent).not.toContain('Context changed');
+    expect(buttonByText(stale.container, '#0')?.disabled).toBe(false);
 
     const networkFail = vi
       .fn()
