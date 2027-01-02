@@ -824,6 +824,9 @@ const EXPECTED_REGISTERED_FEATURES = [
     if (feature === 'session_context_usage') {
       return [feature, 'session_context_usage_content'];
     }
+    if (feature === 'session_sub_session_send_daemon') {
+      return [feature, 'session_sub_session_send_managed'];
+    }
     if (feature === 'workspace_skill_settings_batch_toggle') {
       return [feature, 'user_skill_activation'];
     }

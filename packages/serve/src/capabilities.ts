@@ -35,6 +35,7 @@ export interface AdvertiseFeatureToggles {
   requireAuth?: boolean;
   turnExtensionStoreLeaseAvailable?: boolean;
   sessionRetireIfIdleAvailable?: boolean;
+  managedSubSessionBinding?: string;
   /**
    * Whether the daemon is serving the workspace-agent collaboration routes
    * (`agent_collaboration_v1`) for this response. Resolved from
@@ -172,6 +173,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'session_retire_if_idle',
     (toggles) => toggles.sessionRetireIfIdleAvailable === true,
+  ],
+  [
+    'session_sub_session_send_managed',
+    (toggles) => !toggles.hostedHarness && !!toggles.managedSubSessionBinding,
   ],
   ['require_auth', (toggles) => toggles.requireAuth === true],
   [
