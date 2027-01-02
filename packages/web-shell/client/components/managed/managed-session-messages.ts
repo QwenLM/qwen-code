@@ -493,6 +493,19 @@ function appendManagedEvents(
       }
     } else if (event.type === 'agent_started') {
       settle();
+      // Only a Turn that no user message started names its source.
+      const startedBy = nonEmptyString(data['source']);
+      if (startedBy) {
+        pushMessage({
+          id,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: startedBy,
+          data: { startedBy },
+          timestamp: event.at,
+        });
+      }
     } else if (
       event.type === 'tool_requested' ||
       event.type === 'tool_started' ||

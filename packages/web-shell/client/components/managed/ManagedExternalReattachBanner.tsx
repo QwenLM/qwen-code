@@ -213,7 +213,9 @@ export function ManagedExternalReattachBanner({
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground @max-[40rem]:hidden [@media(max-height:520px)]:hidden">
                 {recoveryText(
-                  'managed.recovery.externalReattach.bannerDescription',
+                  sessionClosed
+                    ? 'managed.recovery.externalReattach.bannerDescriptionClosing'
+                    : 'managed.recovery.externalReattach.bannerDescription',
                 )}
               </p>
             </div>
@@ -232,7 +234,11 @@ export function ManagedExternalReattachBanner({
               setDialogSessionId(sessionId);
             }}
           >
-            {recoveryText('managed.recovery.externalReattach.action')}
+            {recoveryText(
+              sessionClosed
+                ? 'managed.recovery.externalReattach.actionClosing'
+                : 'managed.recovery.externalReattach.action',
+            )}
           </Button>
         </section>
       )}
@@ -242,6 +248,7 @@ export function ManagedExternalReattachBanner({
           open={dialogOpen}
           sessionId={sessionId}
           interactive={interactive && canConfirmReattach}
+          closing={sessionClosed}
           onOpenChange={handleDialogOpenChange}
           onConfirm={onConfirmReattach}
           onConfirmed={handleConfirmed}

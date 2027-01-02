@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedConfigInstall;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -88,11 +90,75 @@ final class ManagedConfigStore {
         if (!ManagedConfigInstall.isPackageConfig(previous)) {
             return false;
         }
-        JsonNode active = "failed".equals(previous.path("phase").asText())
+        JsonNode active = activeRecord(configRecords, tenantId, sessionId, previous);
+        return ManagedConfigInstall.moves(previous, body, active);
+    }
+
+    static void requireTerminatedRuntimeOwner(JdbcTemplate jdbc, ManagedExtensionRecordReader configRecords,
+            SessionRecord session, Runnable requireIdle) {
+        JsonNode previous = ManagedMcpSettings.find(jdbc, session.tenantId(), session.sessionId());
+        JsonNode active = activeRecord(configRecords, session.tenantId(), session.sessionId(), previous);
+        if (!hasTerminatedRuntimeOwner(jdbc, configRecords, session, active)) {
+            requireIdle.run();
+        }
+    }
+
+    private static JsonNode activeRecord(ManagedExtensionRecordReader configRecords,
+            String tenantId, String sessionId, JsonNode previous) {
+        if (!ManagedConfigInstall.isPackageConfig(previous)) {
+            return null;
+        }
+        return "failed".equals(previous.path("phase").asText())
                 ? configRecords == null ? null : findActivePredecessor(previous,
                         ref -> configRecords.readRecordResource(tenantId, sessionId, ref))
                 : previous;
-        return ManagedConfigInstall.moves(previous, body, active);
+    }
+
+    private static boolean hasTerminatedRuntimeOwner(JdbcTemplate jdbc,
+            ManagedExtensionRecordReader configRecords, SessionRecord session, JsonNode active) {
+        if (configRecords == null || session.workspace() == null || active == null) {
+            return false;
+        }
+        JsonNode ownerRef = active.get("rootSnapshotRef");
+        if (ownerRef == null || ownerRef.isNull()) {
+            return false;
+        }
+        JsonNode owner;
+        try {
+            owner = configRecords.readRecordResource(session.tenantId(), session.sessionId(), ownerRef);
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
+        JsonNode runtime = owner.path("runtime");
+        String bindingId = runtime.path("bindingId").textValue();
+        String generationText = runtime.path("generation").textValue();
+        if (bindingId == null || bindingId.isBlank()
+                || generationText == null || !generationText.matches("[1-9][0-9]{0,18}")) {
+            return false;
+        }
+        long generation = Long.parseLong(generationText);
+        var rows = jdbc.query(
+                "SELECT loss_evidence_json, stop_evidence_json FROM ma_runtime_binding"
+                        + " WHERE binding_id = ? AND runtime_generation = ? AND tenant_id = ?"
+                        + " AND workspace_id = ? AND workspace_generation = ? AND storage_id = ?"
+                        + " AND binding_state = 'RELEASED' AND loss_evidence_json IS NOT NULL"
+                        + " AND stop_evidence_json IS NOT NULL" + JdbcLockClauses.share(jdbc),
+                (row, index) -> isProviderTerminated(row.getString(1), row.getString(2)),
+                bindingId, generation, session.tenantId(), session.workspace().getWorkspaceId(),
+                Long.toString(session.workspace().getWorkspaceGeneration()),
+                session.workspace().getStorageId());
+        return rows.size() == 1 && Boolean.TRUE.equals(rows.getFirst());
+    }
+
+    private static boolean isProviderTerminated(String lossJson, String stopJson) {
+        try {
+            RuntimeRecoveryEvidence loss = RuntimeRecoveryEvidence.fromJson(lossJson);
+            RuntimeRecoveryEvidence stop = RuntimeRecoveryEvidence.fromJson(stopJson);
+            return loss != null && stop != null
+                    && RuntimeRecoveryEvidence.PROVIDER_TERMINATION.equals(stop.source());
+        } catch (RuntimeException invalid) {
+            return false;
+        }
     }
 
     private static ManagedAgentException recoveryRequired() {

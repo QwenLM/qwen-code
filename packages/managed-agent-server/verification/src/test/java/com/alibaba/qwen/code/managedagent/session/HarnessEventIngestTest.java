@@ -636,6 +636,23 @@ class HarnessEventIngestTest {
                 .map(part -> part.text())).containsExactly("0a0b");
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aZeroMatchContinuationTakeoverSkipsStreamReconciledAndPreservesDeltaTexts(boolean ephemeral) {
+        if (ephemeral) {
+            ingest(0, 8, null, ephemeralText(0, 1, "msg-0", "0a"), ephemeralText(0, 2, "msg-0", "0b"),
+                    toolCall(8), ephemeralText(8, 3, "msg-1", "1a"));
+        } else {
+            ingest(0, 9, null, text(1, "0a"), text(2, "0b"), toolCall(8), text(9, "1a"));
+        }
+        assertThat(deltaTexts()).containsExactly("0a", "0b", "1a");
+
+        store.retractContinuationOutput(TENANT, sessionId, turn.turnId(), OWNER, WRITER, EPOCH, 13);
+
+        assertThat(eventCount("stream.reconciled")).isZero();
+        assertThat(deltaTexts()).containsExactly("0a", "0b", "1a");
+    }
+
     @Test
     void handsACancellingTurnOverToo() {
         committed.set(1);

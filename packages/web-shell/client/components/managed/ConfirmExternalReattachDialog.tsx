@@ -35,6 +35,7 @@ export interface ConfirmExternalReattachDialogProps {
   readonly open: boolean;
   readonly sessionId: string;
   readonly interactive: boolean;
+  readonly closing?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onConfirm: (
     request: ConfirmExternalReattachRequest,
@@ -64,6 +65,7 @@ export function ConfirmExternalReattachDialog({
   open,
   sessionId,
   interactive,
+  closing = false,
   onOpenChange,
   onConfirm,
   onConfirmed,
@@ -315,7 +317,11 @@ export function ConfirmExternalReattachDialog({
     ? recoveryText('managed.recovery.externalReattach.submitting')
     : submitError?.retryable && !timeoutRequestChanged
       ? recoveryText('managed.recovery.externalReattach.retry')
-      : recoveryText('managed.recovery.externalReattach.confirm');
+      : recoveryText(
+          closing
+            ? 'managed.recovery.externalReattach.confirmClosing'
+            : 'managed.recovery.externalReattach.confirm',
+        );
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -336,7 +342,11 @@ export function ConfirmExternalReattachDialog({
       >
         <DialogHeader>
           <DialogTitle>
-            {recoveryText('managed.recovery.externalReattach.dialogTitle')}
+            {recoveryText(
+              closing
+                ? 'managed.recovery.externalReattach.actionClosing'
+                : 'managed.recovery.externalReattach.dialogTitle',
+            )}
           </DialogTitle>
           <DialogDescription>
             {recoveryText(

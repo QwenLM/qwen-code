@@ -51,6 +51,10 @@ export interface ToolOutputProvenance {
   shellFailure?: ShellFailure;
   /** Executed read-only command and complete output, without renderer metadata. */
   shellReadKey?: string;
+  /** Executed unknown-effect foreground command and complete exit-0 output (never writes). */
+  shellUnknownKey?: string;
+  /** Active execution duration (ms) of the verified read-only shell command(s), excluding approval waits. */
+  shellReadDurationMs?: number;
 }
 
 const provenanceKey = Symbol('tool-output-provenance');
@@ -155,15 +159,20 @@ export function recordShellFailure(
   };
 }
 
+export interface ShellStallKeys {
+  shellReadKey?: string;
+  shellUnknownKey?: string;
+}
+
 // Classify the command after hook rewrites. The model-facing text includes a
 // different process group ID on each run, so fingerprint the process output.
 // The classifier needs the directory the command ran in, which is also the
 // field the fingerprint below uses: a local `diff.external` or `core.fsmonitor`
 // makes `git diff`/`git status` run an external program.
-export async function getShellReadKey(
+export async function getShellStallKeys(
   params: object,
   result: Pick<ToolResult, 'returnDisplay' | 'persistedOutputFiles'>,
-): Promise<string | undefined> {
+): Promise<ShellStallKeys> {
   const display = result.returnDisplay;
   const {
     command,
@@ -182,13 +191,16 @@ export async function getShellReadKey(
     // Even an empty file list means the producer cut the body but could not save it.
     result.persistedOutputFiles !== undefined ||
     display.outputFiles.length > 0 ||
-    display.output.length > 256_000 ||
-    (await classifyShellCommandSafetyInDirectory(
-      command,
-      display.directory,
-    )) !== 'read-only'
+    display.output.length > 256_000
   ) {
-    return undefined;
+    return {};
+  }
+  const safety = await classifyShellCommandSafetyInDirectory(
+    command,
+    display.directory,
+  );
+  if (safety === 'write') {
+    return {};
   }
   const commandKey = getToolCallRepeatKey(ToolNames.SHELL, {
     command: command.trim(),
@@ -196,7 +208,17 @@ export async function getShellReadKey(
     timeout,
   });
   const outputKey = createHash('sha256').update(display.output).digest('hex');
-  return `${commandKey}:${outputKey}`;
+  const key = `${commandKey}:${outputKey}`;
+  return safety === 'read-only'
+    ? { shellReadKey: key }
+    : { shellUnknownKey: key };
+}
+
+export async function getShellReadKey(
+  params: object,
+  result: Pick<ToolResult, 'returnDisplay' | 'persistedOutputFiles'>,
+): Promise<string | undefined> {
+  return (await getShellStallKeys(params, result)).shellReadKey;
 }
 
 export function getExecShellReadKey(

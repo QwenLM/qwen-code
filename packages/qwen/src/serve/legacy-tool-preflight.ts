@@ -288,6 +288,51 @@ function collectAgentDirectoryWarnings(
   }
 }
 
+function collectLegacyTomlCommandWarnings(
+  scopeLabel: string,
+  commandsDir: string,
+  seenDirs: Set<string>,
+  warnings: string[],
+): void {
+  const dirKey = canonicalPathKey(commandsDir);
+  if (seenDirs.has(dirKey)) return;
+  seenDirs.add(dirKey);
+  let entries;
+  try {
+    entries = readdirSync(commandsDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const mdStems = new Set(
+    entries
+      .filter(
+        (entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'),
+      )
+      .map((entry) => entry.name.slice(0, -3).toLowerCase()),
+  );
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+    const entryPath = join(commandsDir, entry.name);
+    if (entry.isDirectory()) {
+      collectLegacyTomlCommandWarnings(
+        scopeLabel,
+        entryPath,
+        seenDirs,
+        warnings,
+      );
+      continue;
+    }
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.toml')) {
+      continue;
+    }
+    const stem = entry.name.slice(0, -5).toLowerCase();
+    if (mdStems.has(stem)) continue;
+    warnings.push(
+      `  ${scopeLabel} command (${entryPath}): \`.toml\` custom commands are not loaded in 1.x; convert it to a Markdown \`.md\` command file instead.`,
+    );
+  }
+}
+
 /**
  * Fails fast before `qwen serve` binds or preheats an ACP child when user or
  * trusted startup workspace settings name a 0.28 tool. The spawned `qwen --acp`
@@ -295,8 +340,9 @@ function collectAgentDirectoryWarnings(
  * `initialize`, which would otherwise leave `qwen serve` stuck in a broken
  * preheat loop.
  *
- * Also emits non-fatal startup notices for 0.28 tool names in agent files and
- * bare `Edit`/`Read` deny rules whose category scope narrowed in 1.x (#18442).
+ * Also emits non-fatal startup notices for 0.28 tool names in agent files,
+ * bare `Edit`/`Read` deny rules whose category scope narrowed in 1.x (#18442),
+ * and `.toml` custom commands that are not loaded in 1.x (#23243).
  */
 export async function assertNoLegacyToolNamesForServe(
   workspace: string | readonly string[] | undefined,
@@ -327,6 +373,7 @@ export async function assertNoLegacyToolNamesForServe(
 
   const seen = new Set<string>();
   const seenAgentDirs = new Set<string>();
+  const seenCommandDirs = new Set<string>();
   const layers: CandidateLayer[] = [];
   const startupNotices: string[] = [];
   const collect = (kind: 'user' | 'project' | 'local', filePath: string) => {
@@ -352,6 +399,12 @@ export async function assertNoLegacyToolNamesForServe(
     seenAgentDirs,
     startupNotices,
   );
+  collectLegacyTomlCommandWarnings(
+    'user',
+    join(harnessConfigHomeDir, 'commands'),
+    seenCommandDirs,
+    startupNotices,
+  );
   for (const workspaceDir of workspaces) {
     if (!isLegacyFolderTrusted(workspaceDir, effectiveEnv)) continue;
     const projectConfigDir = join(workspaceDir, projectConfigDirName);
@@ -368,6 +421,12 @@ export async function assertNoLegacyToolNamesForServe(
       'project',
       join(projectConfigDir, 'agents'),
       seenAgentDirs,
+      startupNotices,
+    );
+    collectLegacyTomlCommandWarnings(
+      'project',
+      join(projectConfigDir, 'commands'),
+      seenCommandDirs,
       startupNotices,
     );
   }
@@ -396,7 +455,7 @@ export async function assertNoLegacyToolNamesForServe(
       options?.writeWarning ??
       ((line: string) => process.stderr.write(`${line}\n`));
     writeWarning(
-      ['Migration notice for 1.x tool rules:', ...startupNotices].join('\n'),
+      ['Migration notice for 1.x configuration:', ...startupNotices].join('\n'),
     );
   }
 }

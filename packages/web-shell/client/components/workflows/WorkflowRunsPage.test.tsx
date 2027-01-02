@@ -40,6 +40,7 @@ const {
     runSavedWorkflowMock: runSavedWorkflow,
     readSavedWorkflowMock: readSavedWorkflow,
     actionsMock: {
+      saveWorkflowCopy: vi.fn(),
       getTasks,
       getWorkflowTasks,
       refreshCommands,
@@ -49,12 +50,14 @@ const {
       controlWorkflowTask: vi.fn(),
     },
     connectionMock: {
+      status: 'connected',
       sessionId: 'session-1' as string | undefined,
       supportedCommands: {
         v: 1 as const,
         sessionId: 'session-1',
         availableCommands: [],
         availableSkills: [],
+        workflowToolFeatures: { saveCopy: true },
         savedWorkflows: [] as Array<{
           name: string;
           source: 'project' | 'user' | 'extension';
@@ -70,6 +73,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 }));
 
 const { WorkflowRunsPage } = await import('./WorkflowRunsPage');
+const { clearWorkflowDrafts } = await import('./WorkflowScriptEditor');
 const createViaChatMock = vi.fn();
 const workflowRunStartedMock = vi.fn();
 
@@ -86,11 +90,15 @@ afterEach(() => {
   }
   mounted.length = 0;
   connectionMock.sessionId = 'session-1';
+  connectionMock.supportedCommands.sessionId = 'session-1';
+  connectionMock.supportedCommands.workflowToolFeatures.saveCopy = true;
   connectionMock.supportedCommands.savedWorkflows = [];
   getTasksMock.mockReset();
   getWorkflowTasksMock.mockReset();
   actionsMock.controlWorkflowTask.mockReset();
   actionsMock.cancelTask.mockReset();
+  actionsMock.saveWorkflowCopy.mockReset();
+  clearWorkflowDrafts();
   refreshCommandsMock.mockReset();
   runSavedWorkflowMock.mockReset();
   readSavedWorkflowMock.mockReset();
@@ -175,6 +183,19 @@ async function renderPage(snapshot: DaemonSessionWorkflowTasksStatus) {
   refreshCommandsMock.mockResolvedValue(undefined);
   runSavedWorkflowMock.mockResolvedValue({ started: true });
   return mountPage();
+}
+
+async function fill(
+  element: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(element),
+      'value',
+    )!.set!.call(element, value);
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
 }
 
 async function selectTab(container: HTMLElement, label: string) {
@@ -311,7 +332,9 @@ describe('WorkflowRunsPage', () => {
           status: 'failed',
           endTime: 8_000,
           isHistorical: true,
+          parentSessionId: 'session-1',
         }),
+        workflowTask('second', 'second-review', { status: 'completed' }),
         agentTask(),
       ],
     });
@@ -338,11 +361,55 @@ describe('WorkflowRunsPage', () => {
     expect(visibleText()).not.toContain('saved-review');
     expect(visibleText()).not.toContain('ordinary-agent');
 
+    expect(visibleText()).not.toContain('Compare runs');
     await selectTab(container, 'History');
 
+    expect(visibleText()).toContain('Compare runs');
     expect(visibleText()).toContain('saved-review');
     expect(visibleText()).not.toContain('live-review');
     expect(visibleText()).not.toContain('ordinary-agent');
+  });
+
+  it('clears comparison across sessions even when run IDs repeat', async () => {
+    const snapshot = {
+      v: 1 as const,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: ['first', 'second'].map((id) =>
+        workflowTask(id, id, { status: 'completed' }),
+      ),
+    };
+    const container = await renderPage(snapshot);
+    await selectTab(container, 'History');
+    const pickers = () =>
+      Array.from(
+        container.querySelectorAll<HTMLSelectElement>(
+          'select[aria-label^="Run "]',
+        ),
+      );
+    for (const [i, picker] of pickers().entries()) {
+      act(() => {
+        picker.value = snapshot.tasks[i].id;
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
+    const table = () =>
+      container.querySelector('table[aria-label="Compare runs"]');
+    expect(table()).not.toBeNull();
+    connectionMock.sessionId = 'session-2';
+    getWorkflowTasksMock.mockResolvedValue({
+      ...snapshot,
+      sessionId: 'session-2',
+    });
+    await act(async () => {
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          <WorkflowRunsPage onCreateViaChat={createViaChatMock} />
+        </I18nProvider>,
+      );
+    });
+    expect(pickers().map((picker) => picker.value)).toEqual(['', '']);
+    expect(table()).toBeNull();
   });
 
   it('lists reusable project and user workflows and starts a new run', async () => {
@@ -481,10 +548,412 @@ describe('WorkflowRunsPage', () => {
     expect(
       container.querySelector('[data-workflow-source]')?.textContent,
     ).toContain("return await agent('go')");
+    const edit = Array.from(detail!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Edit a copy',
+    );
+    await act(async () => edit!.click());
+    const draft = detail!.querySelector('textarea')!;
+    expect(draft.value).toBe(script);
+    await fill(draft, 'return 42');
+    await fill(detail!.querySelector('input')!, 'copy');
+    const save = Array.from(detail!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Save a copy',
+    );
+    expect(save?.disabled).toBe(false);
+    await selectTab(container, 'History');
+    await selectTab(container, 'Saved');
+    expect(container.querySelector('[data-workflow-detail] textarea')).toBe(
+      draft,
+    );
 
     await act(async () => toggle!.click());
     expect(container.querySelector('[data-workflow-detail]')).toBeNull();
     expect(toggle!.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => toggle!.click());
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-workflow-detail] textarea',
+      )?.value,
+    ).toBe('return 42');
+  });
+
+  async function editSavedWorkflow() {
+    connectionMock.supportedCommands.savedWorkflows = [
+      { name: 'deep-review', source: 'project' },
+    ];
+    const detail = {
+      v: 1 as const,
+      sessionId: 'session-1',
+      name: 'deep-review',
+      source: 'project' as const,
+      scriptPath: '/repo/.qwen/workflows/deep-review.js',
+      script: 'return 1',
+      meta: null,
+    };
+    readSavedWorkflowMock.mockResolvedValue(detail);
+    const container = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: [],
+    });
+    const toggle = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show details for deep-review"]',
+      )!;
+    const button = (label: string) =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === label,
+      );
+    await act(async () => toggle().click());
+    await act(async () => button('Edit a copy')!.click());
+    await fill(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-workflow-detail] textarea',
+      )!,
+      'return 42',
+    );
+    return { container, detail, toggle, button };
+  }
+
+  it('checks the original path after collapse and retires a saved draft', async () => {
+    const { container, detail, toggle, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    await act(async () => toggle().click());
+    readSavedWorkflowMock.mockResolvedValue({
+      ...detail,
+      scriptPath: '/other/.qwen/workflows/deep-review.js',
+    });
+    await act(async () => toggle().click());
+    await act(async () => button('Save a copy')!.click());
+    expect(actionsMock.saveWorkflowCopy).not.toHaveBeenCalled();
+    actionsMock.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
+    await act(async () => button('Create copy anyway')!.click());
+    expect(actionsMock.saveWorkflowCopy).toHaveBeenCalledExactlyOnceWith(
+      'copy',
+      'return 42',
+      'session-1',
+    );
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    expect(button('Edit a copy')).toBeDefined();
+    expect(
+      container.querySelector('[data-workflow-detail] textarea'),
+    ).toBeNull();
+  });
+
+  it('keeps drafts isolated per session and restores them on return', async () => {
+    const { container, detail, toggle, button } = await editSavedWorkflow();
+    const rerender = () =>
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          <WorkflowRunsPage
+            onCreateViaChat={createViaChatMock}
+            onWorkflowRunStarted={workflowRunStartedMock}
+          />
+        </I18nProvider>,
+      );
+    connectionMock.sessionId = 'session-2';
+    connectionMock.supportedCommands.sessionId = 'session-2';
+    getWorkflowTasksMock.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-2',
+      now: 20_000,
+      tasks: [],
+    });
+    readSavedWorkflowMock.mockResolvedValue({
+      ...detail,
+      sessionId: 'session-2',
+    });
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    await act(async () => toggle().click());
+    expect(
+      container.querySelector('[data-workflow-detail] textarea'),
+    ).toBeNull();
+    expect(button('Edit a copy')).toBeDefined();
+
+    connectionMock.sessionId = 'session-1';
+    connectionMock.supportedCommands.sessionId = 'session-1';
+    getWorkflowTasksMock.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 30_000,
+      tasks: [],
+    });
+    readSavedWorkflowMock.mockResolvedValue(detail);
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+  });
+
+  it('keeps a draft after leaving and remounting the page', async () => {
+    const { container } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'kept',
+    );
+    const index = mounted.findIndex((entry) => entry.container === container);
+    const [entry] = mounted.splice(index, 1);
+    act(() => entry.root.unmount());
+    entry.container.remove();
+
+    const remounted = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 20_000,
+      tasks: [],
+    });
+    const toggle = () =>
+      remounted.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show details for deep-review"]',
+      )!;
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        remounted.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+    expect(
+      remounted.querySelector<HTMLInputElement>('[data-workflow-detail] input')
+        ?.value,
+    ).toBe('kept');
+    expect(
+      Array.from(remounted.querySelectorAll('button')).some(
+        (item) => item.textContent === 'Close and discard draft',
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps a newer draft when an older save resolves after collapse', async () => {
+    const { container, toggle, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    const save = Promise.withResolvers<{ changed: boolean }>();
+    actionsMock.saveWorkflowCopy.mockReturnValueOnce(save.promise);
+    await act(async () => button('Save a copy')!.click());
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+    await fill(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-workflow-detail] textarea',
+      )!,
+      'return 66',
+    );
+    await act(async () => {
+      save.resolve({ changed: true });
+      await Promise.resolve();
+    });
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 66'),
+    );
+  });
+
+  it('closes a remounted draft when an older save completes', async () => {
+    const { container, toggle, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    const save = Promise.withResolvers<{ changed: boolean }>();
+    actionsMock.saveWorkflowCopy.mockReturnValueOnce(save.promise);
+    await act(async () => button('Save a copy')!.click());
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+    await act(async () => {
+      save.resolve({ changed: true });
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[data-workflow-detail] textarea'),
+      ).toBeNull(),
+    );
+    expect(button('Edit a copy')).toBeDefined();
+  });
+
+  it('retires a discarded persisted draft across remount', async () => {
+    const { container } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'kept',
+    );
+    const detach = (target: HTMLElement) => {
+      const index = mounted.findIndex((entry) => entry.container === target);
+      const [entry] = mounted.splice(index, 1);
+      act(() => entry.root.unmount());
+      entry.container.remove();
+    };
+    detach(container);
+    const remounted = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 20_000,
+      tasks: [],
+    });
+    const openDetail = async (target: HTMLElement) => {
+      await act(async () =>
+        target
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="Show details for deep-review"]',
+          )!
+          .click(),
+      );
+    };
+    await openDetail(remounted);
+    await vi.waitFor(() =>
+      expect(
+        remounted.querySelector('[data-workflow-detail] textarea'),
+      ).not.toBeNull(),
+    );
+    await act(async () =>
+      Array.from(remounted.querySelectorAll('button'))
+        .find((item) => item.textContent === 'Close and discard draft')!
+        .click(),
+    );
+    detach(remounted);
+    const third = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 30_000,
+      tasks: [],
+    });
+    await openDetail(third);
+    await vi.waitFor(() =>
+      expect(
+        Array.from(third.querySelectorAll('button')).some(
+          (item) => item.textContent === 'Edit a copy',
+        ),
+      ).toBe(true),
+    );
+    expect(third.querySelector('[data-workflow-detail] textarea')).toBeNull();
+  });
+
+  it('focuses the copy confirmation and retires the draft across remount', async () => {
+    const { container, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    actionsMock.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
+    await act(async () => button('Save a copy')!.click());
+    const confirmation = container.querySelector(
+      '[data-workflow-detail] [role="status"]',
+    );
+    expect(confirmation?.textContent).toBe('Created .qwen/workflows/copy.js');
+    expect(document.activeElement).toBe(confirmation);
+
+    const index = mounted.findIndex((entry) => entry.container === container);
+    const [entry] = mounted.splice(index, 1);
+    act(() => entry.root.unmount());
+    entry.container.remove();
+    const remounted = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 20_000,
+      tasks: [],
+    });
+    await act(async () =>
+      remounted
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Show details for deep-review"]',
+        )!
+        .click(),
+    );
+    await vi.waitFor(() =>
+      expect(
+        Array.from(remounted.querySelectorAll('button')).some(
+          (item) => item.textContent === 'Edit a copy',
+        ),
+      ).toBe(true),
+    );
+    expect(
+      remounted.querySelector('[data-workflow-detail] textarea'),
+    ).toBeNull();
+  });
+
+  it('hides the copy editor when the session cannot save copies', async () => {
+    connectionMock.supportedCommands.workflowToolFeatures.saveCopy = false;
+    connectionMock.supportedCommands.savedWorkflows = [
+      { name: 'deep-review', source: 'project' },
+    ];
+    readSavedWorkflowMock.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      name: 'deep-review',
+      source: 'project',
+      scriptPath: '/repo/.qwen/workflows/deep-review.js',
+      script: 'return 1',
+      meta: null,
+    });
+    const container = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: [],
+    });
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Show details for deep-review"]',
+        )!
+        .click(),
+    );
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent === 'Edit a copy',
+      ),
+    ).toBe(false);
   });
 
   it('reports a definition that the daemon can no longer read', async () => {
