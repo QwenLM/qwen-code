@@ -410,7 +410,7 @@ public class JdbcSessionImportStore implements SessionImportStore {
                                 + " AND claim_generation = ?",
                         writeJson(json, resultNode), now, now, opRef, row.claimGeneration());
                 if (failed == 1) {
-                    retireImportingSession(row.tenantId(), row.sessionId(), row.importId(), now);
+                    SessionImportRows.retireImportingSession(jdbc, row.tenantId(), row.sessionId(), row.importId(), now);
                 }
                 continue;
             }
@@ -623,11 +623,18 @@ public class JdbcSessionImportStore implements SessionImportStore {
                             + " gmt_modified = ?"
                             + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'",
                     failureStatus, code, writeJson(json, resultNode), now, now, opRef);
-            retireImportingSession(tenantId, current.sessionId(), importId, now);
+            SessionImportRows.retireImportingSession(jdbc, tenantId, current.sessionId(), importId, now);
         }
 
         return findByIdInternal(tenantId, importId)
                 .orElseThrow(() -> new IllegalStateException("Failed Session import row is missing."));
+    }
+
+    @Override
+    public boolean releaseUndelivered(String tenantId, String importId, long claimGeneration) {
+        Boolean released = transactions.execute(status ->
+                SessionImportRows.releaseUndelivered(jdbc, tenantId, importId, claimGeneration));
+        return Boolean.TRUE.equals(released);
     }
 
     @Override
@@ -660,7 +667,7 @@ public class JdbcSessionImportStore implements SessionImportStore {
                         + " result_json = ?, completed_at = ?, gmt_modified = ?"
                         + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'",
                 writeJson(json, resultNode), now, now, operationRefBytes(tenantId, importId));
-        retireImportingSession(tenantId, current.sessionId(), importId, now);
+        SessionImportRows.retireImportingSession(jdbc, tenantId, current.sessionId(), importId, now);
 
         return findByIdInternal(tenantId, importId)
                 .orElseThrow(() -> new IllegalStateException("Cancelled Session import row is missing."));
@@ -728,29 +735,6 @@ public class JdbcSessionImportStore implements SessionImportStore {
                             + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'",
                     writeJson(json, resultNode), now, operationRefBytes(tenantId, importId));
         });
-    }
-
-    private void retireImportingSession(String tenantId, @Nullable String sessionId,
-            String importId, long now) {
-        if (StringUtils.isBlank(sessionId)) {
-            return;
-        }
-        int retired = jdbc.update(
-                "UPDATE ma_session SET status = 'DELETED', deleted_at = ?, retired_at = ?,"
-                        + " retirement_operation_id = ?, retirement_generation = retirement_generation + 1,"
-                        + " gmt_modified = ?, version = version + 1"
-                        + " WHERE tenant_id = ? AND session_id = ? AND status = 'IMPORTING'",
-                now, now, importId, now, tenantId, sessionId);
-        if (retired == 0) {
-            return;
-        }
-        jdbc.update(
-                "UPDATE ma_session_head SET state = 'DELETED', writer_id = NULL, writer_lease_until = NULL,"
-                        + " writer_boot_epoch = NULL, lease_token_hash = NULL, latest_checkpoint_resource_id = NULL,"
-                        + " is_wake_pending = 0, wake_retry_at = 0, gmt_modified = ?"
-                        + " WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ?",
-                now, tenantId, sessionId);
-        SessionResourceCollectionCollector.enqueue(jdbc, tenantId, sessionId, now);
     }
 
     private ImportRecord lockOperationForUpdate(String tenantId, String importId) {

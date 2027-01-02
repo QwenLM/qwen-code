@@ -322,7 +322,6 @@ import { useVoiceWorkspaceSettings } from './voice/use-voice-workspace-settings'
 import {
   useSessionCatalogController,
   useDaemonSessionActivityBridge,
-  useSessionCatalogQuery,
 } from './session-catalog/session-catalog-hooks';
 import {
   loadSessionCatalogOnce,
@@ -331,7 +330,6 @@ import {
   rememberSessionDisplayName,
   resolveSessionCatalogRouteKind,
   SESSION_CATALOG_TRAILING_REFRESH_MS,
-  type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
 import { SessionHeaderTitle } from './components/SessionHeaderTitle';
 import { resolveAppSessionHeaderTitle } from './utils/session-header-title';
@@ -468,6 +466,7 @@ import {
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
 import { canOfferOverviewStackRetarget } from './components/overview/retarget-eligibility';
+import { ChatModelLabel } from './components/ChatModelLabel';
 import {
   renderSessionPrHeaderStatus,
   useHeaderPrSession,
@@ -917,21 +916,17 @@ import {
   isScheduledTaskDrop,
   isTaggedAbortError,
 } from './utils/scheduledTaskManualRun';
+import { isManagedSubSessionTask } from './utils/managed-sub-session';
+import { buildSessionTasksQuery } from './daemon/session/in-flight-dedup';
 import { managedSendBinding } from './daemon/managed-send-binding';
 import {
   getSendWorkspace,
-  isReservedSendOptions,
   parseSendCommand,
   shouldRefuseManagedDraft,
   resolveSendWorkspace,
   type SendCommand,
 } from './utils/sendCommand';
-import {
-  createSendArgumentCompleter,
-  resolveSendCompletionCwd,
-  sendSessionChoices,
-  sendWorkspaceChoices,
-} from './completions/sendCompletion';
+import { useSendCompletion } from './completions/useSendCompletion';
 import {
   getSubagentDetailsUnavailableReason,
   toolContainsCallId,
@@ -6314,6 +6309,18 @@ export function App({
     connection.capabilities?.features.includes(
       SESSION_SUB_SESSION_SEND_FEATURE,
     ) === true;
+  const managedBinding =
+    sendCommandAvailable &&
+    !managedMode &&
+    !lockedWorkspaceCwd &&
+    connection.sessionId &&
+    connection.workspaceCwd
+      ? managedSendBinding(
+          managedAgentProvider,
+          connection.capabilities,
+          workspace.client,
+        )
+      : undefined;
   const sendDaemonAvailable =
     sendCommandAvailable &&
     !lockedWorkspaceCwd &&
@@ -7330,6 +7337,7 @@ export function App({
         'sessionId' | 'workspaceCwd' | 'label'
       > & { remote?: RemoteSessionTarget; repliedHere?: boolean },
     ) => {
+      if (!task.remote && isManagedSubSessionTask(task)) return false;
       // A remote session's workspace is on its own daemon, not this view's.
       const locked = !task.remote && !task.repliedHere && lockedWorkspaceCwd;
       if (locked && task.workspaceCwd !== lockedWorkspaceCwd) {
@@ -8018,17 +8026,7 @@ export function App({
             const crossSessionActions: DaemonSessionActions = {
               ...sessionActions,
               getTasks: (opts) => {
-                const queryOpts = {
-                  ...(opts?.includeSubSessions
-                    ? { includeSubSessions: true }
-                    : {}),
-                  ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
-                    ? { includeRemoteSubSessions: true }
-                    : {}),
-                  ...(opts?.includeMonitorEvents
-                    ? { includeMonitorEvents: true }
-                    : {}),
-                };
+                const queryOpts = buildSessionTasksQuery(opts);
                 return Object.keys(queryOpts).length > 0
                   ? workspace.client.sessionTasks(
                       tab.sourceSessionId,
@@ -10239,8 +10237,17 @@ export function App({
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
+  const openManagedSessionRef = useRef<
+    typeof handleOpenManagedSessionFromOverview | undefined
+  >(undefined);
+  const openManagedSubSession = useCallback(
+    (sessionId: string, workspaceId?: string) =>
+      openManagedSessionRef.current?.(sessionId, workspaceId),
+    [],
+  );
   const subSessions = useEnvironmentSubSessions({
     connection,
+    openManaged: managedBinding ? openManagedSubSession : undefined,
     refreshKey: subSessionTasksRefresh,
     tasksSupported: supportsTasks,
     lockedWorkspaceCwd,
@@ -10811,8 +10818,9 @@ export function App({
     localStreamingStartedAtRef.current = Date.now();
   }
   previousStreamingStateRef.current = streamingState;
+  // The status row can remount during a quiet interval in an active prompt.
   const needsFallbackTurnStartedAt =
-    streamingState !== 'idle' &&
+    (streamingState !== 'idle' || sessionHasActivePrompt) &&
     !(
       connection.localPrompt &&
       connection.localPrompt.sessionId === connection.sessionId
@@ -10844,7 +10852,7 @@ export function App({
       return connection.localPrompt.startedAt;
     }
     if (connection.backgroundTurn) return connection.backgroundTurn.startedAt;
-    if (streamingState === 'idle') return undefined;
+    if (streamingState === 'idle') return fallbackTurnStartedAt;
     return fallbackTurnStartedAt ?? localStreamingStartedAtRef.current;
   }, [
     fallbackTurnStartedAt,
@@ -13222,77 +13230,22 @@ export function App({
     sendWorkspacesRef.current = nextSendWorkspaces;
   }
   const sendWorkspaces = sendWorkspacesRef.current;
-  // The workspace a `/send` being typed targets, so its sessions can be
-  // offered for `--session-id`.
-  const [sendCompletionCwd, setSendCompletionCwd] = useState<string>();
-  const sendSessionsQuery = useMemo<SessionCatalogQuery | undefined>(
-    () =>
-      sendCompletionCwd
-        ? {
-            routeKind: 'qualified',
-            workspaceCwd: sendCompletionCwd,
-            options: { archiveState: 'active' },
-          }
-        : undefined,
-    [sendCompletionCwd],
-  );
-  const { page: sendCompletionPage } = useSessionCatalogQuery(
+  const {
+    sendArgumentCompleter,
+    trackSendCompletionTarget,
+    checkManagedTarget,
+    isCurrentSend,
+  } = useSendCompletion(
     workspace.client,
-    sendSessionsQuery,
-    { autoLoad: true },
-  );
-  const sendCompletionSessions = sendCompletionPage?.sessions;
-  const sendArgumentCompleter = useMemo(() => {
-    const callerCwd = connection.workspaceCwd;
-    if (!sendCommandAvailable || !callerCwd) return undefined;
-    return createSendArgumentCompleter({
-      allowDaemon: sendDaemonAvailable,
-      workspaces: sendWorkspaceChoices(sendWorkspaces, lockedWorkspaceCwd),
-      currentWorkspaceCwd: callerCwd,
-      resolveWorkspace: (value) => resolveSendWorkspace(sendWorkspaces, value),
-      sessionsFor: (cwd) =>
-        cwd === sendCompletionCwd
-          ? sendSessionChoices(sendCompletionSessions, connection.sessionId)
-          : undefined,
-      optionDetail: (option) => {
-        if (option === '--daemon') return t('send.option.daemon');
-        return t(
-          option === '--workspace'
-            ? 'send.option.workspace'
-            : 'send.option.sessionId',
-        );
-      },
-    });
-  }, [
-    connection.sessionId,
-    connection.workspaceCwd,
-    lockedWorkspaceCwd,
-    sendCommandAvailable,
-    sendDaemonAvailable,
-    sendCompletionCwd,
-    sendCompletionSessions,
     sendWorkspaces,
+    sendCommandAvailable ? connection.workspaceCwd : undefined,
+    connection.sessionId,
+    connection.clientId,
+    lockedWorkspaceCwd,
+    sendDaemonAvailable,
+    managedBinding ? managedAgentProvider : undefined,
+    personalWorkerBridge.catalog,
     t,
-  ]);
-  const trackSendCompletionTarget = useCallback(
-    (text: string) => {
-      setSendCompletionCwd(
-        sendCommandAvailable
-          ? resolveSendCompletionCwd(
-              text,
-              sendWorkspaces,
-              connection.workspaceCwd,
-              lockedWorkspaceCwd,
-            )
-          : undefined,
-      );
-    },
-    [
-      connection.workspaceCwd,
-      lockedWorkspaceCwd,
-      sendCommandAvailable,
-      sendWorkspaces,
-    ],
   );
   const sendsInFlight = useRef(new Set<string>());
   const runSendCommand = useCallback(
@@ -13305,17 +13258,13 @@ export function App({
       const callerCwd = connection.workspaceCwd;
       if (!callerSessionId || !callerCwd) return false;
       const linked = command.daemon !== undefined;
-      const managed = command.workspace?.startsWith('managed:');
-      const managedSubSessionBinding =
-        managed && sendCommandAvailable && !linked
-          ? managedSendBinding(
-              managedAgentProvider,
-              connection.capabilities,
-              workspace.client,
-            )
-          : undefined;
-      if (managed && !managedSubSessionBinding) {
-        pushToast('error', t('managed.unavailable'));
+      const managed =
+        command.workspace !== undefined && /^managed:/i.test(command.workspace);
+      if (
+        managed &&
+        !/^managed:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(command.workspace!)
+      ) {
+        pushToast('error', t('send.managedInvalid'));
         return false;
       }
       const workspaceCwd =
@@ -13326,9 +13275,18 @@ export function App({
             : resolveSendWorkspace(sendWorkspaces, command.workspace);
       if (
         lockedWorkspaceCwd &&
-        (linked || workspaceCwd !== lockedWorkspaceCwd)
+        (linked || managed || workspaceCwd !== lockedWorkspaceCwd)
       ) {
         pushToast('error', t('send.workspaceLocked'));
+        return false;
+      }
+      if (managed && (managedMode || linked || command.sessionId)) {
+        pushToast('error', t('send.managedNewOnly'));
+        return false;
+      }
+      const managedSubSessionBinding = managed ? managedBinding : undefined;
+      if (managed && !managedSubSessionBinding) {
+        pushToast('error', t('managed.unavailable'));
         return false;
       }
       if (linked && !sendDaemonAvailable) {
@@ -13339,21 +13297,31 @@ export function App({
       const key = JSON.stringify([callerCwd, callerSessionId]);
       if (sendsInFlight.current.has(key)) return false;
       sendsInFlight.current.add(key);
+      let dispatchStarted = false;
       try {
         if (onSubmitBefore) {
           await onSubmitBefore({
             sessionId: callerSessionId,
             prompt: command.message,
           });
+        }
+        if (onSubmitBefore || managed) {
+          const allowed =
+            !managed || (await checkManagedTarget(command.workspace!));
           const currentLock = lockedWorkspaceCwdRef.current;
           if (
             !appMountedRef.current ||
             !owner.isCurrent() ||
+            (managed && !isCurrentSend()) ||
             sessionWriteBlockedRef.current ||
             isCurrentDraft?.() === false ||
             (currentLock && (linked || workspaceCwd !== currentLock))
           )
             return false;
+          if (!allowed) {
+            pushToast('error', t('send.managedUnavailable'));
+            return false;
+          }
         }
         if (
           command.sessionId === undefined &&
@@ -13366,6 +13334,7 @@ export function App({
           );
           return false;
         }
+        dispatchStarted = true;
         const result = await workspace.client.sendToSubSession(
           callerSessionId,
           {
@@ -13388,11 +13357,18 @@ export function App({
             result.sessionId,
           );
         }
-        if (owner.isCurrent()) {
+        if (owner.isCurrent() && (!managed || isCurrentSend())) {
           setSubSessionTasksRefresh((value) => value + 1);
         }
         return true;
       } catch (error) {
+        // Navigation cancels the workspace check. A POST already in flight
+        // can still fail, but must not pause launches in the new session.
+        if (managed && (!isCurrentSend() || !owner.isCurrent())) {
+          if (dispatchStarted && appMountedRef.current)
+            pushToast('error', extractErrorDetail(error));
+          return false;
+        }
         if (appMountedRef.current && isSystemOverloadedError(error)) {
           const message = extractErrorDetail(error);
           setOverloadRefusal({
@@ -13416,9 +13392,10 @@ export function App({
       lockedWorkspaceCwd,
       onSubmitBefore,
       pushToast,
-      connection.capabilities,
-      managedAgentProvider,
-      sendCommandAvailable,
+      managedBinding,
+      managedMode,
+      checkManagedTarget,
+      isCurrentSend,
       sendDaemonAvailable,
       sendWorkspaces,
       sessionCatalogController,
@@ -21278,6 +21255,9 @@ export function App({
     },
     [closeMobileDrawer, managedSessionId, returnToChat],
   );
+  openManagedSessionRef.current = managedBinding
+    ? handleOpenManagedSessionFromOverview
+    : undefined;
   const handleOpenSessionFromSplit = useCallback(
     (sessionId: string, workspaceCwd?: string) => {
       const cwd = workspaceCwd?.trim() || undefined;
@@ -22744,6 +22724,7 @@ export function App({
     ],
   );
 
+  const { onOpenSubSession } = subSessions.props;
   const openComposerTask = useCallback(
     (task: ComposerChipTask, toggle = false) => {
       if (task.kind === 'remote-run') {
@@ -22766,6 +22747,11 @@ export function App({
         });
         // Return from history and materialize the virtual tail first.
         messageListRef.current?.scrollToBottom('auto');
+        return;
+      }
+      if (task.kind === 'session' && isManagedSubSessionTask(task)) {
+        closeTasksPanel();
+        onOpenSubSession(task);
         return;
       }
       if (task.kind === 'session' && task.daemonLink) {
@@ -22832,6 +22818,7 @@ export function App({
       isComposerTaskOpen,
       locateWorkflowTask,
       openRemoteSession,
+      onOpenSubSession,
       openSessionPanel,
       openSubagentPanelForSession,
       selectArtifactPanelTab,
@@ -24508,6 +24495,8 @@ export function App({
                   sessionId: connectionRef.current.sessionId,
                   sessionContextKind: effectiveSessionContext?.kind,
                   models: connectionRef.current.models,
+                  optionsError:
+                    connectionRef.current.standaloneSession?.optionsError,
                 })
               ) {
                 pushToast('info', t('model.unavailable'));
@@ -24939,11 +24928,15 @@ export function App({
               (sendCommandAvailable ||
                 getSendWorkspace(text.slice(match[0].length)) === null)) ||
             (cmd.toLowerCase() === 'send' &&
-              isReservedSendOptions(text.slice(match[0].length)))
+              getSendWorkspace(text.slice(match[0].length)) === null)
           ) {
             if (!requireActiveSessionForLocalCommand()) return false;
             if (images?.length || files?.length) {
               pushToast('error', t('send.noAttachments'));
+              return false;
+            }
+            if (cmd !== 'send') {
+              pushToast('error', t('send.commandCase'));
               return false;
             }
             const parsed = parseSendCommand(text.slice(match[0].length));
@@ -27554,7 +27547,7 @@ export function App({
         environmentPanelItems.includes('subSessions')
           ? subSessions.fleet.onOpenPanel
           : undefined,
-      onOpenOverview: subSessions.hasTaskSnapshot
+      onOpenOverview: subSessions.fleet.hasOverviewHistory
         ? parentOverview.open
         : undefined,
     }),
@@ -27563,7 +27556,6 @@ export function App({
       environmentPanelReachable,
       parentOverview.open,
       subSessions.fleet,
-      subSessions.hasTaskSnapshot,
     ],
   );
   useEffect(() => {
@@ -27826,80 +27818,85 @@ export function App({
     () => createWorkspaceConflictPreflightFetcher(workspaceClientRef),
     [],
   );
-  const { leadingTail, intents, prBar, prDetails, hasStatusActions } =
-    useStatusTail({
-      language: selectedLanguage,
-      prHost: {
-        workspaces,
-        workspace,
-        lockedWorkspaceCwd,
-        lockedWorkspaceCapability,
-        requireTrustedWorkspace: true,
-        standalone: sessionIsStandalone,
-        openPrLink: prPanelIntegration.openPrLink,
-        fillTracker: prFill.tracker,
-        expandCollapsed: effectiveComposerCollapsed,
-        refreshWorkspace: sessionCatalogController.refreshWorkspace,
-        onRefreshed: refreshCurrentSessionStatus,
-        canSaveTemplate: !managedMode && projectFeaturesAvailable,
-        setWorkspaceSetting,
-        reloadSettings: reloadTargetedWorkspaceSettings,
-      },
-      prOptions:
-        sessionIsStandalone || hasQueuedPrompts
-          ? undefined
-          : {
-              watch: autofixPrContextValue,
-              preparing:
-                isPreparingPrompt && connected && !sessionHasActivePrompt,
-              fill: fillFollowup,
-              submit: createPrSubmit(lastSubmitDeferredRef, editorRef),
-              submitBlocked: composerSubmitBlocked,
-              clear: clearFollowup,
-              preflightConflict: conflictPreflightFetcher,
-              precompress: buildPrSuggestionPrecompressInput({
-                clientRef: workspaceClientRef,
-                sessionId: connection.sessionId,
-                workspaceCwd: activeWorkspaceCwd,
-                sessionIdle: !sessionHasActivePrompt,
-                tokenCount: connection.tokenCount,
-                contextWindow: connection.contextWindow,
-                modelSwitchedSinceLastTurn: hasModelSwitchSinceLastTurn(
-                  store.getSnapshot().blocks,
-                ),
-                settings:
-                  mainVoiceTarget?.route === 'legacy-primary' &&
-                  !workspaceSettingsState.error
-                    ? workspaceSettingsState.status
-                    : qualifiedWorkspaceSettings,
-              }),
-            },
-      leading: sessionAgentTail,
-      blocked: tailDisabled || !connected || sessionHasActivePrompt,
-      idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
-      connection,
-      primary: mainVoiceTarget?.route === 'legacy-primary',
-      workspaceSettingsState,
-      qualifiedWorkspaceSettings,
-      sessionKey: logicalSessionKey,
-      workspaceCwd: activeWorkspaceCwd,
-      summary: currentSessionSummary,
-      worktreeResolvedSessionId,
-      gitDiffWorkspaceCwd,
-      worktreePath: sessionWorktree?.path,
-      git: selectedWorkspaceGitStatus,
-      tasks: subSessions.currentTasks,
-      acknowledgedTasks: subSessions.acknowledgedTasks,
-      showTasks: environmentPanelItems.includes('subSessions'),
-      onTasks: subSessions.fleet.onOpenPanel,
-      onGit: handleOpenGitDiff,
-      empty:
-        !composerShellMode &&
-        !composerTextRef.current &&
-        !hasComposerAttachments,
-      editorRef,
-      expand: expandMobileComposerIfCollapsed,
-    });
+  const {
+    leadingTail,
+    intents,
+    prBar,
+    prDetails,
+    prPrecompressStrip,
+    hasStatusActions,
+  } = useStatusTail({
+    language: selectedLanguage,
+    prHost: {
+      workspaces,
+      workspace,
+      lockedWorkspaceCwd,
+      lockedWorkspaceCapability,
+      requireTrustedWorkspace: true,
+      standalone: sessionIsStandalone,
+      openPrLink: prPanelIntegration.openPrLink,
+      fillTracker: prFill.tracker,
+      expandCollapsed: effectiveComposerCollapsed,
+      refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      onRefreshed: refreshCurrentSessionStatus,
+      canSaveTemplate: !managedMode && projectFeaturesAvailable,
+      setWorkspaceSetting,
+      reloadSettings: reloadTargetedWorkspaceSettings,
+    },
+    prOptions:
+      sessionIsStandalone || hasQueuedPrompts
+        ? undefined
+        : {
+            watch: autofixPrContextValue,
+            preparing:
+              isPreparingPrompt && connected && !sessionHasActivePrompt,
+            fill: fillFollowup,
+            submit: createPrSubmit(lastSubmitDeferredRef, editorRef),
+            submitBlocked: composerSubmitBlocked,
+            clear: clearFollowup,
+            preflightConflict: conflictPreflightFetcher,
+            precompress: buildPrSuggestionPrecompressInput({
+              clientRef: workspaceClientRef,
+              sessionId: connection.sessionId,
+              workspaceCwd: activeWorkspaceCwd,
+              sessionIdle: !sessionHasActivePrompt,
+              tokenCount: connection.tokenCount,
+              contextWindow: connection.contextWindow,
+              modelSwitchedSinceLastTurn: hasModelSwitchSinceLastTurn(
+                store.getSnapshot().blocks,
+              ),
+              settings:
+                mainVoiceTarget?.route === 'legacy-primary' &&
+                !workspaceSettingsState.error
+                  ? workspaceSettingsState.status
+                  : qualifiedWorkspaceSettings,
+            }),
+          },
+    leading: sessionAgentTail,
+    userIntervened: hasQueuedPrompts,
+    blocked: tailDisabled || !connected || sessionHasActivePrompt,
+    idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
+    connection,
+    primary: mainVoiceTarget?.route === 'legacy-primary',
+    workspaceSettingsState,
+    qualifiedWorkspaceSettings,
+    sessionKey: logicalSessionKey,
+    workspaceCwd: activeWorkspaceCwd,
+    summary: currentSessionSummary,
+    worktreeResolvedSessionId,
+    gitDiffWorkspaceCwd,
+    worktreePath: sessionWorktree?.path,
+    git: selectedWorkspaceGitStatus,
+    tasks: subSessions.currentTasks,
+    acknowledgedTasks: subSessions.acknowledgedTasks,
+    showTasks: environmentPanelItems.includes('subSessions'),
+    onTasks: subSessions.fleet.onOpenPanel,
+    onGit: handleOpenGitDiff,
+    empty:
+      !composerShellMode && !composerTextRef.current && !hasComposerAttachments,
+    editorRef,
+    expand: expandMobileComposerIfCollapsed,
+  });
   const longSession = useLongSessionReminder({
     connection,
     workspace,
@@ -28017,6 +28014,7 @@ export function App({
       sessionId: connection.sessionId,
       sessionContextKind: effectiveSessionContext?.kind,
       models: connection.models,
+      optionsError: effectiveStandaloneSession?.optionsError,
     });
     return filterBackendToolbarActions(
       configured,
@@ -28031,6 +28029,7 @@ export function App({
     connection.contextWindow,
     connection.models,
     connection.sessionId,
+    effectiveStandaloneSession?.optionsError,
     environmentGitReplacementEnabled,
     effectiveSessionContext?.kind,
     isChatEmptyState,
@@ -29005,7 +29004,7 @@ export function App({
     teamPanelMessages: toolActivityMessages,
     onOpenTeamMemberSession: openSessionPanel,
     subSessionsOverview: {
-      tasks: subSessions.tasks,
+      tasks: subSessions.overviewTasks,
       refresh: () => setSubSessionTasksRefresh((n) => n + 1),
       workspaceCwd: lockedWorkspaceCwd,
       managedMode,
@@ -30889,6 +30888,11 @@ export function App({
                     </div>
                   ) : (
                     <ChatContextHeader
+                      model={
+                        !managedMode && mainView === 'chat' && !activePanel && connection.sessionId ? (
+                          <ChatModelLabel modelId={connection.currentModel} models={connection.models} />
+                        ) : undefined
+                      }
                       location={
                         workspaceHostsEnabled && mainView === 'chat' ? (
                           <WorkspaceLocation
@@ -32681,8 +32685,10 @@ export function App({
                         {(queuedPrompts.length > 0 ||
                           queuedShellCommands.length > 0 ||
                           liveGoalSnapshot?.goal ||
+                          Boolean(prPrecompressStrip) ||
                           Boolean(compression.controls)) && (
                           <ComposerStatusStack
+                            prPrecompress={prPrecompressStrip}
                             compression={compression}
                             queued={{
                               prompts: queuedPrompts,
