@@ -37,6 +37,7 @@ const {
   SessionStackSyncCard,
   SessionRetargetBar,
   useStackSyncFollowUp,
+  resetRetargetDeliveryStateForTests,
 } = await import('./SessionStackSyncCard');
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -188,6 +189,7 @@ afterEach(() => {
   });
   document.body.replaceChildren();
   catalog.sessions = [];
+  resetRetargetDeliveryStateForTests();
   vi.restoreAllMocks();
 });
 

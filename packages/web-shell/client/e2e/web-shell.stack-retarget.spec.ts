@@ -178,13 +178,18 @@ test('@smoke a removed retarget can be retried until it is delivered', async ({
   await expect(bar).toContainText('Retarget in progress');
   await expect(bar).not.toContainText('Sync request sent');
   await expect(bar.getByRole('button', { name: 'Check base' })).toBeVisible();
-  await expect(confirm).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: 'Close' })).toBeVisible();
   expect(
     daemon
       .promptRequests()
       .filter((request) => JSON.stringify(request.body).includes('PR #42')),
   ).toHaveLength(2);
   await expect(editor).toContainText('Unsent draft');
+  await daemon.sendEvent(
+    turnCompleteEvent(promptId, { sessionId: scenario.sessionId }),
+  );
+  await expect(bar).toContainText('Sync request sent');
+  await expect(bar).toContainText('Base unconfirmed');
 });
 
 async function openStack(

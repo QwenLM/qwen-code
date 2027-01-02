@@ -30986,7 +30986,7 @@ export function App({
                       client={workspace.client} session={retargetSession} queuedPrompts={queuedPrompts}
                       sessionWriteBlocked={sessionWriteBlocked} sidebarSwitchingSessionId={sidebarSwitchingSessionId}
                       showMissingSessionState={showMissingSessionState} connection={connection}
-                      connectionRef={connectionRef} canSync={canSync} queueBlocked={Boolean(onSubmitBeforeRef.current)}
+                      connectionRef={connectionRef} canSync={canSync} workspaces={workspaces} lockedWorkspaceCwd={lockedWorkspaceCwd} queueBlocked={Boolean(onSubmitBeforeRef.current)}
                       streamingStateRef={streamingStateRef} sessionHasActivePromptRef={sessionHasActivePromptRef}
                       enqueuePrompt={rawEnqueuePrompt} sendPrompt={sendPrompt}
                       sentKeys={retargetSentKeys} setSentKeys={setRetargetSentKeys}

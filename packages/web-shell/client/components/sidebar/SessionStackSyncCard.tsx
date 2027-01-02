@@ -11,16 +11,16 @@ import {
   getPendingPromptEvents,
   subscribePendingPromptEvents,
 } from '../../daemon/pendingPromptVersion';
-import {
-  getSidechannelMidTurnInjected,
-  subscribeSidechannelMidTurnInjected,
-} from '../../daemon/midTurnInjectedSidechannel';
 import { useOptionalDaemonPromptSettled } from '../../daemon/session/DaemonSessionProvider';
 import { useHostSessionPrRefreshFactory } from './session-pr-refresh';
 import { prRepoKey } from './session-stack';
 import type { QueuedPrompt } from '../QueuedPromptDisplay';
 import { GitCompareArrowsIcon } from 'lucide-react';
-import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import type { DaemonConnectionState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import {
@@ -48,6 +48,16 @@ import {
 import styles from './SessionStackSyncCard.module.css';
 
 const STACK_POLL_INTERVAL_MS = 30_000;
+const latestDecisionSendTokens = new Map<string, symbol>();
+const retiredPromptIdsByDecision = new Map<string, Set<string>>();
+const latestPromptIdByDecision = new Map<string, string>();
+
+/** @internal */
+export function resetRetargetDeliveryStateForTests(): void {
+  latestDecisionSendTokens.clear();
+  retiredPromptIdsByDecision.clear();
+  latestPromptIdByDecision.clear();
+}
 
 const STATE_LABEL_KEY: Record<string, string> = {
   'upstream-merged-retarget': 'sidebar.stackSync.retarget',
@@ -268,19 +278,15 @@ export async function dispatchRetarget(options: {
 type Retarget = NonNullable<ReturnType<typeof pendingRetarget>>;
 type QueueItem = Pick<
   QueuedPrompt,
-  | 'text'
-  | 'serverPromptId'
-  | 'serverState'
-  | 'midTurnMessageId'
-  | 'midTurnState'
-  | 'id'
-  | 'sessionId'
+  'text' | 'serverPromptId' | 'serverState' | 'id' | 'sessionId'
 >;
 interface RetargetDispatch {
   queuedPrompts?: readonly QueueItem[];
   clientId?: string;
   connectionCapabilities?: DaemonConnectionState['capabilities'];
   connectionWorkspaceCwd?: string;
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  lockedWorkspaceCwd?: string;
   sentKeys?: ReadonlySet<string>;
   onSentChange?: (key: string, sent: boolean) => void;
   onSendSyncFollowUp: (
@@ -309,27 +315,26 @@ type Request = {
   accepted?: boolean;
   seenQueue?: boolean;
   ambiguousQueue?: boolean;
-  injected?: boolean;
+  settled?: boolean;
   remoteBaseConfirmed?: boolean;
 };
 
 function recordDelivery(
   current: Request | undefined,
-  kind: 'started' | 'injected',
   promptId: string,
   text: string | undefined,
   originatorClientId: string | undefined,
 ): Request | undefined {
   if (
     !current ||
-    current.injected ||
     current.phase === 'confirmed' ||
     current.phase === 'failed' ||
-    current.phase === 'running'
+    current.phase === 'running' ||
+    (current.phase === 'pending' && current.settled === true)
   ) {
     return current;
   }
-  // Promotion and injection both preserve the client-generated message ID.
+  // Promotion preserves the client-generated message ID.
   if (current.promptId !== undefined) {
     if (current.promptId !== promptId) return current;
   } else if (
@@ -340,13 +345,7 @@ function recordDelivery(
   ) {
     return current;
   }
-  return {
-    ...current,
-    promptId,
-    accepted: true,
-    injected: kind === 'injected',
-    phase: kind === 'injected' ? 'pending' : 'running',
-  };
+  return { ...current, promptId, accepted: true, phase: 'running' };
 }
 
 function settleRequest(
@@ -358,14 +357,15 @@ function settleRequest(
   if (
     !current ||
     (attempt !== undefined && current.attempt !== attempt) ||
-    current.promptId !== promptId ||
-    current.injected
+    current.promptId !== promptId
   ) {
     return current;
   }
   const failed = outcome !== 'completed';
   if (current.phase === 'confirmed') {
-    return failed ? { ...current, accepted: true, phase: 'failed' } : current;
+    return failed
+      ? { ...current, accepted: true, settled: true, phase: 'failed' }
+      : { ...current, settled: true };
   }
   if (
     current.phase !== 'running' &&
@@ -377,6 +377,7 @@ function settleRequest(
   return {
     ...current,
     accepted: true,
+    settled: true,
     phase: failed
       ? 'failed'
       : current.remoteBaseConfirmed
@@ -409,6 +410,8 @@ function RetargetBar({
   queuedPrompts,
   connectionCapabilities,
   connectionWorkspaceCwd,
+  workspaces,
+  lockedWorkspaceCwd,
   sentKeys,
   onSentChange,
   onSendSyncFollowUp,
@@ -432,7 +435,10 @@ function RetargetBar({
     'checking' | 'unconfirmed'
   >();
   const attemptRef = useRef(0);
-  const inFlightAttemptRef = useRef<number | undefined>(undefined);
+  const requestRef = useRef<Request | undefined>(undefined);
+  const retiredPromptIdsRef = useRef<Set<string>>(new Set());
+  const lastPromptIdRef = useRef<string | undefined>(undefined);
+  const matchedPromptIdRef = useRef<string | undefined>(undefined);
   const checkRef = useRef(0);
   const checkInFlightRef = useRef(false);
   const barRef = useRef<HTMLDivElement>(null);
@@ -445,6 +451,7 @@ function RetargetBar({
         active.closest('[data-testid="session-stack-sync-panel"]') !== null);
   }, []);
   const checking = verification === 'checking';
+  requestRef.current = request;
   const phase = request?.phase;
   const decision = request?.decision ?? pending;
   const decisionKey = decision
@@ -458,6 +465,20 @@ function RetargetBar({
         decision.to,
       ])
     : undefined;
+  if (decisionKey) {
+    let retired = retiredPromptIdsByDecision.get(decisionKey);
+    if (!retired) {
+      retired = new Set();
+      retiredPromptIdsByDecision.set(decisionKey, retired);
+    }
+    retiredPromptIdsRef.current = retired;
+    const storedPromptId = latestPromptIdByDecision.get(decisionKey);
+    if (storedPromptId) lastPromptIdRef.current = storedPromptId;
+    if (request?.promptId) {
+      lastPromptIdRef.current = request.promptId;
+      latestPromptIdByDecision.set(decisionKey, request.promptId);
+    }
+  }
   const decisionSent =
     decisionKey !== undefined &&
     (sentKeys !== undefined
@@ -495,7 +516,8 @@ function RetargetBar({
     workspaceCapabilities: capabilities,
     connectionCapabilities,
     connectionWorkspaceCwd,
-    workspaces: capabilities?.workspaces,
+    workspaces: workspaces ?? capabilities?.workspaces,
+    lockedWorkspaceCwd,
     features: connectionCapabilities?.features ?? capabilities?.features,
   });
   const refresh = getRefresh(session);
@@ -511,27 +533,35 @@ function RetargetBar({
   const promptId =
     request?.promptId ??
     (request?.phase === 'queued' && !request.ambiguousQueue
-      ? (matchedQueue?.serverPromptId ?? matchedQueue?.midTurnMessageId)
+      ? matchedQueue?.serverPromptId
       : undefined);
+  matchedPromptIdRef.current = promptId;
   const requestAttempt = request?.attempt;
   useOptionalDaemonPromptSettled((event) => {
     if (
       !promptId ||
       !requestAttempt ||
+      retiredPromptIdsRef.current.has(event.promptId) ||
       event.sessionId !== session.sessionId ||
       event.promptId !== promptId
     )
       return;
-    setRequest((current) =>
-      settleRequest(current, requestAttempt, promptId, event.outcome),
-    );
+    setRequest((current) => {
+      if (!current || current.attempt !== requestAttempt) return current;
+      const active =
+        current.promptId === undefined &&
+        matchedPromptIdRef.current === promptId
+          ? { ...current, promptId, accepted: true }
+          : current;
+      return settleRequest(active, requestAttempt, promptId, event.outcome);
+    });
   });
   useEffect(() => {
     if (request?.phase !== 'queued') return;
     const attempt = request.attempt;
     if (matchedQueue) {
-      const nextPromptId =
-        matchedQueue.serverPromptId ?? matchedQueue.midTurnMessageId;
+      const nextPromptId = matchedQueue.serverPromptId;
+      if (nextPromptId) retiredPromptIdsRef.current.delete(nextPromptId);
       const running = !!nextPromptId && matchedQueue.serverState === 'running';
       setRequest((current) => {
         if (current?.attempt !== attempt || current.phase !== 'queued') {
@@ -595,37 +625,50 @@ function RetargetBar({
         const eventPromptId = event.data.promptId;
         if (!eventPromptId) continue;
         if (event.type === 'pending_prompt_started') {
+          if (
+            retiredPromptIdsRef.current.has(eventPromptId) &&
+            requestRef.current?.promptId !== eventPromptId
+          )
+            continue;
           setRequest((current) =>
             recordDelivery(
               current,
-              'started',
               eventPromptId,
               event.data.text,
               event.originatorClientId,
             ),
           );
+        } else if (retiredPromptIdsRef.current.has(eventPromptId)) {
+          continue;
         } else if (
           event.type === 'pending_prompt_completed' &&
           event.data.state === 'removed'
         ) {
           setRequest((current) => {
+            if (!current) return current;
+            const active =
+              current.promptId === undefined &&
+              current.phase === 'queued' &&
+              !current.ambiguousQueue &&
+              matchedPromptIdRef.current === eventPromptId
+                ? { ...current, promptId: eventPromptId, accepted: true }
+                : current;
             if (
-              !current ||
-              current.promptId !== eventPromptId ||
-              current.phase === 'confirmed'
+              active.promptId !== eventPromptId ||
+              active.phase === 'confirmed'
             ) {
-              return current;
+              return active;
             }
             if (
-              current.phase === 'sending' ||
-              current.phase === 'queued' ||
-              current.phase === 'running' ||
-              current.phase === 'pending' ||
-              current.phase === 'uncertain'
+              active.phase === 'sending' ||
+              active.phase === 'queued' ||
+              active.phase === 'running' ||
+              active.phase === 'pending' ||
+              active.phase === 'uncertain'
             ) {
-              return { ...current, phase: 'failed' };
+              return { ...active, settled: true, phase: 'failed' };
             }
-            return current;
+            return active;
           });
         } else if (
           event.type === 'turn_complete' ||
@@ -639,9 +682,22 @@ function RetargetBar({
             stopReason === 'error'
               ? 'failed'
               : 'completed';
-          setRequest((current) =>
-            settleRequest(current, undefined, eventPromptId, outcome),
-          );
+          setRequest((current) => {
+            if (!current) return current;
+            const active =
+              current.promptId === undefined &&
+              current.phase === 'queued' &&
+              !current.ambiguousQueue &&
+              matchedPromptIdRef.current === eventPromptId
+                ? { ...current, promptId: eventPromptId, accepted: true }
+                : current;
+            return settleRequest(
+              active,
+              active.attempt,
+              eventPromptId,
+              outcome,
+            );
+          });
         }
       }
     };
@@ -650,51 +706,47 @@ function RetargetBar({
     return unsubscribe;
   }, [session.sessionId]);
   useEffect(() => {
-    const seen = new WeakSet<object>();
-    for (const batch of getSidechannelMidTurnInjected()) seen.add(batch);
-    const handle = () => {
-      for (const batch of getSidechannelMidTurnInjected()) {
-        if (seen.has(batch)) continue;
-        seen.add(batch);
-        if (batch.sessionId !== session.sessionId) continue;
-        const messageIds = batch.messageIds ?? [];
-        for (let index = 0; index < messageIds.length; index += 1) {
-          const messageId = messageIds[index];
-          const text = batch.messages[index];
-          if (!messageId) continue;
-          setRequest((current) =>
-            recordDelivery(
-              current,
-              'injected',
-              messageId,
-              text,
-              batch.originatorClientId,
-            ),
-          );
-        }
-      }
-    };
-    const unsubscribe = subscribeSidechannelMidTurnInjected(handle);
-    handle();
-    return unsubscribe;
-  }, [session.sessionId]);
-
-  useEffect(() => {
-    if (!restoreFocusRef.current || phase === 'sending' || checking) return;
+    if (
+      !restoreFocusRef.current ||
+      phase === 'sending' ||
+      (checking && phase !== undefined)
+    )
+      return;
     restoreFocusRef.current = false;
     if (document.activeElement !== document.body) return;
     const root = barRef.current;
     if (!root) return;
-    const target = phase
-      ? (root.querySelector<HTMLElement>('[data-retarget-primary]') ??
-        root.querySelector<HTMLElement>('[role="status"]'))
-      : root.querySelector<HTMLElement>(
+    let target: HTMLElement | null | undefined;
+    if (phase) {
+      target =
+        root.querySelector<HTMLElement>('[data-retarget-primary]') ??
+        root.querySelector<HTMLElement>('[role="status"]');
+    } else {
+      const panel = document.querySelector<HTMLElement>(
+        '[data-testid="session-stack-sync-panel"]',
+      );
+      target =
+        panel?.querySelector<HTMLElement>(
+          '[data-testid="session-stack-sync-confirm"]:not([disabled])',
+        ) ??
+        panel?.querySelector<HTMLElement>('button:not([disabled])') ??
+        root.querySelector<HTMLElement>(
           '[data-testid="session-retarget-trigger"]',
         );
+    }
     target?.focus();
   }, [phase, checking]);
   useEffect(() => {
-    if (phase === 'failed') updateDecisionSent(false);
+    if (phase !== 'confirmed') return;
+    const root = barRef.current;
+    if (!root) return;
+    const active = document.activeElement;
+    if (!(active instanceof Element) || !root.contains(active)) return;
+    const primary = root.querySelector<HTMLElement>('[data-retarget-primary]');
+    if (primary && active !== primary) primary.focus();
+  }, [phase]);
+  useEffect(() => {
+    if (phase === 'failed' || phase === 'uncertain') updateDecisionSent(false);
     else if (phase && phase !== 'sending') updateDecisionSent(true);
   }, [phase, decisionKey, updateDecisionSent]);
 
@@ -707,12 +759,17 @@ function RetargetBar({
     pending.from === from &&
     pending.to === to;
   const send = async (id: string, instruction: string) => {
-    if (inFlightAttemptRef.current !== undefined) return 'queued';
     captureFocus();
     checkRef.current += 1;
     checkInFlightRef.current = false;
     const attempt = ++attemptRef.current;
-    inFlightAttemptRef.current = attempt;
+    const sendToken = Symbol('retarget-send');
+    if (decisionKey) latestDecisionSendTokens.set(decisionKey, sendToken);
+    const ownsReceipt = () =>
+      !decisionKey || latestDecisionSendTokens.get(decisionKey) === sendToken;
+    if (lastPromptIdRef.current) {
+      retiredPromptIdsRef.current.add(lastPromptIdRef.current);
+    }
     const admitted = () =>
       setRequest((current) =>
         current?.attempt === attempt &&
@@ -721,7 +778,12 @@ function RetargetBar({
           : current,
       );
     const onRemoved = () => {
-      updateDecisionSent(false, decisionKey);
+      if (attemptRef.current !== attempt) return;
+      const active = requestRef.current;
+      if (active?.attempt === attempt && active.phase === 'confirmed') {
+        return;
+      }
+      if (ownsReceipt()) updateDecisionSent(false, decisionKey);
       setRequest((current) =>
         current?.attempt === attempt && current.phase !== 'confirmed'
           ? { ...current, phase: 'failed' }
@@ -736,6 +798,7 @@ function RetargetBar({
       instruction,
       phase: 'sending',
     });
+    updateDecisionSent(true, decisionKey);
     try {
       const result = await onSendSyncFollowUp(
         id,
@@ -765,7 +828,14 @@ function RetargetBar({
               }
             : current;
         });
-        const settle = (failed: boolean) =>
+        const settle = (failed: boolean) => {
+          if (
+            failed &&
+            ownsReceipt() &&
+            requestRef.current?.attempt === attempt
+          ) {
+            updateDecisionSent(false, decisionKey);
+          }
           setRequest((current) =>
             settleRequest(
               current,
@@ -774,6 +844,7 @@ function RetargetBar({
               failed ? 'failed' : 'completed',
             ),
           );
+        };
         void result.completion.then(
           (value) =>
             settle(
@@ -786,6 +857,16 @@ function RetargetBar({
           (error) => settle(isDaemonTurnError(error)),
         );
       } else {
+        if (result === 'uncertain') {
+          const active = requestRef.current;
+          if (
+            ownsReceipt() &&
+            (!active ||
+              (active.attempt === attempt && active.phase === 'sending'))
+          ) {
+            updateDecisionSent(false, decisionKey);
+          }
+        }
         setRequest((current) =>
           current?.attempt === attempt && current.phase === 'sending'
             ? {
@@ -797,16 +878,19 @@ function RetargetBar({
       }
       return result;
     } catch (error) {
+      const active = requestRef.current;
+      if (
+        ownsReceipt() &&
+        (!active || (active.attempt === attempt && active.phase === 'sending'))
+      ) {
+        updateDecisionSent(false, decisionKey);
+      }
       setRequest((current) =>
         current?.attempt === attempt && current.phase === 'sending'
           ? undefined
           : current,
       );
       throw error;
-    } finally {
-      if (inFlightAttemptRef.current === attempt) {
-        inFlightAttemptRef.current = undefined;
-      }
     }
   };
   const check = async () => {
@@ -838,7 +922,7 @@ function RetargetBar({
         setRequest((current) => {
           if (!current || current.attempt !== attempt) return current;
           const next = { ...current, remoteBaseConfirmed: true };
-          return current.phase === 'pending' || current.phase === 'uncertain'
+          return current.phase === 'pending'
             ? { ...next, phase: 'confirmed' }
             : next;
         });
@@ -861,6 +945,14 @@ function RetargetBar({
     uncertain: 'sidebar.stackSync.uncertain',
     confirmed: 'sidebar.stackSync.confirmed',
   };
+  const closeRequest = () => {
+    captureFocus();
+    checkRef.current += 1;
+    checkInFlightRef.current = false;
+    setVerification(undefined);
+    updateDecisionSent(false);
+    setRequest(undefined);
+  };
   return (
     <div
       ref={barRef}
@@ -880,17 +972,19 @@ function RetargetBar({
       {phase && phase !== 'sending' ? (
         <>
           <span role="status" tabIndex={-1}>
-            {t(labels[phase])}
+            {phase === 'uncertain' && request?.remoteBaseConfirmed
+              ? `${t('sidebar.stackSync.confirmed')} · ${t('sidebar.stackSync.deliveryUnconfirmed')}`
+              : t(labels[phase])}
             {checking
               ? ` · ${t('common.loading')}`
               : (phase === 'pending' ||
                   (verification === 'unconfirmed' && phase !== 'uncertain')) &&
                 ` · ${t('sidebar.stackSync.pending')}`}
           </span>
-          {refresh && phase !== 'queued' && phase !== 'confirmed' && (
+          {refresh && phase !== 'queued' && (
             <Button
-              key="primary"
-              data-retarget-primary
+              key="check"
+              data-retarget-primary={phase === 'confirmed' ? undefined : true}
               size="sm"
               variant="outline"
               disabled={checking}
@@ -901,38 +995,24 @@ function RetargetBar({
           )}
           {phase === 'failed' && sameAction && (
             <Button
+              key="retry"
               data-retarget-primary
               size="sm"
               disabled={checking}
-              onClick={() => {
-                captureFocus();
-                updateDecisionSent(false);
-                setRequest(undefined);
-              }}
+              onClick={closeRequest}
             >
               {t('sidebar.stackSync.retry')}
             </Button>
           )}
-          {!checking &&
-            (phase === 'pending' ||
-              phase === 'failed' ||
-              phase === 'confirmed' ||
-              phase === 'uncertain') && (
-              <Button
-                // Keep the focused Check base button when the turn finishes later.
-                key={phase === 'confirmed' ? 'primary' : 'close'}
-                data-retarget-primary
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  captureFocus();
-                  updateDecisionSent(false);
-                  setRequest(undefined);
-                }}
-              >
-                {t('sidebar.stackSync.close')}
-              </Button>
-            )}
+          <Button
+            key="close"
+            data-retarget-primary
+            size="sm"
+            variant="outline"
+            onClick={closeRequest}
+          >
+            {t('sidebar.stackSync.close')}
+          </Button>
         </>
       ) : (
         <StackSyncPanel
@@ -948,7 +1028,7 @@ function RetargetBar({
           downstream={{ target: session, lifecycle }}
           retarget={decision}
           queuedPrompts={queuedPrompts}
-          retargetSent={decisionSent}
+          retargetSent={phase === 'sending' ? false : decisionSent}
           onRetargetSentChange={updateDecisionSent}
           extraCount={0}
           onSendSyncFollowUp={send}
@@ -1125,6 +1205,8 @@ function StackSyncPanel({
         setQueuedInstruction(instruction);
         return;
       }
+      if (result === 'uncertain') return;
+      if (retarget && retargetSent !== undefined) return;
       setSent(true);
       onSent?.();
     } catch (sendError) {

@@ -10,7 +10,11 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react';
-import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import {
   useDaemonSessionOwnerGuard,
   type DaemonConnectionState,
@@ -43,6 +47,8 @@ export interface SessionRetargetBarHostProps {
   showMissingSessionState: boolean;
   connection: DaemonConnectionState;
   connectionRef: RefObject<DaemonConnectionState>;
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  lockedWorkspaceCwd?: string;
   canSync: () => boolean;
   queueBlocked: boolean;
   streamingStateRef: RefObject<DaemonStreamingState>;
@@ -62,6 +68,8 @@ export function SessionRetargetBarHost({
   showMissingSessionState,
   connection,
   connectionRef,
+  workspaces,
+  lockedWorkspaceCwd,
   canSync,
   queueBlocked,
   streamingStateRef,
@@ -103,6 +111,8 @@ export function SessionRetargetBarHost({
       clientId={connection.clientId}
       connectionCapabilities={connection.capabilities}
       connectionWorkspaceCwd={connection.workspaceCwd}
+      workspaces={workspaces}
+      lockedWorkspaceCwd={lockedWorkspaceCwd}
       queuedPrompts={queuedPrompts}
       sentKeys={sentKeys}
       onSentChange={onSentChange}

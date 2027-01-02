@@ -18,10 +18,6 @@ import {
   getPendingPromptEvents,
   publishPendingPromptEvent,
 } from '../../daemon/pendingPromptVersion';
-import {
-  clearSidechannelMidTurnInjected,
-  publishSidechannelMidTurnInjected,
-} from '../../daemon/midTurnInjectedSidechannel';
 
 const settlement = vi.hoisted(() => ({
   listener: undefined as DaemonPromptSettledListener | undefined,
@@ -46,8 +42,12 @@ const { WebShellPortalRootContext } = await import('../../portalRoot');
 const { WorkspaceRuntimeContext } = await import(
   '../../utils/workspace-context'
 );
-const { dispatchRetarget, SessionStackSyncCard, SessionRetargetBar } =
-  await import('./SessionStackSyncCard');
+const {
+  dispatchRetarget,
+  SessionStackSyncCard,
+  SessionRetargetBar,
+  resetRetargetDeliveryStateForTests,
+} = await import('./SessionStackSyncCard');
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -193,8 +193,8 @@ afterEach(() => {
   });
   document.body.replaceChildren();
   consumePendingPromptEvents(getPendingPromptEvents());
-  clearSidechannelMidTurnInjected();
   catalog.sessions = [];
+  resetRetargetDeliveryStateForTests();
   vi.restoreAllMocks();
 });
 
@@ -335,7 +335,7 @@ describe('SessionRetargetBar', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('tracks a mid-turn queued request by message id and clears removed duplicates', async () => {
+  it('binds a queued request by server prompt id and ignores ambiguous starts', async () => {
     const { downstream } = makeStack();
     const queuedPrompts: QueuedPrompt[] = [];
     const send = vi.fn().mockResolvedValue('queued');
@@ -351,8 +351,8 @@ describe('SessionRetargetBar', () => {
       id: 7,
       sessionId: downstream.sessionId,
       text,
-      midTurnMessageId: 'webui-mid',
-      midTurnState: 'queued',
+      serverPromptId: 'webui-mid',
+      serverState: 'queued',
     });
     rerender(downstream);
     act(() => send.mock.calls[0]![2]());
@@ -379,17 +379,12 @@ describe('SessionRetargetBar', () => {
       { ...duplicate, id: 9, serverPromptId: 'two' },
     );
     rerender(downstream);
-    act(() => {
+    act(() =>
       publishPendingPromptEvent({
         type: 'pending_prompt_started',
         data: { sessionId: downstream.sessionId, promptId: 'two', text },
-      });
-      publishSidechannelMidTurnInjected({
-        sessionId: downstream.sessionId,
-        messages: [text],
-        messageIds: ['two'],
-      });
-    });
+      }),
+    );
     act(() =>
       settlement.listener?.({
         sessionId: downstream.sessionId,
@@ -466,6 +461,7 @@ describe('SessionRetargetBar', () => {
     expect(container.textContent).toContain('Remote base confirmed');
     expect(refreshSessionPr).toHaveBeenCalledTimes(3);
     expect(refreshSessionPr).toHaveBeenCalledWith(downstream.sessionId, 12);
+    expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/repo');
     expect(
       Array.from(container.querySelectorAll('button')).some(
         (item) => item.textContent === 'Close',
@@ -627,25 +623,25 @@ describe('SessionRetargetBar', () => {
     const { downstream } = makeStack();
     const queuedPrompts: QueuedPrompt[] = [];
     const send = vi.fn().mockResolvedValue('queued');
-    const { container, button, rerender } = renderCard(downstream, {
+    const { container, button } = renderCard(downstream, {
       retarget: true,
       queuedPrompts,
       onSendSyncFollowUp: send,
     });
     act(() => container.querySelector('button')!.click());
     await act(async () => button('session-stack-sync-confirm')!.click());
-    queuedPrompts.push({
-      id: 5,
-      sessionId: downstream.sessionId,
-      text: send.mock.calls[0]![1],
-      midTurnMessageId: 'webui_remove',
-      midTurnState: 'queued',
-    });
-    rerender(downstream);
     act(() => send.mock.calls[0]![2]());
-    queuedPrompts.pop();
-    act(() => send.mock.calls[0]![3]());
-    rerender(downstream);
+    await act(async () => {});
+    const close = Array.from(container.querySelectorAll('button')).find(
+      (item) => item.textContent === 'Close',
+    )!;
+    act(() => close.click());
+    act(() => container.querySelector('button')!.click());
+    await act(async () => button('session-stack-sync-confirm')!.click());
+    expect(container.textContent).toContain('Queued');
+    act(() => send.mock.calls[0]![3]!());
+    expect(container.textContent).toContain('Queued');
+    act(() => send.mock.calls[1]![3]!());
     expect(container.textContent).toContain('Request failed or cancelled');
     expect(
       Array.from(container.querySelectorAll('button')).some(
@@ -753,8 +749,8 @@ describe('SessionRetargetBar', () => {
       id: 1,
       sessionId: downstream.sessionId,
       text,
-      midTurnMessageId: 'webui_local',
-      midTurnState: 'submitting',
+      serverPromptId: 'webui_local',
+      serverState: 'submitting',
     });
     rerender(downstream);
     const { sessionId } = downstream;
@@ -866,8 +862,8 @@ describe('SessionRetargetBar', () => {
       id: 2,
       sessionId: downstream.sessionId,
       text,
-      midTurnMessageId: 'mid-remove',
-      midTurnState: 'queued',
+      serverPromptId: 'mid-remove',
+      serverState: 'queued',
     });
     rerender(downstream);
     act(() => send.mock.calls[0]![2]());
@@ -899,58 +895,42 @@ describe('SessionRetargetBar', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps an injected mid-turn message pending without a standalone turn', async () => {
+  it('ignores a replayed started event after the turn completed', async () => {
     const { downstream } = makeStack();
-    const queuedPrompts: QueuedPrompt[] = [];
-    const send = vi.fn().mockResolvedValue('queued');
-    const { container, button, rerender } = renderCard(downstream, {
+    const send = vi.fn().mockResolvedValue({
+      promptId: 'direct',
+      completion: new Promise(() => {}),
+    });
+    const { container, button } = renderCard(downstream, {
       retarget: true,
-      queuedPrompts,
       onSendSyncFollowUp: send,
     });
     act(() => container.querySelector('button')!.click());
     await act(async () => button('session-stack-sync-confirm')!.click());
-    const text = send.mock.calls[0]![1] as string;
-    queuedPrompts.push({
-      id: 3,
-      sessionId: downstream.sessionId,
-      text,
-      midTurnMessageId: 'webui_inject',
-      midTurnState: 'queued',
-    });
-    rerender(downstream);
-    act(() =>
-      publishSidechannelMidTurnInjected({
-        sessionId: downstream.sessionId,
-        messages: [text],
-        messageIds: ['webui_other'],
-      }),
-    );
-    expect(container.textContent).toContain('Queued');
-    act(() =>
-      publishSidechannelMidTurnInjected({
-        sessionId: downstream.sessionId,
-        messages: [text],
-        messageIds: ['webui_inject'],
-      }),
-    );
-    expect(container.textContent).toContain('Sync request sent');
-    expect(container.textContent).toContain('Base unconfirmed');
-    expect(container.textContent).not.toContain('Retarget in progress');
-    queuedPrompts.pop();
-    rerender(downstream);
+    const instruction = send.mock.calls[0]![1];
     act(() =>
       publishPendingPromptEvent({
-        type: 'turn_error',
+        type: 'turn_complete',
         data: {
           sessionId: downstream.sessionId,
-          promptId: 'webui_inject',
-          message: 'active turn failed',
+          promptId: 'direct',
+          stopReason: 'end_turn',
         },
       }),
     );
-    expect(container.textContent).toContain('Base unconfirmed');
-    expect(container.textContent).not.toContain('Request failed');
+    expect(container.textContent).toContain('Sync request sent');
+    act(() =>
+      publishPendingPromptEvent({
+        type: 'pending_prompt_started',
+        data: {
+          sessionId: downstream.sessionId,
+          promptId: 'direct',
+          text: instruction,
+        },
+      }),
+    );
+    expect(container.textContent).toContain('Sync request sent');
+    expect(container.textContent).not.toContain('Retarget in progress');
   });
 
   it('moves focus to the primary action across confirmation states', async () => {
