@@ -202,29 +202,30 @@ describe('SessionStatusIcon glyphs', () => {
       if (modifierClass) {
         expect(el!.classList.contains(modifierClass)).toBe(true);
       }
-      expect(el!.querySelector('svg') !== null).toBe(expectsSvg);
+      const glyph =
+        kind === 'running'
+          ? el!.querySelector('[data-running-ring]')
+          : el!.querySelector('svg');
+      expect(glyph !== null).toBe(expectsSvg);
+      if (kind !== 'running') {
+        expect(el!.querySelector('[data-running-ring]')).toBeNull();
+      }
     },
   );
 
-  it('renders a dual-track running ring with shared stroke width and animation classes', () => {
+  it('renders a running ring with shared stroke width and animation classes', () => {
     act(() => {
       root.render(<SessionStatusIcon kind="running" label="Running" />);
     });
     const svg = host.querySelector<SVGSVGElement>(
-      '[data-web-shell-session-status-icon="running"] svg',
+      '[data-web-shell-session-status-icon="running"] [data-running-ring]',
     );
     expect(svg).not.toBeNull();
-    const circle = svg!.querySelector('circle');
-    const path = svg!.querySelector('path');
-    expect(circle).not.toBeNull();
-    expect(path).not.toBeNull();
     expect(svg!.getAttribute('stroke-width')).toBe('1.7');
     const svgClass = svg!.getAttribute('class');
     expect(svgClass).toContain('animate-spin');
     expect(svgClass).toContain('[animation-duration:1.15s]');
     expect(svgClass).toContain('motion-reduce:animate-none');
-    expect(circle!.getAttribute('stroke-width')).toBeNull();
-    expect(path!.getAttribute('stroke-width')).toBeNull();
   });
 
   it('omits row-level selector hooks when rowHooks is false (details popover)', () => {
@@ -264,6 +265,25 @@ describe('formatRetryShortLabel', () => {
         en,
       ),
     ).toBe('2/5');
+    // A daemon that reports a non-finite attempt must not reach the badge as
+    // the literal string "NaN/5".
+    expect(
+      formatRetryShortLabel(
+        { attempt: Number.NaN, maxRetries: 5, delayMs: 1000, retryAt: 0 },
+        en,
+      ),
+    ).toBe('0/5');
+    expect(
+      formatRetryShortLabel(
+        {
+          attempt: Number.POSITIVE_INFINITY,
+          maxRetries: 5,
+          delayMs: 1000,
+          retryAt: 0,
+        },
+        en,
+      ),
+    ).toBe('0/5');
     expect(
       formatRetryShortLabel(
         { attempt: 2, maxRetries: 5, delayMs: 1000, retryAt: 0 },

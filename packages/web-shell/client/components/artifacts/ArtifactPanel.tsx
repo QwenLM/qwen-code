@@ -194,6 +194,10 @@ import { SideTaskPanel } from './SideTaskPanel';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { useSideTaskStatus } from './use-side-task-status';
 import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
+import {
+  useSubSessionStop,
+  type SubSessionStopProps,
+} from './use-sub-session-stop';
 import { imageDownloadName } from './image-download-name';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
 import type {
@@ -217,6 +221,7 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
+import type { PreviewSources } from '../preview/web-preview-services';
 import {
   ArtifactsListPanel,
   useArtifactsListFilter,
@@ -300,6 +305,7 @@ export type ArtifactPanelTab =
       id: string;
       kind: 'web_preview';
       title: string;
+      liveSource?: string;
     })
   | {
       id: string;
@@ -561,7 +567,7 @@ const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
   'changeOverview',
 ];
 
-interface ArtifactPanelProps {
+interface ArtifactPanelProps extends SubSessionStopProps {
   contextUsageControls?: Readonly<Record<string, ContextUsageControls>>;
   artifacts: readonly DaemonSessionArtifact[];
   /**
@@ -570,6 +576,7 @@ interface ArtifactPanelProps {
    * carries pane/open-time extras used for preview-tab icon lookup).
    */
   sessionArtifacts?: readonly DaemonSessionArtifact[];
+  previewSources?: PreviewSources;
   artifactTurnId?: string;
   /** Open an artifact preview tab from the artifacts list tab. */
   onOpenArtifact?: (artifactId: string) => void;
@@ -633,7 +640,7 @@ interface ArtifactPanelProps {
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
   tableComposer?: TableComposer;
-  onOpenWebPreview?: () => void;
+  onOpenWebPreview?: (mode?: 'new') => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
   onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
@@ -882,6 +889,7 @@ export function ArtifactPanel({
   contextUsageControls,
   artifacts,
   sessionArtifacts,
+  previewSources,
   artifactTurnId,
   onOpenArtifact,
   tabs,
@@ -944,6 +952,9 @@ export function ArtifactPanel({
   onNestedArtifactsChange,
   onOpenNestedSubagent,
   agentTasks = [],
+  subSessionTasks = [],
+  onCancelSubSession,
+  cancellingSubSessionIds,
   explainTask,
   onExplainTask,
   taskExplanation,
@@ -1032,6 +1043,12 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const { showStop, stopDisabled, cancelActiveSubSession } = useSubSessionStop({
+    activeTab,
+    tasks: subSessionTasks,
+    onCancelSubSession,
+    cancellingSubSessionIds,
+  });
   const artifactsTabScopeKey =
     activeTab?.kind === 'artifacts'
       ? `${workspaceCwd ?? ''}:${activeTab.id}`
@@ -1107,6 +1124,9 @@ export function ArtifactPanel({
   const rename = useTerminalRename(activeTab, onRenameTerminal);
   const showWebPreviewMenuItem =
     items.includes('webPreview') && Boolean(onOpenWebPreview);
+  const hasBlankPreview = tabs.some(
+    (tab) => tab.kind === 'web_preview' && !tab.url,
+  );
   const showTrajectoryMenuItem =
     items.includes('trajectory') &&
     Boolean(onOpenTrajectory) &&
@@ -1333,9 +1353,19 @@ export function ArtifactPanel({
           {
             key: 'webPreview',
             icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
-            label: t('webPreview.title'),
-            onSelect: onOpenWebPreview,
+            label: t(hasBlankPreview ? 'webPreview.reuse' : 'webPreview.title'),
+            onSelect: () => onOpenWebPreview?.(),
           },
+          ...(hasBlankPreview
+            ? [
+                {
+                  key: 'newWebPreview',
+                  icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
+                  label: t('webPreview.new'),
+                  onSelect: () => onOpenWebPreview?.('new'),
+                },
+              ]
+            : []),
         ]
       : []),
     ...(showTrajectoryMenuItem
@@ -1609,19 +1639,34 @@ export function ArtifactPanel({
       menuTriggerRef={rename.menuTriggerRef}
       emptyActions={emptyActions}
       headerLeading={
-        explainTask && onExplainTask ? (
-          <button
-            type="button"
-            className={styles.iconButton}
-            aria-label={t('tasks.explain.aria', {
-              label: explainDisplayLabel(explainTask.label),
-            })}
-            title={t('tasks.explain.tooltip')}
-            data-testid="artifact-panel-explain"
-            onClick={() => onExplainTask(explainTask)}
-          >
-            <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
-          </button>
+        showStop || (explainTask && onExplainTask) ? (
+          <>
+            {showStop && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={stopDisabled}
+                onClick={() => void cancelActiveSubSession()}
+              >
+                {t('tasks.action.stop')}
+              </Button>
+            )}
+            {explainTask && onExplainTask && (
+              <button
+                type="button"
+                className={styles.iconButton}
+                aria-label={t('tasks.explain.aria', {
+                  label: explainDisplayLabel(explainTask.label),
+                })}
+                title={t('tasks.explain.tooltip')}
+                data-testid="artifact-panel-explain"
+                onClick={() => onExplainTask(explainTask)}
+              >
+                <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
+              </button>
+            )}
+          </>
         ) : undefined
       }
       banner={<DaemonConnectionBanner />}
@@ -1671,6 +1716,9 @@ export function ArtifactPanel({
             >
               <WebPreviewPanel
                 state={tab}
+                previewSources={
+                  tab.id === activeTab?.id ? previewSources : undefined
+                }
                 onChange={(state) => onWebPreviewChange?.(tab.id, state)}
                 onInsertContext={onInsertPreviewContext}
               />

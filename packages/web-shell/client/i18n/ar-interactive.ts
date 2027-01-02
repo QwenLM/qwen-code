@@ -2256,6 +2256,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'صفحة حية. يؤدي فتح رابط من رسالة سابقة إلى عرض محتواه الحالي، وليس نسخة محفوظة.',
   'webPreview.invalidUrl':
     'استخدم عنوان تطوير HTTP/HTTPS منفصلًا باسم مضيف أو عنوان IPv4، دون بيانات تسجيل دخول. لا يمكن معاينة عناوين Web Shell والخدمة الخلفية.',
+  'webPreview.reuse': 'إعادة استخدام المعاينة الفارغة',
+  'webPreview.new': 'معاينة ويب جديدة',
+  'webPreview.services.heading': 'فتح معاينة من هذه الجلسة',
+  'webPreview.services.monitor': 'مخرجات المهمة',
+  'webPreview.services.published': 'منشور',
+  'webPreview.services.local':
+    'يشير localhost و127.0.0.1 إلى جهاز هذا المتصفح، وليس إلى مساحة عمل بعيدة.',
   'webPreview.inspect': 'فحص',
   'webPreview.inspectHint':
     'انقر فوق أي عنصر في المعاينة لإرسال محدد CSS وHTML الخاص به إلى المحادثة',
@@ -2919,7 +2926,22 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.running': 'قيد التشغيل',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `إعادة المحاولة (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `#${attempt}`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `إعادة المحاولة (${detail})` : 'إعادة المحاولة';
   },
   'sidebar.activeWork': 'عمل نشط',
   'sidebar.activityUnknown': 'نشاط الخلفية غير معروف',

@@ -55,9 +55,12 @@ class AliyunToolPublicationReadRetryTest {
             assertThatThrownBy(() -> objects.open("key")).isExactlyInstanceOf(ToolPublicationStorageException.class)
                     .satisfies(error -> {
                         var storage = (ToolPublicationStorageException) error;
-                        assertThat(storage.getReason()).isEqualTo(code.equals("AccessDenied")
-                                ? ToolPublicationStorageException.Reason.ACCESS_DENIED
-                                : ToolPublicationStorageException.Reason.FAILURE);
+                        var expectedReason = switch (code) {
+                            case "AccessDenied" -> ToolPublicationStorageException.Reason.ACCESS_DENIED;
+                            case "NoSuchKey" -> ToolPublicationStorageException.Reason.NOT_FOUND;
+                            default -> ToolPublicationStorageException.Reason.FAILURE;
+                        };
+                        assertThat(storage.getReason()).isEqualTo(expectedReason);
                         assertThat(error.getCause()).isInstanceOf(OSSException.class);
                         var service = (OSSException) error.getCause();
                         if (code.equals("HTML")) {
@@ -107,7 +110,7 @@ class AliyunToolPublicationReadRetryTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"403,EMPTY,ACCESS_DENIED", "404,EMPTY,FAILURE"})
+    @CsvSource({"403,EMPTY,ACCESS_DENIED", "404,EMPTY,NOT_FOUND"})
     void objectSizePermanentHeadErrorsFailFastWithTheRealSdk(
             int status, String code, ToolPublicationStorageException.Reason expectedReason) throws Exception {
         try (var fixture = new Fixture("meta", status, code, true)) {

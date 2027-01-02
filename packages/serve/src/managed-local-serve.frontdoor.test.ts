@@ -643,6 +643,13 @@ describe('runManagedLocalServe front-door parity', () => {
           managedOnly: true,
           dataDirectory: directory,
         });
+        const javaEnv = mocks.spawn.mock.calls[1]![2].env;
+        expect(javaEnv['QWEN_MANAGED_AGENT_LOCAL_ADMIN_ACTOR_ID']).toBe(
+          team ? actorId : undefined,
+        );
+        expect(
+          javaEnv['QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED'],
+        ).toBe(team ? 'true' : undefined);
         if (team) {
           expect(mocks.openState.mock.calls[0]?.[1]).toMatchObject({
             team: true,

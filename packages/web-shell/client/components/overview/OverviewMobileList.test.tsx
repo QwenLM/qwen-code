@@ -531,8 +531,8 @@ describe('OverviewMobileList component', () => {
     const [runningRow, idleRow] = mobileRows();
     const cue = q(runningRow!, '[data-web-shell-session-status-cue="running"]');
     expect(cue?.getAttribute('title')).toBe('Running');
-    const ring = cue?.querySelector('svg[aria-hidden="true"]');
-    expect(ring?.querySelector('circle[stroke-opacity]')).toBeTruthy();
+    const ring = cue?.querySelector('[data-running-ring]');
+    expect(ring?.getAttribute('aria-hidden')).toBe('true');
     expect(ring?.classList.contains('motion-reduce:animate-none')).toBe(true);
     expect(q(idleRow!, '[data-web-shell-session-status-cue]')).toBeNull();
   });
@@ -573,9 +573,7 @@ describe('OverviewMobileList component', () => {
     expect(approval.pill.textContent).toBe('Needs approval');
 
     const resumed = render({ status: 'running' });
-    expect(
-      resumed.cue.querySelector('svg circle[stroke-opacity]'),
-    ).toBeTruthy();
+    expect(resumed.cue.querySelector('[data-running-ring]')).toBeTruthy();
     expect(resumed.pill.textContent).toBe('Running');
   });
 

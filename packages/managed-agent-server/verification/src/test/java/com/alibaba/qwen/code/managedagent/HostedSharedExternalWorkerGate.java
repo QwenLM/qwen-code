@@ -7,11 +7,15 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
+import java.net.URI;
+import java.net.http.HttpRequest;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -152,6 +156,72 @@ class HostedSharedExternalWorkerGate extends HostedExternalWorkerFixture {
         close(sessions[0]);
         close(sessions[1]);
         assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(240)
+    void anIdleWorkspaceIsReleasedWhileTheOtherWorks() throws Exception {
+        String[] sessions = open();
+        long pid = worker.pid();
+        completeTurn(sessions[0], "EXT_BEFORE");
+        String held = hold(OTHER, sessions[1]);
+        JsonNode a = slot(WORKSPACE);
+        assertThat(release(OTHER, slot(OTHER), 409).at("/error/code").asText()).isEqualTo("workspace_busy");
+        assertThat(release(WORKSPACE, a, 200).path("released").asBoolean()).isTrue();
+        assertThat(attest(a, a, a)).as("the released lease").isEqualTo(401);
+        assertThat(servedSlots()).isEqualTo(1);
+
+        completeTurn(sessions[0], "EXT_AFTER");
+        assertThat(slot(WORKSPACE).path("epoch").asInt()).isEqualTo(2);
+        release(WORKSPACE, a, 200);
+        Files.createFile(mounts.get(OTHER).resolve("go"));
+        awaitCompleted(sessions[1], held, "EXT_OUTLIVE");
+        completeTurn(sessions[0], "EXT_AGAIN");
+        assertThat(slots).hasSize(3);
+        assertThat(servedSlots()).isEqualTo(2);
+        assertThat(worker.pid()).isEqualTo(pid);
+        close(sessions[0]);
+        close(sessions[1]);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(240)
+    void theNextTurnFinishesAReleaseThatRestartsCutOff() throws Exception {
+        String[] sessions = open();
+        completeTurn(sessions[0], "EXT_BEFORE");
+        JsonNode a = slot(WORKSPACE);
+        // The worker does not answer any more.
+        assertThat(new ProcessBuilder("kill", "-STOP", Long.toString(worker.pid())).start().waitFor()).isZero();
+        var request = CompletableFuture.runAsync(() -> {
+            try {
+                release(WORKSPACE, a, 200);
+            } catch (Exception cutOff) {
+                throw new CompletionException(cutOff);
+            }
+        });
+        await().atMost(Duration.ofSeconds(20)).until(() -> jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_runtime_binding WHERE binding_state = 'DRAINING'", Integer.class), count -> count == 1);
+        restartServer();
+        assertThat(request).failsWithin(Duration.ofSeconds(20));
+        killWorker();
+        startWorker();
+
+        completeTurn(sessions[0], "EXT_AFTER");
+        assertThat(attest(a, a, a)).as("the released lease").isEqualTo(401);
+        assertThat(slot(WORKSPACE).path("epoch").asInt()).isEqualTo(2);
+        completeTurn(sessions[1], "EXT_AGAIN");
+        assertThat(slots).hasSize(3);
+        close(sessions[0]);
+        close(sessions[1]);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /** What the host of the worker asks for, with the provision request that it got for the slot. */
+    private JsonNode release(String workspace, JsonNode slot, int expected) throws Exception {
+        return send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/internal/managed-workspaces/v1/workspace:release-external")).header("Authorization", "Bearer " + TOKEN),
+                "POST", Map.of("workspaceId", workspace, "provisionRequestId", slot.path("provisionRequestId").asText()), expected);
     }
 
     private String[] open() throws Exception {

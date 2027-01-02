@@ -173,4 +173,55 @@ final class SessionImportRows {
                 Long.class, tenantId, storageId);
         return count != null && count == 1L;
     }
+
+    static void retireImportingSession(JdbcTemplate jdbc, String tenantId, @Nullable String sessionId,
+            String importId, long now) {
+        if (StringUtils.isBlank(sessionId)) {
+            return;
+        }
+        int retired = jdbc.update(
+                "UPDATE ma_session SET status = 'DELETED', deleted_at = ?, retired_at = ?,"
+                        + " retirement_operation_id = ?, retirement_generation = retirement_generation + 1,"
+                        + " gmt_modified = ?, version = version + 1"
+                        + " WHERE tenant_id = ? AND session_id = ? AND status = 'IMPORTING'",
+                now, now, importId, now, tenantId, sessionId);
+        if (retired == 0) {
+            return;
+        }
+        jdbc.update(
+                "UPDATE ma_session_head SET state = 'DELETED', writer_id = NULL, writer_lease_until = NULL,"
+                        + " writer_boot_epoch = NULL, lease_token_hash = NULL, latest_checkpoint_resource_id = NULL,"
+                        + " is_wake_pending = 0, wake_retry_at = 0, gmt_modified = ?"
+                        + " WHERE head_kind = 'MANAGED_SESSION' AND tenant_id = ? AND harness_session_id = ?",
+                now, tenantId, sessionId);
+        SessionResourceCollectionCollector.enqueue(jdbc, tenantId, sessionId, now);
+    }
+
+    static boolean releaseUndelivered(JdbcTemplate jdbc, String tenantId, String importId, long claimGeneration) {
+        byte[] opRef = operationRefBytes(tenantId, importId);
+        List<ImportRecord> rows = jdbc.query(
+                "SELECT " + SELECT_COLUMNS + " FROM ma_operation"
+                        + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT' FOR UPDATE",
+                (rs, rowNum) -> mapRow(rs),
+                opRef);
+        if (rows.size() != 1) {
+            return false;
+        }
+        ImportRecord current = rows.getFirst();
+        if (!"RUNNING".equals(current.state()) || current.claimGeneration() != claimGeneration) {
+            return false;
+        }
+        Long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+        if (now == null) {
+            throw new IllegalStateException("Database timestamp query returned null.");
+        }
+        return jdbc.update(
+                "UPDATE ma_operation SET state = 'PENDING', delivery_state = 'QUEUED',"
+                        + " claim_owner = NULL, claim_until = NULL,"
+                        + " attempt_count = CASE WHEN attempt_count > 0 THEN attempt_count - 1 ELSE 0 END,"
+                        + " available_at = ?, gmt_modified = ?"
+                        + " WHERE operation_ref = ? AND operation_kind = 'SESSION_IMPORT'"
+                        + " AND state = 'RUNNING' AND claim_generation = ?",
+                now, now, opRef, claimGeneration) == 1;
+    }
 }

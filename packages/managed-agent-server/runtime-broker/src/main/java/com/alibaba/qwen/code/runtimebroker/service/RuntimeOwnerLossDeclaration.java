@@ -26,6 +26,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -43,6 +45,7 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
     private static final int PAGE_SIZE = 100;
     private static final int MAX_PAGES = 20;
     private static final int MAX_FINISH_PASSES = 16;
+    private static final Duration WORKER_ASK_TIMEOUT = Duration.ofSeconds(10);
 
     private final RuntimeBindingRepository bindingRepository;
     private final RuntimeSessionRepository sessionRepository;
@@ -89,16 +92,24 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
             // the recovery action and let confirm re-run the enumeration.
             return true;
         }
-        for (RuntimeBindingRecord binding : scan.candidates()) {
-            if ((binding.getState() == RuntimeBindingRecord.State.READY
-                    || binding.getState() == RuntimeBindingRecord.State.DRAINING
-                    || binding.getState() == RuntimeBindingRecord.State.RECOVERY_BLOCKED
-                    || binding.getState() == RuntimeBindingRecord.State.LOST)
-                    && canProveLoss(binding)) {
-                return true;
-            }
-        }
-        return false;
+        return scan.candidates().stream().anyMatch(binding -> isStalled(binding)
+                || binding.getState() == RuntimeBindingRecord.State.READY && canProveLoss(binding));
+    }
+
+    @Override
+    public boolean hasStalledExternalBinding(String tenantId, String sessionId,
+            String workspaceId, String storageId) {
+        return findCandidates(tenantId, workspaceId, storageId).candidates().stream()
+                .anyMatch(binding -> (binding.getRequest().getIsolationKey() == null
+                        || binding.getRequest().getIsolationKey().equals(sessionId)) && isStalled(binding));
+    }
+
+    private boolean isStalled(RuntimeBindingRecord binding) {
+        return canProveLoss(binding) && switch (binding.getState()) {
+            case RECOVERY_BLOCKED, LOST -> true;
+            case DRAINING -> !binding.hasLiveOperationAt(clock.instant());
+            default -> false;
+        };
     }
 
     private static boolean canProveLoss(RuntimeBindingRecord binding) {
@@ -139,6 +150,7 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         if (targets == null || targets.isEmpty()) {
             return List.of();
         }
+        requireNoRunningWorker(targets);
         // Claims are reentrant for the same owner. Concurrent confirmations on
         // one broker must not share or release each other's operation leases.
         String owner = DigestUtils.sha256Hex(brokerOwnerId + ":" + UUID.randomUUID());
@@ -199,7 +211,27 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         }
     }
 
+    /** Only an explicit answer refuses: a computer that is switched off cannot answer. */
+    private void requireNoRunningWorker(List<BindingTarget> targets) {
+        List<CompletableFuture<Boolean>> answers = new ArrayList<>();
+        for (BindingTarget target : targets) {
+            RuntimeBindingRecord binding = target == null || target.bindingId() == null
+                    ? null : bindingRepository.findById(target.bindingId());
+            if (binding != null && binding.getGeneration() == target.generation()
+                    && binding.isActive() && !binding.hasStoppedWriters()) {
+                answers.add(RuntimeBrokerSupport.safeStage(() -> provisioner.isRunning(binding)).toCompletableFuture()
+                        .completeOnTimeout(false, WORKER_ASK_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
+                        .exceptionally(error -> false));
+            }
+        }
+        if (answers.stream().anyMatch(CompletableFuture::join)) {
+            throw conflict("external_owner_recovery_worker_running",
+                    "The original External Worker still runs; close the Session instead.");
+        }
+    }
+
     private static void requireRecoverable(RuntimeBindingRecord binding) {
+        // A claimed DRAINING binding has no stop in progress: its operation lease would have refused the claim.
         RuntimeBindingRecord.State state = binding.getState();
         if (state == RuntimeBindingRecord.State.PROVISIONING
                 || state == RuntimeBindingRecord.State.OPERATOR_RECOVERY) {

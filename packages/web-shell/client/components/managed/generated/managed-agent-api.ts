@@ -721,7 +721,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. */
+        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. The Session may be ACTIVE, CLOSING or DELETING: a close or delete that waits for a lost Worker finishes after the confirmation. A stop in progress returns 503 runtime_broker_busy, and a Worker that its provider still reports as running returns 409 external_owner_recovery_worker_running without changing anything. */
         post: operations["confirmWebShellExternalSessionReattach"];
         delete?: never;
         options?: never;
@@ -5342,6 +5342,12 @@ export interface components {
             pendingQuestion?: boolean;
             /** @description GitHub pull requests bound to the Session, projected from durable Session records. */
             prs?: components["schemas"]["WebShellSessionPr"][];
+            /** @description Prompts admitted but not yet started for this Session. Absent when zero or when the Session is not ACTIVE. */
+            queuedMessageCount?: number;
+            /** @description True while a background shell, monitor, child agent or workflow record is in any non-terminal task state (not completed, failed, cancelled or recovery_blocked). Absent when false or when the Session is not ACTIVE. */
+            hasRunningBackgroundTasks?: boolean;
+            /** @description Visible public child Sessions this actor may open. Absent when zero. */
+            childSessionCount?: number;
         };
         WebShellSessionApproval: {
             /** @description Execution approval can change during a Turn when true. Missing means idle-only; Plan changes remain idle-only. */
@@ -5967,6 +5973,13 @@ export interface components {
             /** Format: int64 */
             completedAt?: number | null;
             errorCode?: string | null;
+            /** @description Consecutive failed attempts of an active, not recovery-blocked, not action-parked Turn. This is consecutive_failures, not the cumulative retry_count pacing counter reported by the status resource. */
+            retryCount?: number | null;
+            /**
+             * Format: int64
+             * @description Epoch milliseconds of the next retry while the Turn backs off. Absent once that moment has passed; the retry may already be in flight.
+             */
+            retryAfter?: number | null;
         };
         /** @description Durable Turn input or cancellation admission. The operation identifies the saved command and remains stable across idempotent retries. */
         WebShellTurnAdmission: {

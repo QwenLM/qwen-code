@@ -153,9 +153,26 @@ it.each(cases)(
         expect(slot.textContent).toContain('Project');
         expect(slot.textContent).toContain('Task');
         expect(slot.querySelector('[aria-label="Git: Project"]')).toBeNull();
-        expect(
-          slot.querySelector('[aria-label="Session actions: Task"]'),
-        ).toBeNull();
+        const rowMenu = slot.querySelector<HTMLButtonElement>(
+          '[aria-label="Session actions: Task"]',
+        );
+        expect(rowMenu).not.toBeNull();
+        await press(rowMenu!, 'Enter');
+        const menuItems = Array.from(
+          document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+        ).map((el) => el.textContent);
+        expect(menuItems).toContain('Session details');
+        expect(menuItems).not.toContain('Copy session link');
+        expect(menuItems).not.toContain('Git');
+        await act(async () => {
+          document.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'Escape',
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        });
         return;
       }
       const label = kind.endsWith('session')
@@ -176,13 +193,15 @@ it.each(cases)(
         expect(document.body.textContent).not.toContain(
           'Git HTTPS credentials',
         );
-        expect(
-          slot.querySelector(
-            kind === 'selected'
-              ? '[aria-label="Session actions: Task"]'
-              : '[aria-label="Git: Project"]',
-          ),
-        ).toBeNull();
+        // A failed discovery revokes the Git entry without removing the
+        // surfaces that do not depend on it.
+        const rowTrigger =
+          kind === 'selected'
+            ? null
+            : slot.querySelector<HTMLButtonElement>(
+                '[aria-label="Session actions: Task"]',
+              );
+        if (kind !== 'selected') expect(rowTrigger).not.toBeNull();
         await press(item, 'Enter');
         expect(read).toHaveBeenCalledOnce();
         expect(read).toHaveBeenCalledWith(
@@ -194,7 +213,30 @@ it.each(cases)(
           },
           expect.any(AbortSignal),
         );
-        expect(slot.querySelector(`[aria-label="${label}"]`)).toBeNull();
+        if (kind === 'selected') {
+          expect(slot.querySelector('[aria-label="Git: Project"]')).toBeNull();
+        } else {
+          expect(
+            slot.querySelector('[aria-label="Session actions: Task"]'),
+          ).not.toBeNull();
+        }
+        if (rowTrigger) {
+          await press(rowTrigger, 'Enter');
+          const remaining = Array.from(
+            document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+          ).map((el) => el.textContent);
+          expect(remaining).not.toContain('Git');
+          expect(remaining).toContain('Session details');
+          await act(async () => {
+            document.dispatchEvent(
+              new KeyboardEvent('keydown', {
+                key: 'Escape',
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+          });
+        }
         return;
       }
       await press(item, 'Enter');
@@ -781,11 +823,13 @@ it.each([503, 401])(
         expect(readSignal?.aborted).toBe(false);
       } else {
         expect(document.querySelector('[role=dialog]')).toBeNull();
+        // The revoked Git entry leaves the session row menu in place for the
+        // details and copy-link actions that do not depend on Git.
         expect(
           container.querySelector(
             'nav [aria-label="Session actions: Task s1"]',
           ),
-        ).toBeNull();
+        ).not.toBeNull();
         await act(async () =>
           container
             .querySelector<HTMLElement>(

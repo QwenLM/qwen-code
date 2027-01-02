@@ -27,6 +27,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSummaryMetrics;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -192,6 +193,11 @@ class ManagedAgentReadEntries {
     public Map<String, TurnSummary> findLatestTurns(String tenantId,
             List<String> sessionIds) {
         return sessionQueries.findLatestTurns(tenantId, sessionIds);
+    }
+
+    public Map<String, SessionSummaryMetrics> findSessionSummaryMetrics(
+            String tenantId, String actorId, List<String> sessionIds) {
+        return sessionQueries.findSessionSummaryMetrics(tenantId, actorId, sessionIds);
     }
 
     public Map<String, WebShellModelContext> findModelContexts(

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import stripAnsi from 'strip-ansi';
 import { isUtf8 } from 'node:buffer';
 import type { PtyImplementation } from '../utils/getPty.js';
@@ -200,15 +201,16 @@ export interface ProcessLaunch {
 function launchCommand(input: string | ProcessLaunch) {
   if (typeof input !== 'string') {
     return {
-      executable: input.executable,
-      args: [...input.args],
+      ...executionLaunch(input.executable, input.args),
       shell: undefined,
     };
   }
   const { executable, argsPrefix, shell } = getShellConfiguration();
   return {
-    executable,
-    args: [...argsPrefix, applyUtf8Prefix(input, shell)],
+    ...executionLaunch(executable, [
+      ...argsPrefix,
+      applyUtf8Prefix(input, shell),
+    ]),
     shell,
   };
 }
@@ -1013,7 +1015,7 @@ export class ShellExecutionService {
       const launch =
         typeof commandToExecute === 'string' ? undefined : commandToExecute;
       const {
-        executable,
+        command: executable,
         args: shellArgs,
         shell,
       } = launchCommand(commandToExecute);
@@ -2071,7 +2073,7 @@ export class ShellExecutionService {
       const launch =
         typeof commandToExecute === 'string' ? undefined : commandToExecute;
       const {
-        executable,
+        command: executable,
         args: launchArgs,
         shell,
       } = launchCommand(commandToExecute);

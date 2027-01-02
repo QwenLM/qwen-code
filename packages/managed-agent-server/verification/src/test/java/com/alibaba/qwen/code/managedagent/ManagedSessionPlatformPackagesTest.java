@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Manifest;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.SettingsCommand;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedPlatformPackageSource;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
@@ -296,7 +297,8 @@ class ManagedSessionPlatformPackagesTest {
 
     @Test
     void callersCannotImportOrConfigureAPlatformPackage() throws Exception {
-        String extensionId = pins(create("user", request(), "session", true)).getFirst().extensionId();
+        Pin platform = pins(create("user", request(), "session", true)).getFirst();
+        String extensionId = platform.extensionId();
         properties.getExtensions().setSelfServiceEnabled(true);
         var command = Map.of("reference", Map.of("providerId", "platform-packages", "kind", "extension", "resourceId", "guard", "revision", "1"),
                 "target", TARGET);
@@ -304,8 +306,22 @@ class ManagedSessionPlatformPackagesTest {
                         .header(TenantContextFilter.HEADER, tenant).header("Idempotency-Key", "import")
                         .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(command)))
                 .andExpect(status().isNotFound());
+        assertThatThrownBy(() -> packages.get(tenant, "publisher", "ws", extensionId,
+                platform.packageRevision(), platform.packageDigest()))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(404));
         assertThatThrownBy(() -> packages.settings(tenant, "publisher", "ws", extensionId))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(404));
+        assertThatThrownBy(() -> packages.saveSettings(tenant, "publisher", "ws", extensionId, "save-unlisted",
+                new SettingsCommand(1, Map.of("TOKEN", "hijack"))))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(404));
+        jdbc.update("UPDATE ma_extension_package SET is_catalog_listed = 1 WHERE tenant_id = ? AND extension_id = ?",
+                tenant, extensionId);
+        assertThatThrownBy(() -> packages.settings(tenant, "publisher", "ws", extensionId))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(404));
+        assertThatThrownBy(() -> packages.saveSettings(tenant, "publisher", "ws", extensionId, "save-listed",
+                new SettingsCommand(1, Map.of("TOKEN", "hijack"))))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(404));
+        assertThat(repository.settingsValues(tenant, "ws", extensionId, 1)).isEqualTo(Map.of("TOKEN", "secret one"));
     }
 
     private void platform(String revision, String archive, String token) throws IOException {
