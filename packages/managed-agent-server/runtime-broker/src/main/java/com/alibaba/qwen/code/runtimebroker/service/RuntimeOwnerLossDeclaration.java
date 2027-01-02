@@ -91,6 +91,7 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         }
         for (RuntimeBindingRecord binding : scan.candidates()) {
             if ((binding.getState() == RuntimeBindingRecord.State.READY
+                    || binding.getState() == RuntimeBindingRecord.State.DRAINING
                     || binding.getState() == RuntimeBindingRecord.State.RECOVERY_BLOCKED
                     || binding.getState() == RuntimeBindingRecord.State.LOST)
                     && canProveLoss(binding)) {
@@ -200,10 +201,6 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
 
     private static void requireRecoverable(RuntimeBindingRecord binding) {
         RuntimeBindingRecord.State state = binding.getState();
-        if (state == RuntimeBindingRecord.State.DRAINING) {
-            throw conflict("external_owner_recovery_draining",
-                    "External Workspace binding is currently draining.");
-        }
         if (state == RuntimeBindingRecord.State.PROVISIONING
                 || state == RuntimeBindingRecord.State.OPERATOR_RECOVERY) {
             throw conflict("external_owner_recovery_in_progress",

@@ -87,7 +87,7 @@ describe('shell result presentation', () => {
       const view = render(tool('Compiling', { status: 'in_progress' }));
       expect(view.textContent).toContain('Running');
       expect(view.querySelector('.animate-spin')).toBeNull();
-      expect(view.querySelector('circle[stroke-opacity="0.22"]')).toBeNull();
+      expect(view.querySelector('[data-running-ring]')).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -584,9 +584,7 @@ describe('shell result presentation', () => {
     );
     expect(container.textContent).toContain('green');
     expect(container.textContent).toContain('30000 ms');
-    const ring = container.querySelector(
-      'svg:has(circle[stroke-opacity="0.22"])',
-    );
+    const ring = container.querySelector('[data-running-ring]');
     expect(ring?.getAttribute('aria-hidden')).toBe('true');
     expect(ring?.getAttribute('stroke-width')).toBe('1.7');
     const text = '{"ansiOutput":[],"message":"important diagnostic"}';

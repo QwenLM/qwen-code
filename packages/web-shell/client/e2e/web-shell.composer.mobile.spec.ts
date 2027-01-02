@@ -1907,7 +1907,7 @@ test('mobile stop remains reachable with a queued draft @smoke', async ({
   const stop = page.locator('[data-web-shell-composer-stop]');
   await expect(stop).toBeVisible();
   const square = stop.locator('span');
-  const ring = square.locator('svg');
+  const ring = square.locator('[data-running-ring]');
   const ringAnimation = () =>
     ring.evaluate((el) => getComputedStyle(el).animationName);
   await expect(square).toHaveCSS('animation-name', 'none');
@@ -1918,9 +1918,19 @@ test('mobile stop remains reachable with a queued draft @smoke', async ({
   const squareColor = await square.evaluate(
     (icon) => getComputedStyle(icon).backgroundColor,
   );
-  expect(
-    await ring.locator('path').evaluate((el) => getComputedStyle(el).stroke),
-  ).toBe(squareColor);
+  const shapes = ring.locator(
+    'circle, ellipse, line, path, polygon, polyline, rect',
+  );
+  const opacities = await shapes.evaluateAll((nodes) =>
+    nodes.map((el) => Number(getComputedStyle(el).strokeOpacity)),
+  );
+  expect(opacities.length).toBeGreaterThan(0);
+  expect(opacities.every((opacity) => opacity > 0)).toBe(true);
+  const strokes = await shapes.evaluateAll((nodes) =>
+    nodes.map((el) => getComputedStyle(el).stroke),
+  );
+  expect(strokes.length).toBeGreaterThan(0);
+  expect(strokes.every((stroke) => stroke === squareColor)).toBe(true);
   await expect(page.locator('[data-web-shell-composer-submit]')).toBeEnabled();
   await stop.tap();
   await expect

@@ -155,6 +155,7 @@ import {
   blockRecovery,
   type HostedRuntimeOwnership,
   liftRecoveryBlock,
+  noteUnansweredStore,
   retainHostedCleanupHolds,
   retryHostedCleanup,
 } from './runtime-ownership.js';
@@ -582,6 +583,7 @@ export async function startHostedRecoveredTurn(
             ? 'managed_session_store_unavailable'
             : undefined),
       );
+      noteUnansweredStore(session, resume.promptId, cause);
       writeStderrLineSafe(
         'qwen serve: Hosted Harness recovery remained blocked: ' +
           describeManagedError(cause),
