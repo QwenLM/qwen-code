@@ -14,6 +14,8 @@ import {
   parseRules,
   parseRule,
   matchesRule,
+  matchesCommandPattern,
+  hasUnsupportedShellSyntax,
   hasAmbiguousMcpGrant,
   resolveToolName,
   splitCompoundCommand,
@@ -39,6 +41,11 @@ import {
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
+  removeShellLineContinuations,
+  shellCommandMayChangeCwd,
+  staticShellCommand,
+} from './shell-command-syntax.js';
+import {
   findDangerousAllowRules,
   isDangerousAllowRule,
 } from './dangerousRules.js';
@@ -55,6 +62,33 @@ import type {
 } from './types.js';
 
 const debugLogger = createDebugLogger('PERMISSIONS');
+
+type ShellRuleContext = PermissionCheckContext & { cwdUnknown?: boolean };
+
+// Only strip a validated literal data delimiter for syntax checks. Keep the
+// original spelling for deny and ask rules and for the virtual operation pass.
+function dataSinkCommand(segment: string): string {
+  return segment.replace(/<<-?[ \t]*(['"])[a-zA-Z0-9_.-]+\1/, ' ');
+}
+
+// The virtual-op tracker owns cwd resolution. Bash rules only know that a
+// directory-changing segment invalidates their initial invocation cwd.
+function compoundContexts(
+  ctx: ShellRuleContext,
+  commands: string[],
+): ShellRuleContext[] {
+  let cwdUnknown = ctx.cwdUnknown ?? false;
+  return commands.map((command) => {
+    const next = { ...ctx, command, cwdUnknown };
+    if (
+      SHELL_TOOL_NAMES.has(ctx.toolName) &&
+      getShellConfiguration().shell === 'bash'
+    ) {
+      cwdUnknown ||= shellCommandMayChangeCwd(command);
+    }
+    return next;
+  });
+}
 
 /**
  * How a tool participates in the registry for this session.
@@ -135,7 +169,13 @@ interface HeredocPartitionCacheEntry {
  * therefore keeps the conservative splitter, and stays covered by `Bash(...)`
  * rules through it.
  */
-function splitCommandForRules(command: string, toolName: string): string[] {
+export function splitCommandForRules(
+  command: string,
+  toolName: string,
+): string[] {
+  if (getShellConfiguration().shell === 'bash') {
+    command = removeShellLineContinuations(command);
+  }
   if (
     toolName !== 'run_shell_command' ||
     getShellConfiguration().shell !== 'bash' ||
@@ -176,6 +216,32 @@ function splitCommandForRules(command: string, toolName: string): string[] {
   }
 
   return splitCompoundCommand(command);
+}
+
+/**
+ * Only comments between plain Bash monitor statements need no separate grant.
+ * Keep all fragments for quoted, escaped, nested or redirected scripts. In
+ * those cases a line boundary alone cannot prove that a # starts a comment.
+ * Explicit deny and ask rules still see the original segments.
+ */
+export function hasInteriorMonitorComments(
+  command: string,
+  toolName: string,
+): boolean {
+  if (
+    toolName !== 'monitor' ||
+    getShellConfiguration().shell !== 'bash' ||
+    !command.includes('#') ||
+    !/^[\w \t./:@%+=,#\n-]+$/.test(command)
+  )
+    return false;
+  // Keep leading and trailing fragments subject to the normal coverage check.
+  const lines = command.trim().split('\n');
+  return (
+    lines.length > 2 &&
+    !lines[0]!.startsWith('#') &&
+    !lines.at(-1)!.trimStart().startsWith('#')
+  );
 }
 
 /**
@@ -484,15 +550,33 @@ export class PermissionManager {
     // most restrictive result. Priority: deny > ask > allow.
     let bashDecision: PermissionDecision;
     if (partition && heredocEntry) {
+      // A restriction can name the original header, including its delimiter.
+      for (const command of partition.outerCommands) {
+        if (command !== dataSinkCommand(command)) {
+          const matches = this.createRuleMatcher({ ...ctx, command }, pathCtx);
+          if (
+            [...this.sessionRules.deny, ...this.persistentRules.deny].some(
+              (rule) => matches(rule, true),
+            )
+          )
+            return 'deny';
+          if (
+            [...this.sessionRules.ask, ...this.persistentRules.ask].some(
+              (rule) => matches(rule, true),
+            )
+          )
+            virtualDecision = 'ask';
+        }
+      }
       if (partition.outerCommands.length > 1) {
         bashDecision = await this.evaluateCompoundCommand(
           { ...ctx, command: partition.outerWithoutBodies },
-          partition.outerCommands,
+          partition.outerCommands.map(dataSinkCommand),
         );
       } else {
         bashDecision = this.evaluateSingle({
           ...ctx,
-          command: partition.outerCommands[0]!,
+          command: dataSinkCommand(partition.outerCommands[0]!),
         });
         if (bashDecision === 'default') {
           bashDecision = await this.resolveDefaultPermission(
@@ -587,7 +671,7 @@ export class PermissionManager {
    *      via `extractShellOperationsAcrossCommand` — allows Read/Edit/Write/WebFetch rules
    *      to match equivalent shell commands (e.g. `cat` → Read, `curl` → WebFetch).
    */
-  private evaluateSingle(ctx: PermissionCheckContext): PermissionDecision {
+  private evaluateSingle(ctx: ShellRuleContext): PermissionDecision {
     const { toolName, mcpIdentity, command, cwd } = ctx;
 
     const pathCtx: PathMatchContext | undefined =
@@ -619,6 +703,11 @@ export class PermissionManager {
       ]) {
         if (matches(rule, true)) return 'ask';
       }
+      if (
+        this.hasUncertainShellRedirect(ctx) ||
+        this.hasUnmodeledRestrictedFileEffects(ctx)
+      )
+        return 'ask';
       // Priority 3: allow rules
       for (const rule of [
         ...this.activeSessionAllowRules(),
@@ -646,6 +735,7 @@ export class PermissionManager {
     // Example: `git status` has no file ops; an allow rule for `Bash(git *)`
     // should return 'allow', not be downgraded to 'default'.
     if (
+      !ctx.cwdUnknown &&
       SHELL_TOOL_NAMES.has(toolName) &&
       command !== undefined &&
       this.hasVirtualOpRules()
@@ -672,8 +762,49 @@ export class PermissionManager {
     return baseDecision;
   }
 
+  private hasUncertainShellRedirect(ctx: ShellRuleContext): boolean {
+    const { command } = ctx;
+    if (!command) return false;
+    const actual = staticShellCommand(command);
+    return [
+      ...this.sessionRules.deny,
+      ...this.persistentRules.deny,
+      ...this.sessionRules.ask,
+      ...this.persistentRules.ask,
+    ].some((rule) => {
+      if (
+        rule.invalid ||
+        !rule.specifier ||
+        !toolMatchesRuleToolName(rule.toolName, ctx.toolName)
+      )
+        return false;
+      const expected = staticShellCommand(rule.specifier, true);
+      if (!expected?.redirects.length) return false;
+      if (!actual) return /[<>]/.test(command);
+      return (
+        matchesCommandPattern(expected.words, actual.words) &&
+        expected.redirects.some((redirect) =>
+          actual.redirects.some(
+            (candidate) =>
+              (candidate.kind === redirect.kind ||
+                candidate.kind === 'readwrite') &&
+              // A parent component cannot be collapsed lexically across a
+              // possible symlink. Keep a relevant restriction unresolved.
+              (/(?:^|%002f)%002e%002e(?:%002f|$)/.test(candidate.target) ||
+                /(?:^|%002f)%002e%002e(?:%002f|$)/.test(redirect.target) ||
+                // The static view encodes a literal leading slash as %002f.
+                (ctx.cwdUnknown &&
+                  ((!redirect.target.startsWith('%002f') &&
+                    !redirect.target.startsWith('*')) ||
+                    !candidate.target.startsWith('%002f')))),
+          ),
+        )
+      );
+    });
+  }
+
   private createRuleMatcher(
-    ctx: PermissionCheckContext,
+    ctx: ShellRuleContext,
     pathCtx: PathMatchContext | undefined,
   ): (rule: PermissionRule, restrictive?: boolean) => boolean {
     const {
@@ -693,7 +824,7 @@ export class PermissionManager {
         command,
         filePath,
         domain,
-        pathCtx,
+        ctx.cwdUnknown ? undefined : pathCtx,
         specifier,
         toolParams,
         toolAliases,
@@ -764,6 +895,19 @@ export class PermissionManager {
     );
   }
 
+  private hasUnmodeledRestrictedFileEffects(ctx: ShellRuleContext): boolean {
+    // An unmodelled shell can still touch files covered by an explicit rule.
+    // Keep that restriction relevant even when no Bash allow matches; otherwise
+    // callers can skip this manager and retain their default allow decision.
+    return (
+      SHELL_TOOL_NAMES.has(ctx.toolName) &&
+      ctx.command !== undefined &&
+      (this.hasDenyOrAskRuleForTool('read_file') ||
+        this.hasDenyOrAskRuleForTool('write_file')) &&
+      hasUnsupportedShellSyntax(ctx.command, 0, true)
+    );
+  }
+
   hasRestrictiveReadRules(): boolean {
     return (
       this.hasDenyOrAskRuleForTool(ToolNames.READ_FILE) ||
@@ -822,11 +966,10 @@ export class PermissionManager {
     }
 
     let mostRestrictive: ResolvedDecision = 'allow';
-    // In interpreter heredocs, the rule splitter can expose directory changes
-    // that the outer Bash tree sees as heredoc text.
-    const changesDirectory = subCommands.some((command) =>
-      /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
-    );
+    const contexts = compoundContexts(ctx, subCommands);
+    const changesDirectory =
+      contexts.some((context) => context.cwdUnknown) ||
+      subCommands.some((command) => /^\s*(?:cd|pushd)(?:\s|$)/.test(command));
     const wholeReadCommand =
       ctx.shellReadCommand ??
       (ctx.command !== undefined &&
@@ -845,11 +988,12 @@ export class PermissionManager {
           )
         : undefined;
 
-    for (const [index, subCmd] of subCommands.entries()) {
-      const subCtx: PermissionCheckContext = {
-        ...ctx,
-        command: subCmd,
-      };
+    const plainMonitor = hasInteriorMonitorComments(
+      ctx.command ?? '',
+      ctx.toolName,
+    );
+    for (const [index, subCtx] of contexts.entries()) {
+      const subCmd = subCtx.command!;
       const rawDecision = this.evaluateSingle(subCtx);
 
       // Resolve 'default' to actual permission using AST analysis
@@ -861,6 +1005,22 @@ export class PermissionManager {
       if (rawDecision === 'default') {
         if (mostRestrictive === 'ask') {
           decision = 'ask';
+        } else if (plainMonitor && subCmd.startsWith('#')) {
+          continue;
+        } else if (
+          index === 0 &&
+          wholeReadCommand !== undefined &&
+          ctx.shellReadCommand === undefined &&
+          getShellConfiguration().shell === 'powershell' &&
+          ctx.command?.startsWith(subCmd + ';') &&
+          /^[\w ./-]+$/.test(subCmd)
+        ) {
+          // A later Set-Location cannot change where the first simple
+          // statement ran. The read checker rejects compound PowerShell text.
+          decision = await this.resolveDefaultPermission(
+            subCmd,
+            ctx.cwd ?? this.config.getCwd?.(),
+          );
         } else if (
           wholeReadCommand !== undefined &&
           !independentOutputs?.has(index)
@@ -1565,7 +1725,7 @@ export class PermissionManager {
    *
    * Useful for providing user-visible feedback about which rule caused a denial.
    */
-  findMatchingDenyRule(ctx: PermissionCheckContext): string | undefined {
+  findMatchingDenyRule(ctx: ShellRuleContext): string | undefined {
     ctx = this.normalizePermissionContext(ctx);
     const {
       toolName,
@@ -1607,7 +1767,7 @@ export class PermissionManager {
     // WebFetch rule matching an operation extracted from the command, even
     // though the deny rule's toolName (e.g. `read_file`) never matches the
     // shell tool name. Without this pass the citation silently drops.
-    if (isShellTool && this.hasVirtualOpRules('deny')) {
+    if (!ctx.cwdUnknown && isShellTool && this.hasVirtualOpRules('deny')) {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
@@ -1671,8 +1831,8 @@ export class PermissionManager {
       // nested compounds and per-segment virtual ops are covered.
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
-        for (const subCmd of subCommands) {
-          const rule = this.findMatchingDenyRule({ ...ctx, command: subCmd });
+        for (const subCtx of compoundContexts(ctx, subCommands)) {
+          const rule = this.findMatchingDenyRule(subCtx);
           if (rule) {
             return rule;
           }
@@ -1686,7 +1846,7 @@ export class PermissionManager {
       command,
       filePath,
       domain,
-      pathCtx,
+      ctx.cwdUnknown ? undefined : pathCtx,
       specifier,
       toolParams,
       toolAliases,
@@ -1752,6 +1912,10 @@ export class PermissionManager {
    * Bash data-sink heredoc (`cat`/`tee`). Reuses the bounded partition cache.
    */
   isPartitionedDataSinkHeredoc(command: string, cwd?: string): boolean {
+    return this.partitionedDataSinkHeaders(command, cwd).length > 0;
+  }
+
+  partitionedDataSinkHeaders(command: string, cwd?: string): string[] {
     const pathCtx: PathMatchContext | undefined =
       this.config.getProjectRoot && this.config.getCwd
         ? {
@@ -1768,7 +1932,9 @@ export class PermissionManager {
         'run_shell_command',
         cwdForPartition,
         cwdForOps,
-      ).partition !== null
+      ).partition?.outerCommands.filter(
+        (segment) => dataSinkCommand(segment) !== segment,
+      ) ?? []
     );
   }
 
@@ -1797,7 +1963,7 @@ export class PermissionManager {
    * @param ctx - Permission check context.
    * @returns true if at least one rule matches.
    */
-  hasRelevantRules(ctx: PermissionCheckContext): boolean {
+  hasRelevantRules(ctx: ShellRuleContext): boolean {
     ctx = this.normalizePermissionContext(ctx);
     const { toolName, mcpIdentity, command, cwd } = ctx;
 
@@ -1847,7 +2013,7 @@ export class PermissionManager {
     // wrapper unwrapping see the FULL original command. Required so
     // rules like `Write(.qwen/settings.json)` are recognised as relevant
     // for `cd .qwen && bash -lc 'echo > settings.json'`.
-    if (isShellTool && this.hasVirtualOpRules()) {
+    if (!ctx.cwdUnknown && isShellTool && this.hasVirtualOpRules()) {
       const ops = extractShellOperationsAcrossCommand(command, cwdForOps);
       if (
         ops.some((op) => {
@@ -1880,33 +2046,38 @@ export class PermissionManager {
     if (isShellTool) {
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
-        return subCommands.some((subCmd) =>
-          this.hasRelevantRules({ ...ctx, command: subCmd }),
+        return compoundContexts(ctx, subCommands).some((subCtx) =>
+          this.hasRelevantRules(subCtx),
         );
       }
     }
 
     const matches = this.createRuleMatcher(ctx, pathCtx);
     return (
+      this.hasUncertainShellRedirect(ctx) ||
+      this.hasUnmodeledRestrictedFileEffects(ctx) ||
       restrictiveRules.some((rule) => matches(rule, true)) ||
       allowRules.some(
         (rule) =>
-          matches(rule) &&
+          // A syntactically vetoed shell allow still requires evaluation.
+          // Otherwise callers skip this manager and inherit their L3 allow.
+          // Restrictive matching is used for relevance only, never approval.
+          matches(rule, SHELL_TOOL_NAMES.has(toolName)) &&
           !this.isMcpAllowAmbiguous(rule.toolName, mcpIdentity),
       )
     );
   }
 
   /**
-   * Returns true when the invocation is matched by an explicit `ask` rule.
+   * Returns true for an explicit `ask` or an unresolved redirect restriction.
    *
    * This is intentionally narrower than `evaluate(ctx) === 'ask'`. Shell
    * commands can resolve to `ask` simply because they are non-read-only and no
    * explicit allow/deny rule matched. That fallback should still allow users to
    * create new allow rules, so callers must only hide "Always allow" when a
-   * real ask rule matched.
+   * restrictive rule prevents persistent approval.
    */
-  hasMatchingAskRule(ctx: PermissionCheckContext): boolean {
+  hasMatchingAskRule(ctx: ShellRuleContext): boolean {
     ctx = this.normalizePermissionContext(ctx);
     const { toolName, command, cwd } = ctx;
 
@@ -1936,7 +2107,11 @@ export class PermissionManager {
     // ── Cross-command virtual-op pass (shell tools only) ─────────────────
     // See `hasRelevantRules` for the rationale; same cd-tracking and
     // wrapper-unwrapping requirement applies to ask rules.
-    if (isShellTool && this.hasVirtualOpRules('ask')) {
+    if (
+      !ctx.cwdUnknown &&
+      isShellTool &&
+      this.hasVirtualOpRules('restrictive')
+    ) {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
@@ -1946,7 +2121,7 @@ export class PermissionManager {
           if (
             op.cwdUnknown &&
             op.pathMayDependOnCwd &&
-            this.hasAskRuleForTool(op.virtualTool)
+            this.hasDenyOrAskRuleForTool(op.virtualTool)
           ) {
             return true;
           }
@@ -1969,7 +2144,10 @@ export class PermissionManager {
     if (partition && heredocEntry) {
       if (
         partition.outerCommands.some((outerCmd) =>
-          this.hasMatchingAskRule({ ...ctx, command: outerCmd }),
+          this.hasMatchingAskRule({
+            ...ctx,
+            command: dataSinkCommand(outerCmd),
+          }),
         )
       ) {
         return true;
@@ -2027,7 +2205,10 @@ export class PermissionManager {
         !this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity) &&
         partition.outerCommands.some(
           (outerCmd) =>
-            this.evaluateSingle({ ...ctx, command: outerCmd }) === 'allow',
+            this.evaluateSingle({
+              ...ctx,
+              command: dataSinkCommand(outerCmd),
+            }) === 'allow',
         )
       ) {
         return true;
@@ -2038,14 +2219,18 @@ export class PermissionManager {
     if (isShellTool) {
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
-        return subCommands.some((subCmd) =>
-          this.hasMatchingAskRule({ ...ctx, command: subCmd }),
+        return compoundContexts(ctx, subCommands).some((subCtx) =>
+          this.hasMatchingAskRule(subCtx),
         );
       }
     }
 
     const matches = this.createRuleMatcher(ctx, pathCtx);
-    return askRules.some((rule) => matches(rule, true));
+    return (
+      this.hasUncertainShellRedirect(ctx) ||
+      this.hasUnmodeledRestrictedFileEffects(ctx) ||
+      askRules.some((rule) => matches(rule, true))
+    );
   }
 
   /**

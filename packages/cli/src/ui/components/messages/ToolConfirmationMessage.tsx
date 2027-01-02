@@ -71,9 +71,12 @@ export const ToolConfirmationMessage: React.FC<
   const hidesAlwaysAllow =
     ('hideAlwaysAllow' in confirmationDetails &&
       confirmationDetails.hideAlwaysAllow === true) ||
-    (confirmationDetails.type === 'info' &&
+    ('permissionRules' in confirmationDetails &&
       confirmationDetails.permissionRules?.length === 0 &&
-      !confirmationDetails.canTrustSkillHooks);
+      !(
+        confirmationDetails.type === 'info' &&
+        confirmationDetails.canTrustSkillHooks
+      ));
 
   // An open right-click context menu owns the keyboard while it is up. The
   // dispatch in KeypressContext is a broadcast that discards return values,

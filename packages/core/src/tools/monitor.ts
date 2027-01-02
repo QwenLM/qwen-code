@@ -37,6 +37,7 @@ import type {
   ToolConfirmationOutcome,
   ToolConfirmationPayload,
 } from './tools.js';
+import { suggestCommandRules } from '../permissions/command-rule-suggestions.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { getErrorMessage } from '../utils/errors.js';
@@ -67,7 +68,6 @@ import {
   shellOutputPartsAfterDirectoryChanges,
 } from '../utils/shellAstParser.js';
 import {
-  extractShellRules,
   hasReadOnlyShellPart,
   isUnpromptedShellRead,
   needsRuleForEveryPart,
@@ -276,14 +276,14 @@ class MonitorToolInvocation extends BaseToolInvocation<
           normalized.safetyCommand,
           cwd,
         )));
-    let allRules: string[];
-    try {
-      allRules = await extractShellRules(effectiveSubCommands);
-    } catch (e) {
-      debugLogger.warn('Failed to extract monitor command rules:', e);
-      allRules =
-        listsEveryPart && !nonPlainWrapper ? [] : [normalized.safetyCommand];
-    }
+    const suggested = await suggestCommandRules(
+      normalized.safetyCommand,
+      'Monitor',
+      effectiveSubCommands,
+    );
+    const allRules = (suggested.permissionRules ?? []).map((rule) =>
+      rule.slice('Monitor('.length, -1),
+    );
     const unmatched = unmatchedShellParts(effectiveSubCommands, allRules);
     const hideAlwaysAllow =
       unmatched.length > 0 &&
@@ -293,7 +293,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
           (await hasReadOnlyShellPart(unmatched, cwd))));
     const permissionRules = hideAlwaysAllow
       ? []
-      : [...new Set(allRules)].map((rule) => `Monitor(${rule})`);
+      : (suggested.permissionRules ?? []);
 
     // Flag command substitution ($(), backticks, <(), >()) so the user
     // sees a visible warning in the confirmation dialog. Mirrors the

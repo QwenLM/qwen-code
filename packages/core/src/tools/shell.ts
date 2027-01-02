@@ -38,6 +38,7 @@ import type {
   ToolExecuteConfirmationDetails,
   ToolConfirmationPayload,
 } from './tools.js';
+import { suggestCommandRules } from '../permissions/command-rule-suggestions.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
   BaseDeclarativeTool,
@@ -126,7 +127,6 @@ import {
   shellOutputPartsAfterDirectoryChanges,
 } from '../utils/shellAstParser.js';
 import {
-  extractShellRules,
   hasReadOnlyShellPart,
   isUnpromptedShellRead,
   needsRuleForEveryPart,
@@ -3483,7 +3483,14 @@ export class ShellToolInvocation extends BaseToolInvocation<
     let permissionRules: string[] = [];
     if (!hideAlwaysAllow) {
       try {
-        const allRules = await extractShellRules(effectiveSubCommands);
+        const suggested = await suggestCommandRules(
+          this.params.command,
+          'Bash',
+          isUnwrapped ? effectiveSubCommands : undefined,
+        );
+        const allRules = (suggested.permissionRules ?? []).map((rule) =>
+          rule.slice('Bash('.length, -1),
+        );
         const unmatched = unmatchedShellParts(effectiveSubCommands, allRules);
         hideAlwaysAllow =
           unmatched.length > 0 &&
@@ -3493,9 +3500,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
               isUnwrapped &&
               (await hasReadOnlyShellPart(unmatched, cwd))));
         if (!hideAlwaysAllow) {
-          permissionRules = [...new Set(allRules)].map(
-            (rule) => `Bash(${rule})`,
-          );
+          permissionRules = suggested.permissionRules ?? [];
         }
       } catch (e) {
         hideAlwaysAllow = isReadOnlyCommand;
@@ -4860,8 +4865,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     }
 
     const promoteReason = abortController.signal.reason as
-      | Partial<Extract<ShellAbortReason, { kind: 'background' }>>
-      | undefined;
+      Partial<Extract<ShellAbortReason, { kind: 'background' }>> | undefined;
     const shellId = `bg_${crypto.randomBytes(4).toString('hex')}`;
     const outputPath = path.join(outputDir, `shell-${shellId}.output`);
     // PR-2.5: open an append-mode write stream so the initial snapshot

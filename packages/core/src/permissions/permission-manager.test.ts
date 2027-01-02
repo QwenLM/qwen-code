@@ -2049,6 +2049,43 @@ describe('PermissionManager', () => {
       expect(await pm.evaluate(sh(command, '/repo'))).toBe(expected);
     });
 
+    it('requires an exact grant for a literal command cd', () => {
+      const command = 'command cd example';
+      const rule = parseRule('Bash(command cd example)');
+      expect(matchesRule(rule, 'run_shell_command', command)).toBe(true);
+      expect(matchesRule(rule, 'run_shell_command', command + ' extra')).toBe(
+        false,
+      );
+      expect(
+        matchesRule(
+          parseRule('Bash(command cd *)'),
+          'run_shell_command',
+          command,
+        ),
+      ).toBe(false);
+      expect(
+        matchesRule(
+          parseRule('Bash(command cd "$DIR")'),
+          'run_shell_command',
+          'command cd "$DIR"',
+        ),
+      ).toBe(false);
+    });
+
+    it('checks both restricted comments and later monitor statements', async () => {
+      const manager = makePm({
+        permissionsAllow: ['Monitor(npm test)'],
+        permissionsDeny: ['Monitor(# hold)', 'Monitor(npm publish)'],
+      });
+      const evaluate = (command: string) =>
+        manager.evaluate({ toolName: 'monitor', command });
+      expect(await evaluate('npm test\n# hold\nnpm test')).toBe('deny');
+      expect(await evaluate('npm test\n# nightly\nnpm publish')).toBe('deny');
+      expect(await evaluate('npm test\n# nightly\nnpm run build')).not.toBe(
+        'allow',
+      );
+    });
+
     // The declared tradeoff: bash runs one command (all from `#` on is a
     // comment), but the pre-fix reading splits inside it, so `Bash(rm *)`
     // refuses a commit with no visible `rm`. Only shapes that bail out of
@@ -3836,8 +3873,13 @@ describe('PermissionManager — compound shell write attribution', () => {
   );
 
   it('ordinary writes after `cd` into project subdirs stay unmatched by self-mod rules', () => {
-    const ctx = sh("cd src && bash -lc 'echo ok > generated.txt'", '/repo');
+    const ctx = sh("cd src && bash -c 'echo ok > generated.txt'", '/repo');
     expect(repoPm(denySettings).hasRelevantRules(ctx)).toBe(false);
+  });
+
+  it('keeps self-mod rules relevant to uninspected login shell startup files', () => {
+    const ctx = sh("cd src && bash -lc 'echo ok > generated.txt'", '/repo');
+    expect(repoPm(denySettings).hasRelevantRules(ctx)).toBe(true);
   });
 
   it('does not treat canonical-only allow matches as relevant', () =>
@@ -4265,7 +4307,8 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
 
     expect(await denyPm.evaluate(ctx)).toBe('ask');
     expect(denyPm.hasRelevantRules(ctx)).toBe(true);
-    expect(denyPm.hasMatchingAskRule(ctx)).toBe(false);
+    // An allow cannot resolve an unknown destination under a deny rule.
+    expect(denyPm.hasMatchingAskRule(ctx)).toBe(true);
 
     expect(await askPm.evaluate(ctx)).toBe('ask');
     expect(askPm.hasRelevantRules(ctx)).toBe(true);
@@ -4343,28 +4386,40 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     }
   });
 
-  it('produces zero false positives on real-world benign heredocs and outer commands', async () => {
+  it('allows validated sinks and asks for unsupported expansions outside the body', async () => {
     const pm = makeHeredocPm({
       permissionsAllow: ['Bash(*)'],
       permissionsDeny: ['Write(.qwen/settings.json)'],
     });
 
-    for (const cmd of [
-      buildLargeJsHeredoc(1000),
-      "mkdir -p /tmp/app && cd /tmp/app && cat <<'EOF' > app.py\nprint('$A$B {a,b}')\n# cd $DIR && echo hi > out.txt\nEOF",
-      'echo "$(git rev-parse --short HEAD)" "$USER" && cat <<\'EOF\' > /tmp/out.txt\nhello\nEOF',
-      "echo $(date) $USER && cat <<'EOF' > /tmp/out.txt\nhello\nEOF",
-      'printf "%s\\n" "$(date)" "$USER" && cat <<\'EOF\' > /tmp/out.txt\nhello\nEOF',
-      "mkdir -p /tmp/d/{a,{b,c}} && cat <<'EOF' > /tmp/out.txt\nhello\nEOF",
-      "[ -d /tmp ] && cat <<'EOF' > /tmp/out.txt\nhello\nEOF",
-      'printf "writing\\n" && cat <<\'EOF\' > /tmp/out.txt\n$14\nEOF',
-    ]) {
+    for (const [cmd, expected] of [
+      [buildLargeJsHeredoc(1000), 'allow'],
+      [
+        "mkdir -p /tmp/app && cd /tmp/app && cat <<'EOF' > app.py\nprint('$A$B {a,b}')\n# cd $DIR && echo hi > out.txt\nEOF",
+        'allow',
+      ],
+      [
+        'echo "$(git rev-parse --short HEAD)" "$USER" && cat <<\'EOF\' > /tmp/out.txt\nhello\nEOF',
+        'ask',
+      ],
+      ["echo $(date) $USER && cat <<'EOF' > /tmp/out.txt\nhello\nEOF", 'ask'],
+      [
+        'printf "%s\\n" "$(date)" "$USER" && cat <<\'EOF\' > /tmp/out.txt\nhello\nEOF',
+        'ask',
+      ],
+      [
+        "mkdir -p /tmp/d/{a,{b,c}} && cat <<'EOF' > /tmp/out.txt\nhello\nEOF",
+        'ask',
+      ],
+      ["[ -d /tmp ] && cat <<'EOF' > /tmp/out.txt\nhello\nEOF", 'ask'],
+      ['printf "writing\\n" && cat <<\'EOF\' > /tmp/out.txt\n$14\nEOF', 'ask'],
+    ] as const) {
       const ctx: PermissionCheckContext = {
         toolName: 'run_shell_command',
         command: cmd,
         cwd: '/repo',
       };
-      expect(await pm.evaluate(ctx)).toBe('allow');
+      expect(await pm.evaluate(ctx)).toBe(expected);
       expect(pm.findMatchingDenyRule(ctx)).toBeUndefined();
     }
   });
@@ -4539,7 +4594,8 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
         command: fdCmd,
         cwd: '/dev',
       }),
-    ).toBe('allow');
+      // An unpartitioned /dev invocation cannot inherit a prefix grant.
+    ).toBe('ask');
   });
 
   it('preserves deny/ask rules when quotes are split across multiple consecutive data-sink heredocs (R5-1)', async () => {

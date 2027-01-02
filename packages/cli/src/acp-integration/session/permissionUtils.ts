@@ -79,9 +79,9 @@ function filterAlwaysAllowOptions(
   const hideAlwaysAllow =
     forceHideAlwaysAllow ||
     confirmation.autoModeFallback !== undefined ||
-    (confirmation.type === 'info' &&
+    ('permissionRules' in confirmation &&
       confirmation.permissionRules?.length === 0 &&
-      !confirmation.canTrustSkillHooks) ||
+      !(confirmation.type === 'info' && confirmation.canTrustSkillHooks)) ||
     (supportsHideAlwaysAllow(confirmation) &&
       confirmation.hideAlwaysAllow === true);
   const visibleOptions = hideAlwaysAllow
