@@ -25,6 +25,21 @@ import type { ConnectionId } from './mcp-pool-events.js';
 import { McpPoolReconnects, SETTLED_AFTER_MS } from './mcp-pool-reconnects.js';
 import { McpTransportPool } from './mcp-transport-pool.js';
 
+const warnReconnect = vi.hoisted(() => vi.fn());
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      return tag === 'McpPool:Reconnects'
+        ? { ...logger, warn: warnReconnect }
+        : logger;
+    },
+  };
+});
+
 const ID = 'srv::1' as ConnectionId;
 const HTTP = defaultPoolEntryOptions('http');
 const STDIO = defaultPoolEntryOptions('stdio');
@@ -89,6 +104,45 @@ describe('McpPoolReconnects', () => {
     expect(at).toEqual([5, 10, 15]);
     expect(pending.waiting).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops trying a local server when a late connection fails during its last timed attempt', async () => {
+    warnReconnect.mockClear();
+    const recovering = session(async (owner) => {
+      if (now() < 11) return down();
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await up(owner);
+    });
+    wait(recovering.connect, 'recovering', STDIO);
+    await vi.advanceTimersByTimeAsync(11_000);
+
+    reconnects.connected(ID);
+    const late = session(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      await down();
+    });
+    const latePending = wait(late.connect, 'late', STDIO);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const leader = session(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await down();
+    });
+    const leaderPending = wait(leader.connect, 'leader', STDIO);
+    const other = session(down);
+    const otherPending = wait(other.connect, 'other', STDIO);
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(recovering.at).toEqual([5, 10, 11]);
+    expect(late.at).toEqual([12]);
+    expect(leader.at).toEqual([17]);
+    expect(other.at).toEqual([]);
+    expect(latePending.waiting).toBe(false);
+    expect(leaderPending.waiting).toBe(false);
+    expect(otherPending.waiting).toBe(false);
+    expect(warnReconnect.mock.calls).toEqual([
+      [`Gave up on ${ID} after 3 attempts.`],
+    ]);
   });
 
   it('lets one session try while the server is down, and the others follow at once', async () => {
@@ -232,6 +286,220 @@ describe('McpPoolReconnects', () => {
       expect(own.at).toEqual([]);
     });
 
+    it('brings along a session that joins while another one follows', async () => {
+      const at: Record<string, number> = {};
+      const slowly = (name: string) => async (owner?: object) => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        at[name] = now();
+        await up(owner);
+      };
+      wait(slowly('leads'));
+      wait(slowly('follows'));
+      await vi.advanceTimersByTimeAsync(1_150);
+      expect(at).toEqual({ leads: 1.1 });
+      wait(slowly('joins'));
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(at).toEqual({ leads: 1.1, follows: 1.2, joins: 1.3 });
+    });
+
+    it('keeps a failed follower on schedule while a late follower connects', async () => {
+      const replies = [down, up];
+      const retrying = session((owner) => replies.shift()!(owner));
+      wait(up);
+      wait(async (owner) => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await up(owner);
+      });
+      wait(retrying.connect);
+      await vi.advanceTimersByTimeAsync(1_100);
+
+      const late = wait(async (owner) => {
+        await new Promise((resolve) => setTimeout(resolve, 35_000));
+        await up(owner);
+      });
+      await vi.advanceTimersByTimeAsync(2_100);
+
+      expect(retrying.at).toEqual([1, 3.2]);
+      expect(late.waiting).toBe(true);
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(late.waiting).toBe(false);
+    });
+
+    it.each([true, false])(
+      'lets an earlier follower reconnect when the late attempt ends (success: %s)',
+      async (lateSucceeds) => {
+        let available = false;
+        const retrying = session((owner) => (available ? up(owner) : down()));
+        wait(up);
+        wait(async (owner) => {
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+          await up(owner);
+        });
+        const pending = wait(retrying.connect);
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        wait(async (owner) => {
+          await new Promise((resolve) => setTimeout(resolve, 18_000));
+          available = true;
+          await (lateSucceeds ? up(owner) : down());
+        });
+        await vi.advanceTimersByTimeAsync(19_000);
+
+        expect(retrying.at).toEqual([1, 5, 9, 17, 21]);
+        expect(pending.waiting).toBe(false);
+      },
+    );
+
+    it('lets an earlier follower retry when the late attempt fails during another timed attempt', async () => {
+      let available = false;
+      const retrying = session((owner) => (available ? up(owner) : down()));
+      const leader = session(async () => {
+        if (now() === 9) await new Promise(() => {});
+        await down();
+      });
+      wait(up);
+      wait(async (owner) => {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        await up(owner);
+      });
+      const pending = wait(retrying.connect);
+      wait(leader.connect);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      wait(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 7_000));
+        available = true;
+        await down();
+      });
+      await vi.advanceTimersByTimeAsync(8_000);
+
+      expect(retrying.at).toEqual([1, 5, 10]);
+      expect(leader.at).toEqual([1, 9]);
+      expect(pending.waiting).toBe(false);
+    });
+
+    it.each([
+      [1_000, false, [1, 5, 9, 17, 21], 21],
+      [2_000, true, [1, 5, 9, 17], 21],
+      [5_000, false, [1, 5, 9, 17, 22], 22],
+    ] as const)(
+      'lets the late follower reconnect when the timed attempt takes %i ms (success: %s)',
+      async (duration, succeeds, leaderAttempts, followerRetryAt) => {
+        let available = false;
+        const retrying = session(async (owner) => {
+          if (now() === 17) {
+            await new Promise((resolve) => setTimeout(resolve, duration));
+            return succeeds ? up(owner) : down();
+          }
+          return available ? up(owner) : down();
+        });
+        wait(up);
+        wait(async (owner) => {
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+          await up(owner);
+        });
+        const pending = wait(retrying.connect);
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        const late = session(async (owner) => {
+          if (available) return up(owner);
+          await new Promise((resolve) => setTimeout(resolve, 18_000));
+          available = true;
+          await down();
+        });
+        const latePending = wait(late.connect);
+        await vi.advanceTimersByTimeAsync(20_000);
+
+        expect(retrying.at).toEqual(leaderAttempts);
+        expect(late.at).toEqual([3, followerRetryAt]);
+        expect(pending.waiting).toBe(false);
+        expect(latePending.waiting).toBe(false);
+      },
+    );
+
+    it.each([
+      [0, 9_000],
+      [4_000, 10_001],
+    ])(
+      'keeps the next scheduled retry when an immediate attempt takes %i ms to fail',
+      async (failureDelay, retryAt) => {
+        const retrying = session(async (owner) => {
+          if (now() === 6) {
+            if (failureDelay)
+              await new Promise((resolve) => setTimeout(resolve, failureDelay));
+            return down();
+          }
+          return now() >= 6.5 ? up(owner) : down();
+        });
+        wait(up);
+        wait(async (owner) => {
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+          await up(owner);
+        });
+        const pending = wait(retrying.connect);
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        wait(async (owner) => {
+          await new Promise((resolve) => setTimeout(resolve, 3_000));
+          await up(owner);
+        });
+        await vi.advanceTimersByTimeAsync(retryAt - 2_000);
+
+        expect(retrying.at).toEqual([1, 5, 6, retryAt / 1000]);
+        expect(pending.waiting).toBe(false);
+      },
+    );
+
+    it('brings along a late session again after the next loss', async () => {
+      const owners = [{}, {}, {}];
+      for (const from of [0, 10]) {
+        const at: number[] = [];
+        const lose = (owner: object) =>
+          reconnects.add(
+            ID,
+            STDIO,
+            's',
+            async () => {
+              await new Promise((resolve) => setTimeout(resolve, 100));
+              at.push(now());
+              await up(owner);
+            },
+            owner,
+          );
+        lose(owners[0]!);
+        lose(owners[1]!);
+        await vi.advanceTimersByTimeAsync(5_150);
+        lose(owners[2]!);
+        await vi.advanceTimersByTimeAsync(4_850);
+
+        expect(at).toEqual([from + 5.1, from + 5.2, from + 5.3]);
+        // Connects by itself while nobody waits.
+        reconnects.connected(ID, owners[2]);
+      }
+    });
+
+    it.each([
+      // Its turn is two seconds after the last follower ended.
+      ['waits for its turn when another follower connects', false, [1, 4]],
+      ['follows again when a session connects by itself', true, [1, 1.5, 4]],
+    ])('a session that failed to follow %s', async (_, byItself, at) => {
+      const failing = session(down);
+      wait(up);
+      wait(failing.connect);
+      wait(async (owner) => {
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        await up(owner);
+      });
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      if (byItself) reconnects.connected(ID, {});
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      expect(failing.at).toEqual(at);
+    });
+
     it('does not repeat an attempt at once because others in it succeeded', async () => {
       const failing = session(down);
       wait(up);
@@ -309,30 +577,36 @@ describe('McpPoolReconnects', () => {
       expect(at).toEqual([5, 11.5, 18]);
     });
 
-    it('keeps its distance to a server that drops several sessions in turn', async () => {
-      const at: number[] = [];
-      for (const owner of [{}, {}]) {
-        const lose = () =>
-          reconnects.add(
-            ID,
-            HTTP,
-            's',
-            async () => {
-              at.push(now());
-              await new Promise((resolve) => setTimeout(resolve, 10));
-              await up(owner);
-              setTimeout(lose, 1);
-            },
-            owner,
-          );
-        lose();
-      }
+    it.each([
+      [2, 8],
+      [3, 12],
+    ])(
+      'keeps its distance to a server that drops %i sessions in turn',
+      async (count, asked) => {
+        const at: number[] = [];
+        for (const owner of Array.from({ length: count }, () => ({}))) {
+          const lose = () =>
+            reconnects.add(
+              ID,
+              HTTP,
+              's',
+              async () => {
+                at.push(now());
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                await up(owner);
+                setTimeout(lose, 1);
+              },
+              owner,
+            );
+          lose();
+        }
 
-      await vi.advanceTimersByTimeAsync(20_000);
+        await vi.advanceTimersByTimeAsync(20_000);
 
-      // Both sessions, after 1, 2, 4 and 8 seconds.
-      expect(at).toHaveLength(8);
-    });
+        // Every session, after 1, 2, 4 and 8 seconds.
+        expect(at).toHaveLength(asked);
+      },
+    );
 
     it('does not count the time a slow server needs to start', async () => {
       const at = flapping(STDIO, 1_500, SETTLED_AFTER_MS);
