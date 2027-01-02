@@ -11,11 +11,15 @@ import { ScrollBoxRenderable, type Renderable } from '@opentui/core';
 import { testRender } from '@opentui/react/test-utils';
 import { useTerminalDimensions } from '@opentui/react';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import {
   OpenTuiDiffDialog,
   OpenTuiSubagentListDialog,
 } from '../src/ui/opentui/dialogs-misc.js';
-import { OpenTuiSkillsDialog } from '../src/ui/opentui/dialogs-stats-skills.js';
+import {
+  OpenTuiSkillsDialog,
+  OpenTuiStatsDialog,
+} from '../src/ui/opentui/dialogs-stats-skills.js';
 import { OpenTuiSessionPicker } from '../src/ui/opentui/session-picker.js';
 import { dialogAreaWidth } from '../src/ui/opentui/dialogs-shared.js';
 import type { LoadedSettings } from '../src/config/settings.js';
@@ -69,6 +73,7 @@ async function boundedDialogs() {
     for (const region of [1, 2, 3, 4, 5, 6, 7, 8, 12, 15, 40]) {
       for (const Dialog of [
         OpenTuiSkillsDialog,
+        OpenTuiStatsDialog,
         OpenTuiDiffDialog,
         OpenTuiSubagentListDialog,
       ]) {
@@ -110,7 +115,66 @@ async function boundedDialogs() {
       }
     }
   }
-  console.log('PASS: 132 native short/narrow dialog cases');
+  console.log('PASS: 176 native short/narrow dialog cases');
+}
+
+async function statsKeyboardScroll() {
+  const { models } = uiTelemetryService.getMetrics();
+  models['last-model'] = {
+    api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 100 },
+    tokens: { prompt: 10, candidates: 2, total: 12, cached: 0, thoughts: 0 },
+    bySource: {},
+  };
+  function Stats() {
+    const { height } = useTerminalDimensions();
+    return (
+      <box height={height} overflow="hidden">
+        <OpenTuiStatsDialog
+          config={null}
+          onClose={noop}
+          availableTerminalHeight={height}
+        />
+      </box>
+    );
+  }
+  const setup = await render(<Stats />, { width: 80, height: 15 });
+  async function press(key: string) {
+    await act(async () => setup.mockInput.pressKey(key));
+    await act(async () => setup.waitForVisualIdle());
+  }
+  try {
+    await act(async () => setup.waitForVisualIdle());
+    assert(!setup.captureCharFrame().includes('last-model'));
+    for (const height of [15, 1, 8, 9, 20]) {
+      await act(async () => setup.resize(80, height));
+      await act(async () => setup.waitForVisualIdle());
+      await press('END');
+      assert(
+        setup.captureCharFrame().includes('last-model'),
+        `Stats: last model unreachable at ${height} rows`,
+      );
+      await press('HOME');
+      assert.equal(body(setup).scrollTop, 0);
+    }
+    await act(async () => setup.resize(80, 15));
+    await act(async () => setup.waitForVisualIdle());
+    await press('ARROW_DOWN');
+    assert.equal(body(setup).scrollTop, 1);
+    await press('ARROW_UP');
+    assert.equal(body(setup).scrollTop, 0);
+    await press('\x1b[6~'); // Page Down
+    assert.equal(body(setup).scrollTop, body(setup).viewport.height);
+    await press('\x1b[5~'); // Page Up
+    assert.equal(body(setup).scrollTop, 0);
+    await press('END');
+    await press('TAB');
+    assert.equal(body(setup).scrollTop, 0);
+    assert.match(setup.captureCharFrame(), /Activity \(this session\)/);
+  } finally {
+    await destroy(setup);
+    delete models['last-model'];
+  }
+  console.log('PASS: stats keyboard scroll and resize to one row');
 }
 
 async function scrollAndResizeDialogs() {
@@ -250,6 +314,7 @@ async function main() {
       'diff-fixture.txt',
       fixtureRows.map((row) => row.name).join('\n') + '\n',
     );
+    await statsKeyboardScroll();
     await boundedDialogs();
     await scrollAndResizeDialogs();
     await pickerResize();

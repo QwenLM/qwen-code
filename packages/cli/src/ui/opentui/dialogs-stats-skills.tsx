@@ -123,7 +123,9 @@ const SectionTitle = ({
   marginTop?: number;
   children?: ReactNode;
 }) => (
-  <box marginTop={marginTop}>
+  <box flexDirection="column">
+    {/* A margin is missed by the native scroll extent in a one-row viewport. */}
+    {marginTop > 0 && <box height={marginTop} />}
     <text fg={C.text} attributes={1}>
       {children}
     </text>
@@ -182,8 +184,15 @@ export function OpenTuiStatsDialog(props: {
   }, []);
   useEscToClose(onClose, isFocused);
   useKeyboard((key) => {
-    if (!isFocused) return;
+    if (!isFocused || key.eventType === 'release') return;
     const original = toOriginalKey(key);
+    const scroll = scrollRef.current;
+    if (!embedded && scroll) {
+      if (original.name === 'pageup') scroll.scrollBy(-scroll.viewport.height);
+      if (original.name === 'pagedown') scroll.scrollBy(scroll.viewport.height);
+      if (original.name === 'home') scroll.scrollTo(0);
+      if (original.name === 'end') scroll.scrollTo(scroll.scrollHeight);
+    }
     if (original.name === 'down' || original.name === 'j') {
       scrollRef.current?.scrollBy(1);
       return;
@@ -237,11 +246,19 @@ export function OpenTuiStatsDialog(props: {
   const { width: termWidth } = useTerminalDimensions();
   const activeTabBg = C.text === '' ? undefined : C.bg ? '#ECEAF8' : '#252236';
   const effectiveHeight = availableHeight ?? availableTerminalHeight;
-  const chromeRows = (embedded ? 0 : 4) + 4;
+  // The standalone frame uses four rows, and the tab bar and hint use four more.
+  const region = embedded ? undefined : clampDialogHeight(effectiveHeight);
+  const { compact, border, bodyRows } = scrollDialogLayout(
+    region,
+    8,
+    region ?? 0,
+  );
   const bodyMaxHeight =
-    effectiveHeight != null
-      ? Math.max(3, effectiveHeight - chromeRows)
-      : undefined;
+    effectiveHeight == null
+      ? undefined
+      : embedded
+        ? Math.max(3, effectiveHeight - 4)
+        : bodyRows;
   const bodyWidth = embedded
     ? Math.max(10, dialogAreaWidth(termWidth) - 4)
     : Math.max(10, dialogAreaWidth(termWidth) - 6);
@@ -398,10 +415,9 @@ export function OpenTuiStatsDialog(props: {
       ? '↑↓ scroll · tab · esc'
       : 'tab · esc';
 
-  const content = (
+  const tabBar = (
     <>
-      {/* Tab bar */}
-      <box flexDirection="row">
+      <box flexDirection="row" height={1} overflow="hidden">
         {tabs.map((tabItem) => {
           const active = tabItem.tab === tab;
           const hovered = hoveredTab === tabItem.tab;
@@ -442,7 +458,16 @@ export function OpenTuiStatsDialog(props: {
         })}
       </box>
       <box height={1} />
+    </>
+  );
+
+  const content = (
+    <>
+      {!compact && tabBar}
       <scrollbox
+        key={
+          embedded ? 'embedded' : `stats-${termWidth}-${bodyRows}-${compact}`
+        }
         ref={(el) => {
           scrollRef.current = el as ScrollBoxRenderable | null;
         }}
@@ -538,9 +563,13 @@ export function OpenTuiStatsDialog(props: {
         )}
       </scrollbox>
 
-      <box marginTop={1} paddingLeft={tab === 'usage' ? 1 : 0}>
-        <text fg={C.dim}>{footerHint}</text>
-      </box>
+      {!compact && (
+        <box marginTop={1} paddingLeft={tab === 'usage' ? 1 : 0}>
+          <text fg={C.dim} wrapMode="none">
+            {footerHint}
+          </text>
+        </box>
+      )}
     </>
   );
 
@@ -560,12 +589,14 @@ export function OpenTuiStatsDialog(props: {
   return (
     <box
       flexDirection="column"
+      key={compact ? `compact-${border}` : 'normal'}
+      border={border ? true : []}
       borderStyle="rounded"
       borderColor={C.borderDefault}
       paddingLeft={2}
       paddingRight={2}
-      paddingTop={1}
-      paddingBottom={1}
+      paddingTop={compact ? 0 : 1}
+      paddingBottom={compact ? 0 : 1}
       flexShrink={0}
     >
       {content}

@@ -487,6 +487,8 @@ Commands for obtaining information and performing system settings.
 | `/copy`          | Copy to clipboard: reply (Nth-last), code (by lang), LaTeX, or Mermaid                                                         | `/copy`, `/copy 2`, `/copy python`, `/copy latex`, `/copy mermaid`                  |
 | `/quit`          | Exit Qwen Code immediately                                                                                                     | `/quit` or `/exit`                                                                  |
 
+In the OpenTUI `/stats` dialog, press ↑ or ↓ to scroll one row, Page Up or Page Down to scroll one page, and Home or End to jump to the first or last row. Press Tab to switch tabs and return to the top.
+
 > [!warning]
 >
 > `/doctor memory --snapshot` writes a V8 heap snapshot that may contain prompts, file contents, API keys, and tool results from the current session. Review the file before sharing it.
