@@ -156,6 +156,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
   const [commandCopied, setCommandCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [workspaceBound, setWorkspaceBound] = useState(false);
+  const [bindingUncertain, setBindingUncertain] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const idempotencyKeyRef = useRef<string | null>(null);
@@ -181,6 +182,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
 
   useEffect(() => {
     setWorkspaceBound(false);
+    setBindingUncertain(false);
   }, [open, workspaceId]);
 
   useEffect(() => {
@@ -311,6 +313,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
 
   const canSubmit = Boolean(
     !workspaceBound &&
+      !bindingUncertain &&
       !inspectLoading &&
       !submitting &&
       !unsupported &&
@@ -369,6 +372,11 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
       const details = extractWorktreeErrorDetails(failure.details);
       if (details.workspaceBound === true) {
         setWorkspaceBound(true);
+        onWorkspaceBound?.();
+        return;
+      }
+      if (details.compensation === 'retained') {
+        setBindingUncertain(true);
         onWorkspaceBound?.();
         return;
       }
@@ -458,14 +466,18 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
       >
         <DialogHeader>
           <DialogTitle className="pe-8">{copy.createWorktreeTitle}</DialogTitle>
-          <DialogDescription role={workspaceBound ? 'status' : undefined}>
+          <DialogDescription
+            role={workspaceBound || bindingUncertain ? 'status' : undefined}
+          >
             {workspaceBound
               ? copy.worktreeWorkspaceBound
-              : copy.createWorktreeDescription}
+              : bindingUncertain
+                ? copy.worktreeRegistrationRetained
+                : copy.createWorktreeDescription}
           </DialogDescription>
         </DialogHeader>
 
-        {workspaceBound ? null : inspectLoading ? (
+        {workspaceBound || bindingUncertain ? null : inspectLoading ? (
           <div
             role="status"
             className="flex items-center gap-2 py-4 text-sm text-muted-foreground"
@@ -861,9 +873,11 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
             disabled={submitting}
             onClick={requestClose}
           >
-            {workspaceBound ? t('common.close') : copy.cancel}
+            {workspaceBound || bindingUncertain
+              ? t('common.close')
+              : copy.cancel}
           </Button>
-          {!workspaceBound && (
+          {!workspaceBound && !bindingUncertain && (
             <Button type="submit" form={formId} disabled={!canSubmit}>
               {submitting ? (
                 <>

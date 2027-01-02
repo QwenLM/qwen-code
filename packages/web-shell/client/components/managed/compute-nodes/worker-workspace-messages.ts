@@ -152,6 +152,7 @@ export interface WorkerWorkspaceMessages {
   readonly removeWorktreeRemoving: string;
   readonly removeWorktreeUnbindOnly: string;
   readonly worktreeWorkspaceBound: string;
+  readonly worktreeRegistrationRetained: string;
   readonly removeWorktreeScanIncomplete: string;
   readonly removeWorktreeScanUnknown: string;
   readonly removeWorktreeAbsent: string;
@@ -335,6 +336,8 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceSubmit: 'Force delete worktree & unbind',
   removeWorktreeRemoving: 'Deleting worktree…',
   removeWorktreeUnbindOnly: 'Unbind only (keep files)',
+  worktreeRegistrationRetained:
+    'The checkout was kept because binding may have started. Refresh the workspace list and check before creating again.',
   worktreeWorkspaceBound:
     'Workspace already bound. Refresh the workspace list instead of creating it again.',
   removeWorktreeScanIncomplete: 'Scan incomplete. Counts may be partial.',
@@ -374,7 +377,7 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
       case 'worktree_submodule_unsupported':
         return 'This worktree contains Git submodules and cannot be deleted automatically.';
       case 'workspace_git_unavailable':
-        return 'The Git index could not be scanned completely, so this worktree cannot be deleted automatically.';
+        return 'The worktree safety scan could not complete, so it cannot be deleted automatically.';
       case 'worktree_dirty':
         return 'Check for local changes and untracked or ignored files before deleting.';
       case 'worktree_unpushed_commits':
@@ -543,6 +546,8 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceSubmit: '强制删除 Worktree 并解绑',
   removeWorktreeRemoving: '正在删除 Worktree…',
   removeWorktreeUnbindOnly: '仅解绑（保留远端文件）',
+  worktreeRegistrationRetained:
+    '绑定可能已经开始，已保留该检出。请刷新工作区列表确认后再创建。',
   worktreeWorkspaceBound: '工作区已绑定。请刷新工作区列表，不要重复创建。',
   removeWorktreeScanIncomplete: '扫描未完成，计数可能不全。',
   removeWorktreeScanUnknown: '扫描完整性未知。',
@@ -579,7 +584,7 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
       case 'worktree_submodule_unsupported':
         return '此 Worktree 包含 Git 子模块，暂不支持自动删除。';
       case 'workspace_git_unavailable':
-        return '无法完成 Git 索引扫描，不能自动删除此 Worktree。';
+        return '无法完成 Worktree 安全检查，不能自动删除。';
       case 'worktree_dirty':
         return '删除前，请检查本地修改以及未跟踪或已忽略的文件。';
       case 'worktree_unpushed_commits':
@@ -748,6 +753,8 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceSubmit: '強制刪除 Worktree 並解除繫結',
   removeWorktreeRemoving: '正在刪除 Worktree…',
   removeWorktreeUnbindOnly: '僅解除繫結（保留遠端檔案）',
+  worktreeRegistrationRetained:
+    '繫結可能已經開始，已保留此檢出。請重新整理工作區清單確認後再建立。',
   worktreeWorkspaceBound: '工作區已繫結。請重新整理工作區清單，不要重複建立。',
   removeWorktreeScanIncomplete: '掃描未完成，計數可能不完整。',
   removeWorktreeScanUnknown: '掃描完整性未知。',
@@ -784,7 +791,7 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
       case 'worktree_submodule_unsupported':
         return '此 Worktree 包含 Git 子模組，暫不支援自動刪除。';
       case 'workspace_git_unavailable':
-        return '無法完成 Git 索引掃描，不能自動刪除此 Worktree。';
+        return '無法完成 Worktree 安全檢查，不能自動刪除。';
       case 'worktree_dirty':
         return '刪除前，請檢查本機變更以及未追蹤或已忽略的檔案。';
       case 'worktree_unpushed_commits':
@@ -963,6 +970,8 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceSubmit: 'ワークツリーを強制削除して紐付け解除',
   removeWorktreeRemoving: 'ワークツリーを削除中…',
   removeWorktreeUnbindOnly: '紐付けのみ解除（ファイルを保持）',
+  worktreeRegistrationRetained:
+    'バインディングが開始された可能性があるため、チェックアウトを保持しました。ワークスペース一覧を更新して確認してから再作成してください。',
   worktreeWorkspaceBound:
     'ワークスペースは既に紐付けられています。再作成せずにワークスペース一覧を更新してください。',
   removeWorktreeScanIncomplete:
@@ -1004,7 +1013,7 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
       case 'worktree_submodule_unsupported':
         return 'このワークツリーには Git サブモジュールが含まれているため自動削除できません。';
       case 'workspace_git_unavailable':
-        return 'Git インデックスの走査を完了できないため、このワークツリーは自動削除できません。';
+        return 'ワークツリーの安全確認を完了できないため、自動削除できません。';
       case 'worktree_dirty':
         return '削除前にローカルの変更や未追跡・無視対象のファイルを確認してください。';
       case 'worktree_unpushed_commits':
@@ -1188,6 +1197,8 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceSubmit: 'Принудительно удалить worktree и отвязать',
   removeWorktreeRemoving: 'Удаление worktree…',
   removeWorktreeUnbindOnly: 'Только отвязать (сохранить файлы)',
+  worktreeRegistrationRetained:
+    'Checkout сохранён, так как привязка могла начаться. Обновите список рабочих областей и проверьте его перед повторным созданием.',
   worktreeWorkspaceBound:
     'Рабочая область уже привязана. Обновите список рабочих областей, не создавайте её заново.',
   removeWorktreeScanIncomplete:
@@ -1228,7 +1239,7 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
       case 'worktree_submodule_unsupported':
         return 'Этот worktree содержит подмодули Git и не может быть удалён автоматически.';
       case 'workspace_git_unavailable':
-        return 'Не удалось полностью просканировать индекс Git, поэтому этот worktree нельзя удалить автоматически.';
+        return 'Проверка безопасности worktree не завершена, поэтому его нельзя удалить автоматически.';
       case 'worktree_dirty':
         return 'Перед удалением проверьте локальные изменения, неотслеживаемые и игнорируемые файлы.';
       case 'worktree_unpushed_commits':
@@ -1405,6 +1416,8 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeForceSubmit: 'فرض حذف worktree وفك الربط',
   removeWorktreeRemoving: 'جارٍ حذف worktree…',
   removeWorktreeUnbindOnly: 'فك الربط فقط (الاحتفاظ بالملفات)',
+  worktreeRegistrationRetained:
+    'أُبقي الـ checkout لأن الربط قد يكون بدأ. حدّث قائمة مساحات العمل وتحقق قبل الإنشاء مجددًا.',
   worktreeWorkspaceBound:
     'مساحة العمل مرتبطة بالفعل. حدّث قائمة مساحات العمل بدلًا من إنشائها مرة أخرى.',
   removeWorktreeScanIncomplete: 'الفحص غير مكتمل. قد تكون الأعداد ناقصة.',
@@ -1443,7 +1456,7 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
       case 'worktree_submodule_unsupported':
         return 'يحتوي هذا الـ worktree على وحدات فرعية لـ Git ولا يمكن حذفه تلقائيًا.';
       case 'workspace_git_unavailable':
-        return 'تعذّر فحص فهرس Git بالكامل، لذلك لا يمكن حذف worktree هذا تلقائيًا.';
+        return 'تعذّر إكمال فحص أمان worktree، لذلك لا يمكن حذفه تلقائيًا.';
       case 'worktree_dirty':
         return 'تحقّق من التغييرات المحلية والملفات غير المتتبعة أو المتجاهلة قبل الحذف.';
       case 'worktree_unpushed_commits':

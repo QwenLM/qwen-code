@@ -124,7 +124,7 @@ export interface WorktreeErrorDetails {
   readonly ignoredCount?: number;
   readonly scanComplete?: boolean;
   readonly workspaceBound?: true;
-  readonly compensation?: 'cleaned' | 'failed';
+  readonly compensation?: 'cleaned' | 'failed' | 'retained';
   readonly workspaceUnbound?: true;
 }
 
@@ -589,7 +589,8 @@ export function extractWorktreeErrorDetails(
     : undefined;
   const compensation =
     details['compensation'] === 'cleaned' ||
-    details['compensation'] === 'failed'
+    details['compensation'] === 'failed' ||
+    details['compensation'] === 'retained'
       ? details['compensation']
       : undefined;
   const ignoredCount = details['ignoredCount'];

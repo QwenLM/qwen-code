@@ -46,8 +46,13 @@ describe('worker-worktree-client & gateway worktree API', () => {
         scanComplete: false,
         ignoredCount: 0,
         dirtyCount: -1,
+        compensation: 'retained',
       }),
-    ).toStrictEqual({ scanComplete: false, ignoredCount: 0 });
+    ).toStrictEqual({
+      scanComplete: false,
+      ignoredCount: 0,
+      compensation: 'retained',
+    });
   });
 
   it('sends exact wire payloads for inspect, create, preflightRemove, and remove', async () => {
@@ -340,6 +345,7 @@ describe('worker-worktree-client & gateway worktree API', () => {
         msg.worktreeOperationInProgress,
         msg.worktreeParentNotEligibleTitle,
         msg.worktreeParentNotEligibleBody,
+        msg.worktreeRegistrationRetained,
       ])
         expect(text.length).toBeGreaterThan(0);
       expect(

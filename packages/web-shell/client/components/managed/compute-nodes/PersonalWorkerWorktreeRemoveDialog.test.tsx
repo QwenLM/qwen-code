@@ -273,7 +273,7 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
     await flushMicrotasks();
 
     expect(dialog().textContent).toContain(
-      'The Git index could not be scanned completely',
+      'The worktree safety scan could not complete',
     );
     expect(dialog().textContent).toContain('Scan incomplete');
     expect(buttonByText('Delete worktree & unbind')!.disabled).toBe(true);

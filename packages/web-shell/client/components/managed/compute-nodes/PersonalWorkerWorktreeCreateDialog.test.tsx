@@ -638,6 +638,57 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
     },
   );
 
+  it('keeps an uncertain binding for rebinding instead of offering recreation', async () => {
+    const createWorktree = vi.fn().mockRejectedValue(
+      new WorkerGatewayClientError(
+        502,
+        'worktree_registration_failed',
+        'Registration error',
+        {
+          compensation: 'retained',
+          canonicalRoot: '/srv/git/.qwen-worker-worktrees/qwen-code/feat-task',
+        },
+      ),
+    );
+    const onWorkspaceBound = vi.fn();
+    const onOpenChange = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={vi.fn().mockResolvedValue(makeInspect())}
+            createWorktree={createWorktree}
+            onCreated={vi.fn()}
+            onWorkspaceBound={onWorkspaceBound}
+            onOpenChange={onOpenChange}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      setInputValue(dialog().querySelectorAll('input')[1]!, 'feat/task');
+    });
+    await act(async () => {
+      buttonByText('Create worktree')!.click();
+    });
+    await flushMicrotasks();
+
+    expect(dialog().querySelector('[role="status"]')?.textContent).toContain(
+      'binding may have started',
+    );
+    expect(onWorkspaceBound).toHaveBeenCalledTimes(1);
+    expect(createWorktree).toHaveBeenCalledTimes(1);
+    expect(buttonByText('Create worktree')).toBeUndefined();
+    expect(dialog().querySelector('form')).toBeNull();
+    await act(async () => {
+      buttonByText('Close')!.click();
+    });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
   it('localizes an inspect failure and restores focus on close', async () => {
     const trigger = document.createElement('button');
     trigger.textContent = 'Open menu';
