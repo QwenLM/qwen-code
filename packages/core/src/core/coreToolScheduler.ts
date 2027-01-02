@@ -2594,7 +2594,7 @@ export class CoreToolScheduler {
       // The call drops this invocation whether or not the new input builds.
       releaseInvocation(this.invocationReleases, targetCallId, call.invocation);
       if (invocationOrError instanceof Error) {
-        this.autoReviews.cancel(call.request);
+        this.autoReviews.retargetAndCancel(call.request, nextRequest);
         invocationError = invocationOrError;
         const response = createErrorResponse(
           call.request,

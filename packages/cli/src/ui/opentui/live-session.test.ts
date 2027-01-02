@@ -361,9 +361,6 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
                     __invocationDesc?: string;
                     __resolvedName?: string;
                   };
-                const lateDesc = (
-                  c.args as { __invocationDescOnSecond?: boolean } | undefined
-                )?.__invocationDescOnSecond;
                 return {
                   status: 'awaiting_approval',
                   autoApproval: (c.args as { __review?: unknown })?.__review,
@@ -382,7 +379,8 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
                         },
                       }
                     : {}),
-                  ...(desc && (!lateDesc || i === 1)
+                  ...(desc &&
+                  (i === 1 || !(c.args as { __late?: boolean }).__late)
                     ? { invocation: { getDescription: () => desc } }
                     : {}),
                   confirmationDetails: {
@@ -417,8 +415,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
               __hookStop?: string;
             };
             return {
-              autoApproval: (c.args as { __finalReview?: unknown })
-                ?.__finalReview,
+              autoApproval: (c.args as { __final?: unknown })?.__final,
               nativeAttemptsObserved: a.__modOutput !== undefined,
               request: {
                 ...c,
@@ -3904,7 +3901,7 @@ describe('livePromptEvents', () => {
     });
   });
 
-  it('holds a review until its description arrives and deduplicates the final review (R1-104)', async () => {
+  it('holds reviews until descriptions arrive and dedupes descriptions (R1-104)', async () => {
     const review = {
       id: 'r',
       source: 'classifier',
@@ -3917,50 +3914,51 @@ describe('livePromptEvents', () => {
       type: string;
       value?: unknown;
     }> {
-      calls += 1;
-      if (calls === 1) {
+      if (++calls === 1) {
         yield {
           type: 'tool_call_request',
           value: {
             callId: 'd1',
             name: 'run_shell_command',
             args: {
-              __invocationDesc: 'Running `npm test` in ./pkg',
-              __invocationDescOnSecond: true,
+              __invocationDesc: 'Run',
+              __late: true,
               __review: review,
-              __finalReview: final,
+              __final: final,
             },
+          },
+        };
+        yield {
+          type: 'tool_call_request',
+          value: {
+            callId: 'd2',
+            name: 'run_shell_command',
+            args: { __invocationDesc: 'Read' },
           },
         };
         return;
       }
       yield { type: 'finished', value: {} };
     });
-    const config = createFakeConfig(sendMessageStream);
-
     const events = (await drain(
-      livePromptEvents(config, 'run'),
+      livePromptEvents(createFakeConfig(sendMessageStream), 'run'),
     )) as OpenTuiStreamEvent[];
 
-    // The fake scheduler reports the waiting call twice; the invocation
-    // description rides the stream exactly once per callId (descriptionSeen
-    // dedupe, ink mapToDisplay parity).
     const descs = events.filter((e) => e.type === 'tool-description');
-    expect(descs).toEqual([
-      {
-        type: 'tool-description',
-        id: 'd1',
-        description: 'Running `npm test` in ./pkg',
-      },
-    ]);
+    expect(descs).toHaveLength(2);
+    expect(descs).toEqual(
+      expect.arrayContaining([
+        { type: 'tool-description', id: 'd1', description: 'Run' },
+        { type: 'tool-description', id: 'd2', description: 'Read' },
+      ]),
+    );
     const approvals = events.filter((e) => e.type === 'auto-approval');
     expect(approvals).toEqual([
       { type: 'auto-approval', id: 'd1', snapshot: review },
       { type: 'auto-approval', id: 'd1', snapshot: final },
     ]);
-    expect(events.indexOf(descs[0]!)).toBeGreaterThanOrEqual(0);
     expect(events.indexOf(approvals[0]!)).toBeGreaterThan(
-      events.indexOf(descs[0]!),
+      events.indexOf(descs.find((e) => e.id === 'd1')!),
     );
   });
 

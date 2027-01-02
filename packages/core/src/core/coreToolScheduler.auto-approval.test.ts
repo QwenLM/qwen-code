@@ -363,6 +363,46 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
     );
   });
 
+  it('projects the cancelled review on an errored args rewrite', async () => {
+    runSideQueryMock.mockImplementationOnce(() => new Promise(() => {}));
+    const tool = askingTool();
+    const originalBuild = tool.build.bind(tool);
+    vi.spyOn(tool, 'build').mockImplementation((params) => {
+      if ((params as { command?: unknown }).command === 'invalid') {
+        throw new Error('bad args');
+      }
+      return originalBuild(params);
+    });
+    const harness = createHarness(tool);
+    void harness.scheduler.schedule(
+      [shellRequest('auto-invalid', 'npm test')],
+      new AbortController().signal,
+    );
+    await vi.waitFor(() =>
+      expect(
+        reportedCalls(harness.onToolCallsUpdate).some(
+          (call) =>
+            call.request.callId === 'auto-invalid' &&
+            call.autoApproval?.result === 'reviewing',
+        ),
+      ).toBe(true),
+    );
+    const internal = harness.scheduler as unknown as {
+      setArgsInternal(callId: string, args: unknown): boolean;
+    };
+    expect(
+      internal.setArgsInternal('auto-invalid', { command: 'invalid' }),
+    ).toBe(false);
+    expect(
+      lastBatch(harness.onToolCallsUpdate).find(
+        (call) => call.request.callId === 'auto-invalid',
+      ),
+    ).toMatchObject({
+      status: 'error',
+      autoApproval: { source: 'classifier', result: 'cancelled' },
+    });
+  });
+
   it('retains autoApproval when PostToolBatch stops the batch', async () => {
     runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
     const execute = vi.fn().mockResolvedValue(textResult('executed'));

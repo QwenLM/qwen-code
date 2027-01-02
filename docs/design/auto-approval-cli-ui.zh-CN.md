@@ -93,8 +93,8 @@ Auto 详情在可用时作为工具标题下、工具输出前的一行紧凑状
 ## 约束与风险
 
 - Core 快照未来可能增加新的 source 或 stage。UI 应降级为中性标签并继续渲染，不暴露原始内部值。
-- live 快照可能在工具卡出现前到达。事件必须安全忽略，或在卡出现后应用；后续 tool-start/description 事件不能丢失同 id 已保留的快照。
-- 两条快照入口可按任意顺序到达：live `auto-approval` 事件可先于卡片到达并被保留，随后 canonical `tool-history` 重发布再到达。重发布时，canonical 快照存在则替换已保留的快照；不含快照的调用重发布则保留原快照。
+- 先于工具卡到达的 live 快照会被丢弃；后续 tool-start/description 事件不能丢失同 id 已保留的快照。
+- 卡片存在后，live `auto-approval` 事件会应用到该卡片。之后的 canonical `tool-history` 重发布在携带快照时替换已保留的快照；不含快照的调用重发布则保留原快照。
 - 不同 history batch 可能复用 tool call id。现有 render id 与 canonical-history 边界必须继续保证卡片分离。
 - 500ms 判断仅用于 UI 展示，不得延迟审批或执行。
 - OpenTUI 渲染测试需要现有 native surface mock，并保持当前终端宽度测量。

@@ -729,6 +729,53 @@ describe('tool lifecycle naming follow-ups (#16442)', () => {
       expect(Object.keys(state.pendingToolNameByCallId)).toHaveLength(0);
     });
 
+    it('refreshes an already-parked auto approval snapshot in place at capacity', () => {
+      const autoApproval = {
+        id: '2f000000-0000-4000-8000-000000000010',
+        source: 'classifier',
+        result: 'reviewing',
+        stages: [],
+      };
+      const refreshedApproval = {
+        ...autoApproval,
+        result: 'approved',
+      };
+      let state = createDaemonTranscriptState({ now: 1 });
+      const frame = (id: number, callId: string, approval: object) =>
+        normalizeDaemonEvent({
+          v: 1,
+          id,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: callId,
+              _meta: { autoApproval: approval },
+            },
+          },
+        });
+      for (let i = 0; i < 256; i += 1) {
+        state = reduceDaemonTranscriptEvents(
+          state,
+          frame(i + 1, `cap-${i}`, autoApproval),
+          { now: i + 1 },
+        );
+      }
+      state = reduceDaemonTranscriptEvents(
+        state,
+        frame(999, 'cap-10', refreshedApproval),
+        { now: 2 },
+      );
+
+      expect(Object.keys(state.pendingAutoApprovalByCallId)).toHaveLength(256);
+      expect(
+        state.pendingAutoApprovalByCallId[JSON.stringify([null, 'cap-0'])],
+      ).toEqual(autoApproval);
+      expect(
+        state.pendingAutoApprovalByCallId[JSON.stringify([null, 'cap-10'])],
+      ).toEqual(refreshedApproval);
+    });
+
     it('refreshes an already-parked call id in place at capacity without evicting the oldest entry', () => {
       let state = createDaemonTranscriptState({ now: 1 });
       for (let i = 0; i < 256; i += 1) {

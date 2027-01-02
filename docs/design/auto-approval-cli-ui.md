@@ -93,8 +93,8 @@ Keep the current `Auto mode` user-facing wording and the existing mount/transiti
 ## Constraints and risks
 
 - The core snapshot type may gain new source or stage values. The UI must degrade to neutral labels and continue rendering without exposing raw internals.
-- A live snapshot can arrive before the corresponding tool card. The event must be safely ignored or applied when the card exists; later tool-start/description events must not lose a retained snapshot for the same id.
-- The two snapshot ingresses can arrive in either order: a live `auto-approval` event can arrive before the card and be retained, then a canonical `tool-history` republish can arrive after it. On republish, a canonical snapshot replaces the retained snapshot when present; a republish whose calls carry no snapshot leaves the retained snapshot in place.
+- A live snapshot that arrives before the corresponding tool card is dropped; later tool-start/description events must not lose a snapshot already retained for the same id.
+- Once a card exists, a live `auto-approval` event applies to it. A later canonical `tool-history` republish replaces the retained snapshot when present; a republish whose calls carry no snapshot leaves the retained snapshot in place.
 - A tool call id can be reused across separate history batches. Existing render ids and canonical-history boundaries must continue to keep those cards separate.
 - The 500 ms decision is UI presentation only; it must not delay approval or execution.
 - OpenTUI rendering tests require the existing native surface mocks and must preserve current terminal width measurements.
