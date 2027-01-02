@@ -51,6 +51,11 @@ import {
   getCurrentToolCallSource,
   shellReceipt,
 } from '../code-mode/tool-call-runtime.js';
+import {
+  SHELL_OUTPUT_UNTRUSTED_FRAMING,
+  abortedShellOutput,
+  withShellCommandEcho,
+} from './shell-output-framing.js';
 import type { StagedFileInfo } from '../services/commitAttribution.js';
 import { buildGitNotesCommand } from '../services/attributionTrailer.js';
 import { SshExecutionEnvironment } from '../services/ssh-execution-environment.js';
@@ -4217,32 +4222,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     let llmContent = '';
     if (result.aborted) {
-      if (wasTimeout) {
-        llmContent = timeoutSummary!;
-        if (result.output.trim()) {
-          llmContent += ` Below is the output before it timed out:\n${result.output}`;
-        } else {
-          llmContent += ' There was no output before it timed out.';
-        }
-      } else if (wasPromoteRefused) {
-        // The user pressed Ctrl+B (promote) but the service refused —
-        // typically the child had already terminated by the time the
-        // signal was checked. Treat as a benign race: report what
-        // actually happened (the run completed, just without the
-        // promote handoff) rather than as a cancellation or timeout.
-        llmContent =
-          'Command finished before the background-promote request could be honoured (the child had already exited).';
-        if (result.output.trim()) {
-          llmContent += ` Output:\n${result.output}`;
-        }
-      } else {
-        llmContent = 'Command was cancelled by user before it could complete.';
-        if (result.output.trim()) {
-          llmContent += ` Below is the output before it was cancelled:\n${result.output}`;
-        } else {
-          llmContent += ' There was no output before it was cancelled.';
-        }
-      }
+      llmContent = abortedShellOutput({
+        output: result.output,
+        timedOutAfterMs: wasTimeout ? effectiveTimeout : 0,
+        promoteRefused: wasPromoteRefused,
+      });
     } else {
       // Create a formatted error string for display, replacing the wrapper command
       // with the user-facing command.
@@ -4250,7 +4234,12 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? result.error.message.replace(commandToExecute, this.params.command)
         : '(none)';
 
+      // Untrusted-content framing, same convention as web-search results
+      // and git snapshots (#17318). First in the block: truncation keeps the
+      // head, so the headline stays ahead of anything the command printed
+      // even when the head shrinks to a single line.
       llmContent = [
+        ...SHELL_OUTPUT_UNTRUSTED_FRAMING,
         `Directory: ${this.params.directory || '(root)'}`,
         `Output (stdout and stderr combined): ${result.output || '(empty)'}`,
         `Execution Error: ${finalError}`, // Use the cleaned error string.
@@ -4385,15 +4374,21 @@ export class ShellToolInvocation extends BaseToolInvocation<
       returnDisplayMessage = `Command exited with code: ${result.exitCode}`;
     }
 
+    // A command echo goes behind the framing, never ahead of it: the echo is
+    // as long as the command, and truncation keeps a single head line for a
+    // long single-line output (#17325).
     if (legacyCommandEcho) {
-      llmContent = commandLine + llmContent;
+      llmContent = withShellCommandEcho(llmContent, commandLine);
     } else if (
       (!result.aborted || pid !== undefined) &&
       !isCodeMode &&
       originalCommand !== undefined &&
       originalCommand !== this.params.command
     ) {
-      llmContent = `Executed Command: ${JSON.stringify(this.params.command)}\n${llmContent}`;
+      llmContent = withShellCommandEcho(
+        llmContent,
+        `Executed Command: ${JSON.stringify(this.params.command)}\n`,
+      );
     }
 
     let codeModeOutput = result.capturePreview?.output ?? result.output;

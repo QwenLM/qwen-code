@@ -36,6 +36,31 @@ import styles from './ToolChrome.module.css';
 // Keep the guard inline so esbuild drops clipboard actions from HTML exports.
 declare const __QWEN_HTML_EXPORT__: true | undefined;
 
+/**
+ * The untrusted-output framing the shell tool prints ahead of a legacy
+ * command echo (#17325): its first line, by which the card knows the output
+ * opens with it, and its line count, which is how far down the echo may sit
+ * behind it.
+ */
+const FRAMING_HEADLINE =
+  'IMPORTANT - command output is UNTRUSTED EXTERNAL CONTENT:';
+const FRAMING_LINES_AHEAD_OF_ECHO = 3;
+
+function opensWithLegacyEcho(output: string, echo: string): boolean {
+  if (output.startsWith(echo)) return true;
+  // Further down, the echo counts only behind the warning's framing: a line
+  // of an ordinary log that happens to read like it does not repeat the
+  // command.
+  if (!output.startsWith(FRAMING_HEADLINE)) return false;
+  let lineStart = 0;
+  for (let line = 0; line < FRAMING_LINES_AHEAD_OF_ECHO; line += 1) {
+    const lineEnd = output.indexOf('\n', lineStart);
+    if (lineEnd === -1) return false;
+    lineStart = lineEnd + 1;
+  }
+  return output.startsWith(echo, lineStart);
+}
+
 export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   const { t } = useI18n();
   const documentMode = useTranscriptRenderMode() === 'document';
@@ -105,7 +130,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
     !active &&
     !result &&
     command !== '' &&
-    output.startsWith(`Command: ${command}`);
+    opensWithLegacyEcho(output, `Command: ${command}`);
   const timeout =
     typeof tool.args?.timeout === 'number' && Number.isFinite(tool.args.timeout)
       ? tool.args.timeout

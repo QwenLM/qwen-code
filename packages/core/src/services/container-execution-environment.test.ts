@@ -37,6 +37,7 @@ import {
 } from './execution-worker.js';
 import { wrapExecutionTool } from '../tools/execution-tool.js';
 import { ShellTool } from '../tools/shell.js';
+import { SHELL_OUTPUT_UNTRUSTED_FRAMING } from '../tools/shell-output-framing.js';
 import type { ToolResult } from '../tools/tools.js';
 import {
   isShellResultDisplay,
@@ -124,11 +125,22 @@ describe('container execution boundary', () => {
           );
           expect(result.llmContent).toContain('Exit Code: 0');
           expect(result.llmContent).not.toContain('worker-original');
-          expect(String(result.llmContent).split('\n')[0]).toEqual(
-            rewritten
-              ? `Executed Command: ${JSON.stringify(command)}`
-              : expect.stringMatching(/^Directory:/),
+          // The untrusted-output framing opens the result (#17318), a
+          // rewritten command's echo stands behind it and the block behind
+          // that: truncation keeps a single head line for a long single-line
+          // output, and nothing may take it ahead of the framing (#17325).
+          const lines = String(result.llmContent).split('\n');
+          const framing = SHELL_OUTPUT_UNTRUSTED_FRAMING.length;
+          const echo = rewritten ? 1 : 0;
+          expect(lines.slice(0, framing)).toEqual(
+            SHELL_OUTPUT_UNTRUSTED_FRAMING,
           );
+          if (rewritten) {
+            expect(lines[framing]).toEqual(
+              `Executed Command: ${JSON.stringify(command)}`,
+            );
+          }
+          expect(lines[framing + echo]).toMatch(/^Directory:/);
         } finally {
           input.end();
           await running;
