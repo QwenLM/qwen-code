@@ -44,9 +44,40 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
   const isTransparentColor = (value: string) => {
     const compact = value.replace(/\s+/g, '').toLowerCase();
     if (compact === 'transparent') return true;
-    return /^(?:rgba?\([^)]*[,/]0(?:\.0+)?\)|hsla?\([^)]*[,/]0(?:\.0+)?\))$/.test(
-      compact,
-    );
+    if (/^#[0-9a-f]{3}$/.test(compact) || /^#[0-9a-f]{6}$/.test(compact)) {
+      return false;
+    }
+    if (/^#[0-9a-f]{4}$/.test(compact)) return compact[4] === '0';
+    if (/^#[0-9a-f]{8}$/.test(compact)) return compact.slice(7) === '00';
+    const fn = /^([a-z-]+)\((.*)\)$/.exec(compact);
+    if (!fn) return false;
+    const [, name, args] = fn;
+    if (
+      ![
+        'rgb',
+        'rgba',
+        'hsl',
+        'hsla',
+        'hwb',
+        'lab',
+        'lch',
+        'oklab',
+        'oklch',
+        'color',
+      ].includes(name)
+    ) {
+      return false;
+    }
+    let alpha: string | undefined;
+    if (args.includes('/')) alpha = args.slice(args.lastIndexOf('/') + 1);
+    else if (
+      (name === 'rgba' || name === 'hsla') &&
+      args.split(',').length === 4
+    ) {
+      alpha = args.split(',')[3];
+    }
+    if (alpha === undefined) return false;
+    return Number.parseFloat(alpha) === 0;
   };
   root.walkRules((rule) => {
     for (const selector of rule.selectors) {
@@ -156,6 +187,11 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
     if (prop === 'stroke') return value === 'none' || isTransparentColor(value);
     if (prop === 'stroke-width') return Number.parseFloat(value) === 0;
     if (prop === 'stroke-dasharray') return value !== 'none';
+    if (prop === 'animation-play-state') return value !== 'running';
+    if (prop === 'animation-duration') return Number.parseFloat(value) === 0;
+    if (prop === 'animation-iteration-count') {
+      return Number.parseFloat(value) === 0;
+    }
     if (prop === 'filter' || prop === 'backdrop-filter') {
       return value !== 'none';
     }

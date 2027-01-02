@@ -109,6 +109,15 @@ for (const theme of ['dark', 'light'] as const) {
       ring.evaluate((el) => {
         const style = getComputedStyle(el);
         const rect = el.getBoundingClientRect();
+        const alphaOf = (color: string) => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 1;
+          canvas.height = 1;
+          const context = canvas.getContext('2d')!;
+          context.fillStyle = color;
+          context.fillRect(0, 0, 1, 1);
+          return context.getImageData(0, 0, 1, 1).data[3] ?? 0;
+        };
         let ancestorsVisible = true;
         for (
           let ancestor = el.parentElement;
@@ -134,6 +143,7 @@ for (const theme of ['dark', 'light'] as const) {
           visibility: style.visibility,
           opacity: style.opacity,
           color: style.color,
+          colorAlpha: alphaOf(style.color),
           strokeWidth: style.strokeWidth,
           filter: style.filter,
           clipPath: style.clipPath,
@@ -170,6 +180,7 @@ for (const theme of ['dark', 'light'] as const) {
                 visibility: shapeStyle.visibility,
                 opacity: shapeStyle.opacity,
                 stroke: shapeStyle.stroke,
+                strokeAlpha: alphaOf(shapeStyle.stroke),
                 strokeOpacity: shapeStyle.strokeOpacity,
                 strokeWidth: shapeStyle.strokeWidth,
                 strokeDasharray: shapeStyle.strokeDasharray,
@@ -191,6 +202,7 @@ for (const theme of ['dark', 'light'] as const) {
       expect(style.ancestorsVisible).toBe(true);
       expect(style.color).not.toBe('rgba(0, 0, 0, 0)');
       expect(style.color).not.toBe('transparent');
+      expect(style.colorAlpha).toBeGreaterThan(0);
       expect(style.filter).toBe('none');
       expect(style.clipPath).toBe('none');
       expect(style.maskImage).toBe('none');
@@ -204,6 +216,7 @@ for (const theme of ['dark', 'light'] as const) {
         expect(shape.stroke).not.toBe('rgba(0, 0, 0, 0)');
         expect(shape.stroke).not.toBe('transparent');
         expect(shape.stroke).not.toBe('none');
+        expect(shape.strokeAlpha).toBeGreaterThan(0);
         expect(shape.strokeDasharray).toBe('none');
         expect(shape.filter).toBe('none');
         expect(shape.clipPath).toBe('none');
@@ -258,7 +271,11 @@ for (const theme of ['dark', 'light'] as const) {
         const style = getComputedStyle(el);
         const transform = style.transform;
         const match = /^matrix\(([^)]+)\)$/.exec(transform);
-        const animation = el.getAnimations()[0];
+        const animations = el.getAnimations();
+        const animation =
+          animations.find(
+            (candidate) => (candidate as CSSAnimation).animationName === 'spin',
+          ) ?? animations[0];
         const time =
           animation && typeof animation.currentTime === 'number'
             ? animation.currentTime
@@ -300,7 +317,7 @@ for (const theme of ['dark', 'light'] as const) {
         if (next.time === null || firstRotation.time === null) return 0;
         return next.time - firstRotation.time;
       })
-      .toBeGreaterThan(80);
+      .toBeGreaterThan(575);
     const secondRotation = await readRotation();
     expect(secondRotation.pure).toBe(true);
     expect(secondRotation.transform).not.toBe(firstRotation.transform);
@@ -312,7 +329,7 @@ for (const theme of ['dark', 'light'] as const) {
       Math.abs(actualDelta - expectedDelta),
       360 - Math.abs(actualDelta - expectedDelta),
     );
-    expect(angularError).toBeLessThan(15);
+    expect(angularError).toBeLessThan(Math.max(2, expectedDelta * 0.02));
 
     await runningNode.hover();
     await expectRunningAnimation();
