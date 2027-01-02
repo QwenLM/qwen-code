@@ -268,7 +268,7 @@ flowchart LR
 
 ## Envelope-level metadata
 
-Beyond each event's `data` payload, the daemon stamps two envelope-level fields.
+Beyond each event's `data` payload, the daemon stamps envelope-level fields.
 
 ### `_meta.serverTimestamp` - daemon clock
 
@@ -292,6 +292,10 @@ timestamp rather than overwriting.
 Why it matters: multi-client UIs that render relative time or sort transcript blocks should use server time instead of each browser/tab/phone local clock. Server stamping keeps ordering consistent across clients.
 
 SDK access: prefer `event._meta?.serverTimestamp`. Compatibility paths may also probe `event.serverTimestamp` or `event.data._meta.serverTimestamp`. Do not mix ACP payload `data._meta` with daemon envelope `_meta`.
+
+### `_meta.firstEventId` / `_meta.coalescedCount` - coalesced source range
+
+A frame that merges adjacent text deltas carries `_meta.coalescedCount` (number of source events, at least 2) and, when it has an `id`, `_meta.firstEventId`, so that it covers `firstEventId..id`; other frames omit both. See [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md).
 
 ### `originatorClientId`
 

@@ -56,6 +56,8 @@ interface PendingDelta {
   readonly base: BridgeEvent;
   latest: BridgeEvent;
   maxId: number | undefined;
+  readonly firstEventId: number | undefined;
+  coalescedCount: number;
   earliestServerTimestamp: number | undefined;
   latestServerTimestamp: number | undefined;
   readonly texts: string[];
@@ -98,6 +100,42 @@ function readFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value)
     ? value
     : undefined;
+}
+
+function readPositiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+    ? value
+    : undefined;
+}
+
+interface SourceRange {
+  readonly firstEventId: number | undefined;
+  readonly count: number;
+}
+
+/**
+ * Source events a frame stands for, or `undefined` when its carried
+ * `_meta.firstEventId` / `_meta.coalescedCount` disagree and it must not be
+ * folded. ID-less batches have no `firstEventId` and carry only the count.
+ */
+function readSourceRange(event: BridgeEvent): SourceRange | undefined {
+  const rawFirst = event._meta?.['firstEventId'];
+  const rawCount = event._meta?.['coalescedCount'];
+  if (rawFirst === undefined && rawCount === undefined) {
+    return { firstEventId: event.id, count: 1 };
+  }
+  const count = readPositiveInteger(rawCount);
+  if (count === undefined || count < 2) return undefined;
+  if (event.id === undefined) {
+    return rawFirst === undefined
+      ? { firstEventId: undefined, count }
+      : undefined;
+  }
+  const firstEventId = readPositiveInteger(rawFirst);
+  if (firstEventId === undefined || event.id - firstEventId + 1 !== count) {
+    return undefined;
+  }
+  return { firstEventId, count };
 }
 
 function parseCoalescableDelta(
@@ -169,7 +207,11 @@ function equalRecordsExcluding(
   return true;
 }
 
-const EXCLUDE_SERVER_TIMESTAMP = new Set(['serverTimestamp']);
+const EXCLUDE_COALESCER_ENVELOPE_META = new Set([
+  'serverTimestamp',
+  'firstEventId',
+  'coalescedCount',
+]);
 const EXCLUDE_UPDATE = new Set(['update']);
 const EXCLUDE_CONTENT = new Set(['content']);
 const EXCLUDE_TEXT = new Set(['text']);
@@ -198,7 +240,11 @@ function equalEnvelopeMeta(
   if (left === undefined && right === undefined) return true;
   const leftObj = left ?? {};
   const rightObj = right ?? {};
-  return equalRecordsExcluding(leftObj, rightObj, EXCLUDE_SERVER_TIMESTAMP);
+  return equalRecordsExcluding(
+    leftObj,
+    rightObj,
+    EXCLUDE_COALESCER_ENVELOPE_META,
+  );
 }
 
 /**
@@ -215,12 +261,20 @@ export function canCoalesceDeltaEvents(
   const nextParsed = parseCoalescableDelta(next);
   if (!nextParsed) return false;
 
+  if (!readSourceRange(prev)) return false;
+  const nextRange = readSourceRange(next);
+  if (!nextRange) return false;
+
   if (prev.v !== next.v) return false;
   if (prev.promptId !== next.promptId) return false;
   if (prev.originatorClientId !== next.originatorClientId) return false;
 
   if ((prev.id === undefined) !== (next.id === undefined)) return false;
-  if (prev.id !== undefined && next.id !== undefined && next.id <= prev.id) {
+  // Require strictly contiguous IDs (`nextRange.firstEventId === prev.id + 1`)
+  // so coalescing never folds across a real upstream gap and
+  // `_meta.firstEventId..id` stays an exact contiguous range of source events
+  // (including already-coalesced frames via `mergeCoalescedDeltaEvents`).
+  if (prev.id !== undefined && nextRange.firstEventId !== prev.id + 1) {
     return false;
   }
 
@@ -269,18 +323,23 @@ function buildMergedMeta(
   baseMeta: Record<string, unknown> | undefined,
   latestMeta: Record<string, unknown> | undefined,
   latestServerTimestamp: number | undefined,
-): Record<string, unknown> | undefined {
+  firstEventId: number | undefined,
+  coalescedCount: number,
+): Record<string, unknown> {
   const sourceMeta = latestMeta ?? baseMeta;
-  if (sourceMeta === undefined && latestServerTimestamp === undefined) {
-    return undefined;
-  }
   const merged: Record<string, unknown> = { ...(sourceMeta ?? {}) };
   if (latestServerTimestamp !== undefined) {
     merged['serverTimestamp'] = latestServerTimestamp;
   } else {
     delete merged['serverTimestamp'];
   }
-  return Object.keys(merged).length > 0 ? merged : undefined;
+  if (firstEventId !== undefined) {
+    merged['firstEventId'] = firstEventId;
+  } else {
+    delete merged['firstEventId'];
+  }
+  merged['coalescedCount'] = coalescedCount;
+  return merged;
 }
 
 function buildMergedDeltaEvent(
@@ -289,6 +348,8 @@ function buildMergedDeltaEvent(
   maxId: number | undefined,
   latestServerTimestamp: number | undefined,
   mergedText: string,
+  firstEventId: number | undefined,
+  coalescedCount: number,
 ): BridgeEvent {
   const baseData = base.data as Record<string, unknown>;
   const baseUpdate = baseData['update'] as Record<string, unknown>;
@@ -297,6 +358,8 @@ function buildMergedDeltaEvent(
     base._meta,
     latest._meta,
     latestServerTimestamp,
+    firstEventId,
+    coalescedCount,
   );
 
   const merged: BridgeEvent = {
@@ -311,18 +374,13 @@ function buildMergedDeltaEvent(
         },
       },
     },
+    _meta: mergedMeta,
   };
 
   if (maxId !== undefined) {
     merged.id = maxId;
   } else {
     delete merged.id;
-  }
-
-  if (mergedMeta !== undefined) {
-    merged._meta = mergedMeta;
-  } else {
-    delete merged._meta;
   }
 
   return merged;
@@ -370,6 +428,9 @@ export function mergeCoalescedDeltaEvents(
     readFiniteNumber(prev._meta?.['serverTimestamp']),
     next._meta,
   );
+  // Both ranges are readable: canCoalesceDeltaEvents checked them above.
+  const prevRange = readSourceRange(prev)!;
+  const nextRange = readSourceRange(next)!;
 
   return buildMergedDeltaEvent(
     prev,
@@ -377,6 +438,8 @@ export function mergeCoalescedDeltaEvents(
     maxId,
     latestServerTimestamp,
     prevParsed.text + nextParsed.text,
+    prevRange.firstEventId,
+    prevRange.count + nextRange.count,
   );
 }
 
@@ -461,6 +524,8 @@ export function createSseDeltaCoalescer(
             current.maxId,
             current.latestServerTimestamp,
             current.texts.join(''),
+            current.firstEventId,
+            current.coalescedCount,
           );
     const meta: SseCoalescerEmitMeta =
       current.earliestServerTimestamp !== undefined
@@ -545,6 +610,7 @@ export function createSseDeltaCoalescer(
 
   const startPending = (
     event: BridgeEvent,
+    range: SourceRange,
     text: string,
     bytes: number,
   ): void => {
@@ -553,6 +619,8 @@ export function createSseDeltaCoalescer(
       base: event,
       latest: event,
       maxId: event.id,
+      firstEventId: range.firstEventId,
+      coalescedCount: range.count,
       earliestServerTimestamp: ts,
       latestServerTimestamp: ts,
       texts: [text],
@@ -581,7 +649,8 @@ export function createSseDeltaCoalescer(
       }
 
       const parsed = parseCoalescableDelta(event);
-      if (!parsed) {
+      const range = parsed && readSourceRange(event);
+      if (!parsed || !range) {
         const prior = takePending();
         if (prior) {
           const priorOutcome = await invokeEmit(prior.event, prior.meta, true);
@@ -589,7 +658,11 @@ export function createSseDeltaCoalescer(
             return 'closed';
           }
         }
-        return invokeEmit(event, buildSingleEventMeta(event), false);
+        return invokeEmit(
+          event,
+          buildSingleEventMeta(event),
+          parsed !== undefined,
+        );
       }
 
       const textBytes = Buffer.byteLength(parsed.text, 'utf8');
@@ -609,7 +682,7 @@ export function createSseDeltaCoalescer(
         if (textBytes >= maxCoalescedBytes) {
           return invokeEmit(event, buildSingleEventMeta(event), true);
         }
-        startPending(event, parsed.text, textBytes);
+        startPending(event, range, parsed.text, textBytes);
         return 'settled';
       }
 
@@ -623,6 +696,7 @@ export function createSseDeltaCoalescer(
               ? Math.max(pending.maxId, event.id)
               : event.id;
         }
+        pending.coalescedCount += range.count;
         pending.earliestServerTimestamp = resolveEarliestServerTimestamp(
           pending.earliestServerTimestamp,
           event._meta,
@@ -643,7 +717,7 @@ export function createSseDeltaCoalescer(
         return invokeEmit(event, buildSingleEventMeta(event), true);
       }
 
-      startPending(event, parsed.text, textBytes);
+      startPending(event, range, parsed.text, textBytes);
       return 'settled';
     });
 

@@ -28,9 +28,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 class DaemonSessionClientTest {
 
@@ -713,6 +717,90 @@ class DaemonSessionClientTest {
             assertEquals("partial", failure.getPartialText());
             assertTrue(failure.hasIncompletePartialText());
         }
+    }
+
+    @Test
+    void acceptsCoalescedDeltaWithValidProvenanceAndAdvancesCursor() {
+        server.createContext("/session/session-1/prompt", exchange ->
+                sendJson(exchange, 202,
+                        "{\"promptId\":\"prompt-1\",\"lastEventId\":0}"));
+        server.createContext("/session/session-1/events", exchange ->
+                sendSse(exchange,
+                        coalescedTextEvent(2, 1, 2, "hello world")
+                                + terminalEvent(3)));
+        server.createContext("/session/session-1/detach", noContent());
+
+        try (DaemonClient daemon = newClient();
+                DaemonSessionClient session = daemon.createSession()) {
+            PromptTextResult result = session.promptText("go");
+            assertEquals("hello world", result.getText());
+            assertEquals(PromptTerminal.Kind.COMPLETE,
+                    result.getTerminal().getKind());
+        }
+    }
+
+    @Test
+    void acceptsCoalescedDeltaStartingAfterNonZeroCursor() {
+        server.createContext("/session/session-1/prompt", exchange ->
+                sendJson(exchange, 202,
+                        "{\"promptId\":\"prompt-1\",\"lastEventId\":4}"));
+        server.createContext("/session/session-1/events", exchange ->
+                sendSse(exchange,
+                        coalescedTextEvent(6, 5, 2, "hello world")
+                                + terminalEvent(7)));
+        server.createContext("/session/session-1/detach", noContent());
+
+        try (DaemonClient daemon = newClient();
+                DaemonSessionClient session = daemon.createSession()) {
+            PromptTextResult result = session.promptText("go");
+            assertEquals("hello world", result.getText());
+            assertEquals(PromptTerminal.Kind.COMPLETE,
+                    result.getTerminal().getKind());
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("invalidCoalescedProvenanceFrames")
+    void failsClosedWhenCoalescedDeltaProvenanceIsInconsistent(
+            String caseName, long eventId, String metaJson) {
+        server.createContext("/session/session-1/prompt", exchange ->
+                sendJson(exchange, 202,
+                        "{\"promptId\":\"prompt-1\",\"lastEventId\":0}"));
+        server.createContext("/session/session-1/events", exchange ->
+                sendSse(exchange,
+                        textEventWithMeta(eventId, metaJson, "bad-range")
+                                + terminalEvent(eventId + 1)));
+        server.createContext("/session/session-1/detach", noContent());
+
+        try (DaemonClient daemon = newClient();
+                DaemonSessionClient session = daemon.createSession()) {
+            PromptOutcomeIndeterminateException failure = assertThrows(
+                    PromptOutcomeIndeterminateException.class,
+                    () -> session.promptText("go"),
+                    caseName);
+            assertInstanceOf(DaemonProtocolException.class,
+                    failure.getCause().getCause());
+        }
+    }
+
+    private static Stream<Arguments> invalidCoalescedProvenanceFrames() {
+        return Stream.of(
+                Arguments.of("range-arithmetic-mismatch", 4L,
+                        "{\"firstEventId\":1,\"coalescedCount\":2}"),
+                Arguments.of("span-shorter-than-count", 3L,
+                        "{\"firstEventId\":1,\"coalescedCount\":5}"),
+                Arguments.of("cursor-skipping-self-consistent-range", 4L,
+                        "{\"firstEventId\":2,\"coalescedCount\":3}"),
+                Arguments.of("string-first-event-id", 2L,
+                        "{\"firstEventId\":\"1\",\"coalescedCount\":2}"),
+                Arguments.of("zero-coalesced-count", 2L,
+                        "{\"firstEventId\":1,\"coalescedCount\":0}"),
+                Arguments.of("single-coalesced-count", 2L,
+                        "{\"firstEventId\":1,\"coalescedCount\":1}"),
+                Arguments.of("missing-coalesced-count", 2L,
+                        "{\"firstEventId\":1}"),
+                Arguments.of("missing-first-event-id", 2L,
+                        "{\"coalescedCount\":2}"));
     }
 
     @Test
@@ -3114,6 +3202,25 @@ class DaemonSessionClientTest {
         return "id: " + id + "\nevent: session_update\ndata: {\"id\":" + id
                 + ",\"v\":1,\"type\":\"session_update\","
                 + "\"promptId\":\"prompt-1\",\"data\":{\"sessionId\":"
+                + "\"session-1\",\"update\":{\"sessionUpdate\":"
+                + "\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+                + "\"text\":\"" + text + "\"}}}}\n\n";
+    }
+
+    private static String coalescedTextEvent(long id, long firstEventId,
+            long coalescedCount, String text) {
+        return textEventWithMeta(id,
+                "{\"firstEventId\":" + firstEventId
+                        + ",\"coalescedCount\":" + coalescedCount + "}",
+                text);
+    }
+
+    private static String textEventWithMeta(long id, String metaJson,
+            String text) {
+        return "id: " + id + "\nevent: session_update\ndata: {\"id\":" + id
+                + ",\"v\":1,\"type\":\"session_update\","
+                + "\"promptId\":\"prompt-1\",\"_meta\":" + metaJson
+                + ",\"data\":{\"sessionId\":"
                 + "\"session-1\",\"update\":{\"sessionUpdate\":"
                 + "\"agent_message_chunk\",\"content\":{\"type\":\"text\","
                 + "\"text\":\"" + text + "\"}}}}\n\n";

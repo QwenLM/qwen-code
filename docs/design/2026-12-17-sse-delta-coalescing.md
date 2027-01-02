@@ -20,7 +20,7 @@ Because the ACP emitter already batches at a 24 ms / 4 KiB cadence, holding ever
 
 ### Non-Goals
 
-- Do not change the `BridgeEvent` JSON wire format or introduce a new SSE event type.
+- Do not introduce a new SSE event type or break the existing `BridgeEvent` wire contract; coalesced frames only add optional `_meta.firstEventId` and `_meta.coalescedCount` provenance keys on the existing envelope.
 - Do not mutate `BridgeEvent` instances stored in `EventBus` or shared across subscribers.
 - Do not add user-facing settings UI or new HTTP query parameters; runtime tuning stays an operator escape hatch via `QWEN_SERVE_SSE_COALESCE_MS`.
 
@@ -43,9 +43,9 @@ An incoming `BridgeEvent` is eligible for coalescing only when **all** of the fo
 Two adjacent eligible events `prev` and `next` coalesce into one batch only when:
 
 - `prev.v === next.v`, `prev.promptId === next.promptId`, `prev.originatorClientId === next.originatorClientId`;
-- `id` presence matches and, when numeric, is strictly monotonic (`next.id > prev.id`);
+- `id` presence matches and, when numeric, is strictly contiguous (`(next._meta.firstEventId ?? next.id) === prev.id + 1`) so coalescing never folds across an upstream gap and `_meta.firstEventId..id` stays an exact contiguous range;
 - Extra top-level properties outside the known envelope keys match by `isDeepStrictEqual`;
-- Envelope `_meta` properties other than `serverTimestamp` match by `isDeepStrictEqual`;
+- Envelope `_meta` properties other than `serverTimestamp`, `firstEventId`, and `coalescedCount` match by `isDeepStrictEqual`;
 - `data.sessionId` and all `data` keys other than `update` match by `isDeepStrictEqual`;
 - `update.sessionUpdate` and all `update` keys other than `content` (including `update._meta`) match by `isDeepStrictEqual`;
 - All `content` keys other than `text` (such as `annotations`) match by `isDeepStrictEqual`;
@@ -70,6 +70,7 @@ The coalescer only holds text deltas inside the short window (`default 12ms`). T
 
 - **`Last-Event-ID` monotonicity:** A coalesced batch retains `id = max(id_1, ..., id_k)`—the ID of its final folded source event. Reconnecting with `Last-Event-ID: id_k` resumes from `id_k + 1` with zero dropped or duplicated text.
 - **Wire `_meta.serverTimestamp`:** The emitted frame carries `latestServerTimestamp = max(ts_1, ..., ts_k)`, aligned with `id = maxId`.
+- **Coalesced range provenance (`_meta.firstEventId` and `_meta.coalescedCount`):** Whenever 2 or more source deltas are folded into one frame, `_meta.coalescedCount` records the exact number of folded source events (`>= 2`), and when numeric IDs are present, `_meta.firstEventId` records the first folded source event's ID so `_meta.firstEventId..id` forms an exact contiguous range of length `_meta.coalescedCount`. Uncoalesced single frames omit both keys. Strict clients can validate contiguous sequences and reconcile `replay_complete.replayedCount` against the sum of `_meta.coalescedCount ?? 1`.
 - **Lag telemetry accuracy:** Alongside the emitted `BridgeEvent`, `emit(event, meta)` passes `SseCoalescerEmitMeta` containing `{ earliestServerTimestamp }`. `sse-events.ts` computes `maxLivePublishToWriteSettledMs` against `meta.earliestServerTimestamp ?? event._meta?.serverTimestamp`, ensuring the reported worst-case live publish-to-write-settled lag accurately includes any coalescing window wait rather than being masked by the batch's newest event timestamp.
 - **Per-record `update._meta.timestamp`:** Two otherwise-compatible deltas may carry distinct per-record `update._meta.timestamp` values (for example virtual-subagent transcript messages); the timestamp is excluded from the compatibility check so they coalesce, and the merged frame keeps the base event's `update._meta`.
 - **Replay-to-live boundary:** Because `replay_complete` is a non-delta boundary, all replayed historical deltas flush and settle while `liveTimingEnabled === false`. Only after `replay_complete` settles does `liveTimingEnabled` flip to `true`, so historical replay timestamps never taint live lag telemetry.

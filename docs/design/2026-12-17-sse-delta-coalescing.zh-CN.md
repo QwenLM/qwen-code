@@ -20,7 +20,7 @@
 
 ### 非目标
 
-- 不变更 `BridgeEvent` JSON 线格式，也不新增 SSE 事件类型。
+- 不新增 SSE 事件类型，也不破坏既有 `BridgeEvent` 线协议契约；合并帧仅在既有信封上附加可选的 `_meta.firstEventId` 与 `_meta.coalescedCount` 来源字段。
 - 不原地修改 `EventBus` 持有或在多订阅者间共享的 `BridgeEvent` 对象。
 - 不新增面向用户的设置面板或 HTTP 查询参数；运行时调优仅通过运维环境变量 `QWEN_SERVE_SSE_COALESCE_MS` 提供回退与调节逃生口。
 
@@ -43,9 +43,9 @@
 相邻两条可合并事件 `prev` 与 `next` 仅在满足以下全部条件时合并进同一批次：
 
 - `prev.v === next.v`、`prev.promptId === next.promptId`、`prev.originatorClientId === next.originatorClientId`；
-- `id` 存在性一致，且存在时严格单调递增（`next.id > prev.id`）；
+- `id` 存在性一致，且存在时严格连续递增（`(next._meta.firstEventId ?? next.id) === prev.id + 1`），确保不会跨上游空洞折叠，且 `_meta.firstEventId..id` 始终表示精确连续区间；
 - 已知顶层字段之外的扩展属性满足 `isDeepStrictEqual`；
-- 顶层 `_meta` 除去 `serverTimestamp` 之外的所有键满足 `isDeepStrictEqual`；
+- 顶层 `_meta` 除去 `serverTimestamp`、`firstEventId` 与 `coalescedCount` 之外的所有键满足 `isDeepStrictEqual`；
 - `data.sessionId` 以及 `data` 除去 `update` 之外的所有键满足 `isDeepStrictEqual`；
 - `update.sessionUpdate` 以及 `update` 除去 `content` 之外的所有键（包含 `update._meta`）满足 `isDeepStrictEqual`；
 - `content` 除去 `text` 之外的所有键（例如 `annotations`）满足 `isDeepStrictEqual`；
@@ -70,6 +70,7 @@
 
 - **`Last-Event-ID` 单调连续性：** 合并帧的 `id` 恒取批次内最大序号 `max(id_1, ..., id_k)`（即最后一条被折叠事件的 ID）。客户端携 `Last-Event-ID: id_k` 断线重连后从 `id_k + 1` 续传，文本不丢不重。
 - **线上传输 `_meta.serverTimestamp`：** 合并帧携带 `latestServerTimestamp = max(ts_1, ..., ts_k)`，与 `id = maxId` 保持口径一致。
+- **合批区间来源（`_meta.firstEventId` 与 `_meta.coalescedCount`）：** 当 2 条及以上源增量被折叠为单帧时，`_meta.coalescedCount` 记录被折叠的源事件总数（`>= 2`）；存在数值 ID 时，`_meta.firstEventId` 记录首批首条源事件 ID，保证 `_meta.firstEventId..id` 为长度为 `_meta.coalescedCount` 的精确连续区间。未合批的单帧省略这两个字段。严格客户端据此即可校验序号连续性，并用 `_meta.coalescedCount ?? 1` 求和与 `replay_complete.replayedCount` 对账。
 - **实时延迟遥测准确性：** `emit(event, meta)` 同时传递 `SseCoalescerEmitMeta`（`{ earliestServerTimestamp }`）。`sse-events.ts` 使用 `meta.earliestServerTimestamp ?? event._meta?.serverTimestamp` 计算 `maxLivePublishToWriteSettledMs`，确保最坏发布-到-写落定延迟如实包含合批等待耗时，而不会被批次尾条事件的新时间戳掩盖。
 - **逐条 `update._meta.timestamp`：** 两个其余字段相容的增量允许携带不同的逐条 `update._meta.timestamp`（如虚拟子代理转录消息）；该时间戳不参与相容性比较，合并帧保留基础事件的 `update._meta`。
 - **回放切实时边界：** 由于 `replay_complete` 是非增量边界事件，所有历史回放 delta 必然在 `liveTimingEnabled === false` 时刷出落定；仅当 `replay_complete` 写落定后 `liveTimingEnabled` 才翻转为 `true`，避免历史回放时间戳污染实时延迟指标。

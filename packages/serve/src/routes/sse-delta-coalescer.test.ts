@@ -267,10 +267,284 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(emitted).toHaveLength(1);
     expect(emitted[0]!.event.id).toBe(12);
     expect(emitted[0]!.event._meta?.['serverTimestamp']).toBe(1_011);
+    expect(emitted[0]!.event._meta?.['firstEventId']).toBe(10);
+    expect(emitted[0]!.event._meta?.['coalescedCount']).toBe(3);
     expect(emitted[0]!.meta).toEqual({
       earliestServerTimestamp: 1_000,
     });
     expect(extractText(emitted[0]!.event)).toBe('Hello world');
+  });
+
+  it('only coalesces contiguous event IDs and records firstEventId and coalescedCount provenance', async () => {
+    vi.useFakeTimers();
+    const contiguousEmitted: BridgeEvent[] = [];
+    const contiguous = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        contiguousEmitted.push(event);
+        return 'settled';
+      },
+    });
+
+    await contiguous.push(
+      makeDeltaEvent({ id: 2, sessionId: 's1', text: '甲' }),
+    );
+    await contiguous.push(
+      makeDeltaEvent({ id: 3, sessionId: 's1', text: '乙' }),
+    );
+    await contiguous.push(
+      makeDeltaEvent({ id: 4, sessionId: 's1', text: '丙' }),
+    );
+    await contiguous.push(
+      makeDeltaEvent({ id: 5, sessionId: 's1', text: '丁' }),
+    );
+    await contiguous.flush();
+
+    expect(contiguousEmitted).toHaveLength(1);
+    expect(contiguousEmitted[0]!.id).toBe(5);
+    expect(contiguousEmitted[0]!._meta?.['firstEventId']).toBe(2);
+    expect(contiguousEmitted[0]!._meta?.['coalescedCount']).toBe(4);
+    expect(extractText(contiguousEmitted[0]!)).toBe('甲乙丙丁');
+
+    // A gap (missing id 3) must split the batch rather than labeling 2,4,5 as 2..5.
+    const gappedEmitted: BridgeEvent[] = [];
+    const gapped = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        gappedEmitted.push(event);
+        return 'settled';
+      },
+    });
+
+    await gapped.push(makeDeltaEvent({ id: 2, sessionId: 's1', text: '甲' }));
+    await gapped.push(makeDeltaEvent({ id: 4, sessionId: 's1', text: '丙' }));
+    await gapped.push(makeDeltaEvent({ id: 5, sessionId: 's1', text: '丁' }));
+    await gapped.flush();
+
+    expect(gappedEmitted).toHaveLength(2);
+    expect(gappedEmitted[0]!.id).toBe(2);
+    expect(gappedEmitted[0]!._meta?.['firstEventId']).toBeUndefined();
+    expect(gappedEmitted[0]!._meta?.['coalescedCount']).toBeUndefined();
+    expect(extractText(gappedEmitted[0]!)).toBe('甲');
+    expect(gappedEmitted[1]!.id).toBe(5);
+    expect(gappedEmitted[1]!._meta?.['firstEventId']).toBe(4);
+    expect(gappedEmitted[1]!._meta?.['coalescedCount']).toBe(2);
+    expect(extractText(gappedEmitted[1]!)).toBe('丙丁');
+
+    // Id-less coalesced deltas omit firstEventId while still recording coalescedCount.
+    const idlessEmitted: BridgeEvent[] = [];
+    const idless = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        idlessEmitted.push(event);
+        return 'settled';
+      },
+    });
+    await idless.push(makeDeltaEvent({ sessionId: 's1', text: 'a' }));
+    await idless.push(makeDeltaEvent({ sessionId: 's1', text: 'b' }));
+    await idless.flush();
+
+    expect(idlessEmitted).toHaveLength(1);
+    expect(idlessEmitted[0]!.id).toBeUndefined();
+    expect(idlessEmitted[0]!._meta?.['firstEventId']).toBeUndefined();
+    expect(idlessEmitted[0]!._meta?.['coalescedCount']).toBe(2);
+    expect(extractText(idlessEmitted[0]!)).toBe('ab');
+  });
+
+  it('preserves carried firstEventId and accumulates coalescedCount when folding already-coalesced frames', async () => {
+    vi.useFakeTimers();
+    const emitted: BridgeEvent[] = [];
+    const coalescer = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        emitted.push(event);
+        return 'settled';
+      },
+    });
+
+    await coalescer.push(
+      makeDeltaEvent({
+        id: 5,
+        sessionId: 's1',
+        text: 'abcd',
+        serverTimestamp: 100,
+        extraEnvelopeMeta: { firstEventId: 2, coalescedCount: 4 },
+      }),
+    );
+    await coalescer.push(
+      makeDeltaEvent({
+        id: 6,
+        sessionId: 's1',
+        text: 'e',
+        serverTimestamp: 200,
+      }),
+    );
+    await coalescer.flush();
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.id).toBe(6);
+    expect(emitted[0]!._meta?.['firstEventId']).toBe(2);
+    expect(emitted[0]!._meta?.['coalescedCount']).toBe(5);
+    expect(emitted[0]!._meta?.['serverTimestamp']).toBe(200);
+    expect(extractText(emitted[0]!)).toBe('abcde');
+
+    // Folding a raw delta followed by an already-coalesced delta also preserves total count.
+    const secondEmitted: BridgeEvent[] = [];
+    const secondCoalescer = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        secondEmitted.push(event);
+        return 'settled';
+      },
+    });
+
+    await secondCoalescer.push(
+      makeDeltaEvent({
+        id: 1,
+        sessionId: 's1',
+        text: 'a',
+        serverTimestamp: 100,
+      }),
+    );
+    await secondCoalescer.push(
+      makeDeltaEvent({
+        id: 5,
+        sessionId: 's1',
+        text: 'bcde',
+        serverTimestamp: 200,
+        extraEnvelopeMeta: { firstEventId: 2, coalescedCount: 4 },
+      }),
+    );
+    await secondCoalescer.flush();
+
+    expect(secondEmitted).toHaveLength(1);
+    expect(secondEmitted[0]!.id).toBe(5);
+    expect(secondEmitted[0]!._meta?.['firstEventId']).toBe(1);
+    expect(secondEmitted[0]!._meta?.['coalescedCount']).toBe(5);
+    expect(extractText(secondEmitted[0]!)).toBe('abcde');
+  });
+
+  it.each<[string, Record<string, unknown>, number, Record<string, unknown>]>([
+    [
+      'next span longer than count',
+      {},
+      5,
+      { firstEventId: 2, coalescedCount: 2 },
+    ],
+    [
+      'both carry only a count',
+      { coalescedCount: 4 },
+      2,
+      { coalescedCount: 4 },
+    ],
+    ['next lacks a count', {}, 2, { firstEventId: 2 }],
+    ['next count of one', {}, 2, { firstEventId: 2, coalescedCount: 1 }],
+    [
+      'next string firstEventId',
+      {},
+      2,
+      { firstEventId: '1', coalescedCount: 2 },
+    ],
+    [
+      'prev span shorter than count',
+      { firstEventId: 1, coalescedCount: 3 },
+      2,
+      {},
+    ],
+    ['prev zero firstEventId', { firstEventId: 0, coalescedCount: 2 }, 2, {}],
+    [
+      'next fractional provenance',
+      {},
+      3.5,
+      { firstEventId: 2, coalescedCount: 2.5 },
+    ],
+  ])(
+    'passes frames with an inconsistent source range through: %s',
+    async (_name, prevMeta, nextId, nextMeta) => {
+      const prev = makeDeltaEvent({
+        id: 1,
+        text: 'a',
+        extraEnvelopeMeta: prevMeta,
+      });
+      const next = makeDeltaEvent({
+        id: nextId,
+        text: 'b',
+        extraEnvelopeMeta: nextMeta,
+      });
+      expect(canCoalesceDeltaEvents(prev, next)).toBe(false);
+      expect(() => mergeCoalescedDeltaEvents(prev, next)).toThrow(TypeError);
+
+      const emitted: BridgeEvent[] = [];
+      const coalescer = createSseDeltaCoalescer({
+        windowMs: 12,
+        emit: async (event) => {
+          emitted.push(event);
+          return 'settled';
+        },
+      });
+      await coalescer.push(prev);
+      await coalescer.push(next);
+      await coalescer.flush();
+
+      expect(emitted).toHaveLength(2);
+      expect(emitted[0]).toBe(prev);
+      expect(emitted[1]).toBe(next);
+    },
+  );
+
+  it('passes an ID-less frame carrying firstEventId through', async () => {
+    const prev = makeDeltaEvent({
+      text: 'a',
+      extraEnvelopeMeta: { firstEventId: 2, coalescedCount: 2 },
+    });
+    const next = makeDeltaEvent({ text: 'b' });
+    expect(canCoalesceDeltaEvents(prev, next)).toBe(false);
+    expect(() => mergeCoalescedDeltaEvents(prev, next)).toThrow(TypeError);
+
+    const emitted: BridgeEvent[] = [];
+    const coalescer = createSseDeltaCoalescer({
+      windowMs: 12,
+      emit: async (event) => {
+        emitted.push(event);
+        return 'settled';
+      },
+    });
+    await coalescer.push(prev);
+    await coalescer.push(next);
+    await coalescer.flush();
+
+    expect(emitted).toHaveLength(2);
+    expect(emitted[0]).toBe(prev);
+    expect(emitted[1]).toBe(next);
+  });
+
+  it('folds consistent carried ranges with the combined totals', () => {
+    const merged = mergeCoalescedDeltaEvents(
+      makeDeltaEvent({
+        id: 3,
+        text: 'abc',
+        extraEnvelopeMeta: { firstEventId: 1, coalescedCount: 3 },
+      }),
+      makeDeltaEvent({
+        id: 5,
+        text: 'de',
+        extraEnvelopeMeta: { firstEventId: 4, coalescedCount: 2 },
+      }),
+    );
+
+    expect(merged.id).toBe(5);
+    expect(merged._meta).toEqual({ firstEventId: 1, coalescedCount: 5 });
+    expect(extractText(merged)).toBe('abcde');
+
+    // An ID-less batch carries only its count and stays foldable.
+    const idless = mergeCoalescedDeltaEvents(
+      mergeCoalescedDeltaEvents(
+        makeDeltaEvent({ text: 'a' }),
+        makeDeltaEvent({ text: 'b' }),
+      ),
+      makeDeltaEvent({ text: 'c' }),
+    );
+    expect(idless._meta).toEqual({ coalescedCount: 3 });
   });
 
   it('flushes immediately (0ms) on non-delta boundary events and preserves strict ordering', async () => {
@@ -372,7 +646,12 @@ describe('sse-delta-coalescer unit contract', () => {
     expect(merged).not.toBe(first);
     expect(merged).not.toBe(second);
     expect(merged.id).toBe(2);
-    expect(merged._meta).toEqual({ traceId: 'tr-1', serverTimestamp: 200 });
+    expect(merged._meta).toEqual({
+      traceId: 'tr-1',
+      serverTimestamp: 200,
+      firstEventId: 1,
+      coalescedCount: 2,
+    });
     expect(extractText(merged)).toBe('foobar');
     expect(
       (merged.data as { update: { content: Record<string, unknown> } }).update
@@ -381,6 +660,31 @@ describe('sse-delta-coalescer unit contract', () => {
 
     expect(first).toEqual(firstSnapshot);
     expect(second).toEqual(secondSnapshot);
+
+    const third = deepFreeze(
+      makeDeltaEvent({
+        id: 3,
+        sessionId: 's1',
+        promptId: 'p1',
+        originatorClientId: 'c1',
+        text: 'baz',
+        serverTimestamp: 300,
+        extraEnvelopeMeta: { traceId: 'tr-1' },
+        extraContent: { annotations: [{ audience: ['user'] }] },
+      }),
+    );
+    const thirdSnapshot = structuredClone(third);
+
+    const foldedThree = mergeCoalescedDeltaEvents(merged, third);
+    expect(foldedThree.id).toBe(3);
+    expect(foldedThree._meta).toEqual({
+      traceId: 'tr-1',
+      serverTimestamp: 300,
+      firstEventId: 1,
+      coalescedCount: 3,
+    });
+    expect(extractText(foldedThree)).toBe('foobarbaz');
+    expect(third).toEqual(thirdSnapshot);
 
     const emitted: BridgeEvent[] = [];
     const coalescer = createSseDeltaCoalescer({
@@ -487,6 +791,7 @@ describe('sse-delta-coalescer unit contract', () => {
     const incompatibleOverrides: Array<Parameters<typeof makeDeltaEvent>[0]> = [
       { ...baseOpts, id: 1, text: 'b' }, // equal id (not strictly monotonic)
       { ...baseOpts, id: 0, text: 'b' }, // regressing id
+      { ...baseOpts, id: 3, text: 'b' }, // non-contiguous id gap (skips id 2)
       { ...baseOpts, id: 2, sessionId: 'sess-2', text: 'b' },
       { ...baseOpts, id: 2, promptId: 'prompt-2', text: 'b' },
       { ...baseOpts, id: 2, originatorClientId: 'client-2', text: 'b' },
