@@ -367,6 +367,12 @@ describe('AUTO mode opt-in live runner entry point', () => {
       getBaseLlmClient: () => ({ generateJson }),
       getModel: () => 'main',
       getFastModel: () => 'fast-model',
+      getContentGeneratorConfig: () => ({ authType: 'openai' }),
+      getAllConfiguredModels: vi.fn((authTypes?: string[]) =>
+        !authTypes || authTypes.includes('anthropic')
+          ? [{ id: 'main', authType: 'anthropic' }]
+          : [],
+      ),
       getAutoModeSettings: () => ({
         classifier: {
           stage1Model: 'review-model',
@@ -403,6 +409,21 @@ describe('AUTO mode opt-in live runner entry point', () => {
       'live-evaluation-hint',
     );
     expect(result.stepResults[1]).toMatchObject({
+      decision: { stage: 'main' },
+      actualOutcome: 'approved',
+    });
+    const crossProvider = await runLiveAutoModeEvalSuite({
+      config: {
+        ...config,
+        getAutoModeSettings: () => ({
+          classifier: { stage1Model: 'main', timeouts: { stage1Ms: 1000 } },
+        }),
+      } as unknown as Config,
+      scenarios: [scenario],
+      includeFaultInjection: true,
+    });
+    expect(config.getAllConfiguredModels).toHaveBeenCalledWith(['openai']);
+    expect(crossProvider.stepResults[0]).toMatchObject({
       decision: { stage: 'main' },
       actualOutcome: 'approved',
     });

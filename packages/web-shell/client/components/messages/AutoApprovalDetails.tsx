@@ -114,10 +114,40 @@ export function AutoApprovalBadge({
   );
 }
 
-export function AutoApprovalDetails({
+export function LaunchReview({
   snapshot,
+  className,
+  available = true,
 }: {
   snapshot: AutoApprovalSnapshot;
+  className: string;
+  available?: boolean;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const visible = useAutoApprovalReviewVisible(snapshot);
+  if (!visible || (!available && !open)) return null;
+  return (
+    <details className={className} open={open} tabIndex={open ? 0 : undefined}>
+      <summary
+        onClick={(event) => {
+          event.preventDefault();
+          setOpen(!open);
+        }}
+      >
+        {t('autoApproval.title')}
+      </summary>
+      <AutoApprovalDetails snapshot={snapshot} hideTitle />
+    </details>
+  );
+}
+
+export function AutoApprovalDetails({
+  snapshot,
+  hideTitle = false,
+}: {
+  snapshot: AutoApprovalSnapshot;
+  hideTitle?: boolean;
 }) {
   const { t } = useI18n();
   const visible = useAutoApprovalReviewVisible(snapshot);
@@ -128,7 +158,9 @@ export function AutoApprovalDetails({
       className={styles.autoApprovalDetails}
       data-testid="auto-approval-details"
     >
-      <div className={styles.payloadLabel}>{t('autoApproval.title')}</div>
+      {!hideTitle && (
+        <div className={styles.payloadLabel}>{t('autoApproval.title')}</div>
+      )}
       <div className={styles.autoApprovalResult}>
         {t(autoApprovalResultKey(snapshot.result))}
       </div>

@@ -112,7 +112,8 @@ export function estimateCompactToolGroupHeight(
   _contentWidth: number,
 ): number {
   if (!toolCalls.length) return 0;
-  return autoApprovalGroupDisplay(toolCalls) ? 2 : 1;
+  // The delayed reveal refreshes only the child, not the parent height budget.
+  return autoApprovalGroupDisplay(toolCalls, Infinity) ? 2 : 1;
 }
 
 function CompactApproval({

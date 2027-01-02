@@ -21,7 +21,11 @@ import {
   localizeAgentTypeName,
   toolContainsCallId,
 } from '../toolFormatting';
-import { AutoApprovalBadge, AutoApprovalDetails } from '../AutoApprovalDetails';
+import {
+  AutoApprovalBadge,
+  AutoApprovalDetails,
+  LaunchReview,
+} from '../AutoApprovalDetails';
 import { SubAgentPanel } from './SubAgentPanel';
 import styles from './ParallelAgentsGroup.module.css';
 
@@ -590,13 +594,15 @@ export function ParallelAgentsGroup({
                       {import.meta.env.MODE !== 'transcript' &&
                         !approvalPending &&
                         agent.autoApproval &&
-                        unavailableReason && (
-                          <details className={styles.detail}>
-                            <summary>{t('autoApproval.title')}</summary>
-                            <AutoApprovalDetails
-                              snapshot={agent.autoApproval}
-                            />
-                          </details>
+                        (unavailableReason ||
+                          (subagentDetails && !documentMode) ||
+                          !isExpanded) && (
+                          <LaunchReview
+                            key={agent.autoApproval.id}
+                            snapshot={agent.autoApproval}
+                            className={styles.detail}
+                            available={!!unavailableReason}
+                          />
                         )}
                       {!approvalPending &&
                         (!subagentDetails || documentMode) &&

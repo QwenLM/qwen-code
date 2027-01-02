@@ -1,6 +1,10 @@
 import { InlineVideoTask } from './VideoTaskRow';
 import { MachineText } from '../ui/machine-text';
-import { AutoApprovalBadge, AutoApprovalDetails } from './AutoApprovalDetails';
+import {
+  AutoApprovalBadge,
+  AutoApprovalDetails,
+  LaunchReview,
+} from './AutoApprovalDetails';
 import {
   memo,
   useCallback,
@@ -1864,12 +1868,13 @@ export const ToolLine = memo(function ToolLine({
     );
     const launchReview = import.meta.env.MODE !== 'transcript' &&
       !approvalPending &&
-      tool.autoApproval &&
-      unavailableReason !== undefined && (
-        <details className={styles.lineDetail}>
-          <summary>{t('autoApproval.title')}</summary>
-          <AutoApprovalDetails snapshot={tool.autoApproval} />
-        </details>
+      tool.autoApproval && (
+        <LaunchReview
+          key={tool.autoApproval.id}
+          snapshot={tool.autoApproval}
+          className={styles.lineDetail}
+          available={!!unavailableReason}
+        />
       );
     if (subagentDetails && !hideHeader) {
       return (

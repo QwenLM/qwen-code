@@ -30,7 +30,9 @@ describe('AutoApprovalReviews scheduler integration', () => {
     });
     scheduler['_schedule'] = async () => {
       sessionId = 'new';
-      scheduler['autoReviews'].start(request).policy('approved');
+      const review = scheduler['autoReviews'].start(request);
+      scheduler['activeSessionId'] = undefined;
+      review.policy('approved');
     };
     await scheduler.schedule(request, new AbortController().signal);
     expect(

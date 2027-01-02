@@ -83,11 +83,14 @@ describe('<CompactToolGroupDisplay /> — Auto', () => {
       const { lastFrame, unmount } = render(
         <CompactToolGroupDisplay toolCalls={calls} contentWidth={60} />,
       );
+      const reserved = estimateCompactToolGroupHeight(calls, 60);
+      expect(reserved).toBe(2);
       await vi.advanceTimersByTimeAsync(499);
       expect(lastFrame()).not.toContain('Auto');
       await vi.waitFor(() =>
         expect(lastFrame()).toContain('Auto · reviewing · fast'),
       );
+      expect(lastFrame()?.split('\n')).toHaveLength(reserved);
       unmount();
     } finally {
       vi.useRealTimers();

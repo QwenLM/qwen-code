@@ -201,6 +201,41 @@ describe('agent launch approval', () => {
     expect(row.textContent).toContain('fast-model');
   });
 
+  it.each([false, true])(
+    'keeps an open review across readiness (parallel: %s)',
+    (parallel) => {
+      const row = (ready: boolean) => {
+        const launching = {
+          ...tool,
+          status: 'in_progress' as const,
+          subagentSessionReady: ready,
+        };
+        return parallel ? (
+          <ParallelAgentsGroup
+            agents={[{ ...tool, callId: 'first' }, launching]}
+          />
+        ) : (
+          <ToolLine tool={launching} />
+        );
+      };
+      const view = render(row(false));
+      if (parallel)
+        act(() => view.querySelector<HTMLElement>('[aria-expanded]')!.click());
+      const summary = view.querySelector('summary')!;
+      act(() => summary.click());
+      expect(view.textContent?.match(/Auto approval/gi)).toHaveLength(1);
+      act(() =>
+        mounted
+          .at(-1)!
+          .root.render(<I18nProvider language="en">{row(true)}</I18nProvider>),
+      );
+      expect(view.querySelector('details')?.open).toBe(true);
+      expect(view.textContent).toContain('fast-model');
+      act(() => summary.click());
+      expect(view.querySelector('details')).toBeNull();
+    },
+  );
+
   it('keeps the launch badge on the panel opener', () => {
     const onOpen = vi.fn();
     const view = render(

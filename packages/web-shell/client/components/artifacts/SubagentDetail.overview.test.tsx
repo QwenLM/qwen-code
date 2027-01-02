@@ -256,6 +256,12 @@ describe('SubagentDetail overview host integration', () => {
         stages: [],
       },
     });
+    const review = view
+      .querySelector('[data-testid="auto-approval-details"]')!
+      .closest('details')!;
+    expect(review.open).toBe(false);
+    act(() => review.querySelector('summary')!.click());
+    expect(review.open).toBe(true);
     expect(
       view.querySelector('[data-testid="auto-approval-details"]')?.textContent,
     ).toContain('Manual fallback');
