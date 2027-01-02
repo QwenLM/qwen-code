@@ -1069,3 +1069,41 @@ it('honours every boolean spelling of core.autocrlf', async () => {
   await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
   expect(git('branch', '--show-current')).toBe('main');
 });
+
+it('bounds target depth to the Java WorkspaceGitAccess.checkTree limit', async () => {
+  // 126 directories + one file = 127 segments stays inside the Java limit.
+  git('switch', '-qc', 'depth-127');
+  const shallow = `${'a/'.repeat(126)}f.txt`;
+  mkdirSync(join(root, 'a/'.repeat(126)), { recursive: true });
+  writeFileSync(join(root, shallow), 'ok\n');
+  git('add', '-A');
+  git('commit', '-qm', 'depth 127');
+  git('switch', '-q', 'main');
+
+  const allowed = await prepareAndSwitch('depth-127');
+  expect(allowed.intended.files).toBe(emptyFiles);
+  expect(readFileSync(join(root, shallow), 'utf8')).toBe('ok\n');
+  await prepareAndSwitch('main');
+
+  // 127 directories + one file = 128 segments, refused before any write.
+  git('switch', '-qc', 'depth-128');
+  git(
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    `100644,${rawBlob('deep\n')},${'a/'.repeat(127)}f.txt`,
+  );
+  git('commit', '-qm', 'depth 128');
+  git('switch', '-q', 'main');
+
+  const deep: Input = {
+    operation: 'switchBranch',
+    name: 'depth-128',
+    ...(await guard()),
+  };
+  await expect(
+    plan(ctx(), { phase: 'prepare', input: deep }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(run(ctx(), deep)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
+});

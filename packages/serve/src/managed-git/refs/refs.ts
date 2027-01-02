@@ -78,6 +78,10 @@ const truthy = (value: string | undefined) => {
 // Bounds the per-path round-trip probe; a switch touching more genuinely
 // converting blobs than this is refused rather than admitted unverified.
 const MAX_CONVERTED_BLOBS = 64;
+// Mirrors WorkspaceGitAccess.checkTree: it walks at depth 128, rejects
+// `nameCount - root.nameCount >= 128` and stops after 100000 visited entries.
+const MAX_TARGET_DEPTH = 128;
+const MAX_TARGET_ENTRIES = 100000;
 // Bounds the one-pass blob scan used to find CR-bearing blobs.
 const MAX_SCAN_BYTES = 256 * 1024 * 1024;
 const safeUrl =
@@ -407,6 +411,8 @@ async function worker(
     const digest = createHash('sha256');
     const seenFiles = ignoreCase ? new Set<string>() : undefined;
     const seenDirs = ignoreCase ? new Set<string>() : undefined;
+    const dirs = new Set<string>();
+    let files = 0;
     let partial = '';
     let valid = true;
     child.stdout.setEncoding('utf8');
@@ -428,20 +434,30 @@ async function worker(
           return;
         }
         const [, mode, obj, filePath] = match;
+        const parts = filePath.split('/');
         if (
           obj.length !== oidLength ||
           filePath.startsWith('/') ||
           filePath.endsWith('/') ||
-          filePath
-            .split('/')
-            .some(
-              (part) =>
-                !part ||
-                part === '.' ||
-                part === '..' ||
-                isPrivatePathSegment(part),
-            )
+          parts.length >= MAX_TARGET_DEPTH ||
+          parts.some(
+            (part) =>
+              !part ||
+              part === '.' ||
+              part === '..' ||
+              isPrivatePathSegment(part),
+          )
         ) {
+          valid = false;
+          return;
+        }
+        let prefix = '';
+        for (let i = 0; i < parts.length - 1; i++) {
+          prefix = i === 0 ? parts[0]! : `${prefix}/${parts[i]!}`;
+          dirs.add(prefix);
+        }
+        files += 1;
+        if (1 + files + dirs.size > MAX_TARGET_ENTRIES) {
           valid = false;
           return;
         }
@@ -1141,13 +1157,11 @@ async function worker(
           ['ls-files', '-svz'],
           (entry) => {
             const tab = entry.indexOf('\t');
+            if (!/^H (?:100644|100755) /.test(entry) || tab < 0) return true;
+            const parts = entry.slice(tab + 1).split('/');
             return (
-              !/^H (?:100644|100755) /.test(entry) ||
-              tab < 0 ||
-              entry
-                .slice(tab + 1)
-                .split('/')
-                .some((part) => isPrivatePathSegment(part))
+              parts.length >= MAX_TARGET_DEPTH ||
+              parts.some((part) => isPrivatePathSegment(part))
             );
           },
         );
