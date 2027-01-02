@@ -880,6 +880,7 @@ function ManagedSessionsContent({
     };
   }, [provider]);
   const [nextCursor, setNextCursor] = useState<string>();
+  const [archivedListsComplete, setArchivedListsComplete] = useState(true);
   const [listLoading, setListLoading] = useState(false);
   const [listLoaded, setListLoaded] = useState(false);
   const [listError, setListError] = useState<ManagedSessionListError>();
@@ -3195,13 +3196,13 @@ function ManagedSessionsContent({
     sessions: unfilteredSessions,
     searchSessions: sessions,
     archivedSessions: archivedSummaries,
-    // Absence only proves deletion once every page has loaded.
     listsComplete:
       listLoaded &&
       !listLoading &&
       !listError &&
       !nextCursor &&
-      !unfilteredTruncated,
+      !unfilteredTruncated &&
+      archivedListsComplete,
     openSummary: summary,
     activeSessionId:
       navigationActive && !workersNav.open ? sessionId : undefined,
@@ -3780,6 +3781,7 @@ function ManagedSessionsContent({
                   sessionActions(session, true)
                 }
                 onSessionsChange={setArchivedSummaries}
+                onListsCompleteChange={setArchivedListsComplete}
                 onFetchedSessions={recordGitPage}
                 onStatusChange={onArchivedSessionsStatusChange}
               />

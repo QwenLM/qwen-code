@@ -19,7 +19,10 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
-import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import {
+  ManagedSessionNavigationRow,
+  ManagedSessionUnreadSlot,
+} from './ManagedSessionNavigationRow';
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -87,5 +90,39 @@ it('keeps the running ring instead of the unread dot while the turn runs', async
     ).not.toBeNull();
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it('reserves the compact row slot even without a marker', async () => {
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionUnreadSlot unread={false} />
+        </I18nProvider>,
+      );
+    });
+    const slot = container.firstElementChild as HTMLElement;
+    expect(slot.className).toContain('w-4');
+    expect(slot.getAttribute('aria-hidden')).toBe('true');
+    expect(
+      slot.querySelector('[data-web-shell-session-completed-unread]'),
+    ).toBeNull();
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionUnreadSlot unread />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      slot.querySelector('[data-web-shell-session-completed-unread]'),
+    ).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    container.remove();
   }
 });

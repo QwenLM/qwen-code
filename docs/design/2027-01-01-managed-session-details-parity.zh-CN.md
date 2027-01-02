@@ -35,6 +35,7 @@
 
 - **保留精确轮次开始时间**：在 `ManagedAgentSessionSummary` 增加 `lastTurnStartedAt?: number`，严格来自 `activeTurn.submittedAt`（不再回退 `createdAt`），并在会话详情刷新/SSE 合并时保留更新。
 - **无固定上限的重试文案**：更新各语言 `retryStatus.compact`，当 `maxRetries === 0` 时优雅展示重试次数，不出现 `/0`。
+- **详情弹窗的自动退役**：「详情」弹窗保留最后一份快照，避免归档列表按版本号重挂载时闪关；只有当会话在两个列表中连续缺席 8 秒、且两个列表都完整（所有分页已加载、无错误、无进行中的加载）时才自动关闭——不完整的分页不能作为「已删除」的证据。自动关闭与 Escape 走同一套焦点回退，行已被移除时焦点回到侧栏而非 `<body>`。
 - **统一详情映射层（`managed-session-details.ts`）**：将 `ManagedAgentSessionSummary` 映射为 `SessionDetailsContentProps`，供桌面悬停弹窗、已归档悬停弹窗、桌面「详情」弹窗、触屏操作面板 4 处共用：
   - 映射 `recencyAt`/`lastUserPromptAt`（来自 `lastTurnStartedAt`）、`createdAt`、`updatedAt`、`isArchived` + `archivedAt`（复用 `updatedAt`）、`prs` + `onRefreshPr`、`isWaitingForPermission`、`isWaitingForUserQuestion`、`hasTurnError`、`retryStatus`、`pendingPromptCount`（`queuedMessageCount` 加上运行中的那一轮，与本地"已准入未完成"口径一致）、`hasRunningBackgroundTasks`、`childSessionCount` 与 `completedUnread`。
   - Worktree 徽标与 props 装配（`details`、`disablePrActions`、`variant`、`resetSignal`）仍由各入口传入，4 处传值保持一致。

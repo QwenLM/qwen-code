@@ -355,6 +355,7 @@ export function ManagedArchivedSessions({
   onSessionsChange,
   onFetchedSessions,
   onStatusChange,
+  onListsCompleteChange,
 }: {
   provider: ManagedAgentProvider;
   clientId: string;
@@ -371,6 +372,7 @@ export function ManagedArchivedSessions({
   onSessionsChange: (sessions: ManagedAgentSessionSummary[]) => void;
   onFetchedSessions?: (sessions: ManagedAgentSessionSummary[]) => void;
   onStatusChange?: (status: ManagedArchivedSessionsStatus) => void;
+  onListsCompleteChange?: (complete: boolean) => void;
 }) {
   const { t } = useI18n();
   const trimmedQuery = (searchQuery ?? '').trim();
@@ -547,6 +549,13 @@ export function ManagedArchivedSessions({
   useEffect(
     () => onSessionsChange(combinedSessions),
     [onSessionsChange, combinedSessions],
+  );
+  useEffect(
+    () =>
+      onListsCompleteChange?.(
+        !activeLoading && !activeError && !activeNextCursor,
+      ),
+    [onListsCompleteChange, activeLoading, activeError, activeNextCursor],
   );
   // Hold the host callback in a ref: it is commonly an inline arrow whose
   // identity changes on every host render, and re-running on that identity
