@@ -58,8 +58,10 @@ export const DEFERRED_TOOL_CALL_REFUSAL_PREFIX = '[tool_call bridge refused] ';
 export const DEFERRED_TOOL_CALL_CANCELLATION_PREFIX =
   '[tool_call bridge cancelled] ';
 
-function bridgeRefusal(message: string): Error {
-  return new Error(`${DEFERRED_TOOL_CALL_REFUSAL_PREFIX}${message}`);
+function bridgeRefusal(message: string, cause?: unknown): Error {
+  return new Error(`${DEFERRED_TOOL_CALL_REFUSAL_PREFIX}${message}`, {
+    cause,
+  });
 }
 
 /**
@@ -74,6 +76,17 @@ export function describeBridgedArgumentError(
   message: string,
 ): string {
   return `Deferred tool "${targetName}" (called through ${ToolNames.TOOL_CALL}) rejected the arguments: ${message.replace(/\.$/, '')}. Pass arguments matching the schema returned by ${ToolNames.TOOL_SEARCH} for "${targetName}".`;
+}
+
+// Invalid wire input can have any JSON shape. Describe it without echoing
+// the target name or argument values.
+function describeEnvelopeInput(value: unknown): string {
+  if (Array.isArray(value))
+    return 'a JSON array instead of the {name, arguments} object';
+  if (value === null) return 'null';
+  if (value === undefined) return 'no value';
+  if (typeof value !== 'object') return `a JSON ${typeof value}`;
+  return `top-level keys: [${Object.keys(value).join(', ')}]`;
 }
 
 export async function resolveDeferredToolCall(
@@ -106,9 +119,18 @@ export async function resolveDeferredToolCall(
       ToolResult
     >;
   } catch (error) {
+    const received = describeEnvelopeInput(envelope);
+    const reason = (error instanceof Error ? error.message : String(error))
+      .replace(
+        /\bparams\/(name|arguments)\b/g,
+        'the "$1" field of the tool_call envelope',
+      )
+      .replace(/\bparams\b/g, 'the tool_call envelope')
+      .replace(/\.$/, '');
     return {
       error: bridgeRefusal(
-        error instanceof Error ? error.message : String(error),
+        `tool_call rejected its envelope. Pass "name" (the deferred tool's exact name) and "arguments" (an object containing its parameters) as the only top-level fields of the tool_call invocation; received ${received}. Reason: ${reason}.`,
+        error,
       ),
       errorType: ToolErrorType.INVALID_TOOL_PARAMS,
     };

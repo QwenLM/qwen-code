@@ -163,6 +163,145 @@ describe('ToolCallTool', () => {
     ).not.toThrow();
   });
 
+  it.each([
+    {
+      reason: 'nested envelope',
+      envelope: {
+        arguments: {
+          name: 'deferred_target',
+          arguments: { prompt: 'private prompt' },
+        },
+      },
+      received: 'top-level keys: [arguments]',
+      validation: "must have required property 'name'",
+    },
+    {
+      reason: 'extra top-level field',
+      envelope: {
+        name: 'deferred_target',
+        arguments: { prompt: 'private prompt' },
+        unexpected: 'private top-level value',
+      },
+      received: 'top-level keys: [name, arguments, unexpected]',
+      validation: 'must NOT have additional properties',
+    },
+    {
+      reason: 'serialized nested envelope',
+      envelope: {
+        arguments:
+          '{"name":"deferred_target","arguments":{"prompt":"private prompt"}}',
+      },
+      received: 'top-level keys: [arguments]',
+      validation: "must have required property 'name'",
+    },
+    {
+      reason: 'null envelope',
+      envelope: null,
+      received: 'null',
+      validation: 'must be an object',
+    },
+    {
+      reason: 'string envelope',
+      envelope: '{"name":"deferred_target","arguments":{}}',
+      received: 'a JSON string',
+      validation: 'must be an object',
+    },
+    {
+      reason: 'missing envelope',
+      envelope: undefined,
+      received: 'no value',
+      validation: 'must be an object',
+    },
+    {
+      reason: 'boolean envelope',
+      envelope: false,
+      received: 'a JSON boolean',
+      validation: 'must be an object',
+    },
+    {
+      reason: 'numeric envelope',
+      envelope: 42,
+      received: 'a JSON number',
+      validation: 'must be an object',
+    },
+    {
+      reason: 'empty envelope',
+      envelope: {},
+      received: 'top-level keys: []',
+      validation: "must have required property 'name'",
+    },
+    {
+      reason: 'malformed JSON arguments',
+      envelope: {
+        name: 'deferred_target',
+        arguments: '{"prompt":"private prompt",}',
+      },
+      received: 'top-level keys: [name, arguments]',
+      validation: 'Malformed JSON argument guidance:',
+    },
+    {
+      reason: 'array arguments',
+      envelope: { name: 'deferred_target', arguments: ['private prompt'] },
+      received: 'top-level keys: [name, arguments]',
+      validation:
+        'the "arguments" field of the tool_call envelope must be object',
+    },
+    {
+      reason: 'array envelope',
+      envelope: [
+        { name: 'deferred_target', arguments: { prompt: 'private prompt' } },
+      ],
+      received: 'a JSON array instead of the {name, arguments} object',
+      validation: 'must be object',
+    },
+    {
+      reason: 'object-shaped name',
+      envelope: { name: { value: 42 }, arguments: {} },
+      received: 'top-level keys: [name, arguments]',
+      validation: 'must be string',
+    },
+    {
+      reason: 'empty name',
+      envelope: { name: '', arguments: {} },
+      received: 'top-level keys: [name, arguments]',
+      validation:
+        'the "name" field of the tool_call envelope must NOT have fewer than 1 characters',
+    },
+  ])(
+    'attributes a $reason refusal to the tool_call envelope',
+    async ({ envelope, received, validation }) => {
+      // The wire can deliver a non-object before schema validation runs.
+      const result = await resolveDeferredToolCall(
+        makeRegistry(),
+        envelope as Record<string, unknown>,
+      );
+
+      expect(result).toMatchObject(
+        refusal(ToolErrorType.INVALID_TOOL_PARAMS, 'rejected its envelope'),
+      );
+      expect(result).not.toHaveProperty('tool');
+      expect(result).not.toHaveProperty('targetName');
+      if ('error' in result) {
+        expect(result.error.message).toContain('"name"');
+        expect(result.error.message).toContain('"arguments"');
+        expect(result.error.message).toContain('only top-level fields');
+        expect(result.error.message).toContain(
+          `received ${received}. Reason: `,
+        );
+        expect(result.error.message).toContain(validation);
+        expect(result.error.message).not.toContain(
+          'received top-level keys: [0]',
+        );
+        expect(result.error.message).not.toContain('params must');
+        expect(result.error.message).not.toContain('tool_call envelope/');
+        expect(result.error.cause).toBeInstanceOf(Error);
+        expect(result.error.message).not.toContain('deferred_target');
+        expect(result.error.message).not.toContain('private prompt');
+        expect(result.error.message).not.toContain('private top-level value');
+      }
+    },
+  );
+
   it('refuses direct execution outside the scheduler', async () => {
     const result = await new ToolCallTool()
       .build({ name: 'deferred_tool', arguments: {} })
