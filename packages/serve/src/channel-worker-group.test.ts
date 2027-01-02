@@ -11,7 +11,10 @@ import {
 } from '@qwen-code/channel-base';
 import { isWildcardExemptFirstPartyMcpServer } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { createChannelWorkerGroup } from './channel-worker-group.js';
-import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
+import {
+  ClientMcpSenderRegistry,
+  createClientMcpServerProvider,
+} from './acp-http/client-mcp-sender-registry.js';
 import type {
   ChannelWorkerSnapshot,
   ChannelWorkerSupervisor,
@@ -338,10 +341,7 @@ describe('createChannelWorkerGroup', () => {
     );
   });
 
-  it('wires loop MCP to the exact workspace session with owner-safe cleanup', async () => {
-    expect(
-      isWildcardExemptFirstPartyMcpServer(CHANNEL_LOOP_MCP_SERVER_NAME),
-    ).toBe(true);
+  function setupLoopMcp() {
     const addSessionRuntimeMcpServer = vi.fn().mockResolvedValue({
       toolCount: 3,
       shadowedSettings: true,
@@ -349,12 +349,15 @@ describe('createChannelWorkerGroup', () => {
     });
     const removeSessionRuntimeMcpServer = vi.fn(async () => ({}));
     const clientMcpSenderRegistry = new ClientMcpSenderRegistry();
+    const bridge = {
+      addRuntimeMcpServer: vi.fn(async () => ({ toolCount: 1 })),
+      removeRuntimeMcpServer: vi.fn(async () => ({})),
+      addSessionRuntimeMcpServer,
+      removeSessionRuntimeMcpServer,
+    };
     const secondary = {
       ...fakeRuntime(SECONDARY, false),
-      bridge: {
-        addSessionRuntimeMcpServer,
-        removeSessionRuntimeMcpServer,
-      },
+      bridge,
       clientMcpSenderRegistry,
     } as unknown as WorkspaceRuntime;
     const registry = fakeRegistry([fakeRuntime(PRIMARY, true), secondary]);
@@ -372,6 +375,95 @@ describe('createChannelWorkerGroup', () => {
       createSupervisor,
       shared,
     });
+    return {
+      bridge,
+      clientMcpSenderRegistry,
+      recorded,
+      provider: createClientMcpServerProvider(
+        clientMcpSenderRegistry,
+        bridge,
+        'ws',
+      ),
+    };
+  }
+
+  it('keeps a workspace channel_loop reachable and removable when the worker tries to bind', async () => {
+    const { bridge, clientMcpSenderRegistry, recorded, provider } =
+      setupLoopMcp();
+    const name = CHANNEL_LOOP_MCP_SERVER_NAME;
+    const ping = { jsonrpc: '2.0', id: 1, method: 'ping' } as const;
+    await provider.registerClientMcpServer(name, async () => ping);
+    await expect(
+      recorded[0]!.opts.registerChannelLoopMcp!({
+        sessionId: 'main',
+        ownerId: 'worker',
+        sendMessage: vi.fn(),
+      }),
+    ).rejects.toThrow(/scope/);
+    expect(bridge.addSessionRuntimeMcpServer).not.toHaveBeenCalled();
+    await expect(
+      clientMcpSenderRegistry.lookup(name)!(ping, { sessionId: 'sibling' }),
+    ).resolves.toEqual(ping);
+    await provider.unregisterClientMcpServer(name);
+    expect(bridge.removeRuntimeMcpServer).toHaveBeenCalledExactlyOnceWith(
+      name,
+      'ws',
+    );
+  });
+
+  it.each(['unregister', 'rollback'])(
+    'holds channel_loop until worker %s finishes, then allows a workspace registration',
+    async (operation) => {
+      const { bridge, recorded, provider } = setupLoopMcp();
+      const { registerChannelLoopMcp, unregisterChannelLoopMcp } =
+        recorded[0]!.opts;
+      let finish!: () => void;
+      bridge.removeSessionRuntimeMcpServer.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({});
+        }),
+      );
+      if (operation === 'rollback') {
+        bridge.addSessionRuntimeMcpServer.mockRejectedValueOnce(
+          new Error('offline'),
+        );
+      }
+      const add = registerChannelLoopMcp!({
+        sessionId: 'main',
+        ownerId: 'worker',
+        sendMessage: vi.fn(),
+      });
+      const cleanup =
+        operation === 'rollback'
+          ? add
+          : add.then(() => unregisterChannelLoopMcp!('main', 'worker'));
+      const claim = () =>
+        provider.registerClientMcpServer(CHANNEL_LOOP_MCP_SERVER_NAME, vi.fn());
+      try {
+        await vi.waitFor(() =>
+          expect(bridge.removeSessionRuntimeMcpServer).toHaveBeenCalledOnce(),
+        );
+        await expect(claim()).rejects.toThrow(/scope/);
+        expect(bridge.addRuntimeMcpServer).not.toHaveBeenCalled();
+      } finally {
+        finish();
+        if (operation === 'rollback') {
+          await expect(cleanup).rejects.toThrow('offline');
+        } else {
+          await cleanup;
+        }
+      }
+      await expect(claim()).resolves.toEqual({ toolCount: 1 });
+    },
+  );
+
+  it('wires loop MCP to the exact workspace session with owner-safe cleanup', async () => {
+    expect(
+      isWildcardExemptFirstPartyMcpServer(CHANNEL_LOOP_MCP_SERVER_NAME),
+    ).toBe(true);
+    const { bridge, clientMcpSenderRegistry, recorded } = setupLoopMcp();
+    const { addSessionRuntimeMcpServer, removeSessionRuntimeMcpServer } =
+      bridge;
     const oldSender = vi.fn(async (payload: unknown) => payload);
 
     await recorded[0]!.opts.registerChannelLoopMcp?.({

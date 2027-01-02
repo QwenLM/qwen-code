@@ -194,6 +194,54 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     expect(parsed.refs).toEqual([12, 34]);
   });
 
+  it('preserves the workspace swarm sender when a coordinator tries to attach', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime);
+    fake.registry.set('swarm', async (_, message) => message, 'workspace');
+
+    await expect(swarm.activateSwarm('coord')).rejects.toThrow(
+      'already in use in another scope',
+    );
+    expect(fake.addedMcp).toEqual([]);
+    const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
+    await expect(
+      fake.registry.lookup('swarm')!(ping, { sessionId: 'sibling' }),
+    ).resolves.toEqual(ping);
+  });
+
+  it('reserves swarm through teardown and releases it even if removal fails', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime);
+    await swarm.activateSwarm('coord');
+    let failRemoval!: (error: Error) => void;
+    const remove = vi.mocked(fake.runtime.bridge.removeSessionRuntimeMcpServer);
+    remove.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failRemoval = reject;
+      }),
+    );
+    const stopping = swarm.stopSwarm('coord');
+    try {
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledOnce());
+      expect(fake.registry.lookup('swarm')).toBeUndefined();
+      expect(fake.registry.tryReserveScope('swarm')).toBeUndefined();
+    } finally {
+      failRemoval(new Error('child unavailable'));
+      await stopping;
+    }
+    fake.registry.reserveScope('swarm')();
+  });
+
+  it('releases the swarm name after a failed coordinator attach', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const swarm = new SwarmOrchestrator(fake.runtime);
+    vi.mocked(
+      fake.runtime.bridge.addSessionRuntimeMcpServer,
+    ).mockRejectedValueOnce(new Error('attach failed'));
+    await expect(swarm.activateSwarm('coord')).rejects.toThrow('attach failed');
+    fake.registry.reserveScope('swarm')();
+  });
+
   it('reserves the coordinator and ID before the first write and restores the selected history', async () => {
     const fake = createFakeRuntime(tmpDir, workspaceCwd);
     const swarm = new SwarmOrchestrator(fake.runtime);

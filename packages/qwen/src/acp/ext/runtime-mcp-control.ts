@@ -613,6 +613,24 @@ export function createRuntimeMcpControl(
           .catch(() => {});
       }
 
+      const rollbackSdkAdd = async (): Promise<boolean> => {
+        await mcpManager.unregisterSdkMcpClient(request.name).catch(() => {});
+        if (!existing) return false;
+        if (!existing.isSdk) {
+          const restored = await host
+            .addDynamicMcpServer(
+              sessionKey,
+              request.name,
+              existing.config as unknown as MCPServerConfig,
+            )
+            .catch(() => ({ ok: false }));
+          if (!isDynamicAddFailure(restored).failed) return true;
+        }
+        map.delete(request.name);
+        host.emitSessionMcpChanged(sessionKey);
+        return false;
+      };
+
       let sdkResult: Awaited<
         ReturnType<SessionMcpManager['registerSdkMcpClients']>
       >;
@@ -622,22 +640,16 @@ export function createRuntimeMcpControl(
           boundSendSdk,
         );
       } catch (error) {
-        await mcpManager.unregisterSdkMcpClient(request.name).catch(() => {});
-        if (existing && !existing.isSdk) {
-          const restored = await host
-            .addDynamicMcpServer(
-              sessionKey,
-              request.name,
-              existing.config as unknown as MCPServerConfig,
-            )
-            .catch(() => ({ ok: false }));
-          if (isDynamicAddFailure(restored).failed) {
-            map.delete(request.name);
-            host.emitSessionMcpChanged(sessionKey);
-          }
-        } else if (existing) {
-          map.delete(request.name);
-          host.emitSessionMcpChanged(sessionKey);
+        if (await rollbackSdkAdd()) {
+          throw new RequestError(
+            -32099,
+            error instanceof Error ? error.message : String(error),
+            {
+              errorKind: 'mcp_server_spawn_failed',
+              serverName: request.name,
+              restoredDynamic: true,
+            },
+          );
         }
         throw error;
       }
@@ -646,25 +658,7 @@ export function createRuntimeMcpControl(
       const blocked = sdkResult.blockedServers.includes(request.name);
       const failed = sdkResult.failedServers.includes(request.name);
       if (!connected || blocked || failed) {
-        await mcpManager.unregisterSdkMcpClient(request.name).catch(() => {});
-        if (existing && !existing.isSdk) {
-          const restored = await host
-            .addDynamicMcpServer(
-              sessionKey,
-              request.name,
-              existing.config as unknown as MCPServerConfig,
-            )
-            .catch(() => ({ ok: false }));
-          if (isDynamicAddFailure(restored).failed) {
-            map.delete(request.name);
-            host.emitSessionMcpChanged(sessionKey);
-          }
-        } else if (existing) {
-          map.delete(request.name);
-          host.emitSessionMcpChanged(sessionKey);
-        } else {
-          map.delete(request.name);
-        }
+        const restoredDynamic = await rollbackSdkAdd();
         const isPolicyOrManagedShadow = blocked || !failed;
         const message = blocked
           ? `SDK MCP server ${JSON.stringify(request.name)} is blocked by policy`
@@ -677,6 +671,11 @@ export function createRuntimeMcpControl(
             : 'mcp_server_spawn_failed',
           serverName: request.name,
           ...(isPolicyOrManagedShadow ? { reason: message } : {}),
+          ...(restoredDynamic
+            ? { restoredDynamic: true }
+            : isPolicyOrManagedShadow
+              ? { priorIntact: false }
+              : {}),
         });
       }
 

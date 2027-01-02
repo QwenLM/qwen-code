@@ -26,10 +26,13 @@ import {
   MCPDiscoveryState,
   MCPServerStatus,
   getMCPServerStatus,
+  InvalidMcpConfigError,
   McpBudgetWouldExceedError,
+  McpServerSpawnFailedError,
   sessionIdContext,
   type Config,
 } from '@qwen-code/qwen-code-core';
+import { CLIENT_MCP_OVER_WS_CONFIG_FLAG } from '@qwen-code/acp-bridge/bridgeTypes';
 import { AgentSideConnection } from '@agentclientprotocol/sdk';
 import {
   loadSettings,
@@ -1176,6 +1179,52 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
+  it.each([
+    [
+      'invalid_config',
+      new InvalidMcpConfigError('my-srv', 'not allowed'),
+      true,
+    ],
+    ['mcp_budget_would_exceed', new McpBudgetWouldExceedError('my-srv'), true],
+    [
+      'mcp_server_spawn_failed',
+      new McpServerSpawnFailedError('my-srv', {}),
+      undefined,
+    ],
+  ] as const)(
+    'session runtime-add preserves %s for sender rollback',
+    async (errorKind, error, priorIntact) => {
+      const { agent, agentPromise } = await getAgent();
+      const { sessions } = agent as unknown as {
+        sessions: Map<string, { getConfig: () => Config }>;
+      };
+      mockConfig.getSessionId = () => 'session-a';
+      sessions.set('session-a', { getConfig: () => mockConfig });
+      mockManager.addRuntimeMcpServer.mockRejectedValueOnce(error);
+      try {
+        const result = agent.extMethod(
+          SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
+          {
+            sessionId: 'session-a',
+            name: 'my-srv',
+            config: { [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true },
+            originatorClientId: 'client-1',
+          },
+        );
+        await expect(result).rejects.toMatchObject({
+          data: { errorKind, serverName: 'my-srv' },
+        });
+        if (priorIntact)
+          await expect(result).rejects.toHaveProperty('data.priorIntact', true);
+        else
+          await expect(result).rejects.not.toHaveProperty('data.priorIntact');
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it('runtime-add propagates McpBudgetWouldExceedError with code field', async () => {
     // Use the actual mocked class so instanceof checks pass
     const budgetError = new McpBudgetWouldExceedError('my-srv');
@@ -1195,6 +1244,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     expect(err).toBeInstanceOf(Error);
     const data = (err as { data?: Record<string, unknown> }).data;
     expect(data?.['errorKind']).toBe('mcp_budget_would_exceed');
+    expect(data).not.toHaveProperty('priorIntact');
     expect(data?.['serverName']).toBe('my-srv');
 
     mockConnectionState.resolve();
