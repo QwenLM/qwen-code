@@ -655,6 +655,7 @@ export class SessionApiHistoryAccumulator {
   private pendingBackgroundNotifications = new Map<string, ChatRecord>();
   private compressionCandidate: unknown;
   private summaryTurns: number[] = [];
+  private hasChatCompression = false;
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
   private sideTaskParentId?: string;
@@ -805,6 +806,7 @@ export class SessionApiHistoryAccumulator {
       }
       if (!isApiHistoryCompressionCandidate(record)) return;
       this.rejectedPromptIds.clear();
+      this.hasChatCompression = true;
       const payload = record.systemPayload as ChatCompressionRecordPayload;
       this.compressionCandidate = payload.compressedHistory;
       this.summaryTurns = getSummaryTurns(record);
@@ -936,8 +938,14 @@ export class SessionApiHistoryAccumulator {
     this.lastMaterialRecord = record;
   }
 
-  getSummaryTurnState(): { summaryTurns?: number[] } {
-    return this.summaryTurns.length ? { summaryTurns: this.summaryTurns } : {};
+  getSummaryTurnState(): {
+    summaryTurns?: number[];
+    hasChatCompression?: boolean;
+  } {
+    return {
+      ...(this.summaryTurns.length ? { summaryTurns: this.summaryTurns } : {}),
+      ...(this.hasChatCompression ? { hasChatCompression: true } : {}),
+    };
   }
 
   getCompletedToolCallIds(): string[] {

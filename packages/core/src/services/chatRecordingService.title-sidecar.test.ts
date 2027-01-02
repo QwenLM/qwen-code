@@ -614,6 +614,83 @@ describe('ChatRecordingService - list title sidecar', () => {
     });
   });
 
+  it.each([false, true])(
+    'keeps a legacy timeline through resume and rename (projected = %s)',
+    async (projected) => {
+      const base = {
+        sessionId: SESSION_ID,
+        cwd: root,
+        version: '1.0.0',
+        timestamp: '2026-01-01T00:00:00.000Z',
+      };
+      const messages: ChatRecord[] = [
+        {
+          ...base,
+          type: 'user',
+          uuid: 'u',
+          parentUuid: null,
+          message: { role: 'user', parts: [{ text: 'Opening' }] },
+        },
+        {
+          ...base,
+          type: 'system',
+          uuid: 'a',
+          parentUuid: 'u',
+          subtype: 'custom_title',
+          systemPayload: { customTitle: 'A', titleSource: 'auto' },
+        },
+        {
+          ...base,
+          type: 'system',
+          uuid: 'b',
+          parentUuid: 'a',
+          subtype: 'custom_title',
+          systemPayload: { customTitle: 'B', titleSource: 'manual' },
+        },
+      ];
+      if (projected) {
+        writeFileSync(
+          transcriptPath,
+          messages.map((r) => JSON.stringify(r)).join('\n') + '\n',
+        );
+        writeSessionTitleSidecar(sidecarPath, 'B', 'manual');
+      }
+      const recorder = projected
+        ? newService(makeConfig(), {
+            lastCompletedUuid: 'b',
+            turnParentUuids: [null],
+            customTitle: 'B',
+            titleSource: 'manual',
+          })
+        : resume(messages);
+      const read = async () =>
+        (await sessionService.getSessionTitleHistory(SESSION_ID))?.history.map(
+          (h) => h.displayName,
+        );
+      await recorder.flush();
+      expect(await read()).toEqual(['A', 'Opening']);
+      expect(await recorder.recordCustomTitle('C')).toBe(true);
+      expect(await read()).toEqual(['B', 'A', 'Opening']);
+      expect(
+        readSessionTitleSidecar(sidecarPath)?.history?.map(
+          (h) => h.displayName,
+        ),
+      ).toEqual(['Opening', 'A', 'B']);
+    },
+  );
+
+  it('recovers a rename missing from the sidecar before the next live write', async () => {
+    service.recordUserMessage([{ text: 'Opening' }]);
+    await service.recordCustomTitle('A');
+    const oldSidecar = readFileSync(sidecarPath);
+    await service.recordCustomTitle('B');
+    writeFileSync(sidecarPath, oldSidecar);
+    await service.recordCustomTitle('C');
+    expect(
+      readSessionTitleSidecar(sidecarPath)?.history?.map((h) => h.displayName),
+    ).toEqual(['Opening', 'A', 'B']);
+  });
+
   it('seeds an explicit title when the projected restore runs', () => {
     writeFileSync(
       transcriptPath,
@@ -635,6 +712,64 @@ describe('ChatRecordingService - list title sidecar', () => {
       displayName: '投影标题',
       source: 'manual',
     });
+  });
+
+  it('leaves a stale existing sidecar untouched on projected restore and resolves the title from the transcript', async () => {
+    const base = {
+      sessionId: SESSION_ID,
+      cwd: root,
+      version: '1.0.0',
+      timestamp: '2027-01-01T00:00:00.000Z',
+    };
+    writeFileSync(
+      transcriptPath,
+      [
+        {
+          ...base,
+          type: 'user',
+          uuid: 'u',
+          parentUuid: null,
+          message: { role: 'user', parts: [{ text: 'Opening' }] },
+        },
+        {
+          ...base,
+          type: 'system',
+          uuid: 'a',
+          parentUuid: 'u',
+          subtype: 'custom_title',
+          systemPayload: { customTitle: 'A', titleSource: 'manual' },
+        },
+        {
+          ...base,
+          type: 'system',
+          uuid: 'b',
+          parentUuid: 'a',
+          subtype: 'custom_title',
+          systemPayload: { customTitle: 'B', titleSource: 'manual' },
+        },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join('\n') + '\n',
+    );
+    writeSessionTitleSidecar(sidecarPath, 'A', 'manual');
+
+    newService(makeConfig(), {
+      lastCompletedUuid: 'b',
+      turnParentUuids: [null],
+      customTitle: 'B',
+      titleSource: 'manual',
+    });
+
+    expect(readSessionTitleSidecar(sidecarPath)).toMatchObject({
+      displayName: 'A',
+      source: 'manual',
+    });
+    const resolved = await sessionService.getSessionTitleHistory(SESSION_ID);
+    expect(resolved?.current?.displayName).toBe('B');
+    expect(resolved?.history.map((entry) => entry.displayName)).toEqual([
+      'A',
+      'Opening',
+    ]);
   });
 
   it('does not seed a projected title without an active transcript', () => {

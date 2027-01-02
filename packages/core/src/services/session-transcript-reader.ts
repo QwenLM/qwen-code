@@ -464,6 +464,7 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
   recording: TelemetryDeletionIds & {
     lastCompletedUuid: string;
     summaryTurns?: number[];
+    hasChatCompression?: boolean;
     turnParentUuids: Array<string | null>;
     turnPromptIds?: Array<string | undefined>;
     rejectedPromptIds?: string[];

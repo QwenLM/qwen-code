@@ -1294,6 +1294,39 @@ describe('tryGenerateSessionTitle', () => {
     expect(captured).toContain('PRIOR_TOPIC_MARKER');
   });
 
+  it('does not title from orphan assistant fragments after a compressed prefix', async () => {
+    const compacted = await composePostCompactHistory(
+      [],
+      'PRIOR_TOPIC: rebalance the shard lock budget',
+    );
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: reminder('STARTUP_CONTEXT') }] },
+      ...compacted,
+      modelText('按建议执行后的附带回复。'),
+    ];
+
+    let called = false;
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async () => {
+        called = true;
+        return { title: 'Should not be generated' };
+      },
+    });
+
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    expect(called).toBe(false);
+    expect(outcome.ok).toBe(false);
+  });
+
   it('skips the post-compaction summary prefix when anchoring on the opening', async () => {
     const compacted = await composePostCompactHistory(
       [],
