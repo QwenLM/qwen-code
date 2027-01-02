@@ -305,9 +305,9 @@ Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts�
 
 ### 5.3 B2 对接 B1 的验收条件
 
-- 客户端与清理弹窗在冲突时替换全部四项计数（含忽略文件）和扫描状态。缺值为未知。即使计数为零也展示扫描未完整或未知。嵌套仓库遍历未完成是不可覆盖的 `workspace_git_unavailable`；脏文件列表未读完仍可覆盖。目录已缺席时只显示已不存在提示：没有可展示的扫描，也不会删除任何内容，因此不需要强制确认。硬阻断始终优先。重新预检只读并清空强制删除与分支确认，不重放删除。
-- 仅字面量 `workspaceUnbound: true` 确认解绑。仅 `worktreeRemoved: true` 且无 `alreadyRemoved` 确认磁盘删除。目录缺席（含旧双标记）不表示已删除。普通仅解绑入口独立保留。
-- 创建失败时，`workspaceBound: true` 优先刷新工作区列表并阻止重建。否则按 `compensation` 展示清理成功或失败，不依赖错误码，包括 `java_workspace_materialization_failed`。`compensation: retained` 表示物化可能已开始、checkout 已保留：刷新工作区列表并对原目录重新绑定，绝不重复创建。新建分支模式会拒绝检查结果中已存在的分支名；Ref 冲突与回滚仍以 Worker 判定为准。
+- 客户端与清理弹窗在冲突时替换全部四项计数（含忽略文件）和扫描状态。缺值为未知。即使计数为零也展示扫描未完整或未知。嵌套仓库遍历未完成是不可覆盖的 `workspace_git_unavailable`；脏文件列表未读完仍可覆盖。目录缺席时允许只读复检。若尚未解绑，只能通过 `manage` 普通解绑，不能发送删除工作树的请求。目录恢复后必须重新确认才可删除文件。硬阻断始终优先。重新预检只读并清空强制删除与分支确认，不重放删除。
+- 仅字面量 `workspaceUnbound: true` 确认解绑。仅 `worktreeRemoved: true` 且无 `alreadyRemoved` 确认磁盘删除。目录缺席（含旧双标记）不表示已删除。普通仅解绑入口独立保留。已确认解绑时，即使删除目录失败，关闭弹窗也要向导航传递工作区 ID，以清除已解绑的选中项。
+- 创建失败时，`workspaceBound: true` 优先刷新工作区列表并阻止重建。否则按 `compensation` 展示清理成功或失败，不依赖错误码，包括 `java_workspace_materialization_failed`。`compensation: retained` 表示物化可能已开始、checkout 已保留：刷新工作区列表并对原目录重新绑定，绝不重复创建。新建分支模式会拒绝检查结果中已存在的分支名；Ref 冲突与回滚仍以 Worker 判定为准。优先处理明确的绑定与补偿信息。若浏览器、网关或中继超时且结果未知，刷新工作区列表，弹窗只允许关闭，防止重复创建。
 - 仅在 `supportsExpectedBranch: true` 时记录用户勾选时的有效分支原名。提交前复检，快照变化、HEAD 分离、能力消失、409 分支变化或 501 不支持均清空确认，绝不用刷新后的名字替换 `expectedBranch`。普通清理省略全部分支字段。Serve 在 Java 确认后同步能力失败时返回 `workspaceBound: true`，不得从通用错误推断绑定状态。
 - 用模拟路由在 Chromium 验证菜单 → 创建 → 清理，并覆盖窄屏删除弹窗。不据此断言真实 Worker 行为。B2 不改后端。
 

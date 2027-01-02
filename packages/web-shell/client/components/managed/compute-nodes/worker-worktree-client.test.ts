@@ -275,11 +275,15 @@ describe('worker-worktree-client & gateway worktree API', () => {
       formatWorktreeTargetPathPreview('/srv', '/srv/project', '', '分支'),
     ).toBe('/srv/.qwen-worker-worktrees/project/<分支>');
     expect(buildAddRootCommand('/srv/git')).toBe(
-      'qwen worker roots add "/srv/git"',
+      'qwen worker roots add /srv/git',
     );
-    expect(
-      buildAddRootCommand('/srv/git', 'qwen worker roots add /custom'),
-    ).toBe('qwen worker roots add /custom');
+    expect(buildAddRootCommand("/srv/a'b/$HOME")).toBe(
+      "qwen worker roots add '/srv/a'\\''b/$HOME'",
+    );
+    expect(buildAddRootCommand("C:\\Dev Folder\\a'b")).toBe(
+      "qwen worker roots add 'C:\\Dev Folder\\a''b'",
+    );
+    expect(buildAddRootCommand(undefined)).toBe('');
 
     expect(
       extractWorktreeErrorDetails({
@@ -349,7 +353,8 @@ describe('worker-worktree-client & gateway worktree API', () => {
         msg.worktreeParentNotEligibleTitle,
         msg.worktreeParentNotEligibleBody,
         msg.worktreeRegistrationRetained,
-        msg.removeWorktreePruneSubmit,
+        msg.removeWorktreeAlreadyRemovedNotice,
+        msg.removeWorktreeUnbindOnly,
         msg.worktreeBranchWord,
       ])
         expect(text.length).toBeGreaterThan(0);

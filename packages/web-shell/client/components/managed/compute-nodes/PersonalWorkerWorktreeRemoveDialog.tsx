@@ -303,6 +303,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
       !conflict &&
       (expectedBranch === undefined || expectedBranch === deletableBranch) &&
       preflight &&
+      !preflight.alreadyRemoved &&
       !hasHardBlocker &&
       (!needsForce || forceRemove),
   );
@@ -434,9 +435,13 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
         }}
       >
         <DialogHeader>
-          <DialogTitle className="pe-8">{copy.removeWorktreeTitle}</DialogTitle>
+          <DialogTitle className="pe-8">
+            {preflight?.alreadyRemoved ? label : copy.removeWorktreeTitle}
+          </DialogTitle>
           <DialogDescription>
-            {copy.removeWorktreeDescription}
+            {preflight?.alreadyRemoved
+              ? copy.removeWorktreeAlreadyRemovedNotice
+              : copy.removeWorktreeDescription}
           </DialogDescription>
         </DialogHeader>
 
@@ -487,56 +492,47 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
               </Button>
             </AlertDescription>
           </Alert>
-        ) : preflight ? (
+        ) : preflight && !preflight.alreadyRemoved ? (
           <div className="grid gap-3.5">
-            {preflight.alreadyRemoved && !conflict && (
-              <p className="text-sm font-medium text-foreground">{label}</p>
-            )}
-            {!preflight.alreadyRemoved && (
-              <div className="grid gap-1.5 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
-                <div className="font-medium text-foreground">{label}</div>
-                {displayRoot && (
-                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                    <span className="text-muted-foreground">
-                      {copy.removeWorktreePathLabel}
-                    </span>
-                    <span
-                      dir="ltr"
-                      className="font-mono text-foreground [overflow-wrap:anywhere] select-text"
-                    >
-                      {displayRoot}
-                    </span>
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <div className="grid gap-1.5 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
+              <div className="font-medium text-foreground">{label}</div>
+              {displayRoot && (
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span className="text-muted-foreground">
-                    {copy.removeWorktreeBranchLabel}
+                    {copy.removeWorktreePathLabel}
                   </span>
-                  <span className="inline-flex items-center gap-1 font-mono text-foreground">
-                    <GitBranchIcon
-                      size={12}
-                      className="shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <bdi>{preflight.branch ?? t('git.detached')}</bdi>
+                  <span
+                    dir="ltr"
+                    className="font-mono text-foreground [overflow-wrap:anywhere] select-text"
+                  >
+                    {displayRoot}
                   </span>
                 </div>
+              )}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="text-muted-foreground">
+                  {copy.removeWorktreeBranchLabel}
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono text-foreground">
+                  <GitBranchIcon
+                    size={12}
+                    className="shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <bdi>{preflight.branch ?? t('git.detached')}</bdi>
+                </span>
               </div>
-            )}
-
-            {(!preflight.alreadyRemoved || conflict) && (
-              <div className="grid gap-1 text-sm tabular-nums">
-                <p>{countsSummary}</p>
-                {scan?.scanComplete !== true && !submitTimedOut && (
-                  <p className="font-medium text-destructive">
-                    {scan?.scanComplete === false
-                      ? copy.removeWorktreeScanIncomplete
-                      : copy.removeWorktreeScanUnknown}
-                  </p>
-                )}
-              </div>
-            )}
-
+            </div>
+            <div className="grid gap-1 text-sm tabular-nums">
+              <p>{countsSummary}</p>
+              {scan?.scanComplete !== true && !submitTimedOut && (
+                <p className="font-medium text-destructive">
+                  {scan?.scanComplete === false
+                    ? copy.removeWorktreeScanIncomplete
+                    : copy.removeWorktreeScanUnknown}
+                </p>
+              )}
+            </div>
             {!conflict && submitError && (
               <Alert variant="destructive">
                 <AlertDescription>{submitError}</AlertDescription>
@@ -612,18 +608,15 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
                   </Label>
                 </div>
               </div>
-            ) : preflight.alreadyRemoved ||
-              (preflight.scanComplete === true &&
-                preflight.ignoredCount === 0 &&
-                preflight.dirtyCount === 0 &&
-                preflight.untrackedCount === 0 &&
-                preflight.unpushedCount === 0) ? (
+            ) : preflight.scanComplete === true &&
+              preflight.ignoredCount === 0 &&
+              preflight.dirtyCount === 0 &&
+              preflight.untrackedCount === 0 &&
+              preflight.unpushedCount === 0 ? (
               <Alert>
                 <InfoIcon aria-hidden="true" />
                 <AlertDescription>
-                  {preflight.alreadyRemoved
-                    ? copy.removeWorktreeAlreadyRemovedNotice
-                    : copy.removeWorktreeCleanNotice}
+                  {copy.removeWorktreeCleanNotice}
                 </AlertDescription>
               </Alert>
             ) : null}
@@ -631,7 +624,6 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
             {!conflict &&
               !submitError &&
               !hasHardBlocker &&
-              !preflight.alreadyRemoved &&
               preflight.branch &&
               !deletableBranch && (
                 <p className="text-sm text-muted-foreground">
@@ -701,7 +693,11 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
               >
                 {workspaceUnbound ? copy.removeWorktreeClose : copy.cancel}
               </Button>
-              {(conflict || hasHardBlocker || needsForce || workspaceUnbound) &&
+              {(conflict ||
+                hasHardBlocker ||
+                needsForce ||
+                workspaceUnbound ||
+                preflight?.alreadyRemoved) &&
                 preflight && (
                   <Button
                     type="button"
@@ -712,7 +708,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
                     {copy.removeWorktreeRecheck}
                   </Button>
                 )}
-              {(hasHardBlocker || unsupported) &&
+              {(hasHardBlocker || unsupported || preflight?.alreadyRemoved) &&
                 !workspaceUnbound &&
                 onUnbindOnly && (
                   <Button
@@ -726,27 +722,27 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
                     {copy.removeWorktreeUnbindOnly}
                   </Button>
                 )}
-              <Button
-                type="button"
-                variant="destructive"
-                disabled={!canSubmit}
-                onClick={() => {
-                  void handleRemove();
-                }}
-              >
-                {submitting ? (
-                  <>
-                    <Spinner className="size-3.5" />
-                    {copy.removeWorktreeRemoving}
-                  </>
-                ) : preflight?.alreadyRemoved ? (
-                  copy.removeWorktreePruneSubmit
-                ) : needsForce ? (
-                  copy.removeWorktreeForceSubmit
-                ) : (
-                  copy.removeWorktreeSubmit
-                )}
-              </Button>
+              {!preflight?.alreadyRemoved && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={!canSubmit}
+                  onClick={() => {
+                    void handleRemove();
+                  }}
+                >
+                  {submitting ? (
+                    <>
+                      <Spinner className="size-3.5" />
+                      {copy.removeWorktreeRemoving}
+                    </>
+                  ) : needsForce ? (
+                    copy.removeWorktreeForceSubmit
+                  ) : (
+                    copy.removeWorktreeSubmit
+                  )}
+                </Button>
+              )}
             </>
           )}
         </DialogFooter>

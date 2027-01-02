@@ -698,108 +698,95 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
     expect(onPartialFailureClose).not.toHaveBeenCalled();
   });
 
-  it('handles alreadyRemoved worktrees cleanly and invokes onPartialFailureClose when closing after Step 3 failure', async () => {
-    const preflightRemoveWorktree = vi.fn().mockResolvedValue(
-      makePreflight({
-        alreadyRemoved: true,
-        scanComplete: false,
-      }),
-    );
-    const removeWorktree = vi
-      .fn()
-      .mockRejectedValue(
-        new WorkerGatewayClientError(
-          409,
-          'worktree_remove_failed',
-          'still exists',
-          { workspaceUnbound: true },
+  it.each([true, undefined] as const)(
+    'never submits a physical removal for an absent checkout (workspaceUnbound=%s)',
+    async (workspaceUnbound) => {
+      const remove = vi.fn();
+      const unbind = vi.fn();
+      const closeAfterUnbind = vi.fn();
+      const check = vi.fn().mockResolvedValue(
+        makePreflight({
+          alreadyRemoved: true,
+          branch: null,
+          scanComplete: false,
+          workspaceUnbound,
+        }),
+      );
+      await act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <PersonalWorkerWorktreeRemoveDialog
+              open
+              workspaceId="pw_fedcba9876543210"
+              label="qwen-code (feat/dw5)"
+              preflightRemoveWorktree={check}
+              removeWorktree={remove}
+              onRemoved={vi.fn()}
+              onUnbindOnly={unbind}
+              onPartialFailureClose={closeAfterUnbind}
+              onOpenChange={vi.fn()}
+            />
+          </I18nProvider>,
         ),
       );
-    const onPartialFailureClose = vi.fn();
-    const onOpenChange = vi.fn();
+      await flushMicrotasks();
 
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <PersonalWorkerWorktreeRemoveDialog
-            open
-            workspaceId="pw_fedcba9876543210"
-            label="qwen-code (feat/dw5)"
-            preflightRemoveWorktree={preflightRemoveWorktree}
-            removeWorktree={removeWorktree}
-            onRemoved={vi.fn()}
-            onPartialFailureClose={onPartialFailureClose}
-            onOpenChange={onOpenChange}
-          />
-        </I18nProvider>,
-      );
-    });
-    await flushMicrotasks();
+      expect(dialog().textContent).toContain('directory was not found');
+      expect(dialog().textContent).toContain('qwen-code (feat/dw5)');
+      expect(dialog().textContent).not.toContain('Scan incomplete');
+      expect(dialog().textContent).not.toContain('Detached HEAD');
+      expect(dialog().textContent).not.toContain('0 modified files');
+      expect(dialog().querySelector('[role="checkbox"]')).toBeNull();
+      expect(buttonByText('Delete worktree & unbind')).toBeUndefined();
+      expect(buttonByText('Prune metadata')).toBeUndefined();
 
-    expect(dialog().textContent).toContain(
-      'The remote worktree directory is already gone',
-    );
-    expect(dialog().textContent).not.toContain('Scan incomplete');
-    expect(dialog().textContent).not.toContain('Detached HEAD');
-    expect(dialog().textContent).not.toContain('0 modified files');
-    expect(checkboxByLabel('Also delete local branch')).toBeUndefined();
-    expect(dialog().textContent).toContain('qwen-code (feat/dw5)');
+      check.mockResolvedValue(makePreflight());
+      if (workspaceUnbound) {
+        expect(buttonByText('Unbind only')).toBeUndefined();
+        await act(async () => buttonByText('Close')!.click());
+        expect(closeAfterUnbind).toHaveBeenCalledTimes(1);
+        expect(unbind).not.toHaveBeenCalled();
+      } else {
+        await act(async () => buttonByText('Unbind only')!.click());
+        expect(unbind).toHaveBeenCalledTimes(1);
+        expect(closeAfterUnbind).not.toHaveBeenCalled();
+      }
+      expect(remove).not.toHaveBeenCalled();
+    },
+  );
 
-    await act(async () => {
-      buttonByText('Prune metadata & unbind')!.click();
-    });
-    await flushMicrotasks();
-
-    await act(async () => {
-      buttonByText('Close')!.click();
-    });
-    expect(onPartialFailureClose).toHaveBeenCalledTimes(1);
-    expect(onOpenChange).toHaveBeenCalledWith(false);
+  it('requires a new decision if an absent checkout reappears', async () => {
+    const check = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makePreflight({ alreadyRemoved: true, branch: null }),
+      )
+      .mockResolvedValue(makePreflight());
+    const remove = vi.fn();
+    await renderBranchDialog(check, remove);
+    await act(async () => buttonByText('Recheck worktree')!.click());
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(remove).not.toHaveBeenCalled();
+    expect(buttonByText('Delete worktree & unbind')!.disabled).toBe(false);
+    expect(
+      checkboxByLabel('Also delete local branch')!.getAttribute('aria-checked'),
+    ).toBe('false');
   });
 
-  it('shows fresh conflict counts and scan state even after an alreadyRemoved preflight', async () => {
-    const preflightRemoveWorktree = vi
-      .fn()
-      .mockResolvedValue(
-        makePreflight({ alreadyRemoved: true, scanComplete: false }),
-      );
-    const removeWorktree = vi.fn().mockRejectedValue(
-      new WorkerGatewayClientError(409, 'worktree_dirty', 'dirty', {
-        scanComplete: false,
-        dirtyCount: 2,
-        untrackedCount: 0,
-        unpushedCount: 0,
-        ignoredCount: 3,
-        blockers: [
-          { code: 'worktree_dirty', overridable: true, message: 'dirty' },
-        ],
+  it('blocks main repositories even if the server allows force', async () => {
+    const check = vi.fn().mockResolvedValue(
+      makePreflight({
+        isLinkedWorktree: false,
+        canRemove: false,
+        forceOverridable: true,
       }),
     );
-    await act(async () =>
-      root.render(
-        <I18nProvider language="en">
-          <PersonalWorkerWorktreeRemoveDialog
-            open
-            workspaceId="pw_fedcba9876543210"
-            label="qwen-code (feat/dw5)"
-            preflightRemoveWorktree={preflightRemoveWorktree}
-            removeWorktree={removeWorktree}
-            onRemoved={vi.fn()}
-            onOpenChange={vi.fn()}
-          />
-        </I18nProvider>,
-      ),
+    await renderBranchDialog(check, vi.fn());
+    expect(dialog().textContent).toContain(
+      'Main repositories cannot be deleted here',
     );
-    await flushMicrotasks();
-    await act(async () => {
-      buttonByText('Prune metadata & unbind')!.click();
-    });
-    await flushMicrotasks();
-
-    expect(dialog().textContent).toContain('Scan incomplete');
-    expect(dialog().textContent).toContain('2 modified files');
-    expect(dialog().textContent).toContain('3 ignored files');
-    expect(dialog().textContent).not.toContain('Detached HEAD');
+    expect(buttonByText('Delete worktree & unbind')!.disabled).toBe(true);
+    expect(dialog().querySelector('[role="checkbox"]')).toBeNull();
   });
 
   it('reports a client-side timeout as a timeout, not as unknown scan evidence', async () => {

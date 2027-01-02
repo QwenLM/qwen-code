@@ -11,7 +11,7 @@ import {
 
 async function openWorkerWorkspace(
   page: Page,
-  scenario: 'legacy' | 'branch' | 'sync',
+  scenario: 'legacy' | 'branch' | 'sync' | 'timeout' | 'absent',
 ) {
   const source = {
     workspaceId: 'pw_1234567890abcdef',
@@ -29,7 +29,10 @@ async function openWorkerWorkspace(
     sourceWorkspaceId: source.workspaceId,
     markerId: 'linked',
   };
-  const workspaces = scenario === 'branch' ? [source, linked] : [source];
+  const workspaces =
+    scenario === 'branch' || scenario === 'absent'
+      ? [source, linked]
+      : [source];
   const operations: string[] = [];
   const dirty = {
     dirtyCount: 1,
@@ -124,6 +127,13 @@ async function openWorkerWorkspace(
         json: { branch: isWorktree ? 'task' : 'main', changed: 0, isWorktree },
       });
     }
+    if (path.endsWith('/manage') && scenario === 'absent') {
+      expect(path).toContain(`/${linked.workspaceId}/manage`);
+      expect(route.request().postDataJSON()).toEqual({ operation: 'remove' });
+      operations.push('unbind');
+      workspaces.pop();
+      return route.fulfill({ json: { ok: true } });
+    }
     if (!path.endsWith('/worktree')) return route.fulfill({ status: 404 });
     const body = route.request().postDataJSON();
     const retry = operations.includes('remove');
@@ -145,6 +155,16 @@ async function openWorkerWorkspace(
       if (body.operation === 'create') {
         expect(body.branchName).toBe('task');
         workspaces.push(linked);
+        if (scenario === 'timeout')
+          return route.fulfill({
+            status: 504,
+            json: {
+              error: {
+                code: 'worker_gateway_timeout',
+                message: 'Worker Gateway request failed',
+              },
+            },
+          });
         if (scenario === 'sync')
           return route.fulfill({
             status: 502,
@@ -185,6 +205,9 @@ async function openWorkerWorkspace(
           ignoredCount: 0,
           scanComplete: true,
           ...(blocked ? dirty : {}),
+          ...(scenario === 'absent' && operations.length === 1
+            ? { alreadyRemoved: true, branch: null, scanComplete: false }
+            : {}),
         },
       });
     expect(body.operation).toBe('remove');
@@ -403,28 +426,66 @@ test('confirms the exact Worker branch again after HEAD moves @smoke', async ({
   ]);
 });
 
-test('refreshes an already bound Worker workspace after a sync error @smoke', async ({
+test('only unbinds when the checkout was absent at preflight @smoke', async ({
   page,
 }, testInfo) => {
-  const { menu, operations, dialog } = await openWorkerWorkspace(page, 'sync');
-  await menu('Project').click();
-  await page
-    .getByRole('menuitem', { name: /Create isolated worktree/ })
-    .click();
-  await dialog.getByLabel('New branch name').fill('task');
-  await dialog.getByRole('button', { name: 'Create worktree' }).click();
-  await expect(dialog).toContainText('Workspace already bound');
+  const { menu, operations, dialog } = await openWorkerWorkspace(
+    page,
+    'absent',
+  );
+  await menu('Isolated').click();
+  await page.getByRole('menuitem', { name: /Delete worktree/ }).click();
+  const missing = page.getByRole('dialog', { name: 'Isolated' });
+  await expect(missing).toContainText('directory was not found');
   await expect(
-    dialog.getByRole('button', { name: 'Create worktree' }),
+    missing.getByRole('button', { name: /Delete worktree|Prune/ }),
   ).toHaveCount(0);
   await page.screenshot({
     animations: 'disabled',
-    path: testInfo.outputPath('bound.png'),
+    path: testInfo.outputPath('absent.png'),
   });
-  await dialog
-    .getByRole('button', { name: 'Close', exact: true })
-    .last()
-    .click();
-  await expect(menu('Isolated')).toBeVisible();
-  expect(operations).toEqual(['inspect', 'create']);
+  await missing.getByRole('button', { name: /Unbind only/ }).click();
+  const unbind = page.getByRole('dialog', { name: 'Remove workspace' });
+  await expect(unbind).toContainText(
+    'Remote files and session history will not be deleted',
+  );
+  await unbind.getByRole('button', { name: 'Remove workspace' }).click();
+  await expect(menu('Isolated')).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  expect(operations).toEqual(['preflightRemove', 'unbind']);
 });
+
+for (const scenario of ['sync', 'timeout'] as const) {
+  test(`refreshes the Worker workspace after a ${scenario} error @smoke`, async ({
+    page,
+  }, testInfo) => {
+    const { menu, operations, dialog } = await openWorkerWorkspace(
+      page,
+      scenario,
+    );
+    await menu('Project').click();
+    await page
+      .getByRole('menuitem', { name: /Create isolated worktree/ })
+      .click();
+    await dialog.getByLabel('New branch name').fill('task');
+    await dialog.getByRole('button', { name: 'Create worktree' }).click();
+    await expect(dialog).toContainText(
+      scenario === 'sync'
+        ? 'Workspace already bound'
+        : 'The Worker request timed out',
+    );
+    await expect(
+      dialog.getByRole('button', { name: 'Create worktree' }),
+    ).toHaveCount(0);
+    await page.screenshot({
+      animations: 'disabled',
+      path: testInfo.outputPath('bound.png'),
+    });
+    await dialog
+      .getByRole('button', { name: 'Close', exact: true })
+      .last()
+      .click();
+    await expect(menu('Isolated')).toBeVisible();
+    expect(operations).toEqual(['inspect', 'create']);
+  });
+}

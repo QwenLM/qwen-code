@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { escapeShellPath } from '../../../hooks/shell-path-escape';
 import type {
   PersonalWorkspaceRecord,
   WorkspaceIsolationClass,
@@ -549,15 +550,10 @@ export function formatWorktreeTargetPathPreview(
   return `${prefix}${WORKTREE_CONTAINER_DIR}${sep}${repoSlug}${sep}${dirSlug}`;
 }
 
-export function buildAddRootCommand(
-  parentDir: string | undefined,
-  hint?: string,
-): string {
-  if (hint?.trim()) return hint.trim();
-  if (parentDir?.trim()) {
-    return `qwen worker roots add ${JSON.stringify(parentDir.trim())}`;
-  }
-  return 'qwen worker roots add "<parent-dir>"';
+export function buildAddRootCommand(parentDir: string | undefined): string {
+  if (!parentDir || hasControlChars(parentDir)) return '';
+  const shell = /^[a-z]:[\\/]/i.test(parentDir) ? 'powershell' : 'bash';
+  return `qwen worker roots add ${escapeShellPath(parentDir, shell)}`;
 }
 
 export function extractWorktreeErrorDetails(

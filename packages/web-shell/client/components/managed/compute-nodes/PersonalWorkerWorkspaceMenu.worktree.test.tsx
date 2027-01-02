@@ -21,6 +21,7 @@ import {
   setInputValue,
 } from './personal-worker-test-fixtures';
 import type { PersonalWorkerWorkspaceMeta } from './personal-worker-workspace-meta';
+import { WorkerGatewayClientError } from './worker-gateway-client';
 
 describe('PersonalWorkerWorkspaceMenu worktree integration', () => {
   let container: HTMLDivElement;
@@ -232,6 +233,51 @@ describe('PersonalWorkerWorkspaceMenu worktree integration', () => {
     );
     expect(catalog.notifyWorkspaceRemoved).toHaveBeenCalledWith(workspaceId);
   });
+
+  it.each([true, undefined])(
+    'clears only a confirmed unbinding on close (workspaceUnbound=%s)',
+    async (workspaceUnbound) => {
+      const catalog = await renderMenu({
+        catalog: {
+          readWorkspaceGit: vi.fn().mockResolvedValue({
+            branch: 'feat/x',
+            changed: 0,
+            isWorktree: true,
+          }),
+          removeWorktree: vi
+            .fn()
+            .mockRejectedValue(
+              new WorkerGatewayClientError(
+                503,
+                'personal_worker_offline',
+                'offline',
+                { workspaceUnbound },
+              ),
+            ),
+        },
+      });
+      await openMenu();
+      await act(async () => menuItem('Delete worktree & unbind…')!.click());
+      const button = (label: string) =>
+        Array.from(
+          document.querySelectorAll<HTMLButtonElement>(
+            '[role="dialog"] button',
+          ),
+        ).find((item) => item.textContent === label)!;
+      await act(async () => button('Delete worktree & unbind').click());
+      expect(catalog.notifyWorkspaceRemoved).not.toHaveBeenCalled();
+      await act(async () =>
+        button(workspaceUnbound ? 'Close' : 'Cancel').click(),
+      );
+      if (workspaceUnbound) {
+        expect(catalog.notifyWorkspaceRemoved).toHaveBeenCalledExactlyOnceWith(
+          workspaceId,
+        );
+      } else {
+        expect(catalog.notifyWorkspaceRemoved).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('shows Delete worktree & unbind when sourceWorkspaceId is present even if Git status fails on an already-deleted dir', async () => {
     await renderMenu({

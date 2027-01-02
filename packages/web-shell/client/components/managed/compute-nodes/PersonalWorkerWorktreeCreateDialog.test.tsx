@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../../i18n';
+import * as clipboard from '../../../utils/clipboard';
 import {
   flushMicrotasks,
   makePersonalWorkspace,
@@ -189,6 +190,8 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
     });
 
     const select = dialog().querySelector<HTMLSelectElement>('select')!;
+    expect(select.value).toBe('');
+    expect(buttonByText('Create worktree')!.disabled).toBe(true);
     await act(async () => {
       setSelectValue(select, 'feat/existing');
     });
@@ -250,7 +253,7 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
         canCreate: false,
         createBlocker: 'worktree_parent_outside_allowed_roots',
         parentDir: '/srv/git',
-        hint: 'qwen worker roots add "/srv/git"',
+        hint: 'qwen worker roots add "/different"',
         suggestedParents: ['/srv/alt-root'],
       }),
     );
@@ -282,8 +285,22 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
       'Parent directory is outside allowed roots',
     );
     expect(dialog().querySelector('pre')?.textContent).toBe(
-      'qwen worker roots add "/srv/git"',
+      'qwen worker roots add /srv/git',
     );
+    const write = vi.spyOn(clipboard, 'writeClipboardText').mockResolvedValue();
+    vi.useFakeTimers();
+    try {
+      await act(async () => buttonByText('Copy command')!.click());
+      expect(write).toHaveBeenCalledWith('qwen worker roots add /srv/git');
+      expect(buttonByText('Command copied')).toBeDefined();
+      await act(async () => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(buttonByText('Copy command')).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+      write.mockRestore();
+    }
 
     const inputs = Array.from(
       dialog().querySelectorAll<HTMLInputElement>('input'),
@@ -318,6 +335,50 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
       }),
       expect.any(AbortSignal),
     );
+  });
+
+  it('drops the previous roots command when a suggested parent becomes ineligible', async () => {
+    const inspect = makeInspect({
+      defaultTargetParent: null,
+      canCreate: false,
+      createBlocker: 'worktree_parent_outside_allowed_roots',
+      parentDir: '/srv/git',
+      hint: 'qwen worker roots add "/srv/git"',
+      suggestedParents: ['/srv/alt-root'],
+    });
+    const failure = new WorkerGatewayClientError(
+      409,
+      'worktree_parent_outside_allowed_roots',
+      'ineligible parent',
+      { parentDir: '/srv/alt-root', suggestedParents: [] },
+    );
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeCreateDialog
+            open
+            workspaceId="pw_0123456789abcdef"
+            label="qwen-code"
+            inspectWorktree={vi.fn().mockResolvedValue(inspect)}
+            createWorktree={vi.fn().mockRejectedValue(failure)}
+            onCreated={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(buttonByText('Copy command')).toBeDefined();
+    await act(async () => {
+      setSelectValue(dialog().querySelector('select')!, '/srv/alt-root');
+      setInputValue(dialog().querySelectorAll('input')[1]!, 'feat/alt');
+    });
+    await act(async () => buttonByText('Create worktree')!.click());
+    expect(dialog().textContent).toContain(
+      'Parent directory cannot host a worktree',
+    );
+    expect(buttonByText('Copy command')).toBeUndefined();
+    expect(dialog().querySelector('pre')).toBeNull();
+    expect(buttonByText('Create worktree')!.disabled).toBe(true);
   });
 
   it('explains an ineligible parent that is inside a repository without suggesting a useless roots command', async () => {
@@ -464,9 +525,19 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
     await flushMicrotasks();
 
     expect(dialog().querySelector('pre')?.textContent).toBe(
-      'qwen worker roots add "/srv/locked"',
+      'qwen worker roots add /srv/locked',
     );
     expect(submit.disabled).toBe(true);
+    await act(async () => {
+      setInputValue(inputs[0]!, 'release/0.35');
+      setInputValue(inputs[2]!, 'My task');
+    });
+    await act(async () => buttonByText('Try again')!.click());
+    expect(inspectWorktree).toHaveBeenCalledTimes(2);
+    expect(
+      Array.from(dialog().querySelectorAll('input'), (input) => input.value),
+    ).toEqual(['release/0.35', 'feat/d1', 'My task']);
+    expect(buttonByText('Create worktree')!.disabled).toBe(false);
   });
 
   it('shows Worker upgrade notice and disables submit on 501 worktree_unsupported', async () => {
@@ -555,6 +626,18 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
 
   it.each([
     {
+      code: 'worker_gateway_timeout',
+      details: { workspaceBound: true },
+      expected: 'Workspace already bound',
+      bound: true,
+    },
+    {
+      code: 'worker_gateway_timeout',
+      details: { compensation: 'cleaned' },
+      expected: 'cleaned up automatically',
+      bound: false,
+    },
+    {
       code: 'capability_sync_failed',
       details: { workspaceBound: true, compensation: 'failed' },
       expected: 'Workspace already bound',
@@ -585,7 +668,7 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
         .fn()
         .mockRejectedValue(
           new WorkerGatewayClientError(
-            502,
+            code === 'worker_gateway_timeout' ? 504 : 502,
             code,
             'Registration error',
             details,
@@ -692,44 +775,52 @@ describe('PersonalWorkerWorktreeCreateDialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it('treats a create timeout as an unknown binding and refreshes instead of offering retry', async () => {
-    const createWorktree = vi
-      .fn()
-      .mockRejectedValue(
-        new DOMException('Worktree request timed out', 'TimeoutError'),
-      );
-    const onWorkspaceBound = vi.fn();
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <PersonalWorkerWorktreeCreateDialog
-            open
-            workspaceId="pw_0123456789abcdef"
-            label="qwen-code"
-            inspectWorktree={vi.fn().mockResolvedValue(makeInspect())}
-            createWorktree={createWorktree}
-            onCreated={vi.fn()}
-            onWorkspaceBound={onWorkspaceBound}
-            onOpenChange={vi.fn()}
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {
-      setInputValue(dialog().querySelectorAll('input')[1]!, 'feat/task');
-    });
-    await act(async () => {
-      buttonByText('Create worktree')!.click();
-    });
-    await flushMicrotasks();
+  it.each([
+    new DOMException('Worktree request timed out', 'TimeoutError'),
+    new WorkerGatewayClientError(504, 'worker_gateway_timeout', 'Timed out'),
+    new WorkerGatewayClientError(504, 'http_504', 'Gateway timeout'),
+    new WorkerGatewayClientError(
+      503,
+      'personal_worker_timeout',
+      'Relay timeout',
+    ),
+  ])(
+    'refreshes instead of offering another create on timeout (%s)',
+    async (failure) => {
+      const createWorktree = vi.fn().mockRejectedValue(failure);
+      const onWorkspaceBound = vi.fn();
+      await act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <PersonalWorkerWorktreeCreateDialog
+              open
+              workspaceId="pw_0123456789abcdef"
+              label="qwen-code"
+              inspectWorktree={vi.fn().mockResolvedValue(makeInspect())}
+              createWorktree={createWorktree}
+              onCreated={vi.fn()}
+              onWorkspaceBound={onWorkspaceBound}
+              onOpenChange={vi.fn()}
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () => {
+        setInputValue(dialog().querySelectorAll('input')[1]!, 'feat/task');
+      });
+      await act(async () => {
+        buttonByText('Create worktree')!.click();
+      });
+      await flushMicrotasks();
 
-    expect(dialog().querySelector('[role="status"]')?.textContent).toContain(
-      'The Worker request timed out',
-    );
-    expect(onWorkspaceBound).toHaveBeenCalledTimes(1);
-    expect(buttonByText('Create worktree')).toBeUndefined();
-    expect(dialog().querySelector('form')).toBeNull();
-  });
+      expect(dialog().querySelector('[role="status"]')?.textContent).toContain(
+        'The Worker request timed out',
+      );
+      expect(onWorkspaceBound).toHaveBeenCalledTimes(1);
+      expect(buttonByText('Create worktree')).toBeUndefined();
+      expect(dialog().querySelector('form')).toBeNull();
+    },
+  );
 
   it('localizes an inspect failure and restores focus on close', async () => {
     const trigger = document.createElement('button');

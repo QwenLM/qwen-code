@@ -589,7 +589,7 @@ export function PersonalWorkerWorkspaceMenu({
             onUnbindOnly={manage ? () => setPanel('remove') : undefined}
             onPartialFailureClose={() => {
               setPanel(undefined);
-              notifyWorkspaceRemoved?.(undefined);
+              notifyWorkspaceRemoved?.(workspaceId);
             }}
             onOpenChange={(next) => {
               if (!next) setPanel(undefined);

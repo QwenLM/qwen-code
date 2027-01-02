@@ -13,8 +13,12 @@ import {
   GitBranchIcon,
   RefreshCwIcon,
 } from 'lucide-react';
+import { useCopiedFlash } from '../../../hooks/useCopiedFlash';
 import { useI18n } from '../../../i18n';
-import { writeClipboardText } from '../../../utils/clipboard';
+import {
+  warnClipboardWriteFailure,
+  writeClipboardText,
+} from '../../../utils/clipboard';
 import {
   delegateOverlayEscape,
   isImeComposingEscape,
@@ -150,10 +154,11 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
   const [existingBranch, setExistingBranch] = useState(false);
   const [branchName, setBranchName] = useState('');
   const [selectedExistingBranch, setSelectedExistingBranch] = useState('');
-  const [baseRef, setBaseRef] = useState('HEAD');
+  const [customBaseRef, setCustomBaseRef] = useState<string>();
+  const baseRef = customBaseRef ?? inspectResult?.currentBranch ?? 'HEAD';
   const [displayName, setDisplayName] = useState('');
   const [selectedParentPath, setSelectedParentPath] = useState('');
-  const [commandCopied, setCommandCopied] = useState(false);
+  const [commandCopied, flashCopied] = useCopiedFlash();
   const [submitting, setSubmitting] = useState(false);
   const [workspaceBound, setWorkspaceBound] = useState(false);
   const [bindingUncertain, setBindingUncertain] = useState<
@@ -187,27 +192,23 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
     setWorkspaceBound(false);
     setBindingUncertain(null);
     setRetainedRoot(undefined);
+    setExistingBranch(false);
+    setBranchName('');
+    setSelectedExistingBranch('');
+    setCustomBaseRef(undefined);
+    setDisplayName('');
+    return () => submitControllerRef.current?.abort();
   }, [open, workspaceId]);
 
   useEffect(() => {
-    if (!open) {
-      submitControllerRef.current?.abort();
-      submitControllerRef.current = null;
-      return;
-    }
+    if (!open) return;
     const controller = new AbortController();
     setInspectLoading(true);
     setInspectResult(null);
     setInspectError(null);
     setUnsupported(false);
     setParentOutsideRoots(null);
-    setExistingBranch(false);
-    setBranchName('');
-    setSelectedExistingBranch('');
-    setBaseRef('HEAD');
-    setDisplayName('');
     setSelectedParentPath('');
-    setCommandCopied(false);
     setSubmitError(null);
     resetIdempotency();
 
@@ -217,9 +218,10 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
       (result) => {
         if (controller.signal.aborted) return;
         setInspectResult(result);
-        setBaseRef(result.currentBranch ?? 'HEAD');
-        setSelectedExistingBranch(
-          result.branches.find((item) => item !== result.currentBranch) ?? '',
+        setSelectedExistingBranch((branch) =>
+          branch !== result.currentBranch && result.branches.includes(branch)
+            ? branch
+            : '',
         );
         if (
           result.isGitRepo &&
@@ -370,16 +372,8 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
       onOpenChange(false);
     } catch (failure: unknown) {
       if (controller.signal.aborted) return;
-      if ((failure as { name?: string })?.name === 'TimeoutError') {
-        setBindingUncertain('timeout');
-        onWorkspaceBound?.();
-        return;
-      }
-      if (!isWorkerGatewayClientError(failure)) {
-        setSubmitError(copy.worktreeCreateFailed);
-        return;
-      }
-      const details = extractWorktreeErrorDetails(failure.details);
+      const error = isWorkerGatewayClientError(failure) ? failure : undefined;
+      const details = extractWorktreeErrorDetails(error?.details);
       if (details.workspaceBound === true) {
         setWorkspaceBound(true);
         onWorkspaceBound?.();
@@ -399,16 +393,29 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
         );
         return;
       }
-      if (failure.status === 501 || failure.code === 'worktree_unsupported') {
+      if (
+        (failure as { name?: string })?.name === 'TimeoutError' ||
+        error?.status === 504 ||
+        error?.code === 'worker_gateway_timeout' ||
+        error?.code === 'personal_worker_timeout'
+      ) {
+        setBindingUncertain('timeout');
+        onWorkspaceBound?.();
+        return;
+      }
+      if (!error) {
+        setSubmitError(copy.worktreeCreateFailed);
+        return;
+      }
+      if (error.status === 501 || error.code === 'worktree_unsupported') {
         setUnsupported(true);
         return;
       }
       if (
-        failure.status === 409 &&
-        failure.code === 'worktree_parent_outside_allowed_roots'
+        error.status === 409 &&
+        error.code === 'worktree_parent_outside_allowed_roots'
       ) {
         setSelectedParentPath('');
-        setCommandCopied(false);
         setInspectResult((prev) =>
           prev
             ? {
@@ -420,15 +427,14 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
             : prev,
         );
         setParentOutsideRoots({
-          parentDir: details.parentDir ?? inspectResult?.parentDir,
-          hint: details.hint ?? inspectResult?.hint,
-          suggestedParents:
-            details.suggestedParents ?? inspectResult?.suggestedParents ?? [],
+          parentDir: details.parentDir,
+          hint: details.hint,
+          suggestedParents: details.suggestedParents ?? [],
         });
         setSubmitError(null);
         return;
       }
-      setSubmitError(formatCreateError(failure, copy));
+      setSubmitError(formatCreateError(error, copy));
     } finally {
       if (submitControllerRef.current === controller) {
         submitControllerRef.current = null;
@@ -437,8 +443,8 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
     }
   }
 
-  const addRootCommand = parentOutsideRoots
-    ? buildAddRootCommand(parentOutsideRoots.parentDir, parentOutsideRoots.hint)
+  const addRootCommand = parentOutsideRoots?.hint
+    ? buildAddRootCommand(parentOutsideRoots.parentDir)
     : '';
 
   return (
@@ -584,7 +590,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                         )
                       : copy.worktreeParentNotEligibleBody}
                   </p>
-                  {parentOutsideRoots.hint && (
+                  {addRootCommand && (
                     <pre
                       dir="ltr"
                       tabIndex={0}
@@ -594,15 +600,15 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                     </pre>
                   )}
                   <div className="flex flex-wrap items-center gap-2">
-                    {parentOutsideRoots.hint && (
+                    {addRootCommand && (
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
                         onClick={() => {
                           void writeClipboardText(addRootCommand).then(
-                            () => setCommandCopied(true),
-                            () => setCommandCopied(false),
+                            flashCopied,
+                            warnClipboardWriteFailure,
                           );
                         }}
                       >
@@ -627,11 +633,9 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                       {t('common.retry')}
                     </Button>
                   </div>
-                  {commandCopied && (
-                    <span role="status" className="sr-only">
-                      {copy.worktreeCommandCopied}
-                    </span>
-                  )}
+                  <span role="status" className="sr-only">
+                    {commandCopied ? copy.worktreeCommandCopied : ''}
+                  </span>
                 </AlertDescription>
               </Alert>
             )}
@@ -733,6 +737,9 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                         }}
                         className="h-9 w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 font-mono text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
                       >
+                        <option value="" disabled>
+                          {copy.worktreeModeExistingBranch}…
+                        </option>
                         {availableExistingBranches.map((branch) => (
                           <option key={branch} value={branch}>
                             {branch}
@@ -764,7 +771,7 @@ export const PersonalWorkerWorktreeCreateDialog = React.forwardRef<
                         }
                         onChange={(event) => {
                           resetIdempotency();
-                          setBaseRef(event.target.value);
+                          setCustomBaseRef(event.target.value);
                           setSubmitError(null);
                         }}
                       />
