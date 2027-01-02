@@ -1596,6 +1596,46 @@ describe('handleAtCommand', () => {
   });
 
   describe('chat recording', () => {
+    it.each([false, true])(
+      'records the original display query for a mid-turn read (steering: %s)',
+      async (midTurn) => {
+        const filePath = await createTestFile(
+          path.join(testRootDir, 'notes.md'),
+          'on-disk notes',
+        );
+        const displayText = `check @${filePath}`;
+        const query = `<system-reminder>internal context</system-reminder>\n${displayText}`;
+        const recordAtCommand = vi.fn();
+        Object.assign(mockConfig, {
+          getChatRecordingService: () => ({ recordAtCommand }),
+        });
+
+        const result = await handleAtCommand({
+          query,
+          config: mockConfig,
+          onDebugMessage: mockOnDebugMessage,
+          messageId: 503,
+          signal: abortController.signal,
+          ...(midTurn && { midTurnDisplayText: displayText }),
+        });
+
+        expect(JSON.stringify(result.processedQuery)).toContain(
+          '<system-reminder>internal context</system-reminder>',
+        );
+        expect(JSON.stringify(result.processedQuery)).toContain(
+          'on-disk notes',
+        );
+        expect(recordAtCommand).toHaveBeenCalledExactlyOnceWith({
+          filesRead: expect.arrayContaining([
+            expect.stringContaining('notes.md'),
+          ]),
+          status: 'success',
+          userText: midTurn ? displayText : query,
+          ...(midTurn && { midTurn: true }),
+        });
+      },
+    );
+
     it('should return tool result info for each file read', async () => {
       const content1 = 'Content file1';
       const file1Path = await createTestFile(
