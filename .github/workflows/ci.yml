@@ -3728,14 +3728,15 @@ jobs:
           set +e
           node scripts/run-platform-ci-group.js "$WINDOWS_TEST_GROUP" "$WINDOWS_TEST_SHARD"
           RC=$?
-          if [ "$RC" -ne 0 ]; then
+          # 20: every suite ran to its end and only tests failed. A suite that
+          # did not is no known failure, so it keeps its exit code.
+          if [ "$RC" -eq 20 ]; then
             echo "::warning::The Windows ${WINDOWS_TEST_GROUP} suite has known baseline failures; its full result remains visible above."
             RC=0
           fi
           # The installer tests have no baseline failures, so they do gate.
           if [ "$WINDOWS_TEST_GROUP" = 'scripts' ]; then
-            npx vitest run scripts/tests/install-script.test.js scripts/tests/opentui-preview-install.test.js --config scripts/tests/vitest.config.ts --retry=0 --bail=1 --maxWorkers=1 --minWorkers=1 --dangerouslyIgnoreUnhandledErrors=false
-            RC=$?
+            npx vitest run scripts/tests/install-script.test.js scripts/tests/opentui-preview-install.test.js --config scripts/tests/vitest.config.ts --retry=0 --bail=1 --maxWorkers=1 --minWorkers=1 --dangerouslyIgnoreUnhandledErrors=false || RC=$?
           fi
           set -e
           pkill -TERM -P "$SAMPLER_PID" 2>/dev/null || true
