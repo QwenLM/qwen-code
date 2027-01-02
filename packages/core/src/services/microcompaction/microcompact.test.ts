@@ -17,6 +17,7 @@ import {
 import {
   collectResidentMemoryBodies,
   evaluateTimeBasedTrigger,
+  formatMicrocompactionLog,
   isClearedMediaPlaceholder,
   microcompactHistory,
   MICROCOMPACT_CLEARED_MESSAGE,
@@ -1141,6 +1142,7 @@ the last characters`;
     expect(result.meta).toMatchObject({
       triggerReason: 'size',
       mediaCleared: 1,
+      mediaKept: 0,
       toolsCleared: 0,
     });
     // The media-only refs are not spendable: the valve's own totals remain
@@ -2202,7 +2204,35 @@ Full output sha256: ${'c'.repeat(64)}`;
       'OLDIMAGEOLDIMAGE',
     );
     expect(result.meta!.toolsCleared).toBe(1);
-    expect(result.meta!.mediaCleared).toBe(0);
+    expect(result.meta).toMatchObject({ mediaCleared: 0, mediaKept: 1 });
+  });
+
+  it('counts both inline and nested media kept after idle compaction', () => {
+    clearEnv();
+    const functionResponse = {
+      name: 'mcp__charts__preview',
+      response: { output: 'chart' },
+      parts: [{ inlineData: { mimeType: 'image/png', data: 'chart' } }],
+    };
+    const input: Content[] = [
+      makeInlineImage(),
+      makeToolCall(functionResponse.name),
+      { role: 'user', parts: [{ functionResponse }] },
+      makeModelMessage('Chart ready'),
+      makeInlineImage('image/png', 'new'),
+      makeModelMessage('Image received'),
+    ];
+    const { history, meta } = microcompactHistory(
+      structuredClone(input),
+      twoHoursAgo,
+      { toolResultsThresholdMinutes: 60, toolResultsNumToKeep: 1 },
+    );
+
+    expect(isClearedMediaPlaceholder(history[0]!.parts![0]!.text!)).toBe(true);
+    expect(history.slice(1)).toEqual(input.slice(1));
+    expect(meta?.tokensSaved).toBe(1600);
+    expect(meta).toMatchObject({ mediaCleared: 1, mediaKept: 2 });
+    expect(formatMicrocompactionLog(meta!)).toMatch(/kept 0 tool \/ 2 media$/);
   });
 
   it('clears older media when there are more than keepRecent of them', () => {

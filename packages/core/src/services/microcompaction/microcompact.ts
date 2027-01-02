@@ -424,8 +424,8 @@ function hasNestedMedia(part: Part): boolean {
  * Per-part counting means keepRecent applies to individual results even
  * when multiple are batched into one Content message. Each kind has
  * its own `keepRecent` budget so configuring
- * `toolResultsNumToKeep: 1` keeps 1 tool result AND 1 media item, not
- * 1 entry total across the combined list.
+ * `toolResultsNumToKeep: 1` protects up to one tool result, one top-level
+ * media part, and one response with nested media.
  */
 function collectCompactablePartRefs(
   history: Content[],
@@ -1593,10 +1593,8 @@ export function microcompactHistory(
   // Only count items that were actually protected by keepRecent, not
   // already-cleared items that were skipped during the clearing pass.
   const toolsKept = tool.filter((r) => keepRefs.has(refKey(r))).length;
-  const mediaKept =
-    triggerReason === 'size'
-      ? 0
-      : Math.min(media.length + nestedMedia.length, keepRecent);
+  // Every protected non-tool ref is either top-level or nested media.
+  const mediaKept = keepRefs.size - toolsKept;
   const residentMemoryBodies = new Set(
     collectResidentMemoryBodies(result).map(memoryBodyVersionKey),
   );
