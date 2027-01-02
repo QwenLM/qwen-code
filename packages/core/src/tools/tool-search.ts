@@ -112,6 +112,12 @@ const TOOL_SEARCH_STOP_WORDS = new Set([
   'you',
 ]);
 
+// The group makes split() keep the runs.
+const CJK_RUN =
+  /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]+)/u;
+// A limit, because each part is looked up in every tool. Memory recall has the same.
+const MAX_CJK_PARTS = 64;
+
 const ACTION_TERM_ALIASES = new Map<string, string[]>([
   ['cancel', ['cancel', 'delete', 'remove', 'stop', 'clear']],
   ['clear', ['clear', 'delete', 'remove', 'cancel', 'stop']],
@@ -621,11 +627,39 @@ export class ToolSearchTool extends BaseDeclarativeTool<
 // ---------- pure helpers (exported for tests) ----------
 
 export function tokenize(query: string): string[] {
-  return query
+  const terms = query
     .toLowerCase()
     .split(/\s+/g)
     .map(normalizeSearchTerm)
     .filter((t): t is string => t !== null);
+  const parts = terms.flatMap(splitCjk);
+  // A long query loses its middle, as in memory recall.
+  parts.splice(MAX_CJK_PARTS / 2, parts.length - MAX_CJK_PARTS);
+  return [...terms, ...parts];
+}
+
+/**
+ * Chinese and Japanese put no spaces between words, and Korean glues particles
+ * to them, so every pair of characters stands in for a word: `查询天气` adds
+ * `查询`, `询天` and `天气`. The whole term stays for `+term` and exact matches.
+ */
+function splitCjk(term: string): string[] {
+  const text = term.replace(/^\+/, '');
+  if (!CJK_RUN.test(text)) return [];
+  return text
+    .split(CJK_RUN)
+    .flatMap((part) => {
+      if (!CJK_RUN.test(part)) {
+        // Signs at the edges belong to the sentence, except in `c++` and `c#`.
+        const word = part
+          .replace(/^[^\p{L}\p{N}]+/u, '')
+          .replace(/(?<=[\p{L}\p{N}]{2})[^\p{L}\p{N}]+$/u, '');
+        return normalizeSearchTerm(word) ?? [];
+      }
+      const chars = Array.from(part);
+      return chars.slice(1).map((char, i) => chars[i] + char);
+    })
+    .filter((part) => part !== text);
 }
 
 function normalizeSearchTerm(raw: string): string | null {
@@ -637,7 +671,8 @@ function normalizeSearchTerm(raw: string): string | null {
     /^[^\p{L}\p{N}_.+#-]+|[^\p{L}\p{N}_.+#-]+$/gu,
     '',
   );
-  if (normalized.length < 2 || TOOL_SEARCH_STOP_WORDS.has(normalized)) {
+  const isShort = normalized.length < 2 && !CJK_RUN.test(normalized);
+  if (isShort || TOOL_SEARCH_STOP_WORDS.has(normalized)) {
     return null;
   }
   return required ? `+${normalized}` : normalized;
@@ -667,8 +702,7 @@ export function scoreTool(tool: AnyDeclarativeTool, terms: string[]): number {
   const isMcp = tool instanceof DiscoveredMCPTool;
   const nameLower = tool.name.toLowerCase();
   const descLower = (tool.description ?? '').toLowerCase();
-  const hintLower = (tool.searchHint ?? '').toLowerCase();
-  const hintParts = hintLower ? hintLower.split(/\s+/g).filter(Boolean) : [];
+  const hintParts = tokenize(tool.searchHint ?? '');
 
   let total = 0;
   for (const term of terms) {
