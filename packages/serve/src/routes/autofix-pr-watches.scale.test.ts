@@ -59,6 +59,14 @@ const pathProbe = vi.hoisted(() => ({
   relativeCalls: [] as Array<[string, string]>,
 }));
 
+vi.mock('./autofix-pr-watches-observer.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('./autofix-pr-watches-observer.js')
+  >()),
+  supportsColdWorktreeWatch: async () => false,
+  startColdWorktreeWatch: async () => null,
+}));
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {

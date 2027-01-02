@@ -37,14 +37,24 @@ import {
   computeWatchesViewEtag,
   hasObservedWatchNames,
   HOT_WORKTREE_GRACE_MS,
+  isColdWorktreeRecord,
   observeWorktreeRecord,
+  pathsWithoutMembershipChanges,
   RACY_TMP_DIR_WINDOW_MS,
   resolveWorktreeRealPathsIncremental,
+  retainVerifiedColdWatches,
   unobservableWorktreeRecord,
   validateWatchFileSigs,
   validateWorktreeRecord,
   type CachedWorktreeRecord,
 } from './autofix-pr-watches-cache.js';
+import {
+  matchesColdWatchRevisions,
+  snapshotColdWatchRevisions,
+  startColdWorktreeWatch,
+  supportsColdWorktreeWatch,
+  type ColdWorktreeWatch,
+} from './autofix-pr-watches-observer.js';
 import {
   WorkspaceGenerationClosedError,
   type WorkspaceEntry,
@@ -74,16 +84,8 @@ const WORKTREE_SCAN_CONCURRENCY = 16;
 const BATCH_CLONE_CONCURRENCY = 4;
 const MAX_GIT_POINTER_BYTES = 4096;
 /**
- * Hard ceiling on a cached snapshot's age, not the freshness signal: every hit
- * re-validates clone membership, each worktree's watch-state file names, and
- * every watch file's stat signature. It only backstops changes that validation
- * does not observe: an in-place edit keeping inode, size, mtime and ctime on a
- * coarse-granularity filesystem, or a change that makes git itself refuse the
- * repository while every recorded signature stays put.
- *
- * Five times the Web Shell's slowest ambient cadence
- * (`AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS = 60_000`), so steady polling lands
- * inside the window instead of expiring on every poll.
+ * Five Web Shell background polling intervals. The absolute expiry recovers
+ * changes that warm validation misses, including dropped filesystem events.
  */
 export const AUTOFIX_PR_WATCHES_CACHE_TTL_MS = 300_000;
 const MAX_CLONE_CACHE_ENTRIES = 64;
@@ -130,11 +132,17 @@ interface CachedCloneWatchesEntry {
   realWorktrees: string[];
   worktreeRecords: CachedWorktreeRecord[];
   worktreeByPath: Map<string, CachedWorktreeRecord>;
+  coldWatches: Map<string, ColdWorktreeWatch | null>;
   worktreesDirSig: string;
   watchFileSigs: ObservedWatchFileSig[];
   baseView: AutofixPrWatchesView;
   watchTimeInputs: WatchTimeInputs[];
   expiresAt: number;
+}
+
+interface CloneWatchesRead {
+  entry: CachedCloneWatchesEntry | undefined;
+  revisions: ReadonlyMap<ColdWorktreeWatch, number>;
 }
 
 interface ValidationRunResult {
@@ -148,7 +156,10 @@ interface ValidationRunResult {
 // requested worktrees' `.qwen/tmp` (plus cold worktrees once their short reuse
 // window elapses), and every observed watch file's stat signature plus the TTL
 // ceiling before serving a time-refreshed view.
-const inFlightCloneScans = new Map<string, Promise<CloneScanResult>>();
+const inFlightCloneScans = new Map<
+  string,
+  { before: CloneWatchesRead; pending: Promise<CloneScanResult> }
+>();
 const inFlightCloneValidations = new WeakMap<
   CachedCloneWatchesEntry,
   Promise<ValidationRunResult>
@@ -157,8 +168,15 @@ const cloneWatchesCache = new Map<string, CachedCloneWatchesEntry>();
 const nonGitWorkspaceCache = new Map<string, number>();
 const NON_GIT_WORKSPACE_CACHE_MAX_ENTRIES = 128;
 
+function evictCloneWatches(commonDir: string): void {
+  const entry = cloneWatchesCache.get(commonDir);
+  if (entry === undefined) return;
+  cloneWatchesCache.delete(commonDir);
+  for (const watch of entry.coldWatches.values()) watch?.close();
+}
+
 export function clearAutofixPrWatchesCacheForTesting(): void {
-  cloneWatchesCache.clear();
+  for (const key of cloneWatchesCache.keys()) evictCloneWatches(key);
   nonGitWorkspaceCache.clear();
 }
 
@@ -254,17 +272,60 @@ async function scanCloneWatchesAsync(
   return runStatusFromRecords(worktrees, records, tmpNamesOk);
 }
 
-function coalesceCloneScan(worktrees: string[]): Promise<CloneScanResult> {
+function coalesceCloneScan(
+  worktrees: string[],
+  before: CloneWatchesRead = { entry: undefined, revisions: new Map() },
+): Promise<CloneScanResult> {
   const key = worktrees.join('\0');
   const existing = inFlightCloneScans.get(key);
-  if (existing) return existing;
+  if (
+    existing &&
+    existing.before.entry === before.entry &&
+    matchesColdWatchRevisions(existing.before.revisions, before.revisions)
+  ) {
+    return existing.pending;
+  }
   const pending = scanCloneWatchesAsync(worktrees).finally(() => {
-    if (inFlightCloneScans.get(key) === pending) {
+    if (inFlightCloneScans.get(key)?.pending === pending)
       inFlightCloneScans.delete(key);
-    }
   });
-  inFlightCloneScans.set(key, pending);
+  inFlightCloneScans.set(key, { before, pending });
   return pending;
+}
+
+function hasPendingColdWatch(entry: CachedCloneWatchesEntry): boolean {
+  for (const watch of entry.coldWatches.values()) {
+    if (watch && watch.revision !== watch.verifiedRevision) return true;
+  }
+  return false;
+}
+
+async function validateCloneWorktree(
+  entry: CachedCloneWatchesEntry,
+  record: CachedWorktreeRecord,
+  forceRead = false,
+): Promise<boolean> {
+  const watch = entry.coldWatches.get(record.worktree);
+  const revision = watch?.revision;
+  const valid = await validateWorktreeRecord(
+    record,
+    forceRead || (watch != null && revision !== watch.verifiedRevision),
+  );
+  if (!valid || revision !== watch?.revision) return false;
+  if (
+    watch &&
+    !watch.membershipChanged &&
+    cloneWatchesCache.get(entry.commonDir) === entry
+  ) {
+    if (watch.failed || watch.rearm) {
+      watch.close();
+      if (watch.failed) entry.coldWatches.set(record.worktree, null);
+      else entry.coldWatches.delete(record.worktree);
+    } else {
+      watch.verifiedRevision = watch.revision;
+    }
+  }
+  return true;
 }
 
 async function validateCachedCloneEntry(
@@ -286,8 +347,43 @@ async function validateCachedCloneEntry(
   }
 
   const recordsToValidate = entry.worktreeRecords.filter(
-    (record, idx) => !canSkipColdValidation(record, idx === 0, startedAtMs),
+    (record, idx) =>
+      !canSkipColdValidation(
+        record,
+        idx === 0,
+        startedAtMs,
+        entry.coldWatches.get(record.worktree),
+      ),
   );
+  const candidates = new Set(
+    recordsToValidate
+      .filter(
+        (record) =>
+          record.realPath === record.worktree &&
+          !entry.coldWatches.has(record.worktree) &&
+          isColdWorktreeRecord(
+            record,
+            record === entry.worktreeRecords[0],
+            startedAtMs,
+          ),
+      )
+      .map((record) => record.worktree),
+  );
+  const vouched =
+    candidates.size > 0 && (await supportsColdWorktreeWatch(entry.commonDir))
+      ? new Set(
+          await autofixPrState.vouchedScanRootsAsync(entry.worktrees, {
+            onlyRoots: candidates,
+          }),
+        )
+      : new Set<string>();
+
+  if (vouched.size > 0) {
+    for (const [key, cached] of cloneWatchesCache) {
+      if (cached !== entry && startedAtMs >= cached.expiresAt)
+        evictCloneWatches(key);
+    }
+  }
 
   let mismatched = false;
   const shouldStop = () => mismatched;
@@ -295,7 +391,21 @@ async function validateCachedCloneEntry(
     recordsToValidate,
     WORKTREE_SCAN_CONCURRENCY,
     async (record) => {
-      if (!(await validateWorktreeRecord(record))) {
+      if (candidates.has(record.worktree)) {
+        const watch = vouched.has(record.worktree)
+          ? await startColdWorktreeWatch(record.worktree)
+          : null;
+        if (cloneWatchesCache.get(entry.commonDir) !== entry) {
+          watch?.close();
+          mismatched = true;
+          return;
+        }
+        entry.coldWatches.set(record.worktree, watch);
+      }
+      if (
+        entry.coldWatches.get(record.worktree)?.membershipChanged ||
+        !(await validateCloneWorktree(entry, record))
+      ) {
         mismatched = true;
         return;
       }
@@ -312,7 +422,10 @@ async function validateCachedCloneEntry(
   ) {
     mismatched = true;
   }
-  return { valid: !mismatched, validatedRecords };
+  return {
+    valid: !mismatched && !hasPendingColdWatch(entry),
+    validatedRecords,
+  };
 }
 
 function coalesceCloneValidation(
@@ -349,10 +462,7 @@ async function tryReadCachedCloneWatches(
   const entry = cloneWatchesCache.get(commonDir);
   if (!entry) return null;
   const now = Date.now();
-  if (now >= entry.expiresAt) {
-    cloneWatchesCache.delete(commonDir);
-    return null;
-  }
+  if (now >= entry.expiresAt) return null;
   const matchesRequested = createRequestedCwdMatcher(requestedRealCwds);
   if (!entry.realWorktrees.some((wt) => matchesRequested(wt))) {
     return null;
@@ -379,7 +489,14 @@ async function tryReadCachedCloneWatches(
       skippedRequested,
       WORKTREE_SCAN_CONCURRENCY,
       async (record) => {
-        if (!(await validateWorktreeRecord(record))) {
+        if (
+          entry.coldWatches.get(record.worktree)?.membershipChanged ||
+          !(await validateCloneWorktree(
+            entry,
+            record,
+            Boolean(entry.coldWatches.get(record.worktree)),
+          ))
+        ) {
           mismatched = true;
         }
       },
@@ -390,6 +507,7 @@ async function tryReadCachedCloneWatches(
     }
   }
 
+  if (hasPendingColdWatch(entry)) return null;
   touchLru(cloneWatchesCache, commonDir, entry);
   return {
     view: buildTimeRefreshedView(entry),
@@ -400,13 +518,11 @@ async function tryReadCachedCloneWatches(
 function getReusableIncrementalBase(
   commonDir: string,
   worktrees: readonly string[],
+  before: CloneWatchesRead,
 ): CachedCloneWatchesEntry | undefined {
-  const entry = cloneWatchesCache.get(commonDir);
-  if (!entry) return undefined;
-  if (Date.now() >= entry.expiresAt) {
-    cloneWatchesCache.delete(commonDir);
-    return undefined;
-  }
+  const entry = before.entry;
+  if (!entry || cloneWatchesCache.get(commonDir) !== entry) return undefined;
+  if (Date.now() >= entry.expiresAt) return undefined;
   if (
     worktrees.length === 0 ||
     entry.worktrees.length === 0 ||
@@ -415,6 +531,17 @@ function getReusableIncrementalBase(
     return undefined;
   }
   return entry;
+}
+
+function readCloneBeforeListing(
+  commonDir: string | undefined,
+): CloneWatchesRead {
+  const entry =
+    commonDir === undefined ? undefined : cloneWatchesCache.get(commonDir);
+  return {
+    entry,
+    revisions: snapshotColdWatchRevisions(entry?.coldWatches.values()),
+  };
 }
 
 /**
@@ -432,6 +559,13 @@ async function refreshCloneWatchesIncremental(params: {
 }): Promise<CloneScanResult> {
   const { commonDir, worktrees, prevEntry, requestedRealCwds } = params;
   const nowMs = Date.now();
+  const startingWatchRevisions = snapshotColdWatchRevisions(
+    prevEntry.coldWatches.values(),
+  );
+  const receivedEventDuringScan = () =>
+    [...prevEntry.coldWatches.values()].some(
+      (watch) => watch && startingWatchRevisions.get(watch) !== watch.revision,
+    );
   const nextSet = new Set(worktrees);
   const matchesRequested =
     requestedRealCwds !== undefined
@@ -454,10 +588,14 @@ async function refreshCloneWatchesIncremental(params: {
     WORKTREE_SCAN_CONCURRENCY,
     async (wt, idx) => {
       const prevRecord = prevEntry.worktreeByPath.get(wt);
+      const membershipChanged =
+        prevEntry.coldWatches.get(wt)?.membershipChanged;
       let preResolvedRealPath =
         params.realPathByWorktree !== undefined
           ? params.realPathByWorktree.get(wt)
-          : prevRecord?.realPath;
+          : membershipChanged
+            ? undefined
+            : prevRecord?.realPath;
       // A worktree recorded while prunable has no realPath; it may have
       // reappeared since, and a direct query from it must recognize itself.
       if (prevRecord && preResolvedRealPath === undefined) {
@@ -493,16 +631,30 @@ async function refreshCloneWatchesIncremental(params: {
 
       const candidate = cloneWorktreeRecord(prevRecord);
       if (
-        candidate.realPath === undefined &&
-        preResolvedRealPath !== undefined
+        membershipChanged ||
+        (candidate.realPath === undefined && preResolvedRealPath !== undefined)
       ) {
         candidate.realPath = preResolvedRealPath;
       }
-      if (!isRequested && canSkipColdValidation(prevRecord, idx === 0, nowMs)) {
+      if (
+        !isRequested &&
+        canSkipColdValidation(
+          prevRecord,
+          idx === 0,
+          nowMs,
+          prevEntry.coldWatches.get(wt),
+        )
+      ) {
         nextRecords[idx] = candidate;
         return;
       }
-      if (await validateWorktreeRecord(candidate)) {
+      if (
+        await validateCloneWorktree(
+          prevEntry,
+          candidate,
+          isRequested && Boolean(prevEntry.coldWatches.get(wt)),
+        )
+      ) {
         nextRecords[idx] = candidate;
         return;
       }
@@ -533,7 +685,11 @@ async function refreshCloneWatchesIncremental(params: {
       validateWatchFileSigs(prevEntry.watchFileSigs, WORKTREE_SCAN_CONCURRENCY),
       resolveGitCommonDirAsync(worktrees[0]!),
     ]);
-    if (watchSigsOk && primary?.commonDir === commonDir) {
+    if (
+      watchSigsOk &&
+      primary?.commonDir === commonDir &&
+      !receivedEventDuringScan()
+    ) {
       const reusedView = buildTimeRefreshedView(prevEntry);
       return {
         snapshot: {
@@ -553,16 +709,14 @@ async function refreshCloneWatchesIncremental(params: {
     }
     if (primary?.commonDir !== commonDir) {
       if (cloneWatchesCache.get(commonDir) === prevEntry) {
-        cloneWatchesCache.delete(commonDir);
+        evictCloneWatches(commonDir);
       }
     }
   }
 
-  const rescanned = await runStatusFromRecords(
-    worktrees,
-    nextRecords,
-    tmpNamesOk,
-  );
+  const rescanned = receivedEventDuringScan()
+    ? await scanCloneWatchesAsync(worktrees)
+    : await runStatusFromRecords(worktrees, nextRecords, tmpNamesOk);
   return {
     ...rescanned,
     expiresAtOverride: prevEntry.expiresAt,
@@ -592,14 +746,20 @@ async function maybeStoreCloneWatches(params: {
   scan: CloneScanResult;
   view: AutofixPrWatchesView;
   containedCwd?: string;
+  before: CloneWatchesRead;
 }): Promise<void> {
-  const { worktreesDirSigBefore, scan, incrementalBase } = params;
+  const { worktreesDirSigBefore, scan, incrementalBase, before } = params;
+  const current = before.entry;
+  if (cloneWatchesCache.get(params.commonDir) !== current) return;
+  const expiredBase =
+    current && Date.now() >= current.expiresAt ? current : undefined;
+  const base = incrementalBase ?? expiredBase;
   const evictStaleBase = () => {
     if (
-      incrementalBase !== undefined &&
-      cloneWatchesCache.get(params.commonDir) === incrementalBase
+      base !== undefined &&
+      cloneWatchesCache.get(params.commonDir) === base
     ) {
-      cloneWatchesCache.delete(params.commonDir);
+      evictCloneWatches(params.commonDir);
     }
   };
   if (
@@ -620,7 +780,10 @@ async function maybeStoreCloneWatches(params: {
         })
       : resolveWorktreeRealPathsIncremental(
           params.worktrees,
-          incrementalBase?.worktreeByPath,
+          pathsWithoutMembershipChanges(
+            incrementalBase?.worktreeByPath,
+            incrementalBase?.coldWatches,
+          ),
           WORKTREE_SCAN_CONCURRENCY,
         ),
     scan.verifiedCommonDir === params.commonDir
@@ -652,8 +815,30 @@ async function maybeStoreCloneWatches(params: {
   ) {
     return;
   }
+  const retained =
+    expiredBase && !incrementalBase
+      ? await retainVerifiedColdWatches(
+          recordsWithRealPaths,
+          expiredBase.coldWatches,
+          WORKTREE_SCAN_CONCURRENCY,
+        )
+      : undefined;
+  if (
+    cloneWatchesCache.get(params.commonDir) !== current ||
+    [...(base?.coldWatches.values() ?? [])].some(
+      (watch) =>
+        watch &&
+        (retained !== undefined || watch.membershipChanged) &&
+        before.revisions.get(watch) !== watch.revision,
+    )
+  ) {
+    return;
+  }
   storeCachedCloneWatches({
     commonDir: params.commonDir,
+    base,
+    retained,
+    priorWatchRevisions: before.revisions,
     worktrees: [...params.worktrees],
     realWorktrees: storedRealWorktrees,
     worktreeRecords: recordsWithRealPaths,
@@ -667,6 +852,9 @@ async function maybeStoreCloneWatches(params: {
 
 function storeCachedCloneWatches(params: {
   commonDir: string;
+  base?: CachedCloneWatchesEntry;
+  retained?: ReadonlySet<string>;
+  priorWatchRevisions: ReadonlyMap<ColdWorktreeWatch, number>;
   worktrees: string[];
   realWorktrees: string[];
   worktreeRecords: CachedWorktreeRecord[];
@@ -679,23 +867,40 @@ function storeCachedCloneWatches(params: {
   for (const record of params.worktreeRecords) {
     worktreeByPath.set(record.worktree, record);
   }
-  setBoundedLru(
-    cloneWatchesCache,
-    params.commonDir,
-    {
-      commonDir: params.commonDir,
-      worktrees: params.worktrees,
-      realWorktrees: params.realWorktrees,
-      worktreeRecords: params.worktreeRecords,
-      worktreeByPath,
-      worktreesDirSig: params.worktreesDirSig,
-      watchFileSigs: params.snapshot.observedFileSigs,
-      baseView: params.view,
-      watchTimeInputs: params.snapshot.watchTimeInputs,
-      expiresAt: params.expiresAt,
-    },
-    MAX_CLONE_CACHE_ENTRIES,
-  );
+  const coldWatches =
+    params.base?.coldWatches ?? new Map<string, ColdWorktreeWatch | null>();
+  for (const [worktree, watch] of coldWatches) {
+    const record = worktreeByPath.get(worktree);
+    if (
+      !record ||
+      hasObservedWatchNames(record.tmp) ||
+      record.realPath !== worktree ||
+      (params.retained !== undefined && !params.retained.has(worktree)) ||
+      (watch?.membershipChanged &&
+        params.priorWatchRevisions.get(watch) === watch.revision)
+    ) {
+      watch?.close();
+      coldWatches.delete(worktree);
+    }
+  }
+  if (!params.base) evictCloneWatches(params.commonDir);
+  touchLru(cloneWatchesCache, params.commonDir, {
+    commonDir: params.commonDir,
+    worktrees: params.worktrees,
+    realWorktrees: params.realWorktrees,
+    worktreeRecords: params.worktreeRecords,
+    worktreeByPath,
+    coldWatches,
+    worktreesDirSig: params.worktreesDirSig,
+    watchFileSigs: params.snapshot.observedFileSigs,
+    baseView: params.view,
+    watchTimeInputs: params.snapshot.watchTimeInputs,
+    expiresAt: params.expiresAt,
+  });
+  if (cloneWatchesCache.size > MAX_CLONE_CACHE_ENTRIES) {
+    const oldest = cloneWatchesCache.keys().next().value;
+    if (oldest !== undefined) evictCloneWatches(oldest);
+  }
 }
 
 /**
@@ -1226,11 +1431,12 @@ export async function listAutofixPrWatches(
   const worktreesDirSigBefore = commonDir
     ? await statSigAsync(join(commonDir, 'worktrees'), false).catch(() => null)
     : null;
+  const before = readCloneBeforeListing(commonDir);
   const worktrees = await cloneWorktreesOf(cwd);
   assertGenerationOpen?.();
   if (worktrees.length === 0) {
-    if (commonDir) {
-      cloneWatchesCache.delete(commonDir);
+    if (commonDir && cloneWatchesCache.get(commonDir) === before.entry) {
+      evictCloneWatches(commonDir);
     }
     if (resolved?.definitelyNotRepo) {
       recordConfirmedNonGitWorkspace(resolved.realCwd);
@@ -1245,7 +1451,7 @@ export async function listAutofixPrWatches(
   }
   const incrementalBase =
     commonDir !== undefined
-      ? getReusableIncrementalBase(commonDir, worktrees)
+      ? getReusableIncrementalBase(commonDir, worktrees, before)
       : undefined;
   const scan =
     incrementalBase !== undefined && commonDir !== undefined
@@ -1255,7 +1461,7 @@ export async function listAutofixPrWatches(
           prevEntry: incrementalBase,
           requestedRealCwds: resolved?.realCwd ? [resolved.realCwd] : undefined,
         })
-      : await coalesceCloneScan(worktrees);
+      : await coalesceCloneScan(worktrees, before);
   assertGenerationOpen?.();
   const view =
     scan.reusedView ?? buildWatchesView(worktrees, scan.snapshot.outcome);
@@ -1269,6 +1475,7 @@ export async function listAutofixPrWatches(
       scan,
       view,
       containedCwd: resolved.realCwd,
+      before,
     });
   }
   return view;
@@ -1623,10 +1830,13 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
             join(commonDir, 'worktrees'),
             false,
           ).catch(() => null);
+          const before = readCloneBeforeListing(commonDir);
           const worktrees = await cloneWorktreesOf(rep.runtime.workspaceCwd);
           if (controller.signal.aborted) return;
           if (worktrees.length === 0) {
-            cloneWatchesCache.delete(commonDir);
+            if (cloneWatchesCache.get(commonDir) === before.entry) {
+              evictCloneWatches(commonDir);
+            }
             recordAvailable(rep, { v: 1, available: false, watches: [] });
             for (const other of live.slice(1)) {
               await runIndividual(other);
@@ -1650,11 +1860,15 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           const incrementalBase = getReusableIncrementalBase(
             commonDir,
             worktrees,
+            before,
           );
           const { realPathByWorktree, realWorktrees } =
             await resolveWorktreeRealPathsIncremental(
               worktrees,
-              incrementalBase?.worktreeByPath,
+              pathsWithoutMembershipChanges(
+                incrementalBase?.worktreeByPath,
+                incrementalBase?.coldWatches,
+              ),
               WORKTREE_SCAN_CONCURRENCY,
             );
 
@@ -1685,7 +1899,7 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
                     requestedRealCwds: verifiedRealCwds,
                     realPathByWorktree,
                   })
-                : await coalesceCloneScan(worktrees);
+                : await coalesceCloneScan(worktrees, before);
               if (!controller.signal.aborted) {
                 const view =
                   scan.reusedView ??
@@ -1697,6 +1911,7 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
                   realPathByWorktree,
                   incrementalBase,
                   worktreesDirSigBefore,
+                  before,
                   scan,
                   view,
                 });
