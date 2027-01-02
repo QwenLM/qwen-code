@@ -36,8 +36,20 @@ export interface WorkerWorkspaceMessages {
   readonly remoteWorkerBadge: string;
   readonly statusOnline: string;
   readonly statusDraining: string;
+  readonly statusUnknown: string;
+  readonly statusUnknownLastKnown: (lastKnownLabel: string) => string;
   readonly statusOffline: string;
   readonly statusRevoked: string;
+  readonly versionOutdatedBadge: string;
+  readonly versionTooltip: (
+    versionLabel: string,
+    protocolVersion: number,
+  ) => string;
+  readonly versionOutdatedTooltip: (
+    versionLabel: string,
+    expectedLabel: string,
+    protocolVersion: number,
+  ) => string;
   readonly statusBusy: string;
   readonly badgeStatusSuffix: (statusLabel: string) => string;
   readonly capacitySessions: (
@@ -107,8 +119,16 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: 'Remote worker',
   statusOnline: 'Online',
   statusDraining: 'Draining',
+  statusUnknown: 'Unknown',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `Status unavailable · last known: ${lastKnownLabel}`,
   statusOffline: 'Offline',
   statusRevoked: 'Revoked',
+  versionOutdatedBadge: 'Update recommended',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `Worker ${versionLabel} · protocol v${protocolVersion}`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `Worker ${versionLabel} (protocol v${protocolVersion}) is older than local Managed Agent ${expectedLabel}. Update qwen on the worker host and restart it.`,
   statusBusy: 'Busy',
   badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} sessions`,
@@ -130,8 +150,7 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
       ? `${label}, remote worker workspace on ${nodeName}`
       : `${label}, remote worker workspace`,
   ariaLocalWorkspace: (label) => `${label}, local workspace on this machine`,
-  nodeLookupFailed:
-    'Could not refresh remote worker nodes. You can still add a local workspace.',
+  nodeLookupFailed: 'Could not refresh remote worker nodes.',
   standaloneRemoteHostLabel: 'Remote worker',
   standaloneRemotePathLabel: 'Remote path',
   standaloneLocalHostLabel: 'This machine',
@@ -175,8 +194,16 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: '远程节点',
   statusOnline: '在线',
   statusDraining: '排空中',
+  statusUnknown: '未知',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `状态暂不可用 · 上次已知：${lastKnownLabel}`,
   statusOffline: '离线',
   statusRevoked: '已吊销',
+  versionOutdatedBadge: '建议升级',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `Worker ${versionLabel} · 协议 v${protocolVersion}`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `Worker ${versionLabel}（协议 v${protocolVersion}）低于当前本地 Managed Agent ${expectedLabel}，建议在 Worker 主机升级 qwen 并重启。`,
   statusBusy: '忙碌',
   badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} 会话`,
@@ -198,7 +225,7 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
       ? `${label}，远程 Worker 工作区，位于 ${nodeName}`
       : `${label}，远程 Worker 工作区`,
   ariaLocalWorkspace: (label) => `${label}，本机工作区`,
-  nodeLookupFailed: '刷新远程 Worker 节点失败，仍可正常添加本机工作区。',
+  nodeLookupFailed: '刷新远程 Worker 节点失败。',
   standaloneRemoteHostLabel: '远程节点',
   standaloneRemotePathLabel: '远程路径',
   standaloneLocalHostLabel: '本机',
@@ -242,8 +269,16 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: '遠端節點',
   statusOnline: '線上',
   statusDraining: '排空中',
+  statusUnknown: '未知',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `狀態暫不可用 · 上次已知：${lastKnownLabel}`,
   statusOffline: '離線',
   statusRevoked: '已撤銷',
+  versionOutdatedBadge: '建議升級',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `Worker ${versionLabel} · 協定 v${protocolVersion}`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `Worker ${versionLabel}（協定 v${protocolVersion}）低於目前本機 Managed Agent ${expectedLabel}，建議在 Worker 主機升級 qwen 並重啟。`,
   statusBusy: '忙碌',
   badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} 會話`,
@@ -265,7 +300,7 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
       ? `${label}，遠端 Worker 工作區，位於 ${nodeName}`
       : `${label}，遠端 Worker 工作區`,
   ariaLocalWorkspace: (label) => `${label}，本機工作區`,
-  nodeLookupFailed: '重新整理遠端 Worker 節點失敗，仍可正常新增本機工作區。',
+  nodeLookupFailed: '重新整理遠端 Worker 節點失敗。',
   standaloneRemoteHostLabel: '遠端節點',
   standaloneRemotePathLabel: '遠端路徑',
   standaloneLocalHostLabel: '本機',
@@ -310,8 +345,16 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: 'リモート Worker',
   statusOnline: 'オンライン',
   statusDraining: 'ドレイン中',
+  statusUnknown: '不明',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `状態を取得できません · 前回確認: ${lastKnownLabel}`,
   statusOffline: 'オフライン',
   statusRevoked: '失効済み',
+  versionOutdatedBadge: 'アップデート推奨',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `ワーカー ${versionLabel} · プロトコル v${protocolVersion}`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `ワーカー ${versionLabel}（プロトコル v${protocolVersion}）はローカル Managed Agent ${expectedLabel} より古いため、ワーカーホストで qwen を更新して再起動してください。`,
   statusBusy: 'ビジー',
   badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} セッション`,
@@ -333,8 +376,7 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
       ? `${label}、${nodeName} 上のリモート Worker ワークスペース`
       : `${label}、リモート Worker ワークスペース`,
   ariaLocalWorkspace: (label) => `${label}、このマシンのローカルワークスペース`,
-  nodeLookupFailed:
-    'リモート Worker ノードを更新できませんでした。ローカルワークスペースは引き続き追加できます。',
+  nodeLookupFailed: 'リモート Worker ノードを更新できませんでした。',
   standaloneRemoteHostLabel: 'リモート Worker',
   standaloneRemotePathLabel: 'リモートパス',
   standaloneLocalHostLabel: 'このマシン',
@@ -380,8 +422,16 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: 'Удалённый узел',
   statusOnline: 'В сети',
   statusDraining: 'Освобождается',
+  statusUnknown: 'Неизвестно',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `Статус недоступен · последнее известное состояние: ${lastKnownLabel}`,
   statusOffline: 'Не в сети',
   statusRevoked: 'Отозван',
+  versionOutdatedBadge: 'Рекомендуется обновление',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `Воркер ${versionLabel} · протокол v${protocolVersion}`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `Воркер ${versionLabel} (протокол v${protocolVersion}) старше локального Managed Agent ${expectedLabel}. Обновите qwen на хосте воркера и перезапустите его.`,
   statusBusy: 'Занят',
   badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} сеансов`,
@@ -404,8 +454,7 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
       : `${label}, удалённая рабочая область Worker`,
   ariaLocalWorkspace: (label) =>
     `${label}, локальная рабочая область на этом компьютере`,
-  nodeLookupFailed:
-    'Не удалось обновить список удалённых узлов Worker. Вы по-прежнему можете добавить локальную рабочую область.',
+  nodeLookupFailed: 'Не удалось обновить список удалённых узлов Worker.',
   standaloneRemoteHostLabel: 'Удалённый Worker',
   standaloneRemotePathLabel: 'Удалённый путь',
   standaloneLocalHostLabel: 'Этот компьютер',
@@ -450,8 +499,16 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   remoteWorkerBadge: 'عقدة بعيدة',
   statusOnline: 'متصل',
   statusDraining: 'جارٍ التفريغ',
+  statusUnknown: 'غير معروف',
+  statusUnknownLastKnown: (lastKnownLabel) =>
+    `الحالة غير متاحة · آخر حالة معروفة: ${lastKnownLabel}`,
   statusOffline: 'غير متصل',
   statusRevoked: 'ملغى',
+  versionOutdatedBadge: 'يوصى بالتحديث',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `العامل \u2066${versionLabel}\u2069 · البروتوكول \u2066v${protocolVersion}\u2069`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `العامل \u2066${versionLabel}\u2069 (البروتوكول \u2066v${protocolVersion}\u2069) أقدم من Managed Agent المحلي \u2066${expectedLabel}\u2069. حدّث qwen على مضيف العامل ثم أعد تشغيله.`,
   statusBusy: 'مشغول',
   badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} جلسات`,
@@ -473,8 +530,7 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
       ? `${label}، مساحة عمل Worker بعيدة على ${nodeName}`
       : `${label}، مساحة عمل Worker بعيدة`,
   ariaLocalWorkspace: (label) => `${label}، مساحة عمل محلية على هذا الجهاز`,
-  nodeLookupFailed:
-    'تعذر تحديث عقد Worker البعيدة. لا يزال بإمكانك إضافة مساحة عمل محلية.',
+  nodeLookupFailed: 'تعذر تحديث عقد Worker البعيدة.',
   standaloneRemoteHostLabel: 'Worker بعيد',
   standaloneRemotePathLabel: 'المسار البعيد',
   standaloneLocalHostLabel: 'هذا الجهاز',

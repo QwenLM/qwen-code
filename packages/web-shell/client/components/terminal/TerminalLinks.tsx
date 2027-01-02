@@ -170,7 +170,6 @@ export function TerminalLinks({
       type="button"
       size="sm"
       variant="outline"
-      data-terminal-link-action=""
       className="h-auto max-w-full whitespace-normal break-all text-left"
       onClick={() => {
         if (term.getSelection() === selection) link.open();

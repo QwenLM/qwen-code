@@ -9,11 +9,8 @@ import type { TerminalLinkActions } from './TerminalLinks';
 import type { Terminal } from '@xterm/xterm';
 import { Button } from '../ui/button';
 import { TerminalToolbar } from './TerminalToolbar';
-import {
-  TerminalSelection,
-  TerminalPreview,
-  type TerminalBridge,
-} from './TerminalAi';
+import { TerminalPreview, type TerminalBridge } from './TerminalAi';
+import { TerminalSelection } from './TerminalSelection';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { usePresetId } from '../../themeContext';
 import { presets } from '../../themes/presets';
@@ -166,7 +163,9 @@ export function TerminalPanel({
     | 'exited'
   >('connecting');
   const [exitCode, setExitCode] = useState('?');
+  const [checkingAvailability, setCheckingAvailability] = useState(false);
   const [term, setTerm] = useState<Terminal | null>(null);
+  const [overlayCopiedSignal, setOverlayCopiedSignal] = useState(0);
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
@@ -214,6 +213,7 @@ export function TerminalPanel({
     }
     const container = containerRef.current;
     if (!container) return;
+    setCheckingAvailability(false);
 
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -332,7 +332,6 @@ export function TerminalPanel({
       const attempt = ++connectionAttempt;
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
-      setStatus('connecting');
 
       ws.onopen = () => {
         if (releaseRequested) {
@@ -398,11 +397,25 @@ export function TerminalPanel({
         reconnectTimer = undefined;
       }
       reconnectDelay = RECONNECT_INITIAL_MS;
+      const pending = wsRef.current;
+      if (pending) {
+        wsRef.current = null;
+        pending.close();
+      }
       connect();
     };
+    let checkingProbe = false;
     retryRef.current = () => {
       if (availability && availability.getSnapshot() !== 'available') {
-        void availability.check(true);
+        if (checkingProbe) return;
+        checkingProbe = true;
+        setCheckingAvailability(true);
+        void Promise.resolve(availability.check(true))
+          .catch(() => {})
+          .finally(() => {
+            checkingProbe = false;
+            if (!disposed) setCheckingAvailability(false);
+          });
         return;
       }
       reconnectNow();
@@ -521,6 +534,7 @@ export function TerminalPanel({
           active={active}
           status={status}
           scopeRef={panelRef}
+          onOverlayCopied={() => setOverlayCopiedSignal((value) => value + 1)}
         >
           <span role="status" data-terminal-status={status}>
             {status === 'exited'
@@ -531,6 +545,7 @@ export function TerminalPanel({
             <Button
               size="xs"
               variant="outline"
+              disabled={checkingAvailability}
               onClick={() => retryRef.current?.()}
             >
               {t('common.retry')}
@@ -621,6 +636,7 @@ export function TerminalPanel({
                 <TerminalSelection
                   term={term}
                   composer={bridge?.composer}
+                  copiedSignal={overlayCopiedSignal}
                   links={links}
                 />
               )

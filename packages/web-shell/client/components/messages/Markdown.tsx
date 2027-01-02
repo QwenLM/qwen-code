@@ -47,6 +47,11 @@ import {
 } from '../../customization';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
+import {
+  indexLargeTable,
+  PagedMarkdownTable,
+  TableImageFailures,
+} from './PagedMarkdownTable';
 import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
 import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
@@ -636,7 +641,9 @@ function CodeBlock({
     extractRawFenceLanguage(className),
   );
   const code = String(children).replace(/\n$/, '');
-  const terminalCommand = normalizeTerminalCommand(code);
+  const terminalCommand = Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang)
+    ? normalizeTerminalCommand(code, lang as ShellKind | 'fish')
+    : '';
   const presetId = usePresetId();
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';
@@ -1153,10 +1160,21 @@ type ProxiedBlobState =
   | { key: string; kind: 'loaded'; objectUrl: string }
   | { key: string; kind: 'failed' };
 
-function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+function tableImageText(src: string, alt: string, failed = false) {
+  if (isLocalFilePath(src)) return safeDecodePath(src);
+  if (!failed && isSafeImageSrc(src)) return '';
+  return alt || (/^data:/i.test(src) ? '' : src);
+}
+
+function MarkdownImage({
+  src,
+  alt,
+  node,
+}: { src?: string; alt?: string } & ExtraProps) {
   const renderMode = useTranscriptRenderMode();
   const proxyConfig = useImageProxyConfig();
   const { t } = useI18n();
+  const failures = useContext(TableImageFailures);
   const [failedSrc, setFailedSrc] = useState<string>();
   const [blobState, setBlobState] = useState<ProxiedBlobState>();
   const documentMode = renderMode === 'document';
@@ -1264,7 +1282,30 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
       ? src
       : undefined;
 
-  if (fetchAsBlob && !activeBlobState) {
+  const failed =
+    activeBlobState?.kind === 'failed' || (safeSrc && failedSrc === safeSrc);
+  // Map the page-local Markdown position back to the original image, independent of URL encoding.
+  const offset = node?.position?.start.offset;
+  const position =
+    failures && offset !== undefined
+      ? offset + (offset >= failures.headerLength ? failures.shift : 0)
+      : undefined;
+  const remembered =
+    position !== undefined &&
+    failures?.failed.has(position) &&
+    activeBlobState?.kind !== 'loaded';
+  const loading = fetchAsBlob && !activeBlobState && !remembered;
+  const fallback = localPath || !safeSrc || failed || remembered;
+  const fallbackText =
+    fallback && !loading
+      ? (documentMode ? alt : tableImageText(src ?? '', alt ?? '', true)) ||
+        t('common.failedToLoad')
+      : undefined;
+  useLayoutEffect(() => {
+    if (!failures || position === undefined) return;
+    failures.record(position, fallbackText);
+  }, [failures, position, fallbackText]);
+  if (loading) {
     const loadingText = alt || t('common.loading');
     return (
       <span
@@ -1280,27 +1321,14 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
     );
   }
 
-  if (
-    localPath ||
-    !safeSrc ||
-    activeBlobState?.kind === 'failed' ||
-    failedSrc === safeSrc
-  ) {
+  if (fallbackText !== undefined) {
     // The export builder rewrites remote images upstream, but urlTransform
     // passes https through and hidden copy sources render raw markdown in
     // document mode, so the chip itself must never echo src there. data:
     // URIs would dump a base64 blob into the chat in any mode. Only local
     // paths are decoded: percent-escapes in a URL are part of the resource
     // identity, so decoding them would display a different resource.
-    const displaySrc =
-      !documentMode && src && !/^data:/i.test(src)
-        ? localPath
-          ? safeDecodePath(src)
-          : src
-        : '';
-    const text =
-      (localPath ? displaySrc || alt : alt || displaySrc) ||
-      t('common.failedToLoad');
+    const text = fallbackText;
     // plainText reads the alt attribute the way it reads img.alt, so reply
     // copy extraction keeps its pre-fallback semantics (empty alt stays empty
     // and the raw-markdown fallback still fires); the turndown rule reads the
@@ -1505,7 +1533,8 @@ export const Markdown = memo(function Markdown({
 }: MarkdownProps) {
   const { markdown, markdownTableMode } = useWebShellCustomization();
   const theme = useTheme();
-  const documentMode = useTranscriptRenderMode() === 'document';
+  const renderMode = useTranscriptRenderMode();
+  const documentMode = renderMode === 'document';
   const footnotePrefix = `footnote-${useId()}-`;
   const sourceMarkdown = source ? markdown : undefined;
 
@@ -1648,9 +1677,30 @@ export const Markdown = memo(function Markdown({
     [documentMode],
   );
 
+  const paged = useMemo(
+    () =>
+      typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+      renderMode === 'interactive' &&
+      source === 'assistant' &&
+      !sourceMarkdown
+        ? indexLargeTable(
+            renderedContent,
+            !!isStreaming,
+            effectiveTableMode === 'advanced',
+          )
+        : undefined,
+    [
+      renderMode,
+      source,
+      sourceMarkdown,
+      renderedContent,
+      isStreaming,
+      effectiveTableMode,
+    ],
+  );
   if (!content) return null;
 
-  if (renderStreamingPlainText) {
+  if (renderStreamingPlainText && !paged) {
     return (
       <div
         className={source !== 'thinking' ? styles.content : undefined}
@@ -1663,15 +1713,35 @@ export const Markdown = memo(function Markdown({
     );
   }
 
-  const renderedMarkdown = (
-    <MemoizedMarkdownRenderer
-      content={renderedContent}
-      components={componentsWithCharts}
-      remarkPlugins={remarkPlugins}
-      rehypePlugins={rehypePlugins}
-      urlTransform={urlTransform}
-    />
-  );
+  const render = (text: string) =>
+    paged && isStreaming && text.length > STREAMING_MARKDOWN_PARSE_LIMIT ? (
+      <pre
+        data-markdown-streaming-plain-text="true"
+        className={styles.streamingPlainText}
+      >
+        {text}
+      </pre>
+    ) : (
+      <MemoizedMarkdownRenderer
+        content={text}
+        components={paged ? COMPONENTS_DEFAULT : componentsWithCharts}
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        urlTransform={urlTransform}
+      />
+    );
+  const renderedMarkdown =
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' && paged ? (
+      <PagedMarkdownTable
+        table={paged}
+        streaming={!!isStreaming}
+        imageText={tableImageText}
+      >
+        {render}
+      </PagedMarkdownTable>
+    ) : (
+      render(renderedContent)
+    );
   const chartAwareMarkdown = chart ? (
     <WebShellMarkdownChartProvider
       customization={chart}

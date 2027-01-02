@@ -141,7 +141,12 @@ export function ManagedWorkspaceGitDialog({
             !target.matches(':disabled') &&
             isFocusUnclaimed(target.getRootNode())
           ) {
-            target.focus({ preventScroll: true });
+            target.dataset.webShellSuppressTooltipFocus = '1';
+            try {
+              target.focus({ preventScroll: true });
+            } finally {
+              delete target.dataset.webShellSuppressTooltipFocus;
+            }
           }
         }}
         className="flex flex-col overflow-hidden sm:max-w-3xl"

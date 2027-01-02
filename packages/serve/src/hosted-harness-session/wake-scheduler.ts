@@ -271,6 +271,7 @@ export function installHostedWakeScheduler({
     // serialized per Session: the pump's recovery branch, its blocked
     // retry cycle and the reconcile route may all want it at once.
     let wakeAftermathInFlight = false;
+    const lostWakeAftermathInputs = new Map<string, unknown>();
     const wakeAftermath = (session.wakeAftermath = async (turnId) => {
       if (wakeAftermathInFlight) return 'pending';
       wakeAftermathInFlight = true;
@@ -296,13 +297,16 @@ export function installHostedWakeScheduler({
           if (outcome === 'held') liftRecoveryBlock(session);
           return outcome === 'settled' ? 'settled' : 'pending';
         }
-        return await settleCrashedWakeTurnAftermath({
+        const outcome = await settleCrashedWakeTurnAftermath({
           session,
           sessionId,
           cwd,
           brokerOptions,
           turnId,
+          lostInput: lostWakeAftermathInputs.get(turnId),
         });
+        if (outcome === 'settled') lostWakeAftermathInputs.delete(turnId);
+        return outcome;
       } finally {
         wakeAftermathInFlight = false;
       }
@@ -428,18 +432,26 @@ export function installHostedWakeScheduler({
           busy: wakeBusy,
           held: (turn) => isStoppedMessage(session, turn.source),
           cancelled: async (turn) => {
+            if (
+              turn.source === AUTOMATION_INPUT_SOURCE &&
+              session.automations?.cancelRequested(turn.turnId) === true
+            ) {
+              return true;
+            }
+            // Only the Store-free automation check runs for an unreadable turn:
+            // child cancellation reads the launch record from the Store and
+            // would turn a terminal lost-input settle back into a retry loop.
+            if (turn.unreadable !== undefined) return false;
             try {
               return (
-                (turn.source === AUTOMATION_INPUT_SOURCE &&
-                  session.automations?.cancelRequested(turn.turnId) === true) ||
-                (session.publicChildAgentsVersion === 1 &&
-                  ((await session.childAgents!.cancelledNotification(
-                    turn.turnId,
-                  )) ||
-                    (turn.notificationTurnId !== undefined &&
-                      (await session.childAgents!.cancelledNotification(
-                        turn.notificationTurnId,
-                      )))))
+                session.publicChildAgentsVersion === 1 &&
+                ((await session.childAgents!.cancelledNotification(
+                  turn.turnId,
+                )) ||
+                  (turn.notificationTurnId !== undefined &&
+                    (await session.childAgents!.cancelledNotification(
+                      turn.notificationTurnId,
+                    ))))
               );
             } catch (cause) {
               if (cause instanceof MonitorWakeTransientReadError)
@@ -583,6 +595,11 @@ export function installHostedWakeScheduler({
             throw cause;
           }
           if (outcome === 'recovery' && turn.source !== CHANNEL_INPUT_SOURCE) {
+            if (turn.unreadable !== undefined) {
+              lostWakeAftermathInputs.set(turn.turnId, turn.unreadable);
+            } else {
+              lostWakeAftermathInputs.delete(turn.turnId);
+            }
             // The aftermath is keyed on the journal and the
             // checkpoint, not on which settle ran: an earlier pass
             // (or an earlier load) may have finished any prefix of

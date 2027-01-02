@@ -743,12 +743,14 @@ export class AgentCore {
     // the parent conversation verbatim without duplicating env messages.
     const hasInitialMessages = this.promptConfig.initialMessages !== undefined;
     const hasSkillTool = this.willHaveSkillTool();
+    const shouldDeferMcpTool = hasInitialMessages
+      ? undefined
+      : this.getDeferredMcpToolPredicate();
     const [envHistory] = hasInitialMessages
       ? [[]]
       : await getInitialChatHistory(this.runtimeContext, undefined, {
-          includeDeferredToolsReminder: this.shouldDeferMcpTools()
-            ? ({ name, serverName }) =>
-                !!serverName && !this.isToolDisallowedByAgentConfig(name)
+          includeDeferredToolsReminder: shouldDeferMcpTool
+            ? ({ name }) => shouldDeferMcpTool(name)
             : false,
           includeAvailableSkillsReminder: hasSkillTool,
         });
@@ -808,27 +810,56 @@ export class AgentCore {
 
   // ─── Tool Preparation ─────────────────────────────────────
 
-  private shouldDeferMcpTools(): boolean {
-    if (!this.toolConfig?.deferMcpTools) return false;
-    const config = this.runtimeContext;
-    if (canPromptForToolApproval(config)) return true;
-
-    // A matching hook can ask even in YOLO. Never run it to probe discovery.
+  private getDeferredMcpToolPredicate(
+    toolRegistry?: ToolRegistry,
+  ): ((name: string) => boolean) | undefined {
     if (
-      config
-        .getHookSystem()
-        ?.hasHooksMatchingTool(
-          'PreToolUse',
-          ToolNames.TOOL_SEARCH,
-          this.hookExecutionOwner?.sessionId,
-        )
-    )
-      return false;
+      !this.toolConfig?.deferMcpTools ||
+      !this.toolConfig.tools.includes('*')
+    ) {
+      return undefined;
+    }
+    const registry = toolRegistry ?? this.runtimeContext.getToolRegistry();
+    if (
+      !isDirectToolBridgeAvailable(registry) ||
+      this.isToolDisallowedByAgentConfig(ToolNames.TOOL_SEARCH, registry) ||
+      this.isToolDisallowedByAgentConfig(ToolNames.TOOL_CALL, registry)
+    ) {
+      return undefined;
+    }
+    const config = this.runtimeContext;
+    if (!canPromptForToolApproval(config)) {
+      // A matching hook can ask even in YOLO. Never run it to probe discovery.
+      if (
+        config
+          .getHookSystem()
+          ?.hasHooksMatchingTool(
+            'PreToolUse',
+            ToolNames.TOOL_SEARCH,
+            this.hookExecutionOwner?.sessionId,
+          )
+      ) {
+        return undefined;
+      }
 
-    return !(
-      config.getPermissionManager()?.hasAskRuleForTool(ToolNames.TOOL_SEARCH) &&
-      needsConfirmation('ask', config.getApprovalMode(), ToolNames.TOOL_SEARCH)
-    );
+      if (
+        config
+          .getPermissionManager()
+          ?.hasAskRuleForTool(ToolNames.TOOL_SEARCH) &&
+        needsConfirmation(
+          'ask',
+          config.getApprovalMode(),
+          ToolNames.TOOL_SEARCH,
+        )
+      ) {
+        return undefined;
+      }
+    }
+
+    return (name: string) =>
+      registry.isDeferredAndHidden(name) &&
+      !!registry.getMcpToolIdentity(name) &&
+      !this.isToolDisallowedByAgentConfig(name, registry);
   }
 
   /**
@@ -968,24 +999,16 @@ export class AgentCore {
       if (hasWildcard) {
         // Custom wildcards still inherit full schemas. A built-in worker
         // needs them too if it cannot both discover and call hidden tools.
-        const deferMcp =
-          this.shouldDeferMcpTools() &&
-          isDirectToolBridgeAvailable(toolRegistry);
+        const shouldDeferMcpTool =
+          this.getDeferredMcpToolPredicate(toolRegistry);
         const deferredNames: string[] = [];
         for (const declaration of toolRegistry.getFunctionDeclarations({
           includeDeferred: true,
         })) {
           const { name } = declaration;
           if (isExcluded(name) || isHiddenByEagerAllowList(name)) continue;
-          if (
-            deferMcp &&
-            name &&
-            toolRegistry.isDeferredAndHidden(name) &&
-            toolRegistry.getMcpToolIdentity(name)
-          ) {
-            if (!this.isToolDisallowedByAgentConfig(name, toolRegistry)) {
-              deferredNames.push(name);
-            }
+          if (shouldDeferMcpTool && name && shouldDeferMcpTool(name)) {
+            deferredNames.push(name);
             continue;
           }
           toolsList.push(declaration);

@@ -39,7 +39,32 @@ interface Props {
   active: boolean;
   status: string;
   scopeRef?: React.RefObject<HTMLElement | null>;
+  onOverlayCopied?: () => void;
   children: ReactNode;
+}
+
+function sanitizePaste(text: string) {
+  let sanitized = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      code === 0x1b &&
+      (text.startsWith('[200~', i + 1) || text.startsWith('[201~', i + 1))
+    ) {
+      i += 5;
+      continue;
+    }
+    if (
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      (code >= 0x20 && code <= 0x7e) ||
+      code >= 0xa0
+    ) {
+      sanitized += text[i];
+    }
+  }
+  return sanitized;
 }
 
 export function TerminalToolbar({
@@ -49,6 +74,7 @@ export function TerminalToolbar({
   active,
   status,
   scopeRef,
+  onOverlayCopied,
   children,
 }: Props) {
   const { t } = useI18n();
@@ -64,6 +90,9 @@ export function TerminalToolbar({
   const generation = useRef(0);
   const feedbackSeq = useRef(0);
   const writable = active && status === 'connected';
+  const clipboardReadAvailable =
+    typeof navigator !== 'undefined' &&
+    typeof navigator.clipboard?.readText === 'function';
 
   useLayoutEffect(() => {
     setSelected(false);
@@ -103,16 +132,19 @@ export function TerminalToolbar({
       document.activeElement instanceof Element &&
       document.activeElement.closest('[data-terminal-ai]') !== null;
     const write = writeClipboardText(text);
-    if (options.refocus !== false && !keepOverlayFocus) term.focus();
+    if (!searching && options.refocus !== false && !keepOverlayFocus)
+      term.focus();
     try {
       await write;
       if (options.feedback !== false) notifyFeedback('terminal.surface.copied');
+      else onOverlayCopied?.();
     } catch {
       notifyFeedback('terminal.surface.clipboard');
     }
   }
 
-  function paste(text: string) {
+  function paste(rawText: string) {
+    const text = sanitizePaste(rawText);
     if (!writable || !text) return;
     if (/[\r\n]/.test(text)) {
       setPreview(text);
@@ -155,18 +187,33 @@ export function TerminalToolbar({
       )
         return;
       const target = event.target;
+      const targetNode = target instanceof Node ? target : null;
+      const insideTerminal =
+        targetNode !== null && terminalElement.contains(targetNode);
       const textEntryOutsideTerminal =
+        !insideTerminal &&
         target instanceof HTMLElement &&
-        !terminalElement.contains(target) &&
         target.closest('input, textarea, [contenteditable="true"]') !== null;
       const inOverlay =
         target instanceof Element &&
         target.closest('[data-terminal-ai]') !== null;
+      const selection = window.getSelection();
+      const domSelectionOutsideTerminal =
+        !insideTerminal &&
+        selection !== null &&
+        !selection.isCollapsed &&
+        selection.anchorNode !== null &&
+        !terminalElement.contains(selection.anchorNode);
+      const canCopyTerminalSelection =
+        insideTerminal ||
+        (!textEntryOutsideTerminal &&
+          !domSelectionOutsideTerminal &&
+          term.hasSelection());
       const letter = event.key.toLowerCase();
       if (letter === 'f' || event.code === 'KeyF') {
         openSearch();
       } else if (
-        !textEntryOutsideTerminal &&
+        canCopyTerminalSelection &&
         (letter === 'c' || event.code === 'KeyC')
       ) {
         void copy(term.getSelection(), {
@@ -199,6 +246,7 @@ export function TerminalToolbar({
   }, [preview, searching, active, term]);
 
   function closeSearch() {
+    term.clearSelection();
     setSearching(false);
     term.focus();
   }
@@ -267,7 +315,7 @@ export function TerminalToolbar({
             variant="ghost"
             title={t('terminal.surface.paste')}
             aria-label={t('terminal.surface.paste')}
-            disabled={!writable || !!preview}
+            disabled={!writable || !!preview || !clipboardReadAvailable}
             onClick={() => void readClipboard()}
           >
             <ClipboardPaste />
@@ -279,6 +327,7 @@ export function TerminalToolbar({
             aria-label={t('terminal.surface.clear')}
             onClick={() => {
               term.clear();
+              term.clearSelection();
               setSearching(false);
               term.focus();
             }}
@@ -358,6 +407,7 @@ function TerminalSearch({
     setInvalid(false);
     if (!query) {
       search.clearDecorations();
+      term.clearSelection();
       setResult(undefined);
       return;
     }
