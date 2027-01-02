@@ -402,5 +402,21 @@ describe('xml-tool-call-fallback', () => {
     expect(
       recoverXmlToolCalls(precedingBarePlusTrailingWrapped).recovered,
     ).toBe(false);
+
+    // An originally empty wrapper must not absorb the removed range that
+    // abuts it, or the containment guard reads the bare call as enclosed.
+    const abuttingBareCall =
+      '<tool_call></tool_call><function=Bash><parameter=command>ls</parameter></function>';
+    const abuttingRecovered = recoverXmlToolCalls(abuttingBareCall);
+    expect(abuttingRecovered.recovered).toBe(true);
+    expect(abuttingRecovered.remainingText).toBe('<tool_call></tool_call>');
+
+    const abuttingTrailingWrapped =
+      longProse +
+      '<tool_call></tool_call><function=Bash><parameter=command>ls</parameter></function><tool_call><function=ExitWorktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(
+      longProse.trim().length / abuttingTrailingWrapped.length,
+    ).toBeGreaterThan(0.8);
+    expect(recoverXmlToolCalls(abuttingTrailingWrapped).recovered).toBe(false);
   });
 });

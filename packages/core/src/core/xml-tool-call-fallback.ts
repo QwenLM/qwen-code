@@ -1009,6 +1009,12 @@ export function extractXmlToolCalls(text: string): ExtractedToolCall[] {
 const EMPTY_WRAPPER_PATTERN =
   /<tool_call>\s*<\/tool_call>|<function_calls>\s*<\/function_calls>/g;
 
+/**
+ * Strips empty `<tool_call>` / `<function_calls>` wrappers created by removing
+ * recovered calls, iterating up to a small fixed-point bound so nested
+ * wrappers (`<function_calls><tool_call>...</tool_call></function_calls>`)
+ * collapse cleanly while originally-empty wrapper examples survive.
+ */
 function stripEmptiedWrappers(
   withoutRecoveredCalls: string,
   removedRanges: ReadonlyArray<readonly [number, number]>,
@@ -1018,10 +1024,12 @@ function stripEmptiedWrappers(
     removedRanges.map(([start, end]) => [start, end] as Span),
   );
   const strippedWrappers: Span[] = [];
-  const toOriginalOffset = (pos: number): number => {
+  // An exclusive end must not absorb a removed range starting exactly there,
+  // or an originally empty wrapper's span would stretch over the abutting call.
+  const toOriginalOffset = (pos: number, isEnd = false): number => {
     let orig = pos;
     for (const [start, end] of allRemoved) {
-      if (start > orig) break;
+      if (isEnd ? start >= orig : start > orig) break;
       orig += end - start;
     }
     return orig;
@@ -1035,7 +1043,7 @@ function stripEmptiedWrappers(
       const mStart = match.index;
       const mEnd = mStart + match[0].length;
       const origStart = toOriginalOffset(mStart);
-      const origEnd = toOriginalOffset(mEnd);
+      const origEnd = toOriginalOffset(mEnd, true);
       // Map back before stripping calls so originally empty examples survive.
       if (origEnd - origStart > mEnd - mStart) {
         passRemovals.push([mStart, mEnd]);
@@ -1064,6 +1072,15 @@ function isInBlockquote(text: string, pos: number): boolean {
   }
 }
 
+/**
+ * Returns true when every recovered call sits inside a stripped `<tool_call>`
+ * or `<function_calls>` envelope, none of those envelopes sit inside a Markdown
+ * blockquote (including lazy continuation lines), and those envelopes sit
+ * contiguously at the trailing end of the turn (with only whitespace
+ * between/after them). Such trailing wrapped tool calls are genuine model
+ * actions even after a long summary that exceeds the 80% prose-ratio heuristic
+ * (#23842).
+ */
 function isTrailingWrappedSequence(
   text: string,
   removedRanges: ReadonlyArray<readonly [number, number]>,

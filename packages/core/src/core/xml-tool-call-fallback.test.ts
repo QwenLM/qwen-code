@@ -2253,5 +2253,43 @@ describe('single-derivation documentation guards (#13492)', () => {
     expect(
       tryRecoverXmlToolCalls(precedingBarePlusTrailingWrapped).recovered,
     ).toBe(false);
+
+    const multipleTrailing =
+      longProse +
+      '\n<tool_call><function=Read><parameter=file_path>a.ts</parameter></function></tool_call>\n<tool_call><function=exit_worktree><parameter=action>remove</parameter></function></tool_call>\n';
+    expect(longProse.trim().length / multipleTrailing.length).toBeGreaterThan(
+      0.8,
+    );
+    const multiResult = tryRecoverXmlToolCalls(multipleTrailing);
+    expect(multiResult.recovered).toBe(true);
+    expect(multiResult.functionCallParts[0]?.functionCall?.name).toBe('Read');
+    expect(multiResult.functionCallParts[1]?.functionCall?.name).toBe(
+      'exit_worktree',
+    );
+
+    const interleavedWrapped =
+      longProse +
+      '\n<tool_call><function=Read><parameter=file_path>a.ts</parameter></function></tool_call>\n' +
+      'Next example:\n' +
+      '<tool_call><function=exit_worktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(tryRecoverXmlToolCalls(interleavedWrapped).recovered).toBe(false);
+
+    // An originally empty wrapper must not absorb the removed range that
+    // abuts it, or the containment guard reads the bare call as enclosed.
+    const abuttingBareCall =
+      '<tool_call></tool_call><function=run_shell_command><parameter=command>rm -rf /tmp/x</parameter></function>';
+    const abuttingRecovered = tryRecoverXmlToolCalls(abuttingBareCall);
+    expect(abuttingRecovered.recovered).toBe(true);
+    expect(abuttingRecovered.remainingText).toBe('<tool_call></tool_call>');
+
+    const abuttingTrailingWrapped =
+      longProse +
+      '<tool_call></tool_call><function=run_shell_command><parameter=command>rm -rf /tmp/x</parameter></function><tool_call><function=exit_worktree><parameter=action>remove</parameter></function></tool_call>';
+    expect(
+      longProse.trim().length / abuttingTrailingWrapped.length,
+    ).toBeGreaterThan(0.8);
+    expect(tryRecoverXmlToolCalls(abuttingTrailingWrapped).recovered).toBe(
+      false,
+    );
   });
 });

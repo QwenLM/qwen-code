@@ -1309,10 +1309,12 @@ function stripEmptiedWrappers(
     removedRanges.map(([start, end]) => [start, end] as Span),
   );
   const strippedWrappers: Span[] = [];
-  const toOriginalOffset = (pos: number): number => {
+  // An exclusive end must not absorb a removed range starting exactly there,
+  // or an originally empty wrapper's span would stretch over the abutting call.
+  const toOriginalOffset = (pos: number, isEnd = false): number => {
     let orig = pos;
     for (const [start, end] of allRemoved) {
-      if (start > orig) break;
+      if (isEnd ? start >= orig : start > orig) break;
       orig += end - start;
     }
     return orig;
@@ -1326,7 +1328,7 @@ function stripEmptiedWrappers(
       const mStart = match.index;
       const mEnd = mStart + match[0].length;
       const origStart = toOriginalOffset(mStart);
-      const origEnd = toOriginalOffset(mEnd);
+      const origEnd = toOriginalOffset(mEnd, true);
       // Only strip wrappers that previously enclosed removed content.
       if (origEnd - origStart > mEnd - mStart) {
         passRemovals.push([mStart, mEnd]);
