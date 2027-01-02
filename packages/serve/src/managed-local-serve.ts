@@ -645,7 +645,10 @@ export async function runManagedLocalServe(
       value !== undefined &&
       !isDelegationFileSourced(name)
     ) {
-      workerGatewayOperatorEnv[name] = value;
+      // On Windows, process.env is case-insensitive while a plain object is
+      // not; normalize config keys to uppercase so lookups match win32 env.
+      const key = process.platform === 'win32' ? name.toUpperCase() : name;
+      workerGatewayOperatorEnv[key] = value;
     }
   }
   const crossWorkspaceDelegationEnabled =
@@ -1395,6 +1398,11 @@ export async function runManagedLocalServe(
           const detail = `worker-gateway exited unexpectedly (${sig ?? code}). See ${workerGatewayLogPath}`;
           appendLifecycleLog(workerGatewayLogPath, detail);
           writeStderrLine(`qwen serve --managed: ${detail}`);
+          if (managedSpawn) {
+            void personalWorker
+              ?.stopIfPairedTo(managedSpawn.publicUrl)
+              .catch(() => {});
+          }
         },
       },
     );
@@ -1886,6 +1894,11 @@ export async function runManagedLocalServe(
             workerManagement: {
               publicUrl: management!.publicUrl,
               managementToken: management!.managementToken,
+              ...(managedSpawn && management === managedSpawn
+                ? {
+                    isAlive: () => workerGateway?.getStatus().healthy !== false,
+                  }
+                : {}),
               ...(workerGatewayConfig.mode === 'external' &&
               externalWorkspaceShellEnabled
                 ? { capabilitySyncSignal: shutdownAbort.signal }

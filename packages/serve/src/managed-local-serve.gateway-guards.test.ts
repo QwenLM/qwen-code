@@ -12,6 +12,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import express from 'express';
+import request from 'supertest';
 import {
   HOSTED_HARNESS_HEALTH_FILENAME,
   HOSTED_HARNESS_HEALTH_FORMAT,
@@ -24,6 +26,7 @@ import {
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
   ownsBundledGatewayPairing,
 } from './managed-local-worker-gateway.js';
+import { mountManagedLocalWorkerManagement } from './managed-local-worker-management.js';
 import { resetServeHost, setServeHost } from './host.js';
 
 const mocks = vi.hoisted(() => ({
@@ -447,5 +450,45 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
     expect(
       mocks.startWeb.mock.calls[0]?.[1]?.managedLocalWeb?.workerManagement,
     ).toBeUndefined();
+  });
+
+  it('refuses /v1/personal-workers/* without calling fetch once workerManagement.isAlive flips false', async () => {
+    let alive = false;
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const app = express();
+    mountManagedLocalWorkerManagement(app, {
+      publicUrl: 'http://127.0.0.1:18780',
+      managementToken: 'wg_mgmt_secret',
+      tenantId: 't1',
+      actorId: 'a1',
+      authorized: () => true,
+      isAlive: () => alive,
+      java: {
+        url: 'http://127.0.0.1:5011',
+        internalUrl: 'http://127.0.0.1:5011',
+        signingKey: 'k'.repeat(64),
+        operatorToken: 'op',
+      },
+    });
+    const res = await request(app).get('/v1/personal-workers/nodes');
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({
+      error: {
+        code: 'worker_gateway_unavailable',
+        message: 'Worker Gateway is not running',
+      },
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    alive = true;
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ nodes: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    const okRes = await request(app).get('/v1/personal-workers/nodes');
+    expect(okRes.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledOnce();
   });
 });

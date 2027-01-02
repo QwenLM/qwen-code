@@ -1477,30 +1477,55 @@ export async function openManagedLocalState(
       async syncBundledGateway(origin, worker, ownsPairing) {
         const last = state.bundledGateway;
         if (last?.origin === origin && !last.previousOrigin) return;
-        // Finish an interrupted rename before starting another transition,
-        // confirming ownership when a probe is available.
-        if (
-          last?.previousOrigin &&
-          (await shouldRepointOrigin(worker, last.previousOrigin, ownsPairing))
-        ) {
-          await worker.repointBundledGateway(last.previousOrigin, last.origin);
-        }
-        // Only retarget a pairing that matches this bundled gateway host and
-        // passes the ownership check (both for legacy state without
-        // bundledGateway and transitions from a recorded origin).
-        const staleOrigin =
-          last === undefined
-            ? await readStaleBundledPairing(worker, origin, ownsPairing)
-            : last.origin !== origin &&
-                (await shouldRepointOrigin(worker, last.origin, ownsPairing))
-              ? last.origin
-              : undefined;
-        if (staleOrigin) {
-          await writeState(canonical, {
-            ...state,
-            bundledGateway: { origin, previousOrigin: staleOrigin },
-          });
-          await worker.repointBundledGateway(staleOrigin, origin);
+        try {
+          // Finish an interrupted rename before starting another transition,
+          // confirming ownership when a probe is available.
+          if (
+            last?.previousOrigin &&
+            (await shouldRepointOrigin(
+              worker,
+              last.previousOrigin,
+              ownsPairing,
+            ))
+          ) {
+            await worker.repointBundledGateway(
+              last.previousOrigin,
+              last.origin,
+            );
+          }
+          // Only retarget a pairing that matches this bundled gateway host and
+          // passes the ownership check (both for legacy state without
+          // bundledGateway and transitions from a recorded origin).
+          const staleOrigin =
+            last === undefined
+              ? await readStaleBundledPairing(worker, origin, ownsPairing)
+              : last.origin !== origin
+                ? (await shouldRepointOrigin(worker, last.origin, ownsPairing))
+                  ? last.origin
+                  : await readStaleBundledPairing(worker, origin, ownsPairing)
+                : undefined;
+          if (staleOrigin) {
+            await writeState(canonical, {
+              ...state,
+              bundledGateway: { origin, previousOrigin: staleOrigin },
+            });
+            await worker.repointBundledGateway(staleOrigin, origin);
+          }
+        } catch (error) {
+          // If personal-worker/config.json is corrupt, there is no valid
+          // pairing to migrate; still record the active bundled origin so a
+          // fresh in-session pairing on this port is tracked on later restarts.
+          if (
+            error instanceof Error &&
+            error.message === 'Invalid personal worker configuration.'
+          ) {
+            await writeState(canonical, {
+              ...state,
+              bundledGateway: { origin },
+            });
+            state.bundledGateway = { origin };
+          }
+          throw error;
         }
         await writeState(canonical, { ...state, bundledGateway: { origin } });
         state.bundledGateway = { origin };

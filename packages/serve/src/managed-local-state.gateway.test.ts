@@ -349,5 +349,29 @@ describe.skipIf(process.platform === 'win32')(
         }
       }
     });
+
+    it('advances state.bundledGateway before rethrowing when config.json is corrupt', async () => {
+      const first = await restart();
+      await seedWorker(first);
+      await writeFile(
+        path.join(directory, 'personal-worker', 'config.json'),
+        '{corrupt',
+        { mode: 0o600 },
+      );
+      const local = await openManagedLocalState(directory, {
+        gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+      });
+      const second = origin(local.state.workerGatewayPorts!.publicPort! + 1);
+      try {
+        await expect(
+          local.syncBundledGateway(second, worker, async () => true),
+        ).rejects.toThrow(/Invalid personal worker configuration\./);
+        expect(
+          (await readManagedLocalStateFile(directory))!.bundledGateway,
+        ).toEqual({ origin: second });
+      } finally {
+        await local.release();
+      }
+    });
   },
 );

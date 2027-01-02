@@ -1025,16 +1025,42 @@ export function buildManagedLocalRestartPlan(
       );
     Object.assign(env, gatewayEnv);
     if (!explicitlyDisabled) {
+      let preflightDirInvalid: 'symlink' | 'not_directory' | undefined;
+      try {
+        const stat = fs.lstatSync(workerGatewayDataDirectory, {
+          throwIfNoEntry: false,
+        });
+        if (stat?.isSymbolicLink()) preflightDirInvalid = 'symlink';
+        else if (stat && !stat.isDirectory()) {
+          preflightDirInvalid = 'not_directory';
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') {
+          preflightDirInvalid = 'not_directory';
+        } else {
+          throw error;
+        }
+      }
+      if (managedLocal.dataDirectory === undefined && preflightDirInvalid) {
+        throw new Error(
+          preflightDirInvalid === 'symlink'
+            ? 'Managed data directory cannot be a symbolic link.'
+            : 'Managed data directory must be a directory.',
+        );
+      }
       const hasExplicitGatewayTarget = Boolean(
         gatewayEnv[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled] ||
           gatewayEnv[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url] ||
           gatewayEnv[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.dbPath],
       );
-      // Defer unverified dataDirectory dbPath checks under the implicit default
-      // to validateManagedLocalRestartDatabase, which runs lstat(dataDirectory)
+      // Defer unverified dataDirectory dbPath checks to
+      // validateManagedLocalRestartDatabase, which runs lstat(dataDirectory)
       // first so symlink/file data-dir refusals keep their specific error.
       const deferDefaultDbPath =
-        managedLocal.dataDirectory !== undefined && !hasExplicitGatewayTarget;
+        managedLocal.dataDirectory !== undefined &&
+        (!hasExplicitGatewayTarget ||
+          (preflightDirInvalid !== undefined &&
+            !gatewayEnv[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.dbPath]));
       const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
         {
           dataDirectory: workerGatewayDataDirectory,
@@ -1752,16 +1778,24 @@ function extractManagedLocalWorkerGatewayChildEnv(
   cwd: string = process.cwd(),
   dataDirectory?: string,
 ): { env: Record<string, string>; explicitlyDisabled: boolean } {
+  const normalizedEnv: NodeJS.ProcessEnv =
+    process.platform === 'win32'
+      ? Object.fromEntries(
+          Object.entries(env).map(([k, v]) => [k.toUpperCase(), v]),
+        )
+      : env;
   const rawEnvEnabled = isDelegationFileSourced(
     MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled,
   )
     ? undefined
-    : env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]?.trim();
+    : normalizedEnv[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]?.trim();
   const rawExternalShell = isDelegationFileSourced(
     MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell,
   )
     ? undefined
-    : env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell]?.trim();
+    : normalizedEnv[
+        MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell
+      ]?.trim();
   if (
     rawEnvEnabled &&
     ['0', 'false', 'no', 'off'].includes(rawEnvEnabled.toLowerCase())
@@ -1785,7 +1819,7 @@ function extractManagedLocalWorkerGatewayChildEnv(
   const result: Record<string, string> = {};
   for (const key of Object.values(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS)) {
     if (isDelegationFileSourced(key)) continue;
-    const val = env[key]?.trim();
+    const val = normalizedEnv[key]?.trim();
     if (!val) continue;
     if (
       key === MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url ||

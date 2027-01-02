@@ -713,6 +713,31 @@ export class ManagedLocalPersonalWorker {
     if (failure) throw failure;
   }
 
+  async stopIfPairedTo(origin: string): Promise<void> {
+    await this.serialize(async () => {
+      if (!this.child) return;
+      const status = await this.status().catch(() => undefined);
+      if (!status?.serverUrl) return;
+      let url: URL;
+      let target: URL;
+      try {
+        url = new URL(status.serverUrl);
+        target = new URL(origin);
+      } catch {
+        return;
+      }
+      if (
+        url.protocol === 'http:' &&
+        isLoopbackUrlHost(url.hostname) &&
+        target.protocol === 'http:' &&
+        isLoopbackUrlHost(target.hostname) &&
+        (url.port || '80') === (target.port || '80')
+      ) {
+        await this.drainAndTerminate();
+      }
+    });
+  }
+
   close(): Promise<void> {
     if (!this.closed) {
       this.closed = true;

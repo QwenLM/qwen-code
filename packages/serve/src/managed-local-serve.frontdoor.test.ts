@@ -2242,6 +2242,7 @@ describe('runManagedLocalServe front-door parity', () => {
         expect(web.workerManagement).toEqual({
           publicUrl: 'http://127.0.0.1:18780',
           managementToken: expectedManagementToken,
+          isAlive: expect.any(Function),
           tenantId: 'local-id',
           actorId: 'local-user',
           authorized: expect.any(Function),

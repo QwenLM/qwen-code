@@ -597,6 +597,12 @@ async function gatewayJson(
   return result as Record<string, unknown>;
 }
 
+class GatewayStoppedError extends Error {
+  constructor() {
+    super('Bundled Worker Gateway is not running');
+  }
+}
+
 export function mountManagedLocalWorkerManagement(
   app: express.Application,
   options: {
@@ -606,10 +612,16 @@ export function mountManagedLocalWorkerManagement(
     actorId: string;
     authorized: (req: express.Request) => boolean;
     capabilitySyncSignal?: AbortSignal;
+    isAlive?: () => boolean;
     java: WorkerJavaOptions;
   },
 ) {
-  const { publicUrl, managementToken, tenantId, actorId, authorized } = options;
+  const { publicUrl, managementToken, tenantId, actorId, authorized, isAlive } =
+    options;
+  const gatewayFetch = (url: string, init: RequestInit) => {
+    if (isAlive && !isAlive()) throw new GatewayStoppedError();
+    return fetch(url, init);
+  };
   if (!isManagedLocalWorkerManagementUrl(publicUrl)) {
     throw new Error('Invalid worker gateway origin');
   }
@@ -664,14 +676,18 @@ export function mountManagedLocalWorkerManagement(
   const shutdown = options.capabilitySyncSignal;
   if (shutdown && !shutdown.aborted) {
     const refresh = async () => {
+      if (isAlive && !isAlive()) return;
       const signal = AbortSignal.any([shutdown, AbortSignal.timeout(15_000)]);
       const before = writes;
-      const response = await fetch(`${gateway.origin}${base}/workspaces`, {
-        method: 'GET',
-        redirect: 'error',
-        headers: gatewayHeaders,
-        signal,
-      });
+      const response = await gatewayFetch(
+        `${gateway.origin}${base}/workspaces`,
+        {
+          method: 'GET',
+          redirect: 'error',
+          headers: gatewayHeaders,
+          signal,
+        },
+      );
       if (!response.ok) {
         await response.body?.cancel();
         return;
@@ -830,6 +846,15 @@ export function mountManagedLocalWorkerManagement(
       });
     },
     async (req, res) => {
+      if (isAlive && !isAlive()) {
+        res.status(503).json({
+          error: {
+            code: 'worker_gateway_unavailable',
+            message: 'Worker Gateway is not running',
+          },
+        });
+        return;
+      }
       const body = res.locals['workerBody'] as string | undefined;
       const query =
         req.path === '/nodes' && req.query['includeRevoked'] === 'true'
@@ -856,12 +881,15 @@ export function mountManagedLocalWorkerManagement(
           }
           const workspaceId = action[1]!;
           const detail = `/workspaces/${workspaceId}`;
-          const owned = await fetch(`${gateway.origin}${base}${detail}`, {
-            method: 'GET',
-            redirect: 'error',
-            headers: gatewayHeaders,
-            signal,
-          });
+          const owned = await gatewayFetch(
+            `${gateway.origin}${base}${detail}`,
+            {
+              method: 'GET',
+              redirect: 'error',
+              headers: gatewayHeaders,
+              signal,
+            },
+          );
           if (!owned.ok) {
             await owned.body?.cancel();
             if (owned.status === 404 && payload.operation === 'remove') {
@@ -939,7 +967,7 @@ export function mountManagedLocalWorkerManagement(
         const forward = (
           attemptSignal: AbortSignal = AbortSignal.timeout(30_000),
         ) =>
-          fetch(`${gateway.origin}${base}${req.path}${query}`, {
+          gatewayFetch(`${gateway.origin}${base}${req.path}${query}`, {
             method: req.method,
             redirect: 'error',
             signal: attemptSignal,
@@ -950,7 +978,10 @@ export function mountManagedLocalWorkerManagement(
         // revision so a new binding cannot be removed by this request.
         let response: Response;
         if (action && payload.operation === 'remove') {
-          const first = await forward().catch(() => undefined);
+          const first = await forward().catch((err) => {
+            if (err instanceof GatewayStoppedError) throw err;
+            return undefined;
+          });
           if (first && first.status < 500) response = first;
           else {
             await first?.body?.cancel();
@@ -1101,18 +1132,21 @@ export function mountManagedLocalWorkerManagement(
             if (!managementToken?.trim())
               throw new Error('Management unavailable');
             const path = `/workspaces/${workspace.workspaceId}/manage`;
-            const retired = await fetch(`${gateway.origin}${base}${path}`, {
-              method: 'POST',
-              redirect: 'error',
-              signal,
-              headers: {
-                ...headers,
-                'X-Qwen-Workspace-Revision': String(
-                  workspace.registrationRevision,
-                ),
+            const retired = await gatewayFetch(
+              `${gateway.origin}${base}${path}`,
+              {
+                method: 'POST',
+                redirect: 'error',
+                signal,
+                headers: {
+                  ...headers,
+                  'X-Qwen-Workspace-Revision': String(
+                    workspace.registrationRevision,
+                  ),
+                },
+                body: JSON.stringify({ operation: 'remove' }),
               },
-              body: JSON.stringify({ operation: 'remove' }),
-            });
+            );
             if (!retired.ok) {
               await retired.body?.cancel();
               throw new Error('Workspace removal was not confirmed');
@@ -1147,6 +1181,15 @@ export function mountManagedLocalWorkerManagement(
         }
         res.json(action ? workspaceResult(result, payload.operation) : result);
       } catch (error) {
+        if (error instanceof GatewayStoppedError) {
+          res.status(503).json({
+            error: {
+              code: 'worker_gateway_unavailable',
+              message: 'Worker Gateway is not running',
+            },
+          });
+          return;
+        }
         if (error instanceof WorkspaceConflictError) {
           res.status(409).json({
             error: {

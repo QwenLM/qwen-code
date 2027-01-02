@@ -588,6 +588,20 @@ if (action === 'connect') {
     expect((await worker.status()).running).toBe(false);
   });
 
+  it('stops a running worker only when paired to the dead bundled gateway port', async () => {
+    await worker.pair({ ...input, serverUrl: 'http://localhost:8780' });
+    await writeFile(file('enabled'), '');
+    await worker.resume([], 'http://127.0.0.1:8780');
+    expect((await worker.status()).running).toBe(true);
+    await worker.stopIfPairedTo('http://127.0.0.1:9999');
+    expect((await worker.status()).running).toBe(true);
+    await worker.stopIfPairedTo('http://127.0.0.1:8780');
+    expect(await worker.status()).toMatchObject({
+      enabled: true,
+      running: false,
+    });
+  });
+
   it.each(['[::1]', '127.0.0.2', 'localhost'])(
     'preserves a different gateway on the same port at %s',
     async (host) => {
