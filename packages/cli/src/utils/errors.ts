@@ -245,7 +245,7 @@ export const CANCELLED_MESSAGE = 'Operation cancelled.';
 export async function handleCancellationError(
   config: Config,
   onExitCommitted?: () => void,
-  exitCode?: 130 | 143,
+  exitCode?: 129 | 130 | 143,
 ): Promise<never> {
   const cancellationError = new FatalCancellationError(
     CANCELLED_MESSAGE,

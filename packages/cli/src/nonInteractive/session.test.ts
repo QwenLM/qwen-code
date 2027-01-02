@@ -216,6 +216,7 @@ describe('runNonInteractiveStreamJson', () => {
       | CLIControlResponse
       | ControlCancelRequest
     >;
+    close: ReturnType<typeof vi.fn>;
   };
   let mockOutputAdapter: {
     send: ReturnType<typeof vi.fn>;
@@ -303,6 +304,7 @@ describe('runNonInteractiveStreamJson', () => {
         // Default: empty stream
         // Override in tests as needed
       },
+      close: vi.fn(),
     };
     (
       StreamJsonInputReader as unknown as ReturnType<typeof vi.fn>
@@ -312,6 +314,7 @@ describe('runNonInteractiveStreamJson', () => {
   });
 
   afterEach(() => {
+    process.exitCode = undefined;
     vi.restoreAllMocks();
   });
 
@@ -1688,56 +1691,83 @@ describe('runNonInteractiveStreamJson', () => {
     expect(turnControllers[1]?.signal.aborted).toBe(false);
   });
 
-  it('emits a terminal error result when an accepted continuation is abandoned by shutdown', async () => {
-    const { continueResults, getControlContext } = installContinueDispatch();
-    createInitializedLlmClient([
-      { role: 'user', parts: [{ text: 'resume me' }] },
-    ]);
-    const initRequest = createControlRequest('initialize');
-    const userMessage = createUserMessage('first turn');
-
-    // Block the in-flight user turn so the continuation accepted below stays
-    // queued (pendingContinueTurn) instead of being picked up by the work loop.
-    let releaseFirstTurn!: () => void;
-    runNonInteractiveMock.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          releaseFirstTurn = resolve;
-        }),
-    );
-
-    mockInputReader.read = async function* () {
-      yield initRequest;
-      yield userMessage;
-      // Wait until the first (user-message) turn is actually running.
-      await vi.waitFor(() => {
-        expect(runNonInteractiveMock).toHaveBeenCalledTimes(1);
-        expect(getControlContext()).toBeDefined();
+  it.each([
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+    ['SIGHUP', 129],
+  ] as const)(
+    'ends an idle session on %s with exit code %i while input stays open',
+    async (signal, expectedExitCode) => {
+      const baseline = process.listenerCount(signal);
+      let endInput!: () => void;
+      const inputEnded = new Promise<void>((r) => {
+        endInput = r;
       });
-      // Accept a continuation: an interrupted turn exists and no continuation is
-      // pending yet, so pendingContinueTurn becomes true. ensureProcessingStarted
-      // is a no-op because the user-message work loop is already running.
-      continueResults.push(await getControlContext()?.onContinueLastTurn?.());
-      // Begin a real session shutdown before the continuation can run, then
-      // let the work loop unwind. Its abort guard skips the pending work.
-      process.emit('SIGTERM', 'SIGTERM');
-      releaseFirstTurn();
-    };
+      mockInputReader.close = vi.fn(() => endInput());
+      // eslint-disable-next-line require-yield -- open idle pipe yields nothing
+      mockInputReader.read = async function* () {
+        await inputEnded;
+      };
+      const run = runNonInteractiveStreamJson(config, '');
+      await vi.waitFor(() => {
+        expect(process.listenerCount(signal)).toBe(baseline + 1);
+      });
+      process.emit(signal, signal);
+      await run;
+      expect(mockInputReader.close).toHaveBeenCalled();
+      expect(mockBackgroundShellRegistry.abortAll).toHaveBeenCalled();
+      expect(process.exitCode).toBe(expectedExitCode);
+      expect(process.listenerCount(signal)).toBe(baseline);
+    },
+  );
 
-    await runNonInteractiveStreamJson(config, '');
+  it.each(['SIGTERM', 'SIGHUP'] as const)(
+    'emits a terminal error result when an accepted continuation is abandoned by %s shutdown',
+    async (signal) => {
+      const { continueResults, getControlContext } = installContinueDispatch();
+      createInitializedLlmClient([
+        { role: 'user', parts: [{ text: 'resume me' }] },
+      ]);
+      const initRequest = createControlRequest('initialize');
+      const userMessage = createUserMessage('first turn');
 
-    expect(continueResults).toEqual([
-      { accepted: true, interruption: 'interrupted_prompt' },
-    ]);
-    // The continuation itself never ran (only the first user turn did).
-    expect(runNonInteractiveMock).toHaveBeenCalledTimes(1);
-    expect(mockOutputAdapter.emitResult).toHaveBeenCalledWith(
-      expect.objectContaining({
-        isError: true,
-        errorMessage: 'Continuation abandoned: session shut down before it ran',
-      }),
-    );
-  });
+      // Block the first turn so the continuation stays queued.
+      let releaseFirstTurn!: () => void;
+      runNonInteractiveMock.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseFirstTurn = resolve;
+          }),
+      );
+      mockInputReader.read = async function* () {
+        yield initRequest;
+        yield userMessage;
+        await vi.waitFor(() => {
+          expect(runNonInteractiveMock).toHaveBeenCalledTimes(1);
+          expect(getControlContext()).toBeDefined();
+        });
+        // Accept a continuation while the first turn is running, then shut down.
+        continueResults.push(await getControlContext()?.onContinueLastTurn?.());
+        process.emit(signal, signal);
+        releaseFirstTurn();
+      };
+
+      await runNonInteractiveStreamJson(config, '');
+
+      expect(continueResults).toEqual([
+        { accepted: true, interruption: 'interrupted_prompt' },
+      ]);
+      // The continuation itself never ran (only the first user turn did).
+      expect(runNonInteractiveMock).toHaveBeenCalledTimes(1);
+      expect(mockOutputAdapter.emitResult).toHaveBeenCalledWith(
+        expect.objectContaining({
+          isError: true,
+          errorMessage:
+            'Continuation abandoned: session shut down before it ran',
+        }),
+      );
+    },
+  );
 
   it('emits an error result when a scheduled continue turn fails', async () => {
     const { continueResults } = installContinueDispatch();

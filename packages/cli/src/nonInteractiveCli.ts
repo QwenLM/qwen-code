@@ -1072,15 +1072,15 @@ export async function runNonInteractive(
      * Called at every abort-detection site in place of
      * `handleCancellationError` directly. If a budget tripped, surface the
      * structured budget error (exit 55); otherwise fall through to the
-     * cancellation path (exit 130, or 143 after SIGTERM). Both branches call
-     * into `process.exit(...)` so the `unreachable` throw is only present to
-     * keep the type-checker honest.
+     * cancellation path (exit 130, 129 after SIGHUP, or 143 after SIGTERM).
+     * Both branches call into `process.exit(...)` so the `unreachable` throw
+     * is only present to keep the type-checker honest.
      */
     let abortExitCommitted = false;
     const markAbortExitCommitted = (): void => {
       abortExitCommitted = true;
     };
-    let receivedSigterm = false;
+    let receivedSignal: NodeJS.Signals | null = null;
     const isOneShot = !options.sessionTurn;
     const emitExitResult = async (
       errorMessage: string,
@@ -1178,10 +1178,16 @@ export async function runNonInteractive(
       }
       if (recoverable) throw reason;
       await emitExitResult(CANCELLED_MESSAGE, 'cancelled');
+      const cancellationExitCode: 129 | 130 | 143 =
+        receivedSignal === 'SIGHUP'
+          ? 129
+          : receivedSignal === 'SIGTERM'
+            ? 143
+            : 130;
       await handleCancellationError(
         config,
         markAbortExitCommitted,
-        isOneShot && receivedSigterm ? 143 : 130,
+        cancellationExitCode,
       );
       throw new Error(CANCELLED_MESSAGE);
     };
@@ -1327,8 +1333,8 @@ export async function runNonInteractive(
     const shutdownHandler = (signal: NodeJS.Signals) => {
       debugLogger.debug('[runNonInteractive] Shutdown signal received');
       limitStdoutFlush();
-      if (!abortController.signal.aborted) {
-        receivedSigterm = signal === 'SIGTERM';
+      if (receivedSignal === null) {
+        receivedSignal = signal;
       }
       abortController.abort();
     };
@@ -1456,6 +1462,11 @@ export async function runNonInteractive(
 
       process.on('SIGINT', shutdownHandler);
       process.on('SIGTERM', shutdownHandler);
+      // SIGHUP (ssh/session teardown, terminal multiplexers, `kill -HUP`) would
+      // otherwise end the process by default action: the abort never reaches
+      // running shell tools, which live in their own process group and finish
+      // unobserved, so on resume their calls have no recorded result.
+      process.on('SIGHUP', shutdownHandler);
 
       try {
         await modSession?.initialize(abortController.signal);
@@ -3893,6 +3904,7 @@ export async function runNonInteractive(
       // Cleanup signal handlers
       process.removeListener('SIGINT', shutdownHandler);
       process.removeListener('SIGTERM', shutdownHandler);
+      process.removeListener('SIGHUP', shutdownHandler);
       // A pending result write can still report EPIPE during telemetry shutdown.
       try {
         if (isTelemetrySdkInitialized()) {

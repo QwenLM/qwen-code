@@ -721,6 +721,7 @@ describe('errors', () => {
 
       it.each([
         [undefined, 130],
+        [129, 129],
         [143, 143],
       ] as const)('should report exit code %s as %s', async (given, code) => {
         await expect(

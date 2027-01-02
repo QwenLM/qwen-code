@@ -212,4 +212,61 @@ describe('StreamJsonInputReader', () => {
       );
     });
   });
+
+  describe('close', () => {
+    const message = {
+      type: 'control_request',
+      request_id: 'req-1',
+      request: { subtype: 'initialize' },
+    };
+
+    // Resolves to 'pending' instead of hanging the test when close() does not
+    // end the read.
+    async function settleWithin<T>(
+      promise: Promise<T>,
+      ms: number,
+    ): Promise<T | 'pending'> {
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<'pending'>((resolve) => {
+        timer = setTimeout(() => resolve('pending'), ms);
+      });
+      try {
+        return await Promise.race([promise, timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    it('should end a read that is waiting on an open input', async () => {
+      const input = new PassThrough();
+      const reader = new StreamJsonInputReader(input);
+      const iterator = reader.read();
+
+      input.write(JSON.stringify(message) + '\n');
+      expect(await iterator.next()).toEqual({ done: false, value: message });
+
+      const next = iterator.next();
+      reader.close();
+
+      expect(await settleWithin(next, 1000)).toEqual({
+        done: true,
+        value: undefined,
+      });
+      input.end();
+    });
+
+    it('should not read from the input after close', async () => {
+      const input = new PassThrough();
+      const reader = new StreamJsonInputReader(input);
+
+      reader.close();
+      input.write(JSON.stringify(message) + '\n');
+
+      expect(await settleWithin(reader.read().next(), 1000)).toEqual({
+        done: true,
+        value: undefined,
+      });
+      input.end();
+    });
+  });
 });

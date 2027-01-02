@@ -411,8 +411,8 @@ export class FatalBudgetExceededError extends FatalError {
   }
 }
 export class FatalCancellationError extends FatalError {
-  /** 130 is the standard exit code for SIGINT, 143 the one for SIGTERM. */
-  constructor(message: string, exitCode: 130 | 143 = 130) {
+  /** Standard signal exit codes: 129 for SIGHUP, 130 for SIGINT, 143 for SIGTERM. */
+  constructor(message: string, exitCode: 129 | 130 | 143 = 130) {
     super(message, exitCode);
   }
 }
