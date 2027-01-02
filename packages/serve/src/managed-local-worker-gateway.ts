@@ -17,6 +17,7 @@ import {
   statSync,
 } from 'node:fs';
 import path from 'node:path';
+import { isDelegationFileSourced } from './managed-local-delegation-env.js';
 import {
   assertExternalWorkspaceShellApprovalMode,
   buildManagedLocalExternalShellJavaEnv,
@@ -843,6 +844,19 @@ export async function ownsBundledGatewayPairing(
     throw new Error('Invalid worker gateway node lookup response.');
   }
   return body.nodes.some((node) => node?.nodeId === nodeId);
+}
+
+export function scrubFileSourcedWorkerGatewayEnv(env: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(env)) {
+    const normalized = key.replace(/\./g, '_').toUpperCase();
+    if (
+      (normalized === 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY' ||
+        normalized.startsWith('QWEN_MANAGED_LOCAL_WORKER_GATEWAY_')) &&
+      isDelegationFileSourced(key)
+    ) {
+      delete env[key];
+    }
+  }
 }
 
 export function describeDisabledDefaultWorkerGatewayNotice(

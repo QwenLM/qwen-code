@@ -492,7 +492,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB': 1,
         'key:QWEN_MANAGED_UPDATE_RECOVERY': 2,
         'key:QWEN_SERVER_TOKEN': 1,
-        whole: 7,
+        whole: 5,
       },
     },
   ],

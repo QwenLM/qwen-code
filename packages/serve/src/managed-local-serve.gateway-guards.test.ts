@@ -295,9 +295,10 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
       runManagedLocalServe({ port: 0, dataDirectory: filePath }),
     ).rejects.toThrow(/Managed data directory must be a directory\./);
     await expect(
-      actualState.canonicalizeManagedLocalDataDirectory(
-        path.join(filePath, 'child'),
-      ),
+      runManagedLocalServe({
+        port: 0,
+        dataDirectory: path.join(filePath, 'child'),
+      }),
     ).rejects.toThrow(/Managed data directory must be a directory\./);
   });
 
@@ -410,5 +411,41 @@ describe('runManagedLocalServe bundled worker-gateway guards', () => {
       'http://127.0.0.1:8780/v1/personal-workers/nodes?includeRevoked=true',
       expect.objectContaining({ redirect: 'error' }),
     );
+  });
+
+  it('withholds workerManagement and skips pairing sync when the bundled gateway dies during startup', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mls-guard-dead-gw-'));
+    tempDirs.push(dir);
+    let gatewayChild: ChildProcess | undefined;
+    const { syncBundledGateway } = installServeMocks(dir);
+    const baseSpawn = mocks.spawn.getMockImplementation()!;
+    mocks.spawn.mockImplementation((command, args, options) => {
+      const child = baseSpawn(command, args, options) as ChildProcess;
+      const env = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+      if (env?.['WORKER_GATEWAY_PUBLIC_PORT']) {
+        gatewayChild = child;
+      }
+      return child;
+    });
+    setServeHost({
+      getVersion: async () => {
+        Object.assign(gatewayChild!, { exitCode: 1 });
+        gatewayChild!.emit('exit', 1, null);
+        return '0.36.0';
+      },
+      getDefaultSandboxImage: async () => undefined,
+    });
+    const resumeSpy = vi
+      .spyOn(ManagedLocalPersonalWorker.prototype, 'resume')
+      .mockResolvedValue();
+
+    const handle = await runManagedLocalServe({ port: 0, dataDirectory: dir });
+    await handle.close();
+
+    expect(syncBundledGateway).not.toHaveBeenCalled();
+    expect(resumeSpy).not.toHaveBeenCalled();
+    expect(
+      mocks.startWeb.mock.calls[0]?.[1]?.managedLocalWeb?.workerManagement,
+    ).toBeUndefined();
   });
 });

@@ -38,7 +38,10 @@ import {
   inspectManagedLocalStorageState,
   type ManagedLocalStorageState,
 } from '../../managed-local-storage-doctor.js';
-import { scrubFileSourcedDelegation } from '../../managed-local-delegation-env.js';
+import {
+  isDelegationFileSourced,
+  scrubFileSourcedDelegation,
+} from '../../managed-local-delegation-env.js';
 import {
   MANAGED_SECURITY_PROFILE_KEY,
   resolveManagedLocalSecurityProfile,
@@ -51,6 +54,7 @@ import {
   assertWorkerGatewaySpawnPortsAvailable,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
   resolveManagedLocalWorkerGatewayConfig,
+  scrubFileSourcedWorkerGatewayEnv,
   validateManagedLocalWorkerGatewayUrl,
   type ManagedLocalWorkerGatewayStatus,
 } from '../../managed-local-worker-gateway.js';
@@ -459,6 +463,7 @@ export async function prepareManagedStartChildEnv(
   deps: ResolveManagedLocalDatabaseDeps = {},
 ): Promise<void> {
   scrubFileSourcedDelegation(env);
+  scrubFileSourcedWorkerGatewayEnv(env);
   if (token === undefined) {
     // An inherited empty/whitespace QWEN_SERVER_TOKEN would make
     // `serve --managed` fail explicit-token validation instead of reusing
@@ -994,6 +999,7 @@ export function buildManagedLocalRestartPlan(
 
   const env = { ...baseEnv };
   scrubFileSourcedDelegation(env);
+  scrubFileSourcedWorkerGatewayEnv(env);
   if (token) {
     env['QWEN_SERVER_TOKEN'] = token;
   } else {
@@ -1746,10 +1752,16 @@ function extractManagedLocalWorkerGatewayChildEnv(
   cwd: string = process.cwd(),
   dataDirectory?: string,
 ): { env: Record<string, string>; explicitlyDisabled: boolean } {
-  const rawEnvEnabled =
-    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]?.trim();
-  const rawExternalShell =
-    env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell]?.trim();
+  const rawEnvEnabled = isDelegationFileSourced(
+    MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled,
+  )
+    ? undefined
+    : env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]?.trim();
+  const rawExternalShell = isDelegationFileSourced(
+    MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell,
+  )
+    ? undefined
+    : env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell]?.trim();
   if (
     rawEnvEnabled &&
     ['0', 'false', 'no', 'off'].includes(rawEnvEnabled.toLowerCase())
@@ -1772,6 +1784,7 @@ function extractManagedLocalWorkerGatewayChildEnv(
   }
   const result: Record<string, string> = {};
   for (const key of Object.values(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS)) {
+    if (isDelegationFileSourced(key)) continue;
     const val = env[key]?.trim();
     if (!val) continue;
     if (

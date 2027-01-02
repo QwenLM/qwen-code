@@ -80,6 +80,7 @@ import {
   isManagedWorkerGatewayEntry,
   ownsBundledGatewayPairing,
   resolveManagedLocalWorkerGatewayConfig,
+  scrubFileSourcedWorkerGatewayEnv,
   startManagedLocalWorkerGateway,
   type ManagedLocalWorkerGatewayHandle,
 } from './managed-local-worker-gateway.js';
@@ -637,6 +638,16 @@ export async function runManagedLocalServe(
   // Pin this decision across execve: channel loading can later populate
   // process.env from a workspace file, and execve loses that provenance.
   const deploymentEnv = process.env;
+  const workerGatewayOperatorEnv: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(deploymentEnv)) {
+    if (
+      isManagedLocalWorkerGatewayConfigEnvKey(name) &&
+      value !== undefined &&
+      !isDelegationFileSourced(name)
+    ) {
+      workerGatewayOperatorEnv[name] = value;
+    }
+  }
   const crossWorkspaceDelegationEnabled =
     deploymentEnv[DELEGATION_ENV] === 'true' &&
     !isDelegationFileSourced(DELEGATION_ENV);
@@ -731,6 +742,7 @@ export async function runManagedLocalServe(
       QWEN_SERVE_PROCESS_STARTED_AT: `${process.pid}:${inheritedProcessStartedAt}`,
     };
     scrubFileSourcedDelegation(recoveryEnv);
+    scrubFileSourcedWorkerGatewayEnv(recoveryEnv);
     recoveryEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
     recoveryEnv[WORKTREE_DELEGATION_ENV] = String(worktreeDelegationEnabled);
     for (const key of [
@@ -768,20 +780,29 @@ export async function runManagedLocalServe(
     validated.dataDirectory,
     options.team,
   );
-  const preflightDirStat = lstatSync(dataDirectoryForPreflight, {
-    throwIfNoEntry: false,
-  });
-  const preflightDirInvalid = Boolean(
-    preflightDirStat &&
-      (preflightDirStat.isSymbolicLink() || !preflightDirStat.isDirectory()),
-  );
+  let preflightDirInvalid = false;
+  try {
+    const preflightDirStat = lstatSync(dataDirectoryForPreflight, {
+      throwIfNoEntry: false,
+    });
+    preflightDirInvalid = Boolean(
+      preflightDirStat &&
+        (preflightDirStat.isSymbolicLink() || !preflightDirStat.isDirectory()),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') {
+      preflightDirInvalid = true;
+    } else {
+      throw error;
+    }
+  }
   const workerGatewayPreflight = resolveManagedLocalWorkerGatewayConfig(
     {
       dataDirectory: dataDirectoryForPreflight,
       defaultEnabled: profile === undefined,
       ...(preflightDirInvalid ? { dbPath: ':memory:' } : {}),
     },
-    process.env,
+    workerGatewayOperatorEnv,
   );
   if (profile && workerGatewayPreflight.mode !== 'disabled') {
     throw new Error('trusted-local does not support Worker Gateway.');
@@ -1104,14 +1125,8 @@ export async function runManagedLocalServe(
 
   try {
     const launcherBaseEnv: NodeJS.ProcessEnv = {};
-    const workerGatewayRestartEnv: NodeJS.ProcessEnv = {};
     for (const [name, value] of Object.entries(process.env)) {
-      if (isManagedLocalWorkerGatewayConfigEnvKey(name)) {
-        // Never promote workspace/file-sourced gateway settings across execve.
-        if (value !== undefined && !isDelegationFileSourced(name)) {
-          workerGatewayRestartEnv[name] = value;
-        }
-      } else if (!isManagedLocalWorkerGatewayEnvKey(name)) {
+      if (!isManagedLocalWorkerGatewayEnvKey(name)) {
         launcherBaseEnv[name] = value;
       }
     }
@@ -1121,12 +1136,12 @@ export async function runManagedLocalServe(
         defaultEnabled: profile === undefined,
         defaultPorts: state.workerGatewayPorts,
       },
-      process.env,
+      workerGatewayOperatorEnv,
     );
     if (profile === undefined) {
       const notice = describeDisabledDefaultWorkerGatewayNotice(
         workerGatewayConfig,
-        workerGatewayRestartEnv,
+        workerGatewayOperatorEnv,
       );
       if (notice) writeStderrLine(notice);
     }
@@ -1807,8 +1822,13 @@ export async function runManagedLocalServe(
       } else {
         const activeWorker = personalWorker;
         const ownsPairing = managedSpawn.managementToken
-          ? (nodeId: string) =>
-              ownsBundledGatewayPairing(
+          ? async (nodeId: string) => {
+              if (workerGateway?.getStatus().healthy === false) {
+                throw new Error(
+                  'Bundled Worker Gateway exited before node lookup.',
+                );
+              }
+              return ownsBundledGatewayPairing(
                 {
                   publicUrl: managedSpawn.publicUrl,
                   managementToken: managedSpawn.managementToken!,
@@ -1816,7 +1836,8 @@ export async function runManagedLocalServe(
                   actorId,
                 },
                 nodeId,
-              )
+              );
+            }
           : undefined;
         const trackedSync = Promise.resolve().then(() =>
           local.syncBundledGateway?.(
@@ -1842,7 +1863,9 @@ export async function runManagedLocalServe(
     const management =
       workerGatewayConfig.mode === 'external'
         ? workerGatewayConfig
-        : managedSpawn;
+        : managedSpawn && workerGateway.getStatus().healthy !== false
+          ? managedSpawn
+          : undefined;
     const managementSupported = Boolean(
       management?.managementToken &&
         management.publicUrl &&
@@ -1959,7 +1982,7 @@ export async function runManagedLocalServe(
       );
       const restartEnv: NodeJS.ProcessEnv = {
         ...launcherBaseEnv,
-        ...workerGatewayRestartEnv,
+        ...workerGatewayOperatorEnv,
         ...Object.fromEntries(scrubbedDatabaseEnv),
       };
       scrubFileSourcedDelegation(restartEnv);
