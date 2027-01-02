@@ -90,6 +90,8 @@ class RecoverySettlementStoreTest extends RecoverySettlementFixture {
 
     @Test
     void aBlockIsAnnouncedAgainOnlyAfterTheTurnWentOnOrForAnotherReason() {
+        transactions.executeWithoutResult(status -> store.appendPublicEventIfAbsent(TENANT, sessionId, turnId,
+                "item.output_text.delta", Map.of("text", "partial"), false, "boot:epoch-original:1"));
         String harness = AgentStateStore.HARNESS_RECOVERY_BLOCKED;
         block(harness);
         assertThat(blockEvents()).containsExactly(harness);
@@ -106,7 +108,7 @@ class RecoverySettlementStoreTest extends RecoverySettlementFixture {
             block(harness);
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE session_id=?"
-                + " AND event_type='stream.reconciled'", Integer.class, sessionId)).isEqualTo(2);
+                + " AND event_type='stream.reconciled'", Integer.class, sessionId)).isEqualTo(1);
         assertThat(blockEvents()).containsExactly(harness);
 
         reclaim();

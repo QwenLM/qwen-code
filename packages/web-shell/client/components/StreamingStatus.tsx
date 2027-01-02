@@ -45,6 +45,7 @@ interface StreamingStatusProps {
    * so the status line reflects what the next Esc will do.
    */
   cancelArmed?: boolean;
+  cancelHint?: boolean;
   /** Optional compression state folded into this single status line. */
   compression?: ComposerCompressionStripProps;
 }
@@ -95,6 +96,7 @@ export function StreamingStatus({
   showResponseTokensPerSecond = false,
   onCancel,
   cancelArmed = false,
+  cancelHint = true,
   compression,
 }: StreamingStatusProps) {
   const streamingState = useStreamingState();
@@ -390,25 +392,29 @@ export function StreamingStatus({
                   </button>
                 </>
               )}
-              {' · '}
-              <button
-                type="button"
-                className={styles.cancelHint}
-                data-web-shell-streaming-cancel
-                onTouchStart={() => {
-                  pressWasTouchRef.current = true;
-                }}
-                onPointerDown={(event) => {
-                  pressWasTouchRef.current = event.pointerType !== 'mouse';
-                }}
-                onMouseDown={(event) => {
-                  if (pressWasTouchRef.current) event.preventDefault();
-                }}
-                onClick={handleCancelClick}
-                disabled={!onCancel}
-              >
-                {cancelLabel}
-              </button>
+              {cancelHint && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className={styles.cancelHint}
+                    data-web-shell-streaming-cancel
+                    onTouchStart={() => {
+                      pressWasTouchRef.current = true;
+                    }}
+                    onPointerDown={(event) => {
+                      pressWasTouchRef.current = event.pointerType !== 'mouse';
+                    }}
+                    onMouseDown={(event) => {
+                      if (pressWasTouchRef.current) event.preventDefault();
+                    }}
+                    onClick={handleCancelClick}
+                    disabled={!onCancel}
+                  >
+                    {cancelLabel}
+                  </button>
+                </>
+              )}
             </span>
           </>
         )}

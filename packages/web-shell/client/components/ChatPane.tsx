@@ -149,6 +149,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
+import { isManagedSend, parseSendCommand } from '../utils/sendCommand';
 import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import {
@@ -1476,6 +1477,12 @@ export function ChatPane({
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
       const slashMatch = trimmed.match(SLASH_COMMAND_PATTERN);
       const slashCommand = slashMatch?.[1]?.toLowerCase();
+      const draftForSend = (metadata?.draftText ?? trimmed).trim();
+      const draftMatch = draftForSend.match(SLASH_COMMAND_PATTERN);
+      const sendArgs =
+        draftMatch?.[1]?.toLowerCase() === 'send'
+          ? draftForSend.slice(draftMatch[0].length)
+          : undefined;
       if (
         slashCommand &&
         isBackendSlashCommandBlocked(slashCommand, backendCaps)
@@ -1501,6 +1508,24 @@ export function ChatPane({
             trimmed.slice(slashMatch?.[0].length ?? 0).trim(),
           );
           return true;
+        }
+      }
+      // Embedded panes share neither the main composer's caller session nor
+      // its binding context; never forward a Managed target to the model.
+      if (sendArgs !== undefined) {
+        const managed = isManagedSend(sendArgs);
+        const parsed = parseSendCommand(sendArgs);
+        if (managed || !parsed.ok) {
+          const message =
+            managed || parsed.ok
+              ? t('managed.unavailable')
+              : parsed.error === 'missing-message'
+                ? t('send.missingMessage')
+                : parsed.error === 'missing-value'
+                  ? t('send.missingValue', { option: parsed.option ?? '' })
+                  : t('send.duplicateOption', { option: parsed.option ?? '' });
+          reportError(new Error(message), message);
+          return false;
         }
       }
       const planOperation = planCommand
@@ -3226,6 +3251,7 @@ export function ChatPane({
                                       .catch(() => undefined);
                                   }
                             }
+                            cancelHint={!readOnly}
                             onCancel={
                               readOnly
                                 ? undefined

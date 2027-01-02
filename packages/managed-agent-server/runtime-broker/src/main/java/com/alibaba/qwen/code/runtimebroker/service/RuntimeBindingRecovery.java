@@ -22,6 +22,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.failed;
@@ -141,6 +142,18 @@ final class RuntimeBindingRecovery {
                         binding.getBindingId(), binding.getGeneration());
     }
 
+    /** An idle release stops its Worker. Only the provider can answer for a Worker that does not prove the stop. */
+    private CompletionStage<RuntimeObservation> observe(RuntimeBindingRecord claimed) {
+        Supplier<CompletionStage<RuntimeObservation>> reconciled = () -> provisioner.reconcile(claimed.getRequest(),
+                claimed.getProvisionSeed(), claimed.getResourceHandle(), claimed.getLease());
+        if (!RuntimeTermination.isReleasing(claimed) || retirementOwns(bindingRepository, claimed)) {
+            return reconciled.get();
+        }
+        return safeStage(() -> provisioner.stopDrained(claimed))
+                .thenApply(receipt -> RuntimeTermination.drained(claimed, clock.instant()))
+                .exceptionallyCompose(error -> reconciled.get());
+    }
+
     /** A lookup needs the original Worker, so it records a termination and still fails. */
     private CompletionStage<RuntimeBindingRecord> cleanupLost(RuntimeBindingRecord lost, boolean lookupOnly) {
         CompletionStage<RuntimeBindingRecord> cleaned = lostRecovery.cleanupLost(lost);
@@ -230,8 +243,7 @@ final class RuntimeBindingRecovery {
                 return failed(conflict("runtime_broker_recovery_blocked", "Saved Runtime cannot be observed"));
             }
             Executor inParent = provisioning.tracing().tracer().inCurrentContext();
-            return provisioning.renewingStep(claimed, () -> provisioner.reconcile(claimed.getRequest(), claimed.getProvisionSeed(),
-                    claimed.getResourceHandle(), claimed.getLease()))
+            return provisioning.renewingStep(claimed, () -> observe(claimed))
                     .handle((observed, error) -> {
                         if (error != null) {
                             // 一次失败的重新取证不构成身份结论：它是"没有证据",
@@ -284,7 +296,9 @@ final class RuntimeBindingRecovery {
                         if (firstLeaseTarget != null) {
                             return failed(firstLeaseUnavailable());
                         }
-                        if (observed.getOutcome() == RuntimeObservation.Outcome.CONFLICT) {
+                        // A Worker that was told to stop must never serve again, so its release stays open.
+                        if (observed.getOutcome() == RuntimeObservation.Outcome.CONFLICT
+                                && !RuntimeTermination.isReleasing(current)) {
                             provisioning.blockRecovery(current);
                             return CompletableFuture.completedFuture(bindingRepository.findById(bindingId));
                         }

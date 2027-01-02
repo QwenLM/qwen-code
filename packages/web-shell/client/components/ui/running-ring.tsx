@@ -24,6 +24,7 @@ export function RunningRingIcon({
       viewBox="0 0 24 24"
       fill="none"
       strokeWidth={1.7}
+      data-running-ring=""
       data-slot={label ? 'spinner' : undefined}
       role={label ? 'status' : undefined}
       aria-label={label}

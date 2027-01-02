@@ -88,6 +88,7 @@ const BROKER_REQUEST_TIMEOUT_MS = 30_000;
  */
 export const BROKER_CLAIM_WAIT_MS = 180_000;
 const RETRY_DELAY_MS = 250;
+const MAX_REPEAT_RETRY_DELAY_MS = 4_000;
 /**
  * A retry is only worth issuing if the remaining budget covers a whole
  * contention attempt. The broker's own guard answers inside
@@ -1792,6 +1793,7 @@ export class HostedWorkspaceBroker {
     repeats: (cause: unknown) => boolean = isBrokerTransportFailure,
   ): Promise<Record<string, unknown>> {
     const end = Date.now() + BROKER_CLAIM_WAIT_MS;
+    let gap = RETRY_DELAY_MS;
     for (;;) {
       try {
         return await this.request(
@@ -1810,7 +1812,14 @@ export class HostedWorkspaceBroker {
           Date.now() >= end - BROKER_REQUEST_TIMEOUT_MS
         )
           throw cause;
-        await delay(RETRY_DELAY_MS);
+        const remaining = end - BROKER_REQUEST_TIMEOUT_MS - Date.now();
+        const wait = Math.min(
+          Math.max(1, Math.round(gap * (0.5 + 0.5 * Math.random()))),
+          Math.max(1, remaining),
+        );
+        await waitContentionRetry(wait, turnSignal);
+        if (turnSignal?.aborted) throw cause;
+        gap = Math.min(gap * 2, MAX_REPEAT_RETRY_DELAY_MS);
       }
     }
   }

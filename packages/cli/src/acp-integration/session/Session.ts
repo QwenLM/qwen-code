@@ -17703,10 +17703,20 @@ export class Session implements SessionContext {
           ) {
             const source = getToolOutputProvenance(responseParts[0]);
             if (source?.truncated === false) {
-              source.shellReadKey =
+              const shellReadKey =
                 policyToolName === ToolNames.SHELL
                   ? await getShellReadKey(invocation.params, toolResult)
                   : toolResult.shellReadKey;
+              if (shellReadKey) {
+                source.shellReadKey = shellReadKey;
+                const shellReadDurationMs =
+                  policyToolName === ToolNames.SHELL
+                    ? lifecycleExecutionDurationMs
+                    : toolResult.shellReadDurationMs;
+                if (shellReadDurationMs !== undefined) {
+                  source.shellReadDurationMs = shellReadDurationMs;
+                }
+              }
             }
           }
           const interruptedBeforeCompletion =
