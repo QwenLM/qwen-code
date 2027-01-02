@@ -229,6 +229,7 @@ import type {
   AgentMentionRecordPayload,
   AgentMessageRecordPayload,
 } from '../agents/session-agents/contract.js';
+import { GoalStateBranch, type GoalStateAnchor } from './goal-state-rewind.js';
 import type {
   GoalRecord,
   GoalStateRecordPayloadV2,
@@ -1097,6 +1098,8 @@ export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   sessionApprovalMode?: SessionApprovalModeRecordPayload;
   sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
   sessionAutomaticMemory?: autoMem.SessionAutomaticMemoryRecordPayload;
+  goalState?: GoalStateRecordPayloadV2;
+  goalStateAnchor?: GoalStateAnchor;
 }
 
 /**
@@ -1237,6 +1240,7 @@ export class ChatRecordingService {
   private currentSessionApprovalMode:
     | SessionApprovalModeRecordPayload
     | undefined;
+  private readonly goalBranch = new GoalStateBranch();
   private readonly userDisplayTextsForTitle: Array<string | null | undefined> =
     [];
   /**
@@ -2414,6 +2418,7 @@ export class ChatRecordingService {
     this.currentSessionModel = undefined;
     this.currentSessionApprovalMode = undefined;
     this.currentSessionWorkflowMode = undefined;
+    this.goalBranch.reset();
     this.activeBranchRecords = [];
     this.summaries.restore();
     this.activeBranchBaseUuid = null;
@@ -2483,6 +2488,7 @@ export class ChatRecordingService {
         }
       }
     }
+    this.goalBranch.seed(sessionData.conversation.messages);
     if (persistedTitleInfo !== undefined) {
       this.currentCustomTitle = persistedTitleInfo.title;
       this.currentTitleSource = persistedTitleInfo.source;
@@ -2564,6 +2570,7 @@ export class ChatRecordingService {
     this.currentSessionApprovalMode = state.sessionApprovalMode
       ? normalizeSessionApprovalModePayload(state.sessionApprovalMode)
       : undefined;
+    this.goalBranch.restoreProjected(state);
     if (this.currentCustomTitle) {
       this.bytesSinceTitleAnchor = METADATA_REANCHOR_BYTES;
     }
@@ -3668,22 +3675,40 @@ export class ChatRecordingService {
     recordUuid: string,
     payload: GoalStateRecordPayloadV2,
   ): Promise<ChatRecord> {
+    const write = this.goalBranch.startWrite(
+      payload,
+      recordUuid,
+      this.activeBranchRecords,
+      this.turnParentUuids.length,
+      this.lastRecordUuid,
+    );
     const record: ChatRecord = {
       ...this.createBaseRecord('system'),
       uuid: recordUuid,
       type: 'system',
       subtype: 'goal_state',
       provenance: 'goal_control',
-      systemPayload: {
-        ...payload,
-        snapshot: { ...payload.snapshot, activity: 'idle' },
-      },
+      systemPayload: write.payload,
     };
-    await this.appendRecordStrict(record);
+    try {
+      await this.appendRecordStrict(record);
+    } catch (error) {
+      this.goalBranch.restore(write.previous);
+      throw error;
+    }
     this.refreshGoalProjection(payload.snapshot.goal);
     return record;
   }
 
+  private reappendAbandonedGoalState(targetTurnIndex?: number): void {
+    const next = this.goalBranch.takeReappend(
+      this.activeBranchRecords,
+      this.turnParentUuids.length,
+      this.createBaseRecord('system'),
+      targetTurnIndex,
+    );
+    if (next) this.appendRecord(next);
+  }
   /**
    * Keeps the sidebar goal marker independent of the live-only Goals
    * listing: the session catalog reads this sidecar from disk, so unloaded
@@ -4735,6 +4760,7 @@ export class ChatRecordingService {
       )
         this.accumulateGoalTurnToolResult(input.options.goalContext.turnId);
       await strict(resultRecord);
+      this.reappendAbandonedGoalState(this.turnParentUuids.length);
       for (const record of metadata.values()) {
         await strict({
           ...record,
@@ -5133,6 +5159,7 @@ export class ChatRecordingService {
         const base = this.createBaseRecord('system');
         this.appendRecord(autoMem.buildAutomaticMemoryRecord(base));
       }
+      this.reappendAbandonedGoalState(targetTurnIndex);
       // Re-record surviving file history snapshots on the active branch so
       // they are visible to reconstructHistory on resume.
       if (survivingFileHistorySnapshots?.length) {
@@ -5163,6 +5190,7 @@ export class ChatRecordingService {
     this.turnDaemonPromptIds = turns.turnDaemonPromptIds;
     this.pendingHookTurnParents.clear();
     this.activeBranchRecords = [...messages];
+    this.goalBranch.adoptChain(messages);
     const checkpoint = messages.findLast(
       (record) => record.subtype === 'chat_compression',
     );
@@ -5212,6 +5240,7 @@ export class ChatRecordingService {
     const count = this.activeBranchRecords.length;
     this.activeBranchRecords = [];
     this.activeBranchBaseUuid = this.lastRecordUuid;
+    this.goalBranch.releaseMirror();
     this.idleTrimState.markBranchTrimmed();
     this.resetExternalRecordIndex();
     return count;
