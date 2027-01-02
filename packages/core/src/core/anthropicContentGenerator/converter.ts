@@ -105,8 +105,9 @@ export interface ConvertLlmRequestToAnthropicOptions {
    * accepts empty signatures and never validates cryptographic thinking
    * signatures, so clearing opaque blobs avoids multi-MB request bodies and
    * cross-provider signature rejections. Empty-text thinking blocks are
-   * dropped by `dropEmptyTextThinkingBlocks` (with tool-use turns protected).
-   * Common case: cross-provider history where non-Anthropic generators
+   * dropped by `dropEmptyTextThinkingBlocks` (with tool-use turns protected),
+   * while thinking-only turns stay non-empty so assistant messages never
+   * become empty. Common case: cross-provider history where non-Anthropic generators
    * (OpenAI / Gemini / agent-runtime) only set `thought: true`, or
    * `redacted_thinking` blocks that lost their `data` field through the
    * Gemini-Part round trip. When both flags are set, this normalization takes
