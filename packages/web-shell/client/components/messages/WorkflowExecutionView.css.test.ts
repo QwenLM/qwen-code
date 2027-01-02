@@ -39,19 +39,34 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
     prop: string;
     value: string;
     topLevel: boolean;
+    important: boolean;
   }> = [];
+  const isTransparentColor = (value: string) => {
+    const compact = value.replace(/\s+/g, '').toLowerCase();
+    if (compact === 'transparent') return true;
+    return /^(?:rgba?\([^)]*[,/]0(?:\.0+)?\)|hsla?\([^)]*[,/]0(?:\.0+)?\))$/.test(
+      compact,
+    );
+  };
   root.walkRules((rule) => {
     for (const selector of rule.selectors) {
       const normalized = selector
         .replace(/\s+/g, ' ')
         .trim()
-        .replace(/"/g, "'");
+        .replace(/"/g, "'")
+        .replace(
+          /\[data-transcript-render-mode=(?:document|'document')\]/g,
+          "[data-transcript-render-mode='document']",
+        );
       const withoutNegation = normalized.replace(/:not\([^()]*\)/g, '');
+      // Other generic and ancestor selectors are exercised by the Chromium
+      // workflow smoke spec against the real DOM.
       if (
         withoutNegation.includes('::') ||
         !(
           withoutNegation.includes('runningRing') ||
-          withoutNegation.includes('data-running-ring')
+          withoutNegation.includes('data-running-ring') ||
+          withoutNegation.includes('.nodeState svg')
         )
       ) {
         continue;
@@ -62,19 +77,31 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
           prop: decl.prop,
           value: decl.value,
           topLevel: rule.parent === root,
+          important: decl.important,
         });
       });
     }
   });
-  const sizes = declarations.filter(
-    (decl) => decl.prop === 'width' || decl.prop === 'height',
-  );
-  expect(sizes.length).toBeGreaterThan(0);
-  expect(sizes.every((decl) => decl.value === '9px')).toBe(true);
+  const ringSizes = declarations.filter((decl) => {
+    if (decl.prop !== 'width' && decl.prop !== 'height') return false;
+    return !(
+      decl.selector === '.nodeState svg' &&
+      decl.topLevel &&
+      !decl.important &&
+      decl.value === '12px'
+    );
+  });
+  expect(ringSizes.length).toBeGreaterThan(0);
+  expect(ringSizes.every((decl) => decl.value === '9px')).toBe(true);
   for (const prop of ['width', 'height']) {
     expect(
       declarations.some(
-        (decl) => decl.topLevel && decl.prop === prop && decl.value === '9px',
+        (decl) =>
+          decl.topLevel &&
+          decl.prop === prop &&
+          decl.value === '9px' &&
+          (decl.selector.includes('runningRing') ||
+            decl.selector.includes('data-running-ring')),
       ),
     ).toBe(true);
   }
@@ -83,16 +110,50 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
   );
   expect(animations.length).toBeGreaterThan(0);
   expect(animations.every((decl) => decl.value === 'none')).toBe(true);
+  const boxProps = new Set([
+    'min-width',
+    'min-height',
+    'max-width',
+    'max-height',
+    'inline-size',
+    'block-size',
+    'min-inline-size',
+    'min-block-size',
+    'max-inline-size',
+    'max-block-size',
+    'padding',
+    'padding-top',
+    'padding-right',
+    'padding-bottom',
+    'padding-left',
+    'padding-inline',
+    'padding-block',
+    'padding-inline-start',
+    'padding-inline-end',
+    'padding-block-start',
+    'padding-block-end',
+    'border',
+    'border-width',
+    'border-top-width',
+    'border-right-width',
+    'border-bottom-width',
+    'border-left-width',
+    'border-inline',
+    'border-block',
+    'border-inline-width',
+    'border-block-width',
+  ]);
   const hiding = declarations.filter((decl) => {
-    const prop = decl.prop.toLowerCase();
+    const prop = decl.prop.toLowerCase().replace(/^-webkit-/, '');
     const value = decl.value.toLowerCase().replace(/\s+/g, ' ');
     if (prop === 'display') return value === 'none';
-    if (prop === 'visibility')
+    if (prop === 'visibility') {
       return value === 'hidden' || value === 'collapse';
-    if (prop === 'opacity' || prop === 'stroke-opacity') {
-      return Number(value) === 0;
     }
-    if (prop === 'stroke') return value === 'none' || value === 'transparent';
+    if (prop === 'opacity' || prop === 'stroke-opacity') {
+      return Number.parseFloat(value) === 0;
+    }
+    if (prop === 'stroke') return value === 'none' || isTransparentColor(value);
     if (prop === 'stroke-width') return Number.parseFloat(value) === 0;
     if (prop === 'stroke-dasharray') return value !== 'none';
     if (prop === 'filter' || prop === 'backdrop-filter') {
@@ -101,10 +162,18 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
     if (prop.startsWith('clip-path') || prop.startsWith('mask')) {
       return value !== 'none';
     }
-    if (prop === 'scale') return value !== 'none';
-    if (prop === 'color') {
-      return value === 'transparent' || value === 'rgba(0, 0, 0, 0)';
+    if (
+      prop === 'scale' ||
+      prop === 'transform' ||
+      prop === 'translate' ||
+      prop === 'rotate'
+    ) {
+      return value !== 'none';
     }
+    if (prop === 'zoom') return value !== '1' && value !== 'normal';
+    if (prop === 'content-visibility') return value !== 'visible';
+    if (prop === 'color') return isTransparentColor(value);
+    if (boxProps.has(prop)) return true;
     return false;
   });
   expect(hiding).toEqual([]);
@@ -112,7 +181,7 @@ it('declares the 9px workflow ring and its document-mode freeze', () => {
     declarations.some(
       (decl) =>
         decl.topLevel &&
-        decl.prop === 'animation' &&
+        (decl.prop === 'animation' || decl.prop === 'animation-name') &&
         decl.value === 'none' &&
         decl.selector.includes("[data-transcript-render-mode='document']"),
     ),
