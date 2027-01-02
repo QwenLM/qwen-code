@@ -25,8 +25,13 @@ public final class ChannelAdapterModels {
             @NotBlank @Pattern(regexp = "[a-z][a-z0-9-]{0,63}") String adapter,
             @NotBlank @Pattern(regexp = "allowlist|open|disabled")
                     String senderPolicy,
-            @NotNull @Size(max = 1024) List<@NotBlank String> allowedSenders,
+            @NotNull @Size(max = 1024) List<@NotBlank @Size(max = 256) String> allowedSenders,
             @NotBlank @Pattern(regexp = "followup|steer") String dispatchMode) {
+    }
+
+    public record ChannelCredential(
+            @NotBlank @Size(max = 4096) String token,
+            @Size(max = 255) String host) {
     }
 
     public record RegisterChannelRequest(
@@ -36,7 +41,8 @@ public final class ChannelAdapterModels {
             @NotBlank @Size(max = 512) String actorId,
             @NotBlank @Size(max = 128) String workspaceId,
             @Size(max = 1024) String cwdRelative,
-            @NotNull @Valid ChannelPolicy policy) {
+            @NotNull @Valid ChannelPolicy policy,
+            @Valid ChannelCredential credential) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

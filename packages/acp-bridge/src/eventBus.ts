@@ -20,14 +20,14 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { summarizeReplayEvent } from './replay-summary.js';
+import { summarizeReplayEvent } from './replay/replay-summary.js';
 import {
   hasAvailableSkillDetailBodies,
   isAvailableCommandsEvent,
   omitAvailableSkillDetails,
-} from './available-commands-retention.js';
+} from './session/available-commands-retention.js';
 
-export { omitAvailableSkillDetails } from './available-commands-retention.js';
+export { omitAvailableSkillDetails } from './session/available-commands-retention.js';
 
 export interface SessionReplaySnapshot {
   compactedTurns: BridgeEvent[];
@@ -206,6 +206,17 @@ export interface EventBusOptions {
    * trailing SSE stream finishes closing.
    */
   onLastSubscriberRemoved?: () => void;
+  /**
+   * Invoked synchronously on every `publish()` attempt on an open bus, before
+   * the acceptance gate and summary-mode filtering, so a publish that is later
+   * rejected still notifies. Exceptions are swallowed to preserve the publish
+   * never-throws contract.
+   */
+  onPublish?: (event: Omit<BridgeEvent, 'id' | 'v'>) => void;
+  /**
+   * Invoked once when `close()` transitions the bus from open to closed.
+   */
+  onClose?: () => void;
   /**
    * Retained event size threshold (bytes) above which an entry is subject to
    * bounded oversized-frame ring retention. Default: 256 KiB.
@@ -525,6 +536,8 @@ export class EventBus {
   private projectionWatermark = 0;
   private readonly onCompactionError?: (err: unknown) => void;
   private readonly onLastSubscriberRemoved?: () => void;
+  private readonly onPublish?: (event: Omit<BridgeEvent, 'id' | 'v'>) => void;
+  private readonly onClose?: () => void;
   private readonly ring: Array<{
     event: BridgeEvent;
     bytes: number;
@@ -548,6 +561,7 @@ export class EventBus {
   private readonly maxQueuedBytes: number;
   private readonly replayBudgetBytes: number;
   private closed = false;
+  private adoptedForRestore = false;
 
   constructor(
     private readonly ringSize: number = DEFAULT_RING_SIZE,
@@ -570,6 +584,8 @@ export class EventBus {
     this.replayBudgetBytes = normalizeReplayBudgetBytes(opts.replayBudgetBytes);
     this.onCompactionError = opts.onCompactionError;
     this.onLastSubscriberRemoved = opts.onLastSubscriberRemoved;
+    this.onPublish = opts.onPublish;
+    this.onClose = opts.onClose;
   }
 
   snapshotReplay(
@@ -640,6 +656,29 @@ export class EventBus {
     return this.nextId - 1;
   }
 
+  /** Whether a subscriber resuming from `lastEventId` can replay every miss. */
+  canReplayFrom(lastEventId: number): boolean {
+    if (this.closed || lastEventId >= this.nextId) return false;
+    const earliestInRing = this.ring[0]?.event.id;
+    if (earliestInRing === undefined) {
+      if (lastEventId < this.nextId - 1) return false;
+    } else if (earliestInRing > lastEventId + 1) {
+      return false;
+    }
+    let replayBytes = 0;
+    let replayedCount = 0;
+    for (const entry of this.ring) {
+      const event = this.restoreLatestCommandSnapshot(entry.event);
+      if (event.id === undefined || event.id <= lastEventId) continue;
+      replayBytes += serializedBridgeEventByteLength(event) ?? 0;
+      if (replayBytes > this.replayBudgetBytes && replayedCount > 0) {
+        return false;
+      }
+      replayedCount += 1;
+    }
+    return true;
+  }
+
   /** Same-epoch source boundary, including filtering that did not assign an ID. */
   get replayProjectionWatermark(): number {
     return this.projectionWatermark;
@@ -648,6 +687,18 @@ export class EventBus {
   /** Snapshot of the live subscriber count. */
   get subscriberCount(): number {
     return this.subs.size;
+  }
+
+  isOnlySubscriber(clientIds: ReadonlySet<string> | undefined): boolean {
+    if (
+      clientIds === undefined ||
+      clientIds.size === 0 ||
+      this.subs.size !== 1
+    ) {
+      return false;
+    }
+    const clientId = this.subs.values().next().value?.clientId;
+    return clientId !== undefined && clientIds.has(clientId);
   }
 
   retentionSnapshot(): {
@@ -810,6 +861,32 @@ export class EventBus {
     this.clearRetention();
   }
 
+  /**
+   * Retained live events currently in the ring, stripped of their bus ids so
+   * a restore can re-publish them after seeding the replayed history.
+   */
+  retainedEventsForReseed(): Array<Omit<BridgeEvent, 'id' | 'v'>> {
+    return this.ring.map(({ event }) => {
+      const {
+        id: _id,
+        v: _v,
+        ...rest
+      } = this.restoreLatestCommandSnapshot(event);
+      return rest;
+    });
+  }
+
+  get isAdoptedForRestore(): boolean {
+    return this.adoptedForRestore;
+  }
+
+  adoptRetainedEventsInto(target: EventBus): void {
+    for (const event of this.retainedEventsForReseed()) {
+      target.publish(event);
+    }
+    this.adoptedForRestore = true;
+  }
+
   seedReplayEvents(
     inputs: Array<Omit<BridgeEvent, 'id' | 'v'>>,
   ): BridgeEvent[] {
@@ -854,9 +931,18 @@ export class EventBus {
   }
 
   private eventDetailMode: LiveReplayMode = 'full';
+  private publishSuppressed = false;
 
   setEventDetailMode(mode: LiveReplayMode): void {
     this.eventDetailMode = mode;
+  }
+
+  get isPublishSuppressed(): boolean {
+    return this.publishSuppressed;
+  }
+
+  setPublishSuppressed(suppressed: boolean): void {
+    this.publishSuppressed = suppressed;
   }
 
   /**
@@ -875,6 +961,17 @@ export class EventBus {
    * behavior. Don't add new try/catch wrappers around `publish()`.
    */
   publish(input: Omit<BridgeEvent, 'id' | 'v'>): BridgeEvent | undefined {
+    return this.retainEvent(input, true);
+  }
+
+  retain(input: Omit<BridgeEvent, 'id' | 'v'>): BridgeEvent | undefined {
+    return this.retainEvent(input, false);
+  }
+
+  private retainEvent(
+    input: Omit<BridgeEvent, 'id' | 'v'>,
+    fanout: boolean,
+  ): BridgeEvent | undefined {
     // Publishing against a closed bus is a no-op rather than a throw.
     // The shutdown path closes per-session buses *before* awaiting
     // `channel.kill()`, which leaves a small window where the agent can
@@ -886,7 +983,14 @@ export class EventBus {
     // `httpAcpBridge.ts`). Returning undefined keeps callers
     // straightforward; nobody can observe a frame nobody can subscribe
     // to anyway.
-    if (this.closed) return undefined;
+    if (this.closed || this.publishSuppressed) return undefined;
+    if (this.onPublish) {
+      try {
+        this.onPublish(input);
+      } catch {
+        // Observer callback must not break the publish() never-throws contract.
+      }
+    }
     const existingMeta = input._meta;
     let event: BridgeEvent = {
       // Read WITHOUT incrementing: a rejected event must not burn an id —
@@ -1010,6 +1114,7 @@ export class EventBus {
     ) {
       this.rescheduleOversizedExpiryTimer(publishedAt);
     }
+    if (!fanout) return event;
     const getEventBytes = () => eventBytes;
     // Snapshot the subscribers so an in-loop `this.subs.delete(sub)`
     // (the new immediate-eviction cleanup below) doesn't mutate the
@@ -1516,6 +1621,13 @@ export class EventBus {
     this.subs.clear();
     this.clearRetention();
     this.compactionEngine?.close();
+    if (this.onClose) {
+      try {
+        this.onClose();
+      } catch {
+        // Observer callback must not break EventBus close().
+      }
+    }
   }
 }
 

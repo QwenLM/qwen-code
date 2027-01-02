@@ -151,6 +151,42 @@ class SessionLifecycleCoordinatorTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = OperationKind.class, names = {"CLOSE", "DELETE"})
+    void aCloseStaysOwedWhileADelegationStillRuns(OperationKind kind) throws Exception {
+        var store = Mockito.mock(AgentStateStore.class);
+        Mockito.when(store.requireSession("tenant", "session")).thenReturn(Mockito.mock(StoreModels.SessionRecord.class));
+        var operation = new StoreModels.OperationRecord("tenant", "session", "operation", kind,
+                "digest", "DELIVERING", "ACCEPTED", "CLOSING", "ACTIVE", "receipt", "server", 1, 1, null, 0);
+        var harness = Mockito.mock(HarnessConnector.class);
+        var children = Mockito.mock(JdbcChildResultRelayStore.class);
+        var delegations = Mockito.mock(DelegationCloseCascade.class);
+        Mockito.doAnswer(call -> {
+            call.<java.util.function.Consumer<Map<String, Object>>>getArgument(2)
+                    .accept(new java.util.HashMap<>(Map.of("kind", "cancel")));
+            throw new IllegalStateException("The Session still has open delegations");
+        }).when(delegations).stop(Mockito.eq("tenant"), Mockito.eq("session"), Mockito.any());
+        var warmer = Mockito.mock(RuntimeWarmer.class);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var coordinator = new SessionLifecycleCoordinator(store, Mockito.mock(JdbcManagedSessionStore.class), harness, warmer,
+                    children, new ObjectMapper(), admissions(store, warmer), noTurnCancels(), brokerProvider(null), executor, Clock.systemUTC(), new ManagedAgentProperties());
+            coordinator.setDelegations(delegations);
+            try {
+                var settle = SessionLifecycleCoordinator.class.getDeclaredMethod("settle", StoreModels.OperationRecord.class,
+                        AtomicBoolean.class);
+                settle.setAccessible(true);
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> settle.invoke(coordinator, operation, new AtomicBoolean()))
+                        .hasRootCauseMessage("The Session still has open delegations");
+                Mockito.verify(children).findLiveScopes("tenant", "session");
+                Mockito.verify(harness).runChildOperation("tenant", "session", Map.of("kind", "cancel"));
+                Mockito.verifyNoMoreInteractions(harness);
+                Mockito.verifyNoInteractions(warmer);
+            } finally {
+                coordinator.stopRenewals();
+            }
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void detachTearsDownTheClientFilesBindingOnlyPastTheLiveWriterGate(boolean liveWriter) throws Exception {
         var store = Mockito.mock(AgentStateStore.class);
@@ -329,6 +365,41 @@ class SessionLifecycleCoordinatorTest {
             } finally {
                 coordinator.stopRenewals();
             }
+        }
+    }
+
+    @Test
+    void aWorkerThatForgotItsRuntimeBlocksTheCloseAsAnUnverifiedIdentity() {
+        var store = Mockito.mock(com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore.class);
+        var session = Mockito.mock(StoreModels.SessionRecord.class);
+        var workspace = new com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding(
+                "tenant", "workspace", 1, "storage", ".", "config", 1);
+        Mockito.when(session.workspace()).thenReturn(workspace);
+        Mockito.when(store.requireSession("tenant", "session")).thenReturn(session);
+        var operation = new StoreModels.OperationRecord("tenant", "session", "operation", OperationKind.CLOSE,
+                "digest", "RUNNING", "JAVA_DURABLE", "LEASED", "ACTIVE", null, "owner", 1, 1, null, 1);
+        Mockito.when(store.claimOperation(Mockito.eq("tenant"), Mockito.eq("session"), Mockito.eq("operation"),
+                Mockito.anyString(), Mockito.any())).thenReturn(java.util.Optional.of(operation));
+        var lifecycle = Mockito.mock(JdbcWorkspaceLifecycleStore.class);
+        Mockito.when(lifecycle.recoverEffects(operation)).thenReturn(new ObjectMapper().createObjectNode());
+        var warmer = Mockito.mock(RuntimeWarmer.class);
+        Mockito.when(warmer.supportsWorkspaceClose(workspace)).thenReturn(true);
+        Mockito.when(warmer.closeWorkspace("tenant", "session")).thenReturn(CompletableFuture.failedFuture(
+                new com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException(404, "managed_runtime_incompatible",
+                        "Managed Runtime attest request failed (HTTP 404).", false)));
+        var relay = Mockito.mock(JdbcChildResultRelayStore.class);
+        Mockito.when(relay.findLiveScopes("tenant", "session")).thenReturn(List.of());
+        var coordinator = new SessionLifecycleCoordinator(store, Mockito.mock(JdbcManagedSessionStore.class),
+                Mockito.mock(HarnessConnector.class), warmer, relay, new ObjectMapper(), admissions(store, warmer),
+                noTurnCancels(), brokerProvider(null), CoordinatorTestSupport.directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
+        coordinator.setWorkspaceLifecycleStore(lifecycle);
+        try {
+            coordinator.dispatch("tenant", "session", "operation");
+            Mockito.verify(store).blockLifecycleOperation(Mockito.eq("tenant"), Mockito.eq("session"),
+                    Mockito.eq("operation"), Mockito.anyString(), Mockito.eq(1L),
+                    Mockito.eq("workspace_close_identity_unverified"), Mockito.anyLong(), Mockito.eq(false));
+        } finally {
+            coordinator.stopRenewals();
         }
     }
 
@@ -515,7 +586,7 @@ class SessionLifecycleCoordinatorTest {
         // cascade's lifecycle admission answers from this exact shape.
         String child = transactions.execute(ignored -> store
                 .insertChildSessionCommand("tenant", session,
-                        "create-run-1", "digest-run-1", "audit", List.of(),
+                        ManagedAgentService.childCreationKey(session, "run-1"), "digest-run-1", "audit", List.of(),
                         null,
                         new StoreModels.SessionLineage(session, session,
                                 "run-1", 1))
@@ -668,13 +739,9 @@ class SessionLifecycleCoordinatorTest {
         @Override
         public HarnessConnector.Admission submit(String tenantId,
                 String sessionId, String promptId,
-                List<Map<String, Object>> input, String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                List<Map<String, Object>> input, String payloadDigest,
+                String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 
@@ -718,12 +785,8 @@ class SessionLifecycleCoordinatorTest {
             RuntimeBindingRecord binding) {
         RuntimeBrokerService broker = Mockito.mock(RuntimeBrokerService.class);
         if (binding != null) {
-            Mockito.when(broker.findLatestBindingByHarnessSession(
-                    Mockito.anyString(), Mockito.anyString()))
-                    .thenReturn(binding);
-            Mockito.when(broker.findLatestBindingByHarnessSessionAnyState(
-                    Mockito.anyString(), Mockito.anyString()))
-                    .thenReturn(binding);
+            Mockito.when(broker.findChildDispatchBinding(Mockito.anyString(), Mockito.anyString(), Mockito.nullable(String.class),
+                    Mockito.anyBoolean(), Mockito.anyBoolean(), Mockito.anyBoolean())).thenReturn(binding);
         }
         ObjectProvider<com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations> provider =
                 Mockito.mock(ObjectProvider.class);
@@ -731,11 +794,27 @@ class SessionLifecycleCoordinatorTest {
         return provider;
     }
 
+    private static void addDispatchedBootstrap(World world) {
+        world.jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,payload_digest,status,"
+                        + "is_submission_attempted,gmt_create,gmt_modified,completed_at,version)"
+                        + " VALUES ('tenant',?,'turn-1','prompt-1','[]','d','COMPLETED',TRUE,1,2,2,1)", world.child);
+        linkBootstrap(world);
+    }
+
+    private static void linkBootstrap(World world) {
+        world.jdbc.update("UPDATE ma_request_receipt SET turn_id=? WHERE tenant_id='tenant' AND session_id=?"
+                        + " AND namespace='SESSION_CREATE_ACTOR'", "turn-1".getBytes(StandardCharsets.UTF_8), world.child);
+    }
+
     private static RuntimeBindingRecord bindingOf(String bindingId,
             long generation) {
         RuntimeBindingRecord binding = Mockito.mock(RuntimeBindingRecord.class);
         Mockito.when(binding.getBindingId()).thenReturn(bindingId);
         Mockito.when(binding.getGeneration()).thenReturn(generation);
+        var scope = new com.alibaba.qwen.code.runtimebroker.RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        Mockito.when(binding.getRequest()).thenReturn(new com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest(
+                scope, null, "local-process", "storage"));
         return binding;
     }
 
@@ -1096,11 +1175,12 @@ class SessionLifecycleCoordinatorTest {
     @Test
     void aChildKnownOnlyToTheRelayLedgerStillCloses() {
         World world = closingWorld("ledger-");
+        addDispatchedBootstrap(world);
         // The attach revision never landed: the run's own body carries no
         // child Session reference, and only the relay ledger names it.
         liveScope(world, "{\"inputRef\":{\"resourceId\":\"res-input\"}}");
         JdbcChildResultRelayStore.RelayRow claimed = world.relayStore.claim(
-                "tenant", world.session, "run-1", "key-run-1", "owner",
+                "tenant", world.session, "run-1", ManagedAgentService.childCreationKey(world.session, "run-1"), "owner",
                 30_000, 100);
         assertThat(claimed).isNotNull();
         world.relayStore.advance(claimed, "owner", "watching", world.child,
@@ -1133,7 +1213,7 @@ class SessionLifecycleCoordinatorTest {
                 assertThat(harness.operations.stream()
                         .filter(op -> "dispatch_started".equals(
                                 op.get("kind"))).findFirst().orElseThrow())
-                        .containsEntry("dispatchId", "key-run-1")
+                        .containsEntry("dispatchId", ManagedAgentService.childCreationKey(world.session, "run-1"))
                         .containsEntry("runtimeBindingId", "binding-1")
                         .containsEntry("generation", "7");
                 assertThat(harness.closed).contains(world.child,
@@ -1152,9 +1232,10 @@ class SessionLifecycleCoordinatorTest {
     @Test
     void aRetiredBindingStillSettlesTheLedgerKnownChild() {
         World world = closingWorld("retired-");
+        addDispatchedBootstrap(world);
         liveScope(world, "{\"inputRef\":{\"resourceId\":\"res-input\"}}");
         JdbcChildResultRelayStore.RelayRow claimed = world.relayStore.claim(
-                "tenant", world.session, "run-1", "key-run-1", "owner",
+                "tenant", world.session, "run-1", ManagedAgentService.childCreationKey(world.session, "run-1"), "owner",
                 30_000, 100);
         assertThat(claimed).isNotNull();
         world.relayStore.advance(claimed, "owner", "watching", world.child,
@@ -1166,9 +1247,8 @@ class SessionLifecycleCoordinatorTest {
         RuntimeBrokerService broker = Mockito.mock(
                 RuntimeBrokerService.class);
         RuntimeBindingRecord retired = bindingOf("binding-1", 7L);
-        Mockito.when(broker.findLatestBindingByHarnessSessionAnyState(
-                Mockito.anyString(), Mockito.anyString()))
-                .thenReturn(retired);
+        Mockito.when(broker.findChildDispatchBinding(Mockito.anyString(), Mockito.anyString(), Mockito.nullable(String.class),
+                Mockito.anyBoolean(), Mockito.eq(true), Mockito.anyBoolean())).thenReturn(retired);
         ObjectProvider<com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations> provider =
                 Mockito.mock(ObjectProvider.class);
         Mockito.when(provider.getIfAvailable()).thenAnswer(
@@ -1191,7 +1271,7 @@ class SessionLifecycleCoordinatorTest {
                 assertThat(harness.operations.stream()
                         .filter(op -> "dispatch_started".equals(
                                 op.get("kind"))).findFirst().orElseThrow())
-                        .containsEntry("dispatchId", "key-run-1")
+                        .containsEntry("dispatchId", ManagedAgentService.childCreationKey(world.session, "run-1"))
                         .containsEntry("runtimeBindingId", "binding-1")
                         .containsEntry("generation", "7");
                 // The child had already closed: no duplicate admission.
@@ -1216,6 +1296,7 @@ class SessionLifecycleCoordinatorTest {
                         + " VALUES ('tenant', ?, 'turn-1', 'prompt-1', '[]',"
                         + " 'd', 'FAILED', FALSE, 1, 2, 2, 1)",
                 world.child);
+        linkBootstrap(world);
         var harness = new CascadingHarness(true, false);
         try (var executor = Executors.newSingleThreadExecutor()) {
             var coordinator = new SessionLifecycleCoordinator(world.store,
@@ -1260,6 +1341,7 @@ class SessionLifecycleCoordinatorTest {
                         + " VALUES ('tenant', ?, 'turn-1', 'prompt-1', '[]',"
                         + " 'd', 'COMPLETED', TRUE, 1, 2, 2, 1)",
                 world.child);
+        linkBootstrap(world);
         var harness = new CascadingHarness(true, false);
         try (var executor = Executors.newSingleThreadExecutor()) {
             var coordinator = new SessionLifecycleCoordinator(world.store,
@@ -1290,6 +1372,7 @@ class SessionLifecycleCoordinatorTest {
     @Test
     void aRepairJournalRefusalStillClosesTheChildAndSettlesOnRedrive() {
         World world = closingWorld("repair-");
+        addDispatchedBootstrap(world);
         // The ledger names the child but the first dispatch_started call
         // fails with a plain RuntimeException — the SDK's refusal and
         // transport-ambiguous throws are plain RuntimeExceptions, not
@@ -1297,7 +1380,7 @@ class SessionLifecycleCoordinatorTest {
         // the unpaid reconstruction must not block the next drive.
         liveScope(world, "{\"inputRef\":{\"resourceId\":\"res-input\"}}");
         JdbcChildResultRelayStore.RelayRow claimed = world.relayStore.claim(
-                "tenant", world.session, "run-1", "key-run-1", "owner",
+                "tenant", world.session, "run-1", ManagedAgentService.childCreationKey(world.session, "run-1"), "owner",
                 30_000, 100);
         assertThat(claimed).isNotNull();
         world.relayStore.advance(claimed, "owner", "watching", world.child,
@@ -1347,6 +1430,7 @@ class SessionLifecycleCoordinatorTest {
     @Test
     void aChildKnownOnlyToTheCommittedLineageStillCloses() {
         World world = closingWorld("lineage-");
+        addDispatchedBootstrap(world);
         // Neither the body nor any ledger row remembers the child: the
         // create answer was lost before the first advance — but the
         // creation pipeline stamped the lineage row at insert time.

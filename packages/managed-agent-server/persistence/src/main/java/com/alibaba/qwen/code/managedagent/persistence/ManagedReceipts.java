@@ -1,19 +1,25 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
-import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 final class ManagedReceipts {
+    private static final int SESSION_BATCH = 500;
     record Receipt(String tenantId, String scopeId, String idempotencyKey,
             String requestDigest, String sessionId, String turnId, String state,
             String sessionStatusBefore, byte[] actorKey, Boolean workspaceBound, long createdAt,
@@ -63,7 +69,7 @@ final class ManagedReceipts {
             String scopeId,
             String idempotencyKey) {
         return find(jdbc, namespace, tenant, scopeKind, scopeId, idempotencyKey,
-                shareLockClause(jdbc));
+                JdbcLockClauses.share(jdbc));
     }
 
     private static Receipt find(
@@ -128,13 +134,34 @@ final class ManagedReceipts {
             String previousStatus,
             Boolean workspaceBound,
             long now) {
+        insert(jdbc, namespace, tenant, scopeKind, scopeId, key, digest, operation, actor, session,
+                turn, state, previousStatus, workspaceBound, null, now);
+    }
+
+    static void insert(
+            JdbcTemplate jdbc,
+            ReceiptNamespace namespace,
+            String tenant,
+            ReceiptScope scopeKind,
+            String scopeId,
+            String key,
+            String digest,
+            String operation,
+            byte[] actor,
+            String session,
+            String turn,
+            String state,
+            String previousStatus,
+            Boolean workspaceBound,
+            String resultJson,
+            long now) {
         BrokerValues.requireIdempotencyKey(key, "idempotencyKey");
         jdbc.update(
                 "INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id,"
                     + " scope_kind, scope_ref, scope_id, idempotency_key, idempotency_digest,"
                     + " request_digest, operation, actor_id, session_id, turn_id, state,"
-                    + " session_status_before, is_workspace_bound, gmt_create, gmt_modified) VALUES (?,"
-                    + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    + " session_status_before, is_workspace_bound, result_json, gmt_create, gmt_modified) VALUES (?,"
+                    + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.receiptKey(namespace, tenant, scopeKind, scopeId, key),
                 namespace.name(),
                 tenant,
@@ -151,6 +178,7 @@ final class ManagedReceipts {
                 state,
                 previousStatus,
                 workspaceBound,
+                resultJson,
                 now,
                 now);
     }
@@ -196,6 +224,23 @@ final class ManagedReceipts {
             String previousStatus,
             byte[] actor,
             long now) {
+        insertCommand(jdbc, tenant, operation, key, digest, session, turn, state, previousStatus,
+                actor, null, now);
+    }
+
+    static void insertCommand(
+            JdbcTemplate jdbc,
+            String tenant,
+            String operation,
+            String key,
+            String digest,
+            String session,
+            String turn,
+            String state,
+            String previousStatus,
+            byte[] actor,
+            String resultJson,
+            long now) {
         insert(
                 jdbc,
                 ReceiptNamespace.SESSION_COMMAND,
@@ -211,6 +256,7 @@ final class ManagedReceipts {
                 state,
                 previousStatus,
                 null,
+                resultJson,
                 now);
     }
 
@@ -247,11 +293,47 @@ final class ManagedReceipts {
                 key);
     }
 
-    private static String shareLockClause(JdbcTemplate jdbc) {
-        // H2 has no FOR SHARE syntax; MySQL keeps a shared current read without S->X upgrades.
-        Boolean h2 = jdbc.execute((ConnectionCallback<Boolean>) connection ->
-                "H2".equals(connection.getMetaData().getDatabaseProductName()));
-        return Boolean.TRUE.equals(h2) ? " FOR UPDATE" : " FOR SHARE";
+    static void pinExternalPackageChildAdmission(JdbcTemplate jdbc, String tenant, String session) {
+        if (jdbc.update("UPDATE ma_request_receipt SET operation=? WHERE namespace='SESSION_CREATE_ACTOR'"
+                        + " AND tenant_id=? AND session_id=? AND state='COMPLETED' AND operation IS NULL",
+                SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION, tenant, session) != 1) {
+            throw new IllegalStateException("Expected one new Session creation receipt");
+        }
+    }
+
+    static boolean hasExternalPackageChildAdmission(JdbcTemplate jdbc, String tenant, String session) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT COUNT(*)=1 FROM ma_request_receipt"
+                        + " WHERE namespace='SESSION_CREATE_ACTOR' AND tenant_id=? AND session_id=?"
+                        + " AND state='COMPLETED' AND operation=?", Boolean.class, tenant, session,
+                SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION));
+    }
+
+    static Set<String> externalPackageChildAdmissions(
+            JdbcTemplate jdbc, String tenant, String firstSession, String secondSession) {
+        return externalPackageChildAdmissions(jdbc, tenant, List.of(firstSession, secondSession));
+    }
+
+    static Set<String> externalPackageChildAdmissions(
+            JdbcTemplate jdbc, String tenant, Collection<String> sessions) {
+        if (sessions.isEmpty()) {
+            return Set.of();
+        }
+        List<String> unique = sessions.stream().distinct().toList();
+        Set<String> admitted = new HashSet<>();
+        for (int from = 0; from < unique.size(); from += SESSION_BATCH) {
+            List<String> batch = unique.subList(from, Math.min(unique.size(), from + SESSION_BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() + 2);
+            arguments.add(tenant);
+            arguments.addAll(batch);
+            arguments.add(SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION);
+            admitted.addAll(jdbc.queryForList(
+                    "SELECT DISTINCT session_id FROM ma_request_receipt"
+                            + " WHERE namespace='SESSION_CREATE_ACTOR' AND tenant_id=? AND session_id IN ("
+                            + AgentStoreRows.placeholders(batch.size())
+                            + ") AND state='COMPLETED' AND operation=?",
+                    String.class, arguments.toArray()));
+        }
+        return Set.copyOf(admitted);
     }
 
     static void insertCreation(

@@ -46,6 +46,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
@@ -174,6 +175,25 @@ class HostedProcessCrashIT {
         return jdbc;
     }
 
+    static ObjectNode outOfOrderSuffix(ObjectNode batch) {
+        long after = batch.path("afterSequence").asLong();
+        var events = batch.path("events");
+        // Ephemeral text can share the current cursor. Omit a committed event as well to create a real gap.
+        for (int i = 0; i + 1 < events.size(); i++) {
+            long id = events.get(i).path("id").asLong();
+            if (id > after) {
+                var early = batch.deepCopy();
+                early.put("afterSequence", id);
+                var suffix = early.putArray("events");
+                for (int j = i + 1; j < events.size(); j++) {
+                    suffix.add(events.get(j));
+                }
+                return early;
+            }
+        }
+        return null;
+    }
+
     private final class CoordinatorRestartFixture implements AutoCloseable {
         private final JdbcTemplate jdbc;
         private final Path root;
@@ -250,15 +270,11 @@ class HostedProcessCrashIT {
                         return true;
                     }
                     var batch = (ObjectNode) JSON.readTree(request.body());
-                    var events = batch.path("events");
-                    if (events.size() < 2) {
+                    var early = outOfOrderSuffix(batch);
+                    if (early == null) {
                         return true;
                     }
                     long after = batch.path("afterSequence").asLong();
-                    // Send a real suffix from the committed journal ahead of the batch that fills its gap.
-                    var early = batch.deepCopy();
-                    early.put("afterSequence", events.get(0).path("id").asLong());
-                    early.withArray("events").remove(0);
                     HttpResponse<String> reply = sendIngest(receiver, request, early);
                     assertThat(reply.statusCode()).as("out-of-order suffix: %s", reply.body()).isEqualTo(409);
                     JsonNode error = JSON.readTree(reply.body()).path("error");
@@ -476,13 +492,14 @@ class HostedProcessCrashIT {
             assertThat(store.failure()).isNull();
         }
 
-        private List<JsonNode> runRecoveryBlock() throws Exception {
+        private void runRecoveryBlock() throws Exception {
             startP4(false);
             int replicaPort = reservePort();
             Process replica = startReplica(replicaPort);
             store.backend(URI.create("http://127.0.0.1:" + replicaPort));
             awaitHealth(replicaPort);
             var marker = new CompletableFuture<JsonNode>();
+            var reports = new AtomicInteger();
             store.fault(new HostedLifecycleRelay.Fault() {
                 @Override
                 public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
@@ -491,6 +508,7 @@ class HostedProcessCrashIT {
                         if ("recovery_blocked".equals(batch.path("end").asText())) {
                             assertThat(status).as("recovery-block marker accepted by the Store").isEqualTo(200);
                             marker.complete(batch);
+                            reports.incrementAndGet();
                         }
                     }
                     return true;
@@ -529,9 +547,21 @@ class HostedProcessCrashIT {
                 assertThat(driverState().path("primaryRequests").asInt()).isEqualTo(1);
                 assertThat(replica.isAlive()).isTrue();
                 assertThat(store.failure()).isNull();
-                return HostedGateTestSupport.comparablePublicEvents(events.valueStream().toList());
-            } finally {
+                Predicate<JsonNode> block = event -> "turn.recovery_blocked".equals(event.path("type").asText());
+                JsonNode announced = publicSse(replicaPort, route, 0, block).getLast();
+                assertThat(announced.path("terminal").asBoolean()).isFalse();
+                assertThat(announced.path("turn_id").asText()).isEqualTo(turn);
+                assertThat(announced.at("/data/code").asText()).isEqualTo("hosted_harness_recovery_blocked");
+                // The automatic recheck finds the same block. The Harness reports it again, but clients hear of it once.
+                await(() -> reports.get() >= 2, 40, "a second report of the same block");
                 jdbc.execute("DROP TRIGGER " + trigger);
+                List<JsonNode> all = publicSse(replicaPort, route, 0, event -> event.path("terminal").asBoolean());
+                assertThat(all).filteredOn(block).containsExactly(announced);
+                assertThat(all.getLast().path("turn_id").asText()).isEqualTo(turn);
+                assertThat(api(replicaPort, "GET", route, null, null, 200).path("data").valueStream()
+                        .filter(event -> event.path("terminal").asBoolean())).hasSize(1);
+            } finally {
+                jdbc.execute("DROP TRIGGER IF EXISTS " + trigger);
             }
         }
 
@@ -978,6 +1008,7 @@ class HostedProcessCrashIT {
         private final int springPort;
         private final int harnessProxyPort;
         private final int brokerPort;
+        private final String brokerToken = "hosted-tools-broker-token-" + UUID.randomUUID();
         private Process brokerSidecar;
         private ProcessHandle residentWorker;
 
@@ -1037,9 +1068,8 @@ class HostedProcessCrashIT {
             controller.start();
             Path config = root.resolve("driver.json");
             ready.put("controlUrl", "http://127.0.0.1:" + controller.getAddress().getPort());
-            if (fault.equals("recovery-settlement")) {
-                ready.put("harnessProxyPort", harnessProxyPort);
-            }
+            ready.put("harnessProxyPort", harnessProxyPort);
+            ready.put("brokerToken", brokerToken);
             JSON.writeValue(config.toFile(), ready);
             Path log = root.resolve("driver.log");
             driver = new ProcessBuilder(node, "--import", "tsx",
@@ -1096,6 +1126,7 @@ class HostedProcessCrashIT {
             builder.environment().put("FG6C_MYSQL_URL", required("mysql.url"));
             builder.environment().put("FG6C_MYSQL_USER", required("mysql.user"));
             builder.environment().put("FG6C_MYSQL_PASSWORD", System.getProperty("mysql.password", ""));
+            builder.environment().put("FG6C_BROKER_TOKEN", brokerToken);
             spring = builder.start();
             processes.add(spring.toHandle());
             await(() -> Files.exists(readiness) || !spring.isAlive(), 90, "Spring readiness");
@@ -1117,6 +1148,7 @@ class HostedProcessCrashIT {
             builder.environment().put("FG6C_MYSQL_URL", required("mysql.url"));
             builder.environment().put("FG6C_MYSQL_USER", required("mysql.user"));
             builder.environment().put("FG6C_MYSQL_PASSWORD", System.getProperty("mysql.password", ""));
+            builder.environment().put("FG6C_BROKER_TOKEN", brokerToken);
             brokerSidecar = builder.start();
             processes.add(brokerSidecar.toHandle());
             Path readiness = root.resolve("broker-ready.json");

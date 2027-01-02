@@ -14,6 +14,7 @@ import {
   downloadWorkspaceFile,
   getArtifactFreshnessKey,
   getArtifactImageMimeType,
+  getArtifactPanelTabStops,
   getArtifactTypeLabel,
   getReviewDownloadMimeType,
   isArtifactSnapshotUnavailableError,
@@ -26,7 +27,12 @@ import {
   normalizePath,
   readDaemonHttpErrorInfo,
   readWorkspaceFileAsBlob,
+  createProviderArtifactDownloader,
 } from './artifactUtils';
+import type {
+  WebShellArtifactsProvider,
+  WebShellSessionArtifact,
+} from './session-artifact-contract';
 
 describe('artifactUtils', () => {
   it('shows a workspace file by filename and keeps a title without a file', () => {
@@ -922,5 +928,70 @@ describe('artifactUtils', () => {
       code: 'session_not_found',
       message: 'gone',
     });
+  });
+});
+
+describe('getArtifactPanelTabStops', () => {
+  it('skips hidden and inert subtrees while keeping visible controls', () => {
+    const container = document.createElement('div');
+    container.innerHTML =
+      '<button id="before">Before</button>' +
+      '<div hidden><button id="hidden-child">Hidden</button></div>' +
+      '<div id="inert-wrap"><button id="inert-child">Inert</button></div>' +
+      '<button id="after">After</button>';
+    container.querySelector<HTMLElement>('#inert-wrap')!.inert = true;
+    for (const button of container.querySelectorAll('button')) {
+      button.checkVisibility = () => true;
+    }
+    document.body.append(container);
+    try {
+      expect(
+        getArtifactPanelTabStops(container).map((element) => element.id),
+      ).toEqual(['before', 'after']);
+    } finally {
+      container.remove();
+    }
+  });
+});
+
+describe('createProviderArtifactDownloader', () => {
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  let clickSpy: ReturnType<typeof vi.spyOn>;
+
+  afterEach(() => {
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+    clickSpy?.mockRestore();
+  });
+
+  it('keeps the provider receiver so a class-based host can read `this`', async () => {
+    const createObjectURL = vi.fn(() => 'blob:stub');
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = vi.fn();
+    clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    const receivers: unknown[] = [];
+
+    class HostProvider implements WebShellArtifactsProvider {
+      private readonly prefix = 'host:';
+
+      async listArtifacts() {
+        return { artifacts: [] };
+      }
+
+      async readArtifactContent(artifact: WebShellSessionArtifact) {
+        receivers.push(this);
+        return new Blob([`${this.prefix}${artifact.id}`]);
+      }
+    }
+
+    const provider = new HostProvider();
+    const download = createProviderArtifactDownloader(provider, 'sess-fb');
+    await download?.({ id: 'a1', title: 'Report' } as WebShellSessionArtifact);
+
+    expect(receivers).toEqual([provider]);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
   });
 });

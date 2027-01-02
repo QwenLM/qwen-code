@@ -86,6 +86,34 @@ class ExternalShellWorkerProtocolTest {
 
     @Test
     @Timeout(60)
+    void discardsANeverStartedChannelBeforeTheDrainedStop() throws Exception {
+        try (var worker = ExternalShellWorkerFixture.start("witness\n", "")) {
+            var transport = worker.transport();
+            begin(worker, transport);
+            transport.externalPublicationDiscard(worker.lease, worker.request, worker.seed,
+                    REVISION, "execution").toCompletableFuture().join();
+
+            assertEquals("drained", worker.stopDrained(transport));
+            assertEquals(1, worker.routes("discard").size());
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void discardLeavesAStartedChannelIntact() throws Exception {
+        try (var worker = ExternalShellWorkerFixture.start("witness\n", "")) {
+            var transport = worker.transport();
+            var channel = begin(worker, transport);
+            worker.copy(transport, channel, "stdout");
+            transport.externalPublicationDiscard(worker.lease, worker.request, worker.seed,
+                    REVISION, "execution").toCompletableFuture().join();
+
+            assertEquals("undrained", worker.stopDrained(transport));
+        }
+    }
+
+    @Test
+    @Timeout(60)
     void copiesALargeCaptureBlockByBlockWithoutLosingOrReorderingBytes() throws Exception {
         // Larger than one 256 KiB block, and not a multiple of it, so the last
         // data block is short and carries EOF directly.

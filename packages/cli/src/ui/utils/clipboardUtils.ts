@@ -9,7 +9,8 @@ import { constants as fsConstants } from 'node:fs';
 import { execSync, spawn } from 'node:child_process';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { t } from '../../i18n/index.js';
 import { wrapForMultiplexer } from '../../utils/osc.js';
 import { fileUriToLocalPath, isFileUri } from './file-uri.js';
 
@@ -23,7 +24,8 @@ const PROCESS_TIMEOUT_MS = 5000;
  * exists so a multi-hundred-MB selection cannot accumulate in memory until the
  * process dies on the platform string-length limit.
  */
-const MAX_CLIPBOARD_TEXT_BYTES = 16 * 1024 * 1024;
+const MAX_CLIPBOARD_TEXT_MIB = 16;
+const MAX_CLIPBOARD_TEXT_BYTES = MAX_CLIPBOARD_TEXT_MIB * 1024 * 1024;
 
 /**
  * Write text to clipboard via OSC 52 escape sequence (works over SSH).
@@ -823,7 +825,9 @@ async function listClipboardTypes(
  * dropped for the same reason — it would otherwise add a stray empty line and
  * inflate the line count the collapse decision reads.
  */
-export async function readClipboardText(): Promise<string | null> {
+export async function readClipboardText(
+  onTooLarge?: (message: string) => void,
+): Promise<string | null> {
   if (process.platform !== 'linux') {
     return null;
   }
@@ -852,7 +856,15 @@ export async function readClipboardText(): Promise<string | null> {
       if (result === READ_DISCARDED_FOR_SIZE) {
         // Every remaining offer is another conversion of the same oversized
         // content, so it would breach the same cap — stop rather than read
-        // 16 MiB per type only to report nothing.
+        // 16 MiB per type before reporting the same failure.
+        onTooLarge?.(
+          t(
+            'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.',
+            {
+              limit: String(MAX_CLIPBOARD_TEXT_MIB),
+            },
+          ),
+        );
         return null;
       }
       // '' is the failure channel (empty clipboard, unreachable tool, spawn

@@ -12,10 +12,14 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import {
   hasTurnResourceWork,
-  runWithTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-} from '../skills/turn-skill-snapshot.js';
+  runWithTurnExtensionLease,
+} from '../extension/turn-resource-work.js';
+import * as launcher from '../utils/execution-launcher.js';
 import { HookRunner } from './hookRunner.js';
+import {
+  createControllableMockProcess,
+  createMockProcess,
+} from './command-process.test-helper.js';
 import { HookCommandCgroup } from './hook-command-cgroup.js';
 import {
   HookEventName,
@@ -101,67 +105,6 @@ describe('HookRunner', () => {
     ...overrides,
   });
 
-  // Each stream emits its text, and the process closes, on a later tick.
-  const createMockProcess = (exitCode = 0, stdout = '', stderr = '') => {
-    const stream = (text: string) => ({
-      on: vi.fn((event: string, callback: (data: Buffer) => void) => {
-        if (event === 'data' && text) {
-          setTimeout(() => callback(Buffer.from(text)), 0);
-        }
-      }),
-    });
-    return {
-      stdin: { on: vi.fn(), write: vi.fn(), end: vi.fn() },
-      stdout: stream(stdout),
-      stderr: stream(stderr),
-      on: vi.fn((event: string, callback: (code: number) => void) => {
-        if (event === 'close') {
-          setTimeout(() => callback(exitCode), 0);
-        }
-      }),
-      kill: vi.fn(),
-      unref: vi.fn(),
-    };
-  };
-
-  const createControllableMockProcess = (pid = 4321) => {
-    type Listener = (...args: unknown[]) => void;
-    const listeners = new Map<string, Listener[]>();
-    const createStream = () => {
-      const dataListeners: Listener[] = [];
-      return {
-        on: vi.fn((event: string, callback: Listener) => {
-          if (event === 'data') dataListeners.push(callback);
-        }),
-        destroy: vi.fn(),
-        emitData: (data: Buffer) => {
-          for (const listener of dataListeners) listener(data);
-        },
-      };
-    };
-    const mockProcess = {
-      pid,
-      stdin: { ...createStream(), write: vi.fn(), end: vi.fn() },
-      stdout: createStream(),
-      stderr: createStream(),
-      killed: true,
-      exitCode: null,
-      signalCode: null,
-      kill: vi.fn(),
-      unref: vi.fn(),
-      on: vi.fn((event: string, callback: Listener) => {
-        const eventListeners = listeners.get(event) ?? [];
-        eventListeners.push(callback);
-        listeners.set(event, eventListeners);
-        return mockProcess;
-      }),
-      emit: (event: string, ...args: unknown[]) => {
-        for (const listener of listeners.get(event) ?? []) listener(...args);
-      },
-    };
-    return mockProcess;
-  };
-
   const cmd = (
     command: string,
     extra: Partial<CommandHookConfig> = {},
@@ -236,6 +179,31 @@ describe('HookRunner', () => {
   };
 
   describe('executeHook', () => {
+    it('reports an invalid launcher before starting a hook process tree', async () => {
+      const error = new Error('Invalid launcher');
+      vi.spyOn(launcher, 'executionLaunch').mockImplementationOnce(() => {
+        throw error;
+      });
+      const createUnit = vi.spyOn(HookCommandCgroup, 'create');
+
+      const result = await hookRunner.executeHook(
+        cmd('echo hi'),
+        HookEventName.PreToolUse,
+        createMockInput(),
+        undefined,
+        { waitForProcessTree: true, cgroupRoot: '/fake-root' },
+      );
+
+      expect(result).toMatchObject({
+        success: false,
+        outcome: 'non_blocking_error',
+        error,
+        processTreeDrained: true,
+      });
+      expect(createUnit).not.toHaveBeenCalled();
+      expect(mockSpawn).not.toHaveBeenCalled();
+    });
+
     it('opts the waitForProcessTree launcher into parent-death reaping', async () => {
       const launch = vi.fn().mockReturnValue({
         executable: process.execPath,
@@ -441,6 +409,7 @@ describe('HookRunner', () => {
       HookEventName.Stop,
       HookEventName.SubagentStop,
       HookEventName.PreCompact,
+      HookEventName.UserPromptSubmit,
     ])('%s command hook exits', (eventName) => {
       it('preserves the exit code 2 block and structured stderr feedback', async () => {
         const feedback = { continue: false, stopReason: 'Run checks again' };
@@ -458,6 +427,20 @@ describe('HookRunner', () => {
       it('blocks on exit code 2 with empty stderr', async () => {
         const result = await runHook('exit 2', 2, '', '', eventName);
 
+        expect(result.outcome).toBe('blocking');
+        expect(result.output).toEqual({ decision: 'deny' });
+      });
+
+      it('blocks on exit code 2 with empty stderr while ignoring stdout JSON', async () => {
+        const result = await runHook(
+          'exit 2',
+          2,
+          JSON.stringify({ decision: 'block', reason: 'stop' }),
+          '',
+          eventName,
+        );
+
+        expect(result.outcome).toBe('blocking');
         expect(result.output).toEqual({ decision: 'deny' });
       });
 
@@ -569,10 +552,26 @@ describe('HookRunner', () => {
       expect(result.output?.systemMessage).toMatch(/^Warning: /);
     });
 
+    it.each([false, true])(
+      'does not spawn after cancellation during cwd resolution (async: %s)',
+      async (background) => {
+        const controller = new AbortController();
+        const result = execute(
+          cmd('run-hook', { async: background }),
+          undefined,
+          controller.signal,
+        );
+        controller.abort();
+        expect((await result).outcome).toBe('cancelled');
+        expect(mockSpawn).not.toHaveBeenCalled();
+      },
+    );
+
     it('reports a spawn error as a non-blocking error', async () => {
       const mockProcess = spawnControllable();
 
       const resultPromise = execute('run-hook');
+      await mockProcess.ready;
       mockProcess.emit('error', new Error('spawn failed'));
       const result = await resultPromise;
 
@@ -583,6 +582,7 @@ describe('HookRunner', () => {
       const mockProcess = spawnControllable();
 
       const resultPromise = execute('run-hook');
+      await mockProcess.ready;
       mockProcess.emit('close', null);
       const result = await resultPromise;
 
@@ -796,6 +796,39 @@ describe('HookRunner', () => {
           hookSpecificOutput: { updatedInput: ['b'], tool_input: { x: 1 } },
         }),
       ).toEqual({ path: 'a', keep: true });
+    });
+
+    it('passes a PostToolUse updatedToolOutput to the next hook as its llmContent', async () => {
+      const next = async (updatedToolOutput: unknown) => {
+        const secondProcess = createMockProcess(0, '{}');
+        mockSpawn
+          .mockImplementationOnce(() =>
+            createMockProcess(
+              0,
+              JSON.stringify({ hookSpecificOutput: { updatedToolOutput } }),
+            ),
+          )
+          .mockImplementationOnce(() => secondProcess);
+        await hookRunner.executeHooksSequential(
+          [cmd('echo first'), cmd('echo second')],
+          HookEventName.PostToolUse,
+          createMockInput({
+            hook_event_name: HookEventName.PostToolUse,
+            tool_response: { llmContent: 'secret', returnDisplay: 'shown' },
+          } as Partial<HookInput>),
+        );
+        return JSON.parse(
+          secondProcess.stdin.write.mock.calls[0]?.[0] as string,
+        ).tool_response;
+      };
+      expect(await next({ llmContent: '' })).toEqual({
+        llmContent: '',
+        returnDisplay: 'shown',
+      });
+      expect(await next({ llmContent: 1 })).toEqual({
+        llmContent: 'secret',
+        returnDisplay: 'shown',
+      });
     });
 
     it('gives each PreToolUse function hook its own input copy', async () => {
@@ -1422,18 +1455,27 @@ describe('HookRunner', () => {
       return { mockProcess, killSpy };
     };
 
-    // Starts `hookConfig` with an abort signal and aborts it at once.
-    const startAborted = (eventName?: HookEventName) => {
-      const controller = new AbortController();
-      const resultPromise = execute(hookConfig, eventName, controller.signal);
-      controller.abort();
-      return resultPromise;
-    };
-    const abortAndClose = (
-      mockProcess: { emit: (event: string, ...args: unknown[]) => void },
+    const startAborted = async (
+      ready: Promise<void>,
       eventName?: HookEventName,
     ) => {
-      const resultPromise = startAborted(eventName);
+      const controller = new AbortController();
+      const resultPromise = execute(hookConfig, eventName, controller.signal);
+      await ready;
+      controller.abort();
+      return { resultPromise };
+    };
+    const abortAndClose = async (
+      mockProcess: Pick<
+        ReturnType<typeof createControllableMockProcess>,
+        'ready' | 'emit'
+      >,
+      eventName?: HookEventName,
+    ) => {
+      const { resultPromise } = await startAborted(
+        mockProcess.ready,
+        eventName,
+      );
       mockProcess.emit('close', null);
       return resultPromise;
     };
@@ -1580,6 +1622,7 @@ describe('HookRunner', () => {
       mockSpawn.mockReturnValue(mockProcess);
       const controller = new AbortController();
       const resultPromise = execute(hookConfig, eventName, controller.signal);
+      await mockProcess.ready;
       for (const listener of statusListeners) {
         listener(Buffer.from(`pid:${survivingPid}\n`));
       }
@@ -1794,6 +1837,7 @@ describe('HookRunner', () => {
       const { mockProcess, killSpy } = spawnLinuxChild(killOk);
 
       const resultPromise = execute(hookConfig);
+      await mockProcess.ready;
       const exitListener = addedListener('exit', listenersBefore[0]);
 
       expect(exitListener).toBeDefined();
@@ -1814,6 +1858,7 @@ describe('HookRunner', () => {
         const { mockProcess: child, killSpy } = spawnLinuxChild(killOk, pid);
         const controller = new AbortController();
         const result = execute(hookConfig, undefined, controller.signal);
+        await child.ready;
         try {
           addedListener('exit', before)?.(0);
           controller.abort();
@@ -1845,6 +1890,7 @@ describe('HookRunner', () => {
 
       try {
         const resultPromise = execute(hookConfig);
+        await mockProcess.ready;
         const hookSignalHandler = process
           .listeners('SIGTERM')
           .find(
@@ -1875,6 +1921,7 @@ describe('HookRunner', () => {
         const { mockProcess, killSpy } = spawnLinuxChild(killOk);
 
         const resultPromise = execute(hookConfig);
+        await mockProcess.ready;
         const hookSignalHandler = addedListener(signal, listenersBefore);
 
         expect(hookSignalHandler).toBeDefined();
@@ -1898,7 +1945,9 @@ describe('HookRunner', () => {
       const killSpy = vi.spyOn(process, 'kill').mockReturnValue(true);
 
       const firstResult = execute(hookConfig);
+      await firstProcess.ready;
       const secondResult = execute(hookConfig);
+      await secondProcess.ready;
       firstProcess.emit('close', 0);
       await firstResult;
       const exitListener = addedListener('exit', exitListenersBefore);
@@ -1915,7 +1964,7 @@ describe('HookRunner', () => {
       vi.useFakeTimers();
       const { mockProcess, killSpy } = spawnLinuxChild(groupDiesOnSigkill);
 
-      const resultPromise = startAborted();
+      const { resultPromise } = await startAborted(mockProcess.ready);
       mockProcess.emit('close', null);
       const resolved = isSettled(resultPromise);
       await vi.advanceTimersByTimeAsync(1999);
@@ -1951,6 +2000,7 @@ describe('HookRunner', () => {
       const { mockProcess, killSpy } = spawnLinuxChild();
 
       const resultPromise = execute({ ...hookConfig, timeout: 0.1 });
+      await mockProcess.ready;
       await vi.advanceTimersByTimeAsync(100);
       mockProcess.emit('close', null);
       const result = await resultPromise;
@@ -1966,6 +2016,7 @@ describe('HookRunner', () => {
       vi.useFakeTimers();
       const { mockProcess } = spawnLinuxChild();
       const resultPromise = execute(config);
+      await mockProcess.ready;
       const settled = isSettled(resultPromise);
       await vi.advanceTimersByTimeAsync(timeoutMs - 1);
       expect(settled()).toBe(false);
@@ -2058,6 +2109,7 @@ describe('HookRunner', () => {
         undefined,
         controller.signal,
       );
+      await mockProcess.ready;
       await vi.advanceTimersByTimeAsync(100);
       controller.abort();
       await vi.advanceTimersByTimeAsync(2000);
@@ -2081,7 +2133,8 @@ describe('HookRunner', () => {
       });
       const mockProcess = spawnControllable();
 
-      const resultPromise = abortAndClose(mockProcess);
+      const { resultPromise } = await startAborted(mockProcess.ready);
+      mockProcess.emit('close', null);
       const resolved = isSettled(resultPromise);
       await Promise.resolve();
 
@@ -2129,7 +2182,8 @@ describe('HookRunner', () => {
         return true;
       });
 
-      const resultPromise = abortAndClose(mockProcess);
+      const { resultPromise } = await startAborted(mockProcess.ready);
+      mockProcess.emit('close', null);
       await vi.advanceTimersByTimeAsync(2000);
       await resultPromise;
 
@@ -2168,7 +2222,7 @@ describe('HookRunner', () => {
       vi.useFakeTimers();
       const { mockProcess } = spawnLinuxChild();
 
-      const resultPromise = startAborted();
+      const { resultPromise } = await startAborted(mockProcess.ready);
       mockProcess.emit('error', new Error('signal delivery failed'));
       mockProcess.stdout.emitData(Buffer.from('final stdout'));
       const resolved = isSettled(resultPromise);
@@ -2184,7 +2238,7 @@ describe('HookRunner', () => {
     it('drains final output before resolving cancellation', async () => {
       const { mockProcess } = spawnLinuxChild();
 
-      const resultPromise = startAborted();
+      const { resultPromise } = await startAborted(mockProcess.ready);
       mockProcess.stdout.emitData(Buffer.from('final stdout'));
       mockProcess.stderr.emitData(Buffer.from('final stderr'));
       const resolved = isSettled(resultPromise);
@@ -2205,7 +2259,7 @@ describe('HookRunner', () => {
       vi.useFakeTimers();
       const { mockProcess } = spawnLinuxChild();
 
-      const resultPromise = startAborted();
+      const { resultPromise } = await startAborted(mockProcess.ready);
       const resolved = isSettled(resultPromise);
       await vi.advanceTimersByTimeAsync(999);
       expect(resolved()).toBe(false);
@@ -2224,6 +2278,7 @@ describe('HookRunner', () => {
       const controller = new AbortController();
 
       const resultPromise = execute(hookConfig, undefined, controller.signal);
+      await mockProcess.ready;
       mockProcess.emit('error', new Error('spawn failed'));
       const result = await resultPromise;
       controller.abort();
@@ -2312,14 +2367,9 @@ describe('HookRunner', () => {
     it('retains only the originating turn until the async hook child closes', async () => {
       const child = createControllableMockProcess();
       mockSpawn.mockReturnValue(child);
-      const source: TurnSkillSnapshot = {
-        version: 1,
-        id: 'old',
-        digest: 'old',
-        skills: [],
-      };
+      const source = {};
       const next = { ...source, id: 'new' };
-      const result = await runWithTurnSkillSnapshot(source, runAsyncHook);
+      const result = await runWithTurnExtensionLease(source, runAsyncHook);
       expect(result.isAsync).toBe(true);
       expect(hasTurnResourceWork(source)).toBe(true);
       expect(hasTurnResourceWork(next)).toBe(false);
@@ -2337,12 +2387,7 @@ describe('HookRunner', () => {
         );
       mockSpawn.mockImplementation(childProcess.spawn);
       const dir = await mkdtemp(join(tmpdir(), 'qwen-hook-turn-'));
-      const source: TurnSkillSnapshot = {
-        version: 1,
-        id: 'old',
-        digest: 'old',
-        skills: [],
-      };
+      const source = {};
       const controller = new AbortController();
       try {
         await writeFile(join(dir, 'artifact'), 'version-one');
@@ -2363,7 +2408,7 @@ describe('HookRunner', () => {
             '})();',
           ].join('\n'),
         );
-        const result = await runWithTurnSkillSnapshot(source, () =>
+        const result = await runWithTurnExtensionLease(source, () =>
           hookRunner.executeHook(
             cmd('node read-later.cjs', { async: true }),
             HookEventName.PostToolUse,

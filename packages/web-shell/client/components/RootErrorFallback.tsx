@@ -3,6 +3,7 @@ import type { WebShellLanguage } from '../i18n';
 
 interface RootErrorFallbackProps {
   error: Error;
+  missingManagedProvider?: boolean;
   onRetry: () => void;
   /** Selects the fallback copy. Defaults to English when omitted. */
   language?: WebShellLanguage;
@@ -17,6 +18,7 @@ interface RootErrorFallbackProps {
 interface FallbackCopy {
   title: string;
   body: string;
+  managedMount: string;
   retry: string;
   reload: string;
 }
@@ -27,8 +29,18 @@ interface FallbackCopy {
 const EN_COPY: FallbackCopy = {
   title: 'Something went wrong',
   body: 'An unexpected error occurred and this content could not be displayed.',
+  managedMount:
+    'Provide managedAgentProvider or baseUrl to mount Managed Agents.',
   retry: 'Try again',
   reload: 'Reload page',
+};
+const JA_COPY: FallbackCopy = {
+  title: '問題が発生しました',
+  body: '予期しないエラーが発生したため、このコンテンツを表示できませんでした。',
+  managedMount:
+    'マネージドエージェントをマウントするには、managedAgentProvider または baseUrl を指定してください。',
+  retry: '再試行',
+  reload: 'ページを再読み込み',
 };
 
 const COPY: Record<WebShellLanguage, FallbackCopy> = {
@@ -36,27 +48,34 @@ const COPY: Record<WebShellLanguage, FallbackCopy> = {
   'zh-TW': {
     title: '出了點問題',
     body: '發生意外錯誤，無法顯示此內容。',
+    managedMount: '請提供 managedAgentProvider 或 baseUrl 以載入託管 Agent。',
     retry: '重試',
     reload: '重新載入',
   },
   'zh-CN': {
     title: '出了点问题',
     body: '发生意外错误，无法显示此内容。',
+    managedMount: '请提供 managedAgentProvider 或 baseUrl 以加载托管 Agent。',
     retry: '重试',
     reload: '重新加载',
   },
   ru: {
     title: 'Что-то пошло не так',
     body: 'Произошла непредвиденная ошибка, и это содержимое не удалось отобразить.',
+    managedMount:
+      'Укажите managedAgentProvider или baseUrl для загрузки управляемых агентов.',
     retry: 'Повторить',
     reload: 'Перезагрузить страницу',
   },
   ar: {
     title: 'حدث خطأ ما',
     body: 'وقع خطأ غير متوقع وتعذر عرض هذا المحتوى.',
+    managedMount:
+      'حدّد managedAgentProvider أو baseUrl لتحميل الوكلاء المُدارين.',
     retry: 'إعادة المحاولة',
     reload: 'إعادة تحميل الصفحة',
   },
+  ja: JA_COPY,
 };
 
 // The boundary wraps the whole App, so this surface renders when the themed
@@ -109,6 +128,7 @@ const buttonStyle: CSSProperties = {
  */
 export function RootErrorFallback({
   error,
+  missingManagedProvider,
   onRetry,
   language = 'en',
   retryMode = 'reset',
@@ -123,7 +143,9 @@ export function RootErrorFallback({
       dir={language === 'ar' ? 'rtl' : 'ltr'}
     >
       <p style={titleStyle}>{copy.title}</p>
-      <p style={bodyStyle}>{copy.body}</p>
+      <p style={bodyStyle}>
+        {missingManagedProvider ? copy.managedMount : copy.body}
+      </p>
       {/* Dev-only: end users (and embedded hosts) shouldn't see raw internal
           error text — it stays in console.error for everyone. In the published
           lib build DEV is statically false, so this never ships to consumers. */}

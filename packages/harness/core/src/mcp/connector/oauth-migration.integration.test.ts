@@ -19,6 +19,7 @@ import { MCPOAuthTokenStorage } from '../oauth-token-storage.js';
 import { mcpServerKey } from '../server-key.js';
 import { HttpMcpConnector } from './httpConnector.js';
 import { MCPOAuthProvider } from './oauth/provider.js';
+import { registerMcpTransportFetchDecorator } from './transport/support.js';
 
 const dirs = vi.hoisted(() => ({ root: '' }));
 vi.mock('../../config/storage.js', async (importOriginal) => {
@@ -44,11 +45,17 @@ describe('MCP OAuth progressive migration', () => {
   let closeServer: (() => Promise<void>) | undefined;
   let closeClient: (() => Promise<void>) | undefined;
   let requiredAccessToken: string | undefined;
+  let streamStatus: number;
+  let refreshError: { status: number; code: string } | undefined;
+  let beforeRefreshReply: ((grant: URLSearchParams) => Promise<void>) | undefined;
 
   beforeEach(async () => {
     dirs.root = await mkdtemp(join(tmpdir(), 'mcp-oauth-migration-'));
     requests = [];
     requiredAccessToken = undefined;
+    streamStatus = 404;
+    refreshError = undefined;
+    beforeRefreshReply = undefined;
     const server = createServer(async (request, response) => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -71,12 +78,22 @@ describe('MCP OAuth progressive migration', () => {
           token_endpoint_auth_methods_supported: ['none'],
         });
       } else if (path.endsWith('/token')) {
+        await beforeRefreshReply?.(new URLSearchParams(body));
+        if (refreshError) {
+          json(
+            { error: refreshError.code, error_description: 'sensitive-detail' },
+            refreshError.status,
+          );
+          return;
+        }
         json({
           access_token: 'access-new',
           refresh_token: 'refresh-new',
           token_type: 'Bearer',
           expires_in: 3600,
         });
+      } else if (path === '/mcp' && request.method === 'GET') {
+        response.writeHead(streamStatus).end();
       } else if (path === '/mcp' && request.method === 'POST') {
         if (
           requiredAccessToken &&
@@ -168,6 +185,401 @@ describe('MCP OAuth progressive migration', () => {
     return MCPOAuthTokenStorage.forServer('acceptance', config);
   }
 
+  async function storeDiscovered(expiresAt: number) {
+    const config = { url: `${origin}/mcp` };
+    const storage = MCPOAuthTokenStorage.forServer('acceptance', config);
+    await storage.saveToken(
+      'acceptance',
+      {
+        accessToken: 'access-old',
+        refreshToken: 'refresh-old',
+        tokenType: 'Bearer',
+        issuer,
+        expiresAt,
+      },
+      'client-a',
+      `${issuer}/token`,
+      config.url,
+      config.url,
+    );
+    return { config, storage };
+  }
+
+  it('refreshes a URL-only server before sending a tool call on an idle connection', async () => {
+    const expiresAt = Date.now() + 3_600_000;
+    const { config, storage } = await storeDiscovered(expiresAt);
+    requiredAccessToken = 'access-old';
+    const client = await connectAppClient(config);
+    requests.length = 0;
+    vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1);
+    requiredAccessToken = 'access-new';
+
+    await expect(
+      client.callMcpTool({ name: 'echo', arguments: {} }),
+    ).resolves.toMatchObject({ content: [{ type: 'text', text: 'ok' }] });
+    // Ignore the background SSE GET opened by the transport.
+    const posts = requests.filter((r) => r.body);
+    expect(posts.map((r) => r.path)).toEqual(['/a/token', '/mcp']);
+    expect(
+      Object.fromEntries(new URLSearchParams(posts[0].body)),
+    ).toMatchObject({
+      client_id: 'client-a',
+      grant_type: 'refresh_token',
+      refresh_token: 'refresh-old',
+      resource: config.url,
+    });
+    expect((await storage.getCredentials('acceptance'))?.token).toMatchObject({
+      accessToken: 'access-new',
+      refreshToken: 'refresh-new',
+      issuer,
+    });
+  });
+
+  it.each([
+    [400, 'invalid_grant', 'expired'],
+    [401, 'invalid_client', 'unauthorized'],
+  ] as const)(
+    'after early refresh fails with HTTP %i %s, requires sign-in only when access is %s',
+    async (status, code, trigger) => {
+      const expiresAt = Date.now() + 3_600_000;
+      const { config, storage } = await storeDiscovered(expiresAt);
+      requiredAccessToken = 'access-old';
+      const client = await connectAppClient(config);
+      const call = () => client.callMcpTool({ name: 'echo', arguments: {} });
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt - 10_000);
+      refreshError = { status, code };
+
+      await expect(call()).resolves.toMatchObject({
+        content: [{ text: 'ok' }],
+      });
+      expect(requests.filter((r) => r.path.endsWith('/token'))).toHaveLength(1);
+      expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+
+      requests.length = 0;
+      if (trigger === 'expired') clock.mockReturnValue(expiresAt);
+      else requiredAccessToken = 'access-new';
+      await expect(call()).rejects.toThrow('Use /mcp -> Authenticate');
+      expect(client.getStatus()).toBe(MCPServerStatus.AUTH_REQUIRED);
+      expect(mcpServerRequiresOAuth.has('acceptance')).toBe(true);
+      expect(requests.some((r) => r.body.includes('"tools/call"'))).toBe(
+        trigger === 'unauthorized',
+      );
+      const count = requests.length;
+      await expect(call()).rejects.toThrow();
+      expect(requests).toHaveLength(count);
+
+      await client.disconnect();
+      refreshError = undefined;
+      requiredAccessToken = 'access-new';
+      await storage.saveToken('acceptance', {
+        accessToken: 'access-new',
+        tokenType: 'Bearer',
+        issuer,
+        expiresAt: expiresAt + 3_600_000,
+      });
+      await client.connect(new HttpMcpConnector());
+      expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+      expect(mcpServerRequiresOAuth.has('acceptance')).toBe(false);
+      await expect(call()).resolves.toMatchObject({
+        content: [{ text: 'ok' }],
+      });
+    },
+  );
+
+  it.each([
+    [200, 'sensitive-detail'],
+    [400, 'invalid_grant'],
+    [503, 'invalid_grant'],
+  ] as const)(
+    'keeps both tokens after HTTP %i %s and retries proactive renewal on a later call',
+    async (status, code) => {
+      const expiresAt = Date.now() + 3_600_000;
+      const { config, storage } = await storeDiscovered(expiresAt);
+      requiredAccessToken = 'access-old';
+      const client = await connectAppClient(config);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt - 180_000);
+      refreshError = { status, code };
+      const warn = vi.spyOn(runLogger, 'warn');
+      const call = () => client.callMcpTool({ name: 'echo', arguments: {} });
+      await expect(call()).resolves.toMatchObject({
+        content: [{ text: 'ok' }],
+      });
+      const expected = code === 'sensitive-detail' ? 'unknown' : code;
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(`(HTTP ${status}): ${expected}`),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('sensitive-detail');
+      expect((await storage.getCredentials('acceptance'))?.token).toMatchObject(
+        {
+          accessToken: 'access-old',
+          refreshToken: 'refresh-old',
+        },
+      );
+      expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+      clock.mockReturnValue(expiresAt - 60_000);
+      refreshError = undefined;
+      requiredAccessToken = 'access-new';
+      await expect(call()).resolves.toMatchObject({
+        content: [{ text: 'ok' }],
+      });
+      expect(requests.filter((r) => r.path.endsWith('/token'))).toHaveLength(2);
+      expect(
+        (await storage.getCredentials('acceptance'))?.token.accessToken,
+      ).toBe('access-new');
+    },
+  );
+
+  it.each([
+    [400, 'invalid_grant', 'invalid_grant'],
+    [401, 'invalid_client', 'invalid_client'],
+    [400, 'invalid_request', 'invalid_request'],
+    [429, 'sensitive-detail', 'unknown'],
+    [503, 'invalid_grant', 'invalid_grant'],
+  ] as const)(
+    'logs HTTP %i and parks only for invalid SDK credentials without deleting them',
+    async (status, code, expected) => {
+      const { config, storage } = await storeDiscovered(Date.now() + 3_600_000);
+      requiredAccessToken = 'access-old';
+      const client = await connectAppClient(config);
+      requiredAccessToken = 'access-new';
+      refreshError = { status, code };
+      const warn = vi.spyOn(runLogger, 'warn');
+
+      await expect(
+        client.callMcpTool({ name: 'echo', arguments: {} }),
+      ).rejects.toThrow();
+      expect(client.getStatus()).toBe(
+        (status === 400 && code === 'invalid_grant') || status === 401
+          ? MCPServerStatus.AUTH_REQUIRED
+          : MCPServerStatus.CONNECTED,
+      );
+      expect(requests.filter((r) => r.path.endsWith('/token'))).toHaveLength(1);
+      expect((await storage.getCredentials('acceptance'))?.token).toMatchObject(
+        {
+          accessToken: 'access-old',
+          refreshToken: 'refresh-old',
+        },
+      );
+      await vi.waitFor(() =>
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          `[mcp] SDK OAuth refresh failed status=${status} error=${expected}`,
+        ),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('sensitive-detail');
+    },
+  );
+
+  it('uses the rotated refresh token after a failed proactive save and a tool 401', async () => {
+    const { config, storage } = await storeDiscovered(Date.now() + 120_000);
+    vi.spyOn(MCPOAuthTokenStorage, 'forServer').mockReturnValue(storage);
+    vi.spyOn(storage, 'saveRefreshedToken').mockRejectedValueOnce(
+      new Error('lock busy'),
+    );
+    const storedRefreshToken = async () =>
+      (await storage.getCredentials('acceptance'))?.token.refreshToken;
+    requiredAccessToken = 'access-new';
+    const client = await connectAppClient(config);
+    expect(await storedRefreshToken()).toBe('refresh-old');
+
+    requiredAccessToken = 'force-401';
+    beforeRefreshReply = async (grant) => {
+      if (grant.get('refresh_token') === 'refresh-new') {
+        requiredAccessToken = 'access-new';
+      } else {
+        refreshError = { status: 400, code: 'invalid_grant' };
+      }
+    };
+    await expect(
+      client.callMcpTool({ name: 'echo', arguments: {} }),
+    ).resolves.toMatchObject({ content: [{ text: 'ok' }] });
+    const grants = requests
+      .filter((r) => r.path.endsWith('/token'))
+      .map((r) => new URLSearchParams(r.body).get('refresh_token'));
+    expect(grants).toEqual(['refresh-old', 'refresh-new']);
+    expect(await storedRefreshToken()).toBe('refresh-new');
+  });
+
+  it('lets the SDK refresh and retry a tool call after HTTP 401', async () => {
+    const { config } = await storeDiscovered(Date.now() + 3_600_000);
+    requiredAccessToken = 'access-old';
+    const client = await connectAppClient(config);
+    requiredAccessToken = 'access-new';
+    await expect(
+      client.callMcpTool({ name: 'echo', arguments: {} }),
+    ).resolves.toMatchObject({ content: [{ text: 'ok' }] });
+    expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+    expect(requests.filter((r) => r.path.endsWith('/token'))).toHaveLength(1);
+  });
+
+  async function connectWithRejectedSse(config: MCPServerConfig) {
+    requiredAccessToken = 'access-old';
+    streamStatus = 401;
+    const debug = vi.spyOn(runLogger, 'debug');
+    const client = await connectAppClient(config);
+    // The optional GET can finish after connect() returns.
+    await vi.waitFor(() =>
+      expect(debug).toHaveBeenCalledWith(
+        expect.stringContaining("transport error on 'acceptance'"),
+      ),
+    );
+    return client;
+  }
+
+  it('never sends an anonymous tool call after a failed SSE refresh and expiry', async () => {
+    const expiresAt = Date.now() + 3_600_000;
+    const { config } = await storeDiscovered(expiresAt);
+    refreshError = { status: 400, code: 'invalid_grant' };
+    const client = await connectWithRejectedSse(config);
+    expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+    requiredAccessToken = undefined; // This server accepts anonymous requests.
+    vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1);
+    await expect(
+      client.callMcpTool({ name: 'echo', arguments: {} }),
+    ).rejects.toThrow('Use /mcp -> Authenticate');
+    expect(requests.filter((r) => r.path.endsWith('/token'))).toHaveLength(2);
+    expect(requests.some((r) => r.body.includes('"tools/call"'))).toBe(false);
+    expect(client.getStatus()).toBe(MCPServerStatus.AUTH_REQUIRED);
+  });
+
+  it.each([false, true])(
+    'keeps tools usable after an optional GET 401 but requires sign-in on a POST 401 (refresh token: %s)',
+    async (withRefresh) => {
+      const config = { url: `${origin}/mcp` };
+      if (withRefresh) {
+        await storeDiscovered(Date.now() + 3_600_000);
+        refreshError = { status: 400, code: 'invalid_grant' };
+      } else {
+        await MCPOAuthTokenStorage.forServer('acceptance', config).saveToken(
+          'acceptance',
+          { issuer, accessToken: 'access-old', tokenType: 'Bearer' },
+        );
+      }
+      const client = await connectWithRejectedSse(config);
+      const refreshes = () => requests.filter((r) => r.path.endsWith('/token'));
+      const call = () => client.callMcpTool({ name: 'echo', arguments: {} });
+      expect(refreshes()).toHaveLength(withRefresh ? 1 : 0);
+      expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+      expect(mcpServerRequiresOAuth.has('acceptance')).toBe(false);
+      await expect(call()).resolves.toMatchObject({ content: [{ text: 'ok' }] });
+
+      requiredAccessToken = 'access-new';
+      await expect(call()).rejects.toThrow('Use /mcp -> Authenticate');
+      expect(refreshes()).toHaveLength(withRefresh ? 2 : 0);
+      expect(client.getStatus()).toBe(MCPServerStatus.AUTH_REQUIRED);
+      expect(mcpServerRequiresOAuth.has('acceptance')).toBe(true);
+    },
+  );
+
+  it.each([false, true])(
+    'pairs the new client ID and refresh token after a failed SSE refresh (reuse old token: %s)',
+    async (reuseOldToken) => {
+      const { config, storage } = await storeDiscovered(Date.now() + 3_600_000);
+      refreshError = { status: 400, code: 'invalid_grant' };
+      const client = await connectWithRejectedSse(config);
+
+      if (reuseOldToken) {
+        // Repopulate the token cache without loading client A again.
+        await expect(
+          client.callMcpTool({ name: 'echo', arguments: {} }),
+        ).resolves.toMatchObject({ content: [{ text: 'ok' }] });
+      }
+
+      // Another session registers client B after the SSE refresh has failed.
+      await storage.saveToken(
+        'acceptance',
+        {
+          issuer,
+          accessToken: 'access-b',
+          refreshToken: 'refresh-b',
+          tokenType: 'Bearer',
+        },
+        'client-b',
+        `${issuer}/token`,
+        config.url,
+      );
+      refreshError = undefined;
+      requiredAccessToken = 'access-new';
+      await expect(
+        client.callMcpTool({ name: 'echo', arguments: {} }),
+      ).resolves.toMatchObject({ content: [{ text: 'ok' }] });
+      const grants = requests
+        .filter((r) => r.path.endsWith('/token'))
+        .map((r) => Object.fromEntries(new URLSearchParams(r.body)));
+      expect(grants).toMatchObject([
+        { client_id: 'client-a', refresh_token: 'refresh-old' },
+        { client_id: 'client-b', refresh_token: 'refresh-b' },
+      ]);
+      expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+    },
+  );
+
+  it('ignores a late SDK refresh rejection after a new sign-in', async () => {
+    const { config, storage } = await storeDiscovered(Date.now() + 3_600_000);
+    requiredAccessToken = 'access-old';
+    const client = await connectAppClient(config);
+    requiredAccessToken = 'access-new';
+    refreshError = { status: 400, code: 'invalid_grant' };
+    beforeRefreshReply = () =>
+      storage.saveToken('acceptance', {
+        issuer,
+        accessToken: 'access-new',
+        tokenType: 'Bearer',
+      });
+    // The in-flight call failed with the old credentials. The next call
+    // must use the new sign-in without asking the user to authenticate.
+    await expect(
+      client.callMcpTool({ name: 'echo', arguments: {} }),
+    ).rejects.toThrow();
+    expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+    await expect(
+      client.callMcpTool({ name: 'echo', arguments: {} }),
+    ).resolves.toMatchObject({ content: [{ text: 'ok' }] });
+    expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+    expect(requests.filter((r) => r.path.endsWith('/token'))).toHaveLength(1);
+  });
+
+  it('retries a rejected refresh with the new client ID and its own refresh token', async () => {
+    const { config, storage } = await storeDiscovered(Date.now() + 3_600_000);
+    // Match Bun's native Response so the SDK recognizes invalid_grant on Node too.
+    const dispose = registerMcpTransportFetchDecorator(
+      (fetch) => async (url, init) => {
+        const res = await fetch(url, init);
+        return res.status === 400 ? new Response(await res.text(), res) : res;
+      },
+    );
+    try {
+      requiredAccessToken = 'access-old';
+      const client = await connectAppClient(config);
+      requiredAccessToken = 'access-new';
+      beforeRefreshReply = async (grant) => {
+        if (grant.get('refresh_token') === 'refresh-b') {
+          if (grant.get('client_id') === 'client-b') refreshError = undefined;
+          return;
+        }
+        refreshError = { status: 400, code: 'invalid_grant' };
+        await storage.saveToken(
+          'acceptance',
+          {
+            issuer,
+            accessToken: 'access-b',
+            refreshToken: 'refresh-b',
+            tokenType: 'Bearer',
+          },
+          'client-b',
+          `${issuer}/token`,
+          config.url,
+        );
+      };
+      await expect(
+        client.callMcpTool({ name: 'echo', arguments: {} }),
+      ).resolves.toMatchObject({ content: [{ text: 'ok' }] });
+      expect(requests.filter((r) => r.path.endsWith('/token'))).toHaveLength(2);
+      expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+    } finally {
+      dispose();
+    }
+  });
+
   it('keeps valid issuerless access tokens usable without refreshing or stamping them', async () => {
     await storeLegacy();
     requiredAccessToken = 'access-old';
@@ -181,6 +593,25 @@ describe('MCP OAuth progressive migration', () => {
       (await storage.getCredentials('acceptance'))?.token.issuer,
     ).toBeUndefined();
     expect(requests.some((r) => r.path.includes('.well-known'))).toBe(false);
+  });
+
+  it('requires sign-in before sending a tool call when issuerless credentials disappear', async () => {
+    await storeLegacy();
+    requiredAccessToken = 'access-old';
+    const config = { url: `${origin}/mcp` };
+    const client = await connectAppClient(config);
+    expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+
+    await MCPOAuthTokenStorage.forServer('acceptance', config).deleteCredentials(
+      'acceptance',
+    );
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_001);
+
+    await expect(
+      client.callMcpTool({ name: 'echo', arguments: {} }),
+    ).rejects.toThrow('Use /mcp -> Authenticate');
+    expect(client.getStatus()).toBe(MCPServerStatus.AUTH_REQUIRED);
+    expect(requests.some((r) => r.body.includes('"tools/call"'))).toBe(false);
   });
 
   it('refreshes issuer-bound credentials saved elsewhere without rebuilding a legacy connection', async () => {

@@ -348,3 +348,37 @@ it.each([false, true])(
     expect(state.blocks).toHaveLength(1);
   },
 );
+
+describe('nameOnly tool lifecycle projection', () => {
+  it('preserves nameOnly verbatim for main-session agent/task updates and drops subagent nameOnly frames', () => {
+    const agentNameOnly: DaemonUiEvent = {
+      type: 'tool.update',
+      toolCallId: 'agent-lc-1',
+      toolName: 'agent',
+      nameOnly: true,
+    };
+    const taskNameOnly: DaemonUiEvent = {
+      type: 'tool.update',
+      toolCallId: 'task-lc-1',
+      toolName: 'task',
+      nameOnly: true,
+    };
+    const subagentNameOnly: DaemonUiEvent = {
+      type: 'tool.update',
+      toolCallId: 'sub-lc-1',
+      toolName: 'grep_search',
+      subagentId: 'subagent-9',
+      nameOnly: true,
+    };
+
+    const projected = projectMainTranscriptEventsForTesting([
+      agentNameOnly,
+      taskNameOnly,
+      subagentNameOnly,
+    ]);
+
+    expect(projected).toEqual([agentNameOnly, taskNameOnly]);
+    expect(projected[0]).toBe(agentNameOnly);
+    expect(projected[1]).toBe(taskNameOnly);
+  });
+});

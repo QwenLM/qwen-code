@@ -10,7 +10,7 @@ import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import { CommandKind } from './types.js';
 
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (key: string, params?: Record<string, string>) => {
     if (params) {
       return Object.entries(params).reduce(
@@ -22,9 +22,13 @@ vi.mock('../../i18n/index.js', () => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
   createDebugLogger: () => ({ debug: () => undefined }),
+}));
+vi.mock('@qwen-code/qwen-code-core/tools/tool-names.js', () => ({
   ToolNames: { AGENT: 'agent' },
+}));
+vi.mock('@qwen-code/qwen-code-core/tools/agent/fork-subagent.js', () => ({
   FORK_SUBAGENT_TYPE: 'fork',
 }));
 

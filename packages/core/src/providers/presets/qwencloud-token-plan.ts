@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { AuthType } from '../../core/contentGenerator.js';
+import { AuthType } from '../../utils/auth-type.js';
 import type { ProviderConfig } from '../types.js';
 import { QWENCLOUD_MODELS } from './qwencloud-standard.js';
 

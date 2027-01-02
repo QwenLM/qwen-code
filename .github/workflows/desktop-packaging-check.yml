@@ -25,13 +25,15 @@ on:
 
 # A caller must grant every permission the called workflow's jobs declare, or
 # the run fails to start — the check happens when the file is loaded, before
-# any `if` is evaluated, so the sync-oss job being unreachable in a dry run
-# does not exempt its `id-token: write`. Nothing here writes: `dry_run` is
-# hardcoded true below, which skips both the publish and the mirror job.
+# any `if` is evaluated, so unreachable jobs do not exempt `id-token: write`,
+# `issues: write`, or `pull-requests: read`. Nothing here writes: `dry_run` is
+# hardcoded true below, which skips publish, sync-oss, and failure reporting.
 permissions:
   actions: 'read'
   contents: 'write'
   id-token: 'write'
+  issues: 'write'
+  pull-requests: 'read'
 
 concurrency:
   group: 'desktop-packaging-check'

@@ -14,7 +14,7 @@ import {
   computeResumedUserTurnCount,
 } from './resumeHistoryUtils.js';
 import { MessageType, ToolCallStatus } from '../types.js';
-import { buildApiHistoryFromConversation } from '@qwen-code/qwen-code-core';
+import { buildApiHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { computeApiTruncationIndex } from './historyMapping.js';
 import { SUPERSEDED_FINDINGS_MESSAGE } from './findings-coalescing.js';
 import type {
@@ -971,7 +971,7 @@ describe('resumeHistoryUtils', () => {
     expect(items).toEqual([]);
   });
 
-  it('marks tool results as error, omits thought text, and falls back when tool is missing', () => {
+  it('marks tool results as error, restores thought text, and falls back when tool is missing', () => {
     const conversation = {
       messages: [
         {
@@ -980,7 +980,7 @@ describe('resumeHistoryUtils', () => {
           message: {
             parts: [
               {
-                text: 'should be skipped',
+                text: 'recorded thought',
                 thought: { subject: 'hidden' },
               } as unknown as Part,
               { text: 'visible text' } as Part,
@@ -1012,6 +1012,11 @@ describe('resumeHistoryUtils', () => {
     const items = buildResumedHistoryItems(session, makeConfig({}));
 
     expect(items).toEqual([
+      {
+        id: expect.any(Number),
+        type: 'gemini_thought',
+        text: 'recorded thought',
+      },
       {
         id: expect.any(Number),
         type: 'gemini',

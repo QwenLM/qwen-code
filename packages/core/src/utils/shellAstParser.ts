@@ -23,8 +23,10 @@ import { getLocalGitConfigRisk } from './git-config-safety.js';
 import { isShellCommandReadOnly } from './shellReadOnlyChecker.js';
 import {
   classifyAwkCommandSafety,
+  classifyJqCommandSafety,
   classifySedCommandSafety,
   hasShellPatternExpansion,
+  psMayPrintEnvironment,
 } from './shell-safety-rules.js';
 
 export type ShellCommandSafety = 'read-only' | 'write' | 'unknown';
@@ -98,7 +100,6 @@ const READ_ONLY_ROOT_COMMANDS = new Set([
   'less',
   'ls',
   'more',
-  'printenv',
   'printf',
   'ps',
   'pwd',
@@ -670,13 +671,68 @@ export async function parseShellCommand(command: string): Promise<Parser.Tree> {
 
 type SyntaxNode = Parser.SyntaxNode;
 
-const SHELL_EXPANSION_TYPES = new Set(
+export const SHELL_EXPANSION_TYPES = new Set(
   'simple_expansion expansion arithmetic_expansion'.split(' '),
+);
+export const COMMANDS_THAT_OPEN_NO_FILES: ReadonlySet<string> = new Set(
+  'basename dirname echo printf ps pwd which whoami'.split(' '),
 );
 const CHILD_STATEMENT =
   /^(?:pipeline|list|subshell|compound_statement|negated_command)$/;
+const HOLDS_LINE_FEEDS =
+  /^(?:raw_string|string|ansi_c_string|array|command_substitution|process_substitution)$/;
+const ENDS_AT_LINE_FEED =
+  /^(?:command|declaration_command|unset_command|variable_assignment|file_redirect|herestring_redirect)$/;
+
+/**
+ * Which part of the Bash command the tree might have missed:
+ * - CR, VT and FF separate words for the grammar, but are ordinary characters
+ *   to bash.
+ * - The grammar can skip blanks after a `$`, and reads `"$ $(rm x)"` as `$$`
+ *   and text.
+ * - Bash starts a comment only at the start of a word.
+ * - Bash ends a simple command at a line feed that is neither quoted nor
+ *   escaped. The grammar can read on, for example when the next line starts
+ *   with a backslash (`\rm x`).
+ * - The grammar joins the words around empty backticks, and takes a word that
+ *   touches a heredoc operator into it (`find . -delete<<E`).
+ */
+export function getShellTreeMismatch(
+  root: SyntaxNode,
+  command: string,
+): 'command' | 'word' | undefined {
+  if (/[\r\v\f]/.test(command)) return 'command';
+  if (
+    collectDescendants(root, new Set(['simple_expansion'])).some((node) =>
+      /\s/.test(node.text),
+    ) ||
+    collectDescendants(root, new Set(['comment'])).some(({ startIndex }) =>
+      /(?:[^\s;&|()`]|\\[^\n])$/.test(
+        command.slice(Math.max(0, startIndex - 2), startIndex),
+      ),
+    )
+  ) {
+    return 'command';
+  }
+  for (const { index } of command.matchAll(/(?<!(?<!\\)(?:\\\\)*\\)\n/g)) {
+    let node: SyntaxNode | null = root.descendantForIndex(index, index + 1);
+    while (node && !HOLDS_LINE_FEEDS.test(node.type)) {
+      if (ENDS_AT_LINE_FEED.test(node.type)) return 'command';
+      node = node.parent;
+    }
+  }
+  if (
+    collectDescendants(root, new Set(['``', '<<', '<<-'])).some(
+      ({ type, text }) => type === '``' || text !== type,
+    )
+  ) {
+    return 'word';
+  }
+  return undefined;
+}
+
 /** Collect all descendant nodes of given types. */
-function collectDescendants(
+export function collectDescendants(
   node: SyntaxNode,
   types: Set<string>,
   outermostOnly = false,
@@ -700,16 +756,84 @@ function collectDescendants(
  * Extract the command_name text from a `command` node.
  * Handles leading variable_assignment(s) gracefully.
  */
-function getCommandName(commandNode: SyntaxNode): string | null {
+export function getCommandName(commandNode: SyntaxNode): string | null {
   const nameNode = commandNode.childForFieldName('name');
   if (!nameNode) return null;
   return nameNode.text.toLowerCase();
 }
 
+const READ_CONTEXT_NODES = new Set([
+  'command',
+  'variable_assignment',
+  'declaration_command',
+  'unset_command',
+  'function_definition',
+]);
+const READ_CONTEXT_COMMANDS = new Set(
+  '. source eval exec alias unalias enable set shopt trap export unset declare typeset readonly'.split(
+    ' ',
+  ),
+);
+const DIRECTORY_COMMANDS = new Set(['cd', 'pushd', 'popd']);
+
+function readContextCommandWord(node: SyntaxNode): SyntaxNode | null {
+  const nameNode = node.childForFieldName('name');
+  let word = nameNode?.firstNamedChild ?? nameNode;
+  if (!word) return null;
+  let name = getWordValue(word);
+  if (name !== 'command' && name !== 'builtin') return word;
+  for (const arg of getArgumentNodes(node)) {
+    const value = getWordValue(arg);
+    if (value === '--' || (name === 'command' && value === '-p')) continue;
+    word = arg;
+    name = value;
+    if (name !== 'command' && name !== 'builtin') break;
+  }
+  return word;
+}
+
+function shellReadContextChange(
+  root: SyntaxNode,
+): 'directory' | 'shell' | undefined {
+  let affectsShell = false;
+  for (const node of collectDescendants(root, READ_CONTEXT_NODES)) {
+    if (node.type !== 'command') {
+      affectsShell ||=
+        node.type !== 'variable_assignment' || node.parent?.type !== 'command';
+      continue;
+    }
+    const word = readContextCommandWord(node);
+    if (!word) continue;
+    const name = getWordValue(word).toLowerCase();
+    if (DIRECTORY_COMMANDS.has(name)) return 'directory';
+    affectsShell ||=
+      READ_CONTEXT_COMMANDS.has(name) ||
+      (name === 'printf' && !isShellOutput(node)) ||
+      collectDescendants(word, SHELL_EXPANSION_TYPES).length > 0;
+  }
+  return affectsShell ? 'shell' : undefined;
+}
+
+/** Identify statements to keep when checking a read after a directory change. */
+export async function getShellReadContextChange(
+  command: string,
+): Promise<'directory' | 'shell' | undefined> {
+  try {
+    const tree = await parseShellCommand(command);
+    try {
+      return shellReadContextChange(tree.rootNode);
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    return 'shell';
+  }
+}
+
 /**
  * Argument node extraction using field name iteration.
  */
-function getArgumentNodes(commandNode: SyntaxNode): SyntaxNode[] {
+export function getArgumentNodes(commandNode: SyntaxNode): SyntaxNode[] {
   const args: SyntaxNode[] = [];
   for (let i = 0; i < commandNode.childCount; i++) {
     const fieldName = commandNode.fieldNameForChild(i);
@@ -737,12 +861,234 @@ function stripOuterQuotes(text: string): string {
   return text;
 }
 
-function hasShellExpansion(node: SyntaxNode): boolean {
+/** The argument a program gets for a word: bash removes quotes and backslashes. */
+export function getWordValue(node: SyntaxNode): string {
+  switch (node.type) {
+    case 'word':
+      return node.text.replace(/\\([\s\S])/g, '$1');
+    case 'raw_string':
+      return node.text.slice(1, -1);
+    case 'string':
+      return node.text.slice(1, -1).replace(/\\([$`"\\])/g, '$1');
+    case 'ansi_c_string':
+      return node.text
+        .slice(2, -1)
+        .replace(/\\([nt])/g, (_, char) => (char === 'n' ? '\n' : '\t'));
+    case 'concatenation':
+      return node.children.map(getWordValue).join('');
+    default:
+      return node.text;
+  }
+}
+
+/**
+ * Whether `getWordValue` may miss what bash passes: a word holds an escape it
+ * does not decode, or a `$"..."`. The parser knows that quoting only after a
+ * redirection. Elsewhere it keeps the `$` in the word, or cuts `-del$"ete"`
+ * into two arguments that have no blank between them.
+ */
+export function hasUnreadQuoting(
+  commandNode: SyntaxNode,
+  argNodes: SyntaxNode[],
+): boolean {
+  return argNodes.some((node, i) => {
+    const previousEnd = argNodes[i - 1]?.endIndex;
+    return (
+      (previousEnd !== undefined &&
+        !/\s/.test(
+          commandNode.text.slice(
+            previousEnd - commandNode.startIndex,
+            node.startIndex - commandNode.startIndex,
+          ),
+        )) ||
+      collectDescendants(
+        node,
+        new Set(['ansi_c_string', 'concatenation', 'translated_string']),
+      ).some(({ type, text, children }) =>
+        type === 'ansi_c_string'
+          ? /\\[^nt]/.test(text)
+          : children.some(
+              (child, j) =>
+                child.text.endsWith('$') && children[j + 1]?.type === 'string',
+            ),
+      )
+    );
+  });
+}
+
+export function hasShellExpansion(node: SyntaxNode): boolean {
   return (
     collectDescendants(node, SHELL_EXPANSION_TYPES).length > 0 ||
     (['word', 'concatenation'].includes(node.type) &&
       hasShellPatternExpansion(node.text))
   );
+}
+
+const SHELL_ARGUMENT_EXPANSIONS = new Set([
+  ...SHELL_EXPANSION_TYPES,
+  'command_substitution',
+  'process_substitution',
+]);
+const PRINTF_OUTPUT_FORMAT =
+  /^(?:[^%\\]|%%|%[-+ #0']*(?:[1-9]\d*|\*)?(?:\.(?:\d*|\*))?[bcdiouxXfFeEgGaAqQs]|\\[\\abefnrtv])*$/u;
+
+function hasOnlyAllowedArgumentExpansions(
+  arg: SyntaxNode,
+  allow: (expansion: SyntaxNode) => boolean,
+): boolean {
+  const expansions = collectDescendants(arg, SHELL_ARGUMENT_EXPANSIONS, true);
+  if (!expansions.every(allow)) return false;
+  if (arg.type !== 'word' && arg.type !== 'concatenation') return true;
+
+  // Check for wildcards and brace lists outside the permitted expansions.
+  let text = arg.text;
+  for (const expansion of expansions.reverse()) {
+    const start = expansion.startIndex - arg.startIndex;
+    const end = start + expansion.text.length;
+    if (text.slice(start, end) !== expansion.text) return false;
+    text = text.slice(0, start) + 'x' + text.slice(end);
+  }
+  return !hasShellPatternExpansion(text);
+}
+
+function isSimpleShellCommand(node: SyntaxNode, args: SyntaxNode[]): boolean {
+  return (
+    node.type === 'command' &&
+    node.namedChildCount === args.length + 1 &&
+    !hasUnreadQuoting(node, args)
+  );
+}
+
+function isShellOutput(node: SyntaxNode): boolean {
+  const name = node.childForFieldName('name')?.text;
+  if (!name || !COMMANDS_THAT_OPEN_NO_FILES.has(name)) return false;
+  const args = getArgumentNodes(node);
+  if (!isSimpleShellCommand(node, args)) return false;
+  if (name === 'printf') {
+    const hasTerminator = args[0] && getWordValue(args[0]) === '--';
+    const formatIndex = hasTerminator ? 1 : 0;
+    const format = args[formatIndex];
+    if (!format) return false;
+    const value = getWordValue(format);
+    // The -v option and %n conversion can assign to shell variables.
+    if (
+      (!hasTerminator && value.startsWith('-')) ||
+      !PRINTF_OUTPUT_FORMAT.test(value)
+    ) {
+      return false;
+    }
+    return args.every((arg, index) =>
+      hasOnlyAllowedArgumentExpansions(
+        arg,
+        ({ text }) =>
+          index > formatIndex && (text === '$PWD' || text === '${PWD}'),
+      ),
+    );
+  }
+  return args.every((arg) =>
+    hasOnlyAllowedArgumentExpansions(
+      arg,
+      (expansion) => name === 'echo' && expansion.text === '$?',
+    ),
+  );
+}
+
+function isShellDirectoryChange(node: SyntaxNode): boolean {
+  const args = getArgumentNodes(node);
+  if (!isSimpleShellCommand(node, args)) return false;
+  const word = readContextCommandWord(node);
+  return (
+    word !== null &&
+    getWordValue(word) === 'cd' &&
+    args.every((arg) =>
+      hasOnlyAllowedArgumentExpansions(arg, (expansion) =>
+        /^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})$/.test(expansion.text),
+      ),
+    )
+  );
+}
+
+async function hasOnlySimpleShellCommands(
+  command: string,
+  matches: (node: SyntaxNode) => boolean,
+): Promise<boolean> {
+  try {
+    const tree = await parseShellCommand(command);
+    try {
+      const { rootNode } = tree;
+      const commands = rootNode.namedChildren.filter(
+        (node) => node.type !== 'comment',
+      );
+      return (
+        !rootNode.hasError &&
+        getShellTreeMismatch(rootNode, command) === undefined &&
+        commands.length > 0 &&
+        commands.every((node) => node.type === 'command' && matches(node))
+      );
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    return false;
+  }
+}
+
+export async function isShellOutputWithoutPaths(
+  command: string,
+): Promise<boolean> {
+  const name = /^[a-z]+(?=[ \t]|$)/.exec(command)?.[0];
+  if (!name || !COMMANDS_THAT_OPEN_NO_FILES.has(name)) return false;
+  return hasOnlySimpleShellCommands(command, isShellOutput);
+}
+
+export function isShellDirectoryContext(command: string): Promise<boolean> {
+  return hasOnlySimpleShellCommands(command, isShellDirectoryChange);
+}
+
+/** Find independent outputs after a prefixed cd in a simple Bash list. */
+export async function shellOutputPartsAfterDirectoryChanges(
+  command: string,
+  parts: readonly string[],
+): Promise<ReadonlySet<number>> {
+  const outputs = new Set<number>();
+  try {
+    const tree = await parseShellCommand(command);
+    try {
+      const { rootNode } = tree;
+      if (rootNode.hasError || getShellTreeMismatch(rootNode, command)) {
+        return outputs;
+      }
+      const commands = collectDescendants(rootNode, new Set(['command']), true);
+      // The rule splitter is conservative. Use individual parts only when
+      // they match the actual Bash statements, outside pipelines or groups.
+      if (
+        commands.length !== parts.length ||
+        commands.some((node, index) => {
+          let parent = node.parent;
+          while (parent?.type === 'list') parent = parent.parent;
+          return parent?.type !== 'program' || node.text !== parts[index];
+        })
+      ) {
+        return outputs;
+      }
+      let sawPrefixedCd = false;
+      for (const [index, node] of commands.entries()) {
+        const change = shellReadContextChange(node);
+        if (change) {
+          if (change !== 'directory' || !isShellDirectoryChange(node)) break;
+          const name = getCommandName(node);
+          sawPrefixedCd ||= name === 'command' || name === 'builtin';
+        } else if (sawPrefixedCd && isShellOutput(node)) {
+          outputs.add(index);
+        }
+      }
+      return outputs;
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    return new Set();
+  }
 }
 
 function mergeSafety(...results: ShellCommandSafety[]): ShellCommandSafety {
@@ -828,7 +1174,13 @@ function evaluateGitSafety(args: string[]): ShellCommandSafety {
   if (subcommand === 'remote') {
     const action = rest.find((arg) => !arg.startsWith('-'))?.toLowerCase();
     if (!action) return invokesHelper ? 'unknown' : 'read-only';
-    if (['show', 'get-url'].includes(action))
+    // `git remote show` queries the remote (git-upload-pack) and takes any
+    // URL, so it is not a local lookup. `show -n` stays offline, but only
+    // when `-n` reaches git as an option, which the parsed arguments cannot
+    // prove, so every `show` is asked about (#14359). `get-url` never
+    // connects.
+    if (action === 'show') return 'unknown';
+    if (action === 'get-url')
       return rest.some((arg) =>
         /^(?:add|remove|rm|rename|set-branches|set-head|set-url|update|prune)$/i.test(
           arg,
@@ -886,7 +1238,7 @@ function evaluateFindSafety(args: string[]): ShellCommandSafety {
       const invoked = args[i + 1]?.toLowerCase();
       let end = -1;
       for (let index = i + 2; index < args.length; index++) {
-        if ([';', '\\;', '+'].includes(args[index]!)) {
+        if ([';', '+'].includes(args[index]!)) {
           end = index;
           break;
         }
@@ -990,7 +1342,7 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   const rawRoot = commandNode.childForFieldName('name')?.text;
   const root = getCommandName(commandNode);
   const argNodes = getArgumentNodes(commandNode);
-  const args = argNodes.map((node) => stripOuterQuotes(node.text));
+  const args = argNodes.map(getWordValue);
   let result: ShellCommandSafety;
   if (!root) result = 'read-only';
   else if (rawRoot !== root) result = 'unknown';
@@ -1002,7 +1354,10 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   else if (root === 'find') result = evaluateFindSafety(args);
   else if (root === 'sed') result = evaluateSedSafety(args);
   else if (root === 'awk') result = evaluateAwkSafety(args);
-  else if (root === 'sort' || root === 'tree') {
+  else if (root === 'jq') result = classifyJqCommandSafety(args);
+  else if (root === 'ps') {
+    result = psMayPrintEnvironment(args) ? 'unknown' : 'read-only';
+  } else if (root === 'sort' || root === 'tree') {
     result = evaluateOutputOption(args, root === 'sort') ?? 'read-only';
     if (hasHelp(args, ['-o', '--output'])) result = 'unknown';
     if (
@@ -1039,8 +1394,9 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   if (
     result === 'read-only' &&
     root &&
-    /^(awk|find|git|printf|rg|ripgrep|sed|sort|tree|uniq)$/.test(root) &&
-    argNodes.some((node) => hasShellExpansion(node))
+    /^(awk|find|git|jq|printf|rg|ripgrep|sed|sort|tree|uniq)$/.test(root) &&
+    (hasUnreadQuoting(commandNode, argNodes) ||
+      argNodes.some(hasShellExpansion))
   ) {
     result = 'unknown';
   }
@@ -1063,16 +1419,102 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   );
 }
 
+/** Redirection operators that close a descriptor and take no target word. */
+const CLOSE_DESCRIPTOR_OPERATORS = new Set(['<&-', '>&-']);
+
+/**
+ * The children of a `heredoc_redirect` node that are the heredoc itself or
+ * carry nothing to run: its descriptor, delimiter, body and a trailing comment.
+ */
+const HEREDOC_OWN_PART =
+  /^(?:heredoc_(?:start|body|end)|file_descriptor|comment)$/;
+
+/** A heredoc delimiter that is one plain word: bash expands the body. */
+const PLAIN_HEREDOC_DELIMITER = /^[\w.-]+$/;
+
+/**
+ * A heredoc delimiter quoted as a whole, with nothing in it that bash could
+ * expand: `'EOF'`, `"EOF"` or `\EOF`. bash then leaves the body as text.
+ */
+const QUOTED_HEREDOC_DELIMITER = /^(?:'[^']*'|"[^"$`\\]*"|\\[\w.-]+)$/;
+
+/**
+ * A heredoc body is expanded unless its delimiter is quoted, and what the
+ * parser shows of a body is not what bash expands: a backtick substitution
+ * stays plain text, and so does `$(...)` behind leading whitespace. So the
+ * body is not read from the tree. Every expansion bash performs in a heredoc
+ * body (parameter, command, arithmetic) starts with `$` or a backtick, and
+ * an expandable body holding either is not vouched for. This is the test
+ * `detectCommandSubstitution` already applies to a heredoc body, widened from
+ * `$(` to any `$`, since `$[x]` and `$((x))` run a command held in `x`.
+ *
+ * A delimiter that is neither one plain word nor quoted as a whole
+ * (`${X:-'E'}`, `$X`, `E"O"F`) is not vouched for either: a quote character
+ * in it need not quote it.
+ */
+function evaluateHeredocBody(heredoc: SyntaxNode): ShellCommandSafety {
+  const delimiter =
+    heredoc.namedChildren.find((child) => child.type === 'heredoc_start')
+      ?.text ?? '';
+  if (QUOTED_HEREDOC_DELIMITER.test(delimiter)) return 'read-only';
+  if (!PLAIN_HEREDOC_DELIMITER.test(delimiter)) return 'unknown';
+  // Everything after the heredoc's first line: the body and its closing line.
+  const firstLineEnd = heredoc.text.indexOf('\n');
+  const body = firstLineEnd < 0 ? '' : heredoc.text.slice(firstLineEnd + 1);
+  return /[$`]/.test(body) ? 'unknown' : 'read-only';
+}
+
+/**
+ * Judges what shares a heredoc's first line. tree-sitter files all of it
+ * under the `heredoc_redirect` node, where no rule looked: in
+ * `cat <<EOF > out.txt`, `cat <<EOF | sh` and `cat <<EOF && rm x`, the
+ * redirection, the pipeline and the second command are that node's children,
+ * and a plain word after the delimiter is its `argument`. A redirection and a
+ * statement get the rule for their kind. A word is an argument no rule has
+ * seen, so it is `unknown`, as is any other node (#16856).
+ */
+function evaluateHeredocLine(heredoc: SyntaxNode): ShellCommandSafety {
+  return mergeSafety(
+    evaluateHeredocBody(heredoc),
+    evaluateRedirectionSafety(heredoc),
+    ...heredoc.namedChildren
+      .filter(
+        (child) =>
+          !HEREDOC_OWN_PART.test(child.type) &&
+          !child.type.endsWith('_redirect'),
+      )
+      .map(evaluateStatementSafety),
+  );
+}
+
 function evaluateRedirectionSafety(node: SyntaxNode): ShellCommandSafety {
   let result: ShellCommandSafety = 'read-only';
   for (const redirect of node.namedChildren) {
     if (!redirect.type.endsWith('_redirect')) continue;
     result = mergeSafety(result, evaluateSubstitutions(redirect));
+    if (redirect.type === 'heredoc_redirect') {
+      result = mergeSafety(result, evaluateHeredocLine(redirect));
+    }
     if (redirect.type !== 'file_redirect') continue;
     const operator = redirect.children.find(
       (child) => child.type !== 'file_descriptor',
     );
     if (!operator) return 'unknown';
+    // bash gives a redirection one word as its target, and none to `<&-` and
+    // `>&-`, which only close a descriptor. tree-sitter attaches the words
+    // after it to the redirection as well, so they never reach the command's
+    // arguments: `git branch < /dev/null -D main` reads as `git branch`. No
+    // rule has seen those words, so the command is not known to be read-only
+    // (#16856).
+    const ownWords = CLOSE_DESCRIPTOR_OPERATORS.has(operator.type) ? 0 : 1;
+    const destinations = redirect.childrenForFieldName('destination');
+    if (destinations.length > ownWords) {
+      result = mergeSafety(result, 'unknown');
+    }
+    // Output sent there is discarded.
+    if (destinations[0] && getWordValue(destinations[0]) === '/dev/null') {
+      continue;
+    }
     if (WRITE_REDIRECT_OPERATORS.has(operator.type)) return 'write';
     if (operator.type === '>&') {
       const destination = redirect.childForFieldName('destination');
@@ -1092,7 +1534,7 @@ function childrenSafety(node: SyntaxNode, floor: Safety = 'read-only'): Safety {
   return mergeSafety(floor, ...node.namedChildren.map(evaluateStatementSafety));
 }
 
-function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
+export function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
   if (node.type === 'command') return evaluateCommandSafety(node);
   if (CHILD_STATEMENT.test(node.type)) return childrenSafety(node);
   if (node.type === 'redirected_statement')
@@ -1111,6 +1553,64 @@ function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
   return childrenSafety(node, 'unknown');
 }
 
+/** Whether a command is a `cd` into the directory it already runs in. */
+function staysInDirectory(command: SyntaxNode, cwd: string): boolean {
+  const args = getArgumentNodes(command);
+  const [target] = args;
+  if (
+    getCommandName(command) !== 'cd' ||
+    !target ||
+    args.length !== 1 ||
+    !isSimpleShellCommand(command, args) ||
+    !['word', 'raw_string', 'string'].includes(target.type) ||
+    !hasOnlyAllowedArgumentExpansions(target, () => false)
+  ) {
+    return false;
+  }
+  const directory = getWordValue(target);
+  // CDPATH can lead any other relative path elsewhere.
+  // In an absolute path, Bash can follow a link before a parent component.
+  return (
+    directory === '.' ||
+    (path.isAbsolute(directory) &&
+      !directory.split(/[\\/]/).includes('..') &&
+      path.resolve(directory) === path.resolve(cwd))
+  );
+}
+
+/**
+ * Drops a leading `cd` into the directory the command already runs in, from
+ * the command and from its parts. Returns null when there is none.
+ */
+export async function skipRedundantDirectoryChange(
+  command: string,
+  parts: readonly string[],
+  cwd: string,
+): Promise<{ command: string; parts: string[] } | null> {
+  const [first, ...others] = parts;
+  if (!first || !/^cd[ \t]/.test(first)) return null;
+  const text = command.trimStart();
+  const rest =
+    text.startsWith(first) &&
+    /^\s*&&\s*([\s\S]+)$/.exec(text.slice(first.length))?.[1];
+  if (!rest) return null;
+  const tree = await parseShellCommand(first).catch(() => null);
+  if (!tree) return null;
+  try {
+    const { rootNode } = tree;
+    const [node] = rootNode.namedChildren;
+    return !rootNode.hasError &&
+      getShellTreeMismatch(rootNode, first) === undefined &&
+      rootNode.namedChildCount === 1 &&
+      node?.type === 'command' &&
+      staysInDirectory(node, cwd)
+      ? { command: rest, parts: others }
+      : null;
+  } finally {
+    tree.delete();
+  }
+}
+
 function localGitConfigMakesCommandUnsafe(
   root: SyntaxNode,
   cwd: string,
@@ -1122,13 +1622,13 @@ function localGitConfigMakesCommandUnsafe(
   for (const command of collectDescendants(root, new Set(['command']))) {
     const name = getCommandName(command);
     if (name === 'cd' || name === 'pushd') {
-      changedDirectory = true;
+      changedDirectory ||= !staysInDirectory(command, cwd);
       continue;
     }
     if (name !== 'git') continue;
-    const subcommand = stripOuterQuotes(
-      getArgumentNodes(command)[0]?.text ?? '',
-    ).toLowerCase();
+    const [subcommandNode] = getArgumentNodes(command);
+    const subcommand =
+      subcommandNode && getWordValue(subcommandNode).toLowerCase();
     if (subcommand !== 'diff' && subcommand !== 'status') continue;
     if (changedDirectory) return true;
     usesDiff ||= subcommand === 'diff';
@@ -1155,12 +1655,16 @@ async function classifyInternal(
   cwd?: string,
 ): Promise<Safety> {
   const tree = await parseShellCommand(command);
+  let mayHaveMissedCommand = false;
   try {
     const root = tree.rootNode;
     if (root.namedChildCount === 0 || root.hasError) return 'unknown';
+    mayHaveMissedCommand = getShellTreeMismatch(root, command) !== undefined;
     const safety = mergeSafety(
       ...root.namedChildren.map(evaluateStatementSafety),
     );
+    // Plan still blocks writes already identified in the tree.
+    if (mayHaveMissedCommand) return mergeSafety(safety, 'unknown');
     if (safety === 'read-only' && command.includes('\\\n')) {
       const normalizedSafety = await classifyInternal(
         command.replaceAll('\\\n', ''),
@@ -1172,6 +1676,9 @@ async function classifyInternal(
     return localGitConfigMakesCommandUnsafe(root, cwd)
       ? 'unknown'
       : 'read-only';
+  } catch (error) {
+    if (mayHaveMissedCommand) return 'unknown';
+    throw error;
   } finally {
     tree.delete();
   }

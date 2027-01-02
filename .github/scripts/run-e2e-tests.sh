@@ -103,8 +103,29 @@ export TMPDIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 if [ "${RUNNER_OS:-}" = 'Linux' ]; then
   QWEN_CI_TMPDIR="$(mktemp -d /var/tmp/qwen-ci-XXXXXX 2>/dev/null || true)"
   if [ -n "$QWEN_CI_TMPDIR" ]; then
-    TMPDIR="$QWEN_CI_TMPDIR"
-    export TMPDIR
+    if [ "$sandbox" = 'sandbox:docker' ]; then
+      # Runners started under systemd PrivateTmp=yes isolate /var/tmp from the
+      # host dockerd mount namespace; bind-mounting a private /var/tmp subdir
+      # makes dockerd auto-create an empty root-owned dir that fails container
+      # writes with EACCES. Probe with --mount type=bind,readonly (which never
+      # auto-creates missing host paths) and fall back to shared RUNNER_TEMP.
+      : > "${QWEN_CI_TMPDIR}/.docker-probe"
+      if timeout 30 docker run --rm --user root \
+        --label "org.qwen-code.ci.owner=${E2E_CONTAINER_OWNER}" \
+        --entrypoint test \
+        --mount "type=bind,source=${QWEN_CI_TMPDIR},target=/probe,readonly" \
+        "$sandbox_image_id" -f /probe/.docker-probe >/dev/null 2>&1 9>&-; then
+        rm -f "${QWEN_CI_TMPDIR}/.docker-probe"
+      else
+        echo "::warning::${QWEN_CI_TMPDIR} is not visible to dockerd on ${RUNNER_NAME:-this runner} (e.g. PrivateTmp); keeping TMPDIR=${TMPDIR}"
+        rm -rf "$QWEN_CI_TMPDIR" 2>/dev/null || true
+        QWEN_CI_TMPDIR=''
+      fi
+    fi
+    if [ -n "$QWEN_CI_TMPDIR" ]; then
+      TMPDIR="$QWEN_CI_TMPDIR"
+      export TMPDIR
+    fi
   fi
 fi
 

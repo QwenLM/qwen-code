@@ -2,8 +2,9 @@
 
 [English](2026-12-09-posted-comment-rust-fast-track.md) | [简体中文](2026-12-09-posted-comment-rust-fast-track.zh-CN.md)
 
-- **Status:** Proposed — not implemented. Sequenced after PR #19611 (crate modularization) lands.
+- **Status:** Implemented in PR #21007 on branch `perf/issue-19401-posted-comment-rust`; all four vendored binaries (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) synced to the merged source digest.
 - **Date:** 2026-12-09
+- **Updated:** 2026-12-17 (S2 implementation and measurements)
 - **Tracks:** Issue #19401 direction ② (the optional Rust accelerator). Direction ① is already delivered.
 - **Related Prior Art:** `docs/design/2026-12-03-rust-session-scanner.md`, `docs/design/2026-11-08-bound-pr-comment-watch.md`, PR #19411 (`scan-pr-commands`)
 
@@ -177,6 +178,42 @@ Drive a real isolated `qwen serve` with the built CLI over a large multi-line tr
 4. Fallback is proven by forcing helper failure (missing binary, non-zero exit, protocol abort, timeout) and observing the JS result unchanged.
 5. All four vendored binaries carry the new source digest; the Windows metadata check passes; the helper lane is green.
 6. No regression in the existing attribution test suites.
+
+## Implementation & Measurements (2026-12-17, S2)
+
+`scan-posted-comments` is implemented in `packages/core/vendor/session-scan/src/posted_comments.rs` and wired into both the one-shot CLI and the persistent worker (`scan-posted-comments` capability and op in `worker.rs`). It reads fixed 256 KiB chunks from `[offset, size)`, prefilters raw bytes with an x86_64 SSE2 pass (scalar fallback on other targets), joins chunk-boundary partial lines before marker detection, enforces `--max-line-bytes`, emits `header` / `line` / `done` frames, and counts complete lines only. The helper keeps streaming RSS low: max RSS 2.8 MB on the 301 MiB fixture.
+
+`postedCommentIdsForTranscript` keeps its cache, offset and pairing logic; `scanTranscriptLines` now tries the helper first (persistent worker when enabled, otherwise one-shot spawn), feeds candidate lines to the same `onLine` callback, validates frame shape and `consumed` against the range, and falls back to the JS scan on any failure. Partial native emissions are rolled back via a snapshot restore so a mid-stream failure cannot double-apply lines. Per-binary retirement (`retireSessionScannerBinary`), sibling outcome sharing (`recordSessionScannerOutcome`) and the existing inactivity watchdog are reused.
+
+### S2 test results
+
+- Rust: `cargo test --release --frozen` — **167 passed** (including 8 new `posted_comments` unit tests plus a worker-op parity test).
+- TypeScript CLI: `posted-comment-attribution.test.ts` + `posted-comment-attribution-rust.test.ts` — **201 passed** (185 existing + 16 new dual-track tests covering the parity matrix, failure fallbacks, worker path, native-spawn evidence, and no-stdout exit 2/126/127, consecutive empty SIGKILL, and persistent-worker exit 2 retirement).
+- Committed-vs-rebuilt helper parity script passes locally on the rebuilt `x64-linux` binary (`verify-session-scan-helper-parity.cjs`, including the new `scan-posted-comments` battery).
+- Windows `not(unix)` check passes (`cargo check --target x86_64-pc-windows-msvc`).
+
+### S2 measurements
+
+Same synthetic fixture shape as the baseline (74 MiB = 322,790 lines / 807 pairs; 301 MiB = 1,311,586 lines / 3,279 pairs), fresh process per run, build arm, ambient `QWEN*` and `NODE_OPTIONS` scrubbed. The shared host carried a load average of roughly 20–40 during this run, so occasional runs showed large scheduler outliers; the table lists two consecutive representative runs per cell.
+
+| Arm                                   | Fixture | Cold scan (run 1 / run 2) | RSS growth     | Append scan  | ids (cold → appended) |
+| ------------------------------------- | ------- | ------------------------- | -------------- | ------------ | --------------------- |
+| built (native fast path)              | 74 MiB  | 55.3 / 58.9 ms            | 8.8 / 8.2 MB   | 3.6 / 3.8 ms | 807 → 808             |
+| built (native fast path)              | 301 MiB | 164.7 / 167.5 ms          | 31.9 / 36.1 MB | 4.3 / 4.4 ms | 3,279 → 3,280         |
+| built (`QWEN_SESSION_SCAN_DISABLE=1`) | 74 MiB  | 337.6 / 347.2 ms          | 56.6 / 56.3 MB | 0.8 / 0.8 ms | 807 → 808             |
+| built (`QWEN_SESSION_SCAN_DISABLE=1`) | 301 MiB | 1241.1 / 1313.8 ms        | 57.6 / 57.7 MB | 1.3 / 1.2 ms | 3,279 → 3,280         |
+
+Helper-only wall time on the same host: 301 MiB 140–150 ms, 74 MiB about 30 ms. Every cell is non-vacuous: `idCount` matches the fixture's pair count and each append grows the set by exactly one.
+
+Acceptance status against the plan:
+
+1. **301 MiB cold < 150 ms / RSS growth < 10 MB — not met on this host.** Native cold scan is 164.7–167.5 ms (about 7.5x faster than the JS arm), with the helper alone at 140–150 ms; the remaining gap is the JS authority parsing/extracting 6,558 candidate lines. Calling-process RSS growth is 31.9–36.1 MB, caused by V8 heap expansion while parsing those candidate lines (the helper's own max RSS is 2.8 MB); reducing it would require changing the JS authority or skipping candidate lines, both out of scope.
+2. Parity rows: covered by the new Rust unit tests, TS dual-track suite and helper parity battery, including `consumed`.
+3. Mutation witnesses: not run as a separate mutation driver in S2; each pinned edge has a direct test, but no kill/restore mutation sweep was executed.
+4. Fallback: proven for missing helper, non-zero exit, protocol abort, invalid `consumed`, timeout, no-stdout `exit 2/126/127` immediate retirement, consecutive empty `SIGKILL` retirement, and persistent worker `exitCode === 2` retirement.
+5. Binaries: all four vendored targets (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) embed the merged source digest `e35ca41051c7c9dc9268829ea74cc7446b1919f540b70229f70b87031f60e9be` (`arm64-linux` and `arm64-darwin` backfilled from `Verify Session Scan helper` run `49996193326`). There is no vendored `win32` session-scan binary target; the Windows check is compile-only.
+6. Existing attribution suites: no regression; the two existing tests that spy on `fs.createReadStream` explicitly force the JS arm with `QWEN_SESSION_SCAN_DISABLE=1`, and the dual-track parity suite asserts `fs.createReadStream` is not called on the native arm.
+7. Real high-tool-density workload caveat (measured on a real 145.7 MiB coding transcript, 8 posted IDs): when 57.5% of file bytes themselves carry `functionCall`/`functionResponse` (10,783 candidate frames / 83.9 MiB JSON-escaped stdout), warm interleaved median is 901.1 ms native vs 711.3 ms JS (exact ID parity) because D1/Non-Goals intentionally keep `indexShellCalls` / `commands.delete(id)` authoritative in JS; the speedup concentrates on telemetry/prose-heavy transcripts where candidate density is low.
 
 ## Open Questions
 

@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../i18n';
 import { TurnCallsProvider } from '../turnCallsContext';
+import { TurnBookmarksProvider } from './MessageBookmarkButton';
 import {
   WebShellCustomizationProvider,
   type WebShellAssistantTurnFooterRenderInfo,
@@ -152,6 +153,7 @@ vi.mock('./messages/ToolGroup', async () => {
     }) =>
       React.createElement('div', {
         'data-testid': 'tool-group',
+        'data-duration': tools[0]?.durationMs,
         'data-compact-summary': String(compactSummary === true),
         'data-agent-ready': String(
           (tools[0]?.subTools?.[0] ?? tools[0])?.subagentSessionReady,
@@ -218,6 +220,29 @@ const toolMsg = (id: string): Message => ({
 function item(message: Message) {
   return <MessageItem message={message} />;
 }
+
+it('propagates a late duration without timestamp or status changes', () => {
+  const tool: ACPToolCall = {
+    callId: 'sh',
+    toolName: 'Shell',
+    status: 'failed',
+  };
+  const message: Message = {
+    id: 'group',
+    role: 'tool_group',
+    tools: [tool],
+    timestamp: 0,
+  };
+  const { root, container } = renderWithRoot(item(message));
+  act(() =>
+    root.render(item({ ...message, tools: [{ ...tool, durationMs: 5000 }] })),
+  );
+  expect(
+    container
+      .querySelector('[data-testid="tool-group"]')
+      ?.getAttribute('data-duration'),
+  ).toBe('5000');
+});
 
 it.each([false, true])(
   'propagates readiness-only changes with nested=%s',
@@ -626,6 +651,96 @@ function messageMenuItem(label: string) {
     (element) => element.textContent === label,
   );
 }
+
+describe('MessageItem bookmark action', () => {
+  function renderWithBookmarks(
+    message: Message,
+    options: {
+      sendFailed?: boolean;
+      bookmarkedTurnIds?: ReadonlySet<string>;
+      resolveTurnId?: (message: Message) => string | undefined;
+      onToggle?: (
+        turnId: string,
+        message: Message,
+        target?: HTMLElement | null,
+      ) => void;
+      onEditUserMessage?: () => void;
+    } = {},
+  ): HTMLElement {
+    const {
+      sendFailed,
+      bookmarkedTurnIds = new Set<string>(),
+      resolveTurnId = () => 'turn-1',
+      onToggle = () => undefined,
+      onEditUserMessage,
+    } = options;
+    return render(
+      <I18nProvider language="en">
+        <TurnBookmarksProvider
+          value={{ bookmarkedTurnIds, resolveTurnId, onToggle }}
+        >
+          <MessageItem
+            message={message}
+            sendFailed={sendFailed}
+            onEditUserMessage={onEditUserMessage}
+          />
+        </TurnBookmarksProvider>
+      </I18nProvider>,
+    );
+  }
+
+  it('toggles a bookmark for an ordinary user message', () => {
+    const onToggle = vi.fn();
+    const container = renderWithBookmarks(userMsg('u1', 'hello'), {
+      bookmarkedTurnIds: new Set(['turn-1']),
+      onToggle,
+    });
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-message-bookmark-toggle]',
+    );
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute('aria-pressed')).toBe('true');
+    act(() => toggle!.click());
+    expect(onToggle).toHaveBeenCalledWith(
+      'turn-1',
+      expect.objectContaining({ id: 'u1', role: 'user' }),
+      toggle,
+    );
+  });
+
+  it('hides the bookmark action when the message cannot be bookmarked', () => {
+    expect(
+      renderWithBookmarks(userMsg('u1', 'failed'), {
+        sendFailed: true,
+      }).querySelector('[data-message-bookmark-toggle]'),
+    ).toBeNull();
+    expect(
+      renderWithBookmarks(assistantMsg('a1', 'reply')).querySelector(
+        '[data-message-bookmark-toggle]',
+      ),
+    ).toBeNull();
+    expect(
+      renderWithBookmarks(userMsg('u1', 'hello'), {
+        resolveTurnId: () => undefined,
+      }).querySelector('[data-message-bookmark-toggle]'),
+    ).toBeNull();
+  });
+
+  it('hides the bookmark action while the message is being edited', () => {
+    const container = renderWithBookmarks(userMsg('u1', 'hello'), {
+      onEditUserMessage: () => undefined,
+    });
+    expect(
+      container.querySelector('[data-message-bookmark-toggle]'),
+    ).not.toBeNull();
+    openMessageMenu(container);
+    act(() => messageMenuItem('Edit message')!.click());
+    expect(captured.userMessageProps?.editing).toBe(true);
+    expect(
+      container.querySelector('[data-message-bookmark-toggle]'),
+    ).toBeNull();
+  });
+});
 
 describe('MessageItem inline message editing', () => {
   function renderEditableUserMessage(

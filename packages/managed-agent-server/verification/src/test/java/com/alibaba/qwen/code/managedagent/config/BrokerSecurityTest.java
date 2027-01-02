@@ -3,8 +3,12 @@ package com.alibaba.qwen.code.managedagent.config;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.autoconfigure.web.servlet.WebMvcProperties;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.mock.env.MockEnvironment;
 
 import java.net.InetAddress;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -13,6 +17,75 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class BrokerSecurityTest {
     private static final String KEY =
             "0123456789abcdef0123456789abcdef";
+
+    @Test
+    void rejectsUnsupportedProfilesWithoutEchoingInput() {
+        for (String profile : new String[] {"", "synthetic-secret", "enterprise", "untrusted-saas"}) {
+            ManagedAgentProperties properties = new ManagedAgentProperties();
+            properties.setEnvironment(new MockEnvironment()
+                    .withProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE", profile));
+            assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                    .hasMessage(profile.equals("enterprise") || profile.equals("untrusted-saas")
+                            ? "Shared Managed security profiles are not supported."
+                            : "Unknown Managed security profile.");
+        }
+    }
+
+    @Test
+    void rejectsConflictingSecurityProfiles() {
+        for (String[] values : new String[][] {
+                {"trusted-local", "enterprise"},
+                {"enterprise", "trusted-local"},
+                {"trusted-local", "untrusted-saas"},
+                {"untrusted-saas", "trusted-local"}
+        }) {
+            ManagedAgentProperties properties = new ManagedAgentProperties();
+            properties.getSecurity().setProfile(values[0]);
+            properties.setEnvironment(new MockEnvironment()
+                    .withProperty("QWEN_MANAGED_AGENT_SECURITY_PROFILE", values[1]));
+            assertThatThrownBy(() -> security(properties, "127.0.0.1"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Conflicting Managed security profiles.");
+        }
+    }
+
+    @Test
+    void requiresLauncherAndSignedLocalListenersTogether() throws Exception {
+        Map<String, Object> launcher = new HashMap<>();
+        MockEnvironment env = new MockEnvironment() {
+            @Override
+            public Map<String, Object> getSystemEnvironment() {
+                return launcher;
+            }
+        };
+        env.setProperty("qwen.managed-agent.security.profile", "trusted-local");
+        ManagedAgentProperties properties = Binder.get(env)
+                .bind("qwen.managed-agent", ManagedAgentProperties.class).get();
+        properties.setEnvironment(env);
+        properties.getAuth().setMode("signed");
+        properties.getAuth().setSigningKey(KEY);
+        env.setActiveProfiles("managed-local");
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+        env.setProperty("QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION", "v1");
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+        launcher.put("QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION", "v1");
+        assertThat(security(properties, "127.0.0.1").getMode()).isEqualTo(BrokerSecurity.Mode.SIGNED);
+        assertThatThrownBy(() -> security(properties, "0.0.0.0")).hasMessageContaining("launcher");
+        properties.getAuth().setSigningKey("short");
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("32 bytes");
+        properties.getAuth().setSigningKey(KEY);
+        properties.getAuth().setMode("auto");
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+        properties.getAuth().setMode("signed");
+        properties.getAuth().setAllowInsecureBind(true);
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+        properties.getAuth().setAllowInsecureBind(false);
+        properties.getInternalServer().setPort(9080);
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+        properties.getInternalServer().setPort(0);
+        env.setProperty("management.server.port", "9081");
+        assertThatThrownBy(() -> security(properties, "127.0.0.1")).hasMessageContaining("launcher");
+    }
 
     @Test
     void localDirectoryImportRequiresExplicitTrustedLoopbackAuthority() throws Exception {

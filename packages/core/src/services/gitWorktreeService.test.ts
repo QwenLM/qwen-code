@@ -819,6 +819,58 @@ describe('GitWorktreeService', () => {
 
       await expect(service.getRepoTopLevel()).resolves.toBe('/srv/proj\r');
     });
+
+    it('coalesces repeated repository top-level probes in one service instance', async () => {
+      git.raw.mockResolvedValue('/repo\n');
+      const service = new GitWorktreeService('/repo');
+
+      await Promise.all([service.getRepoTopLevel(), service.getRepoTopLevel()]);
+      await service.getRepoTopLevel();
+
+      expect(rawCalls('rev-parse', '--show-toplevel')).toHaveLength(1);
+    });
+  });
+
+  it('resolves repository layout with one combined rev-parse and reuses it across creations', async () => {
+    git.raw.mockImplementation(async (args: string[]) => {
+      if (
+        args[0] === 'rev-parse' &&
+        args[1] === '--absolute-git-dir' &&
+        args[2] === '--git-common-dir'
+      ) {
+        return '/repo/.git\n/repo/.git\n.git/info/exclude\n.git/index\n';
+      }
+      if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') {
+        return '/repo\n';
+      }
+      if (args[0] === 'config') return '/repo/.husky\n';
+      return '';
+    });
+    const service = new GitWorktreeService('/repo');
+
+    await expect(
+      service.createUserWorktree('first', 'main', { detached: true }),
+    ).resolves.toMatchObject({ success: true });
+    await expect(
+      service.createUserWorktree('second', 'main', { detached: true }),
+    ).resolves.toMatchObject({ success: true });
+
+    expect(rawCalls('rev-parse', '--absolute-git-dir')).toHaveLength(1);
+    expect(
+      git.raw.mock.calls.filter(
+        (call) =>
+          JSON.stringify(call[0]) ===
+          JSON.stringify(['rev-parse', '--git-common-dir']),
+      ),
+    ).toHaveLength(0);
+    expect(
+      git.raw.mock.calls.filter(
+        (call) =>
+          JSON.stringify(call[0]) ===
+          JSON.stringify(['rev-parse', '--git-path', 'info/exclude']),
+      ),
+    ).toHaveLength(0);
+    expect(rawCalls('rev-parse', '--show-toplevel')).toHaveLength(1);
   });
 
   describe('validateUserWorktreeSlug', () => {

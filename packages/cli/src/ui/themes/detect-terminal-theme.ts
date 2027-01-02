@@ -231,44 +231,9 @@ export function detectTerminalTheme(): DetectedTheme {
   return 'dark';
 }
 
-/**
- * Asynchronous theme detection (for startup).
- *
- * Checks cheap synchronous sources first (COLORFGBG) so we never pay the
- * ~200 ms OSC 11 timeout when a fast answer is already available.  OSC 11 is
- * tried only when no synchronous source provides an answer.
- *
- * Order: COLORFGBG → OSC 11 → macOS system appearance → default dark.
- */
-export async function detectTerminalThemeAsync(): Promise<DetectedTheme> {
-  // Fast path: COLORFGBG is instant and terminal-specific.
-  const colorFgBgResult = detectFromColorFgBg();
-  if (colorFgBgResult) {
-    debugLogger.info(
-      `Detected theme from COLORFGBG (async path): ${colorFgBgResult}`,
-    );
-    return colorFgBgResult;
-  }
-
-  // OSC 11 directly reads the terminal background colour.  It is the most
-  // universal method but requires a TTY and may block up to OSC11_TIMEOUT_MS.
-  const osc11Result = await detectOsc11Theme();
-  if (osc11Result) {
-    debugLogger.info(
-      `Detected theme from OSC 11 background query: ${osc11Result}`,
-    );
-    return osc11Result;
-  }
-
-  // Remaining synchronous fallbacks (macOS → default dark).
-  const macResult = detectMacOSTheme();
-  if (macResult) {
-    debugLogger.info(
-      `Detected theme from macOS system appearance: ${macResult}`,
-    );
-    return macResult;
-  }
-
-  debugLogger.info('Could not detect terminal theme, defaulting to dark');
-  return 'dark';
+/** Only terminal evidence can establish whether a dialog surface is safe. */
+export async function detectTerminalThemeAsync(): Promise<
+  DetectedTheme | undefined
+> {
+  return detectFromColorFgBg() ?? detectOsc11Theme();
 }

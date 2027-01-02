@@ -22,8 +22,10 @@ vi.mock('./utils/updateCheck.js', () => ({
 vi.mock('./handleAutoUpdate.js', () => ({ handleAutoUpdate }));
 vi.mock('../utils/installationInfo.js', () => ({ getInstallationInfo }));
 vi.mock('./standalone-update.js', () => ({ performStandaloneUpdate }));
-vi.mock('../utils/stdioHelpers.js', () => ({ writeStderrLine }));
-vi.mock('../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine,
+}));
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (message: string, params?: Record<string, string | number>) =>
     params
       ? message.replace(/\{\{(\w+)\}\}/g, (match, name) =>
@@ -141,6 +143,26 @@ describe('updateBeforeRelaunch', () => {
     );
   });
 
+  it('reports a busy updater without relaunching the old version', async () => {
+    getInstallationInfo.mockReturnValue({
+      isStandalone: true,
+      standaloneDir: '/qwen',
+    });
+    performStandaloneUpdate.mockRejectedValue(
+      Object.assign(new Error('Another update is already in progress'), {
+        code: 'QWEN_UPDATE_IN_PROGRESS',
+      }),
+    );
+
+    await expect(updateBeforeRelaunch(settings, '/repo', true)).resolves.toBe(
+      false,
+    );
+    expect(writeStderrLine.mock.calls).toEqual([
+      ['Update available'],
+      ['An update is already in progress. Restart Qwen Code when it finishes.'],
+    ]);
+  });
+
   it('surfaces the real error when a standalone update throws', async () => {
     const pendingSwapMessage =
       'A previous update left a pending swap at /qwen.new. ' +
@@ -170,6 +192,36 @@ describe('updateBeforeRelaunch', () => {
     );
     expect(writeStderrLine).toHaveBeenCalledWith(
       'Automatic update failed: registry boom. Re-run the installer to update manually.',
+    );
+  });
+
+  it('forwards releaseTag when updating a Bun AOT preview install before relaunch', async () => {
+    checkForUpdatesDetailed.mockResolvedValue({
+      status: 'update',
+      info: {
+        message: 'Update available',
+        update: {
+          current: '0.30.8',
+          latest: '0.30.9',
+          type: 'latest',
+          name: '@qwen-code/qwen-code',
+          releaseTag: 'bun-aot-preview-v0.30.9-r2',
+        },
+      },
+    });
+    getInstallationInfo.mockReturnValue({
+      isStandalone: true,
+      standaloneDir: '/qwen-aot',
+    });
+    performStandaloneUpdate.mockResolvedValue('done');
+
+    await expect(updateBeforeRelaunch(settings, '/repo', false)).resolves.toBe(
+      true,
+    );
+    expect(performStandaloneUpdate).toHaveBeenCalledWith(
+      '/qwen-aot',
+      '0.30.9',
+      { releaseTag: 'bun-aot-preview-v0.30.9-r2' },
     );
   });
 });

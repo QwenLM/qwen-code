@@ -85,7 +85,7 @@ If any step in the release workflow fails, it will automatically create a new is
 
 ### When a release sits in the queue
 
-`Publish Release` runs on a GitHub-hosted runner and cannot move to the ECS pools: [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) supports cloud-hosted runners only, so a self-hosted publisher would fail to authenticate and would emit no provenance. The macOS and Windows legs of `audio-capture-prebuilds.yml` are hosted as well, because they build against native toolchains; only its Linux legs select `ecs-qwen-release-host`.
+`Publish Release` runs on a GitHub-hosted runner and cannot move to the ECS pools: [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) supports cloud-hosted runners only, so a self-hosted publisher would fail to authenticate and would emit no provenance. The hosted publisher also builds and uploads the export renderer to Aliyun OSS before publishing to npm. `audio-capture-prebuilds.yml` and the downstream `production-release` publish/OSS sync jobs run on GitHub-hosted runners as well.
 
 Hosted concurrency is account-wide and shared with the PR review, autofix, and triage automation, so these hosted steps queue behind that traffic. A queued step is not a failed release: GitHub has not assigned it a runner, its log is still empty, and `timeout-minutes` only starts counting once it runs. On 2026-11-01 a publish waited 2h33m for a runner and then finished in 5m37s, while the nightlies around it were dispatched 3–4s after their build finished. Prefer the nightly, or dispatch outside the Asia/Shanghai working-day peak, when a manual release is timing-sensitive.
 

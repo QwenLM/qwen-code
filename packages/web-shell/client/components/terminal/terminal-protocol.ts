@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { WebShellTheme } from '../../themeContext';
+import type { presets, WebShellPresetId } from '../../themes/presets';
+
+export type TerminalTheme = (typeof presets)[WebShellPresetId]['terminal'];
 
 export const CONTROL_FRAME_PREFIX = '\x00';
 /** Exponential backoff bounds for automatic WebSocket reconnection. */
@@ -23,7 +25,14 @@ export const NON_RETRYABLE_CLOSE_CODES = new Set([
 export const WS_AUTH_SUBPROTOCOL = 'qwen-ws';
 export const WS_BEARER_SUBPROTOCOL_PREFIX = 'qwen-bearer.';
 
-export function xtermTheme(theme: WebShellTheme) {
+export function xtermTheme(theme: TerminalTheme) {
+  if (theme === 'ink')
+    return {
+      background: '#0d1625',
+      foreground: '#edf3ff',
+      cursor: '#81c9ee',
+      selectionBackground: '#294663',
+    };
   return theme === 'light'
     ? {
         background: '#ffffff',

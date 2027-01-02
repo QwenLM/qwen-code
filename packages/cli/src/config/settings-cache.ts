@@ -12,6 +12,10 @@ import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { findEnvFiles, preResolveHomeEnvOverrides } from './environment.js';
 import {
+  computeSettingsPathsStamp,
+  recordLoadedSettingsFilesStamp,
+} from './settings-files-stamp.js';
+import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
   getUserSettingsPath,
@@ -71,6 +75,7 @@ interface CacheFingerprint {
 interface CacheEntry {
   settings: LoadedSettings;
   fingerprint: CacheFingerprint;
+  loadStamp: string | undefined;
 }
 
 const cache = new Map<string, CacheEntry>();
@@ -190,6 +195,7 @@ export function loadSettingsCached(
       // Refresh LRU position (Map preserves insertion order).
       cache.delete(cacheKey);
       cache.set(cacheKey, entry);
+      recordLoadedSettingsFilesStamp(entry.settings, entry.loadStamp);
       debugLogger.debug(`hit ${key}`);
       return entry.settings;
     }
@@ -211,17 +217,23 @@ export function loadSettingsCached(
 
   // Load errors (FatalConfigError etc.) propagate unchanged and uncached;
   // the stale entry was already dropped above.
+  const loadStamp = preLoadSigs
+    ? computeSettingsPathsStamp(preLoadSigs.map((sig) => sig.filePath))
+    : undefined;
   const settings = skipLoadEnvironment
     ? loadSettings(key, {
         consumeCorruptionEnvVars: true,
         skipLoadEnvironment: true,
+        preserveInvalidWorkspaceSettings: true,
       })
-    : loadSettings(key);
+    : loadSettings(key, { preserveInvalidWorkspaceSettings: true });
+  recordLoadedSettingsFilesStamp(settings, loadStamp);
 
   if (preLoadSigs) {
     try {
       cache.set(cacheKey, {
         settings,
+        loadStamp,
         fingerprint: {
           settingsFiles: preLoadSigs,
           // .env discovery needs the merged settings (trust), so it can only

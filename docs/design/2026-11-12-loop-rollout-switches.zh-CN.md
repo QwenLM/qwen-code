@@ -2,7 +2,7 @@
 
 [English](2026-11-12-loop-rollout-switches.md) | [简体中文](2026-11-12-loop-rollout-switches.zh-CN.md)
 
-- **状态**：切片 1（nightly 组）已合入（#17050）；切片 2（按入口默认值）已合入（#17055），其中移除 schema 默认值的一步随 headless 默认值翻转完成；切片 3 未开始；切片 4 已由 #17172 交付。
+- **状态**：切片 1（nightly 组）已合入（#17050）；切片 2（按入口默认值）已合入（#17055），其中移除 schema 默认值的一步随 headless 默认值翻转完成；切片 3 已合入（#17256）；切片 4 已由 #17172 交付。#17045 的 K 块随后删除了两个开关、其按入口默认值以及切片 3 的 loop 可见性：headless、ACP、两个 TUI 和 AgentCore 运行在内核上，speculation 和 Hosted Harness 通过共享 loop 发送模型轮。
 - **跟踪**：#17045 的 B 块。阶梯、灰度规则与能力台账属于统一 loop 设计（`2026-10-23-unified-agent-loop.md`）、事件总线设计（`2026-11-11-event-bus-agent-loop.md`）和 #17045 的 A 块；本文档只设计 B 块负责的开关机制与信号。
 - **核对提交**：upstream `acc07c2eb0`（2026-11-12）。
 

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { PlusIcon } from 'lucide-react';
+import { useContext, useEffect, useState } from 'react';
+import { InfoIcon, MessagesSquareIcon, PlusIcon } from 'lucide-react';
 import type {
   DaemonSessionAttachmentReference,
   SessionSource,
@@ -11,9 +11,11 @@ import { DialogShell } from '../dialogs/DialogShell';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import type { WebShellSource } from '../../customization';
-import { SourceList } from '../sources/SourceList';
+import { SourceList, type SessionSourceRowProps } from '../sources/SourceList';
+import { SessionSourceNavigation } from '../sources/session-source-navigation';
 import {
   getSourceEntries,
+  sessionSourceLabel,
   sourceLocation as entryLocation,
 } from '../sources/sourceEntries';
 import { Skeleton } from '../ui/skeleton';
@@ -136,6 +138,7 @@ export function SourcesSection({
         </div>
       )}
       <SourceList
+        SessionRow={SessionSourceRow}
         entries={expanded ? entries : entries.slice(0, 3)}
         onOpen={(entry) =>
           openSourceEntry(entry, {
@@ -188,6 +191,68 @@ export function SourcesSection({
 
 export function sourceLocation(source: SessionSource): string {
   return entryLocation({ type: 'source', source });
+}
+
+function SessionSourceRow({ entry, locator, onOpen }: SessionSourceRowProps) {
+  const { t } = useI18n();
+  const resolveSession = useContext(SessionSourceNavigation);
+  const { title, description } = entry.source;
+  const open = resolveSession(locator);
+  const location = entryLocation(entry);
+  const label = sessionSourceLabel(locator, description);
+  const contents = (
+    <>
+      <MessagesSquareIcon size={16} className="shrink-0" aria-hidden="true" />
+      <span className="min-w-0">
+        <span className="flex gap-2">
+          <span className="truncate">{title}</span>
+          {!open && (
+            <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+              {t('sources.displayOnly')}
+            </span>
+          )}
+        </span>
+        <span className="flex gap-1 text-muted-foreground">
+          {label && <span className="truncate">{label}</span>}
+          <span className="shrink-0">{locator.sessionId.slice(0, 8)}</span>
+        </span>
+      </span>
+    </>
+  );
+  return (
+    <li className="flex items-center gap-1 text-xs">
+      {open ? (
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 text-start hover:bg-accent focus-visible:outline-ring"
+          title={location}
+          aria-label={`${t('sources.openSession')} ${title} · ${location}`}
+          onClick={open}
+        >
+          {contents}
+        </button>
+      ) : (
+        <span
+          className="flex min-w-0 flex-1 items-center gap-2 py-1.5"
+          title={location}
+        >
+          {contents}
+        </span>
+      )}
+      {onOpen && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          type="button"
+          aria-label={`${t('sources.details')} ${title}`}
+          title={t('sources.details')}
+          onClick={onOpen}
+        >
+          <InfoIcon />
+        </Button>
+      )}
+    </li>
+  );
 }
 
 function AddSourceDialog({

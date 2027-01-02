@@ -27,6 +27,7 @@ export interface OpenAICompatibleProvider {
     request: OpenAI.Chat.ChatCompletionCreateParams,
     userPromptId: string,
     reattachBlockCount?: number,
+    promptCacheSystemOnly?: boolean,
   ): OpenAI.Chat.ChatCompletionCreateParams;
   getDefaultGenerationConfig(): GenerateContentConfig;
   getResponseParsingOptions?(model?: string): OpenAIResponseParsingOptions;

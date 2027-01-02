@@ -54,6 +54,12 @@ describe('AgentWorkflow', () => {
     const child = Array.from(container.querySelectorAll('button')).find(
       (button) => button.textContent?.includes('Child'),
     );
+    expect(
+      child?.querySelector('[data-running-ring][aria-hidden="true"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelectorAll('button [data-running-ring]'),
+    ).toHaveLength(1);
     act(() => child?.click());
     expect(onOpenAgent).toHaveBeenCalledWith(tasks[1]);
     act(() => root.unmount());

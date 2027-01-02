@@ -29,7 +29,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -37,12 +36,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -108,6 +106,7 @@ class ExternalShellDrainProofTest {
                 .toCompletableFuture().join();
 
         assertEquals("not_started", fixture.settled.get().get("executionStatus"));
+        verify(fixture.state).settleUnstartedBackgroundSiblings("execution", unstarted);
     }
 
     @Test
@@ -262,7 +261,7 @@ class ExternalShellDrainProofTest {
                     .thenAnswer(call -> call.getArgument(0));
             doAnswer(call -> {
                 settled.set(call.getArgument(1));
-                return null;
+                return true;
             }).when(state).settleExecution(any(), any());
             when(transport.cancelV3(lease, session, REFERENCE)).thenAnswer(call -> {
                 events.add("cancel");

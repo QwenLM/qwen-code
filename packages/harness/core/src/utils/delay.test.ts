@@ -6,7 +6,8 @@
  */
 
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { delay } from './delay.js';
+import { createSessionState } from '../thread-manager/session/sessionState.js';
+import { delay, waitForRetry } from './delay.js';
 
 describe('abortableDelay', () => {
   beforeEach(() => {
@@ -109,5 +110,64 @@ describe('abortableDelay', () => {
       name: 'AbortError',
     });
     expect(clearTimeoutSpy).toHaveBeenCalled();
+  });
+});
+
+describe('waitForRetry', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('skips only the current wait and releases the next one on timeout', async () => {
+    const session = createSessionState({ sessionId: 'main' });
+    const { signal } = new AbortController();
+    const first = waitForRetry(90_000, signal, session);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(session.skipRetryDelay()).toBe(true);
+    expect(session.skipRetryDelay()).toBe(false);
+    await first;
+    expect(signal.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const next = waitForRetry(100, signal, session);
+    await vi.advanceTimersByTimeAsync(100);
+    await next;
+    expect(session.skipRetryDelay()).toBe(false);
+  });
+
+  it('does not unregister a newer wait when the previous one settles', async () => {
+    const session = createSessionState({ sessionId: 'main' });
+    const { signal } = new AbortController();
+    const first = waitForRetry(100, signal, session);
+    const next = waitForRetry(60_000, signal, session);
+    await vi.advanceTimersByTimeAsync(100);
+    await first;
+    expect(session.skipRetryDelay()).toBe(true);
+    await next;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps cancellation authoritative when it races a skip', async () => {
+    const session = createSessionState({ sessionId: 'main' });
+    const turn = new AbortController();
+    const wait = waitForRetry(60_000, turn.signal, session);
+    expect(session.skipRetryDelay()).toBe(true);
+    turn.abort();
+    await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
+    expect(session.skipRetryDelay()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('reports no skip when cancellation has already ended the wait', async () => {
+    const session = createSessionState({ sessionId: 'main' });
+    const turn = new AbortController();
+    const wait = waitForRetry(60_000, turn.signal, session);
+    turn.abort();
+    expect(session.skipRetryDelay()).toBe(false);
+    await expect(wait).rejects.toMatchObject({ name: 'AbortError' });
   });
 });

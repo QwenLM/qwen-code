@@ -2,7 +2,7 @@
 
 [English](2026-12-11-hosted-store-undici-transport.md) | [简体中文](2026-12-11-hosted-store-undici-transport.zh-CN.md)
 
-Status: Implemented, 2026-12-11. This is the "send Store requests without the WHATWG `fetch` pipeline" step of [#19734](https://github.com/QwenLM/qwen-code/issues/19734).
+Status: Implemented, 2026-12-11. This is the "send Store requests without the WHATWG `fetch` pipeline" step of [#19734](https://github.com/QwenLM/qwen-code/issues/19734). Cloud results are in §4. Since [#19975](https://github.com/QwenLM/qwen-code/pull/19975), when the control plane accepts ephemeral text deltas, a Hosted Turn streams its text over event ingest instead of committing it to the journal, so it no longer makes the text commits counted in §1. The transport still carries every other Store request.
 
 ## 1. Problem
 
@@ -61,10 +61,18 @@ Without a listener, a failed or destroyed undici body emits an unhandled `error`
   | Base build (`fetch`) |                                          200 µs | 181–207 µs |
   | This change          |                                          147 µs | 144–177 µs |
 
-- **Cloud.** Pending: a J5 A/B on the acceptance layout of #19734 at 4.00 offered Turns/s.
+- **Cloud.** J5 at 4.00 offered Turns/s on the acceptance layout of #19734, one unprofiled 180-second window per run. The pre-merge A/B compared main `bf3a00d233` with this change applied to it. The post-merge A/B compared the merge commit `2ab8f35dd4` with its parent `62806bdea3`, once in each run order. [Pre-merge A/B](https://github.com/QwenLM/qwen-code/pull/19933#issuecomment-7610723773) · [Post-merge A/B](https://github.com/QwenLM/qwen-code/pull/19933#issuecomment-7613067224)
+
+  | Pair                           | Verified completions | Harness process CPU per Turn | Main-thread CPU per Turn |   First durable text P95 |
+  | ------------------------------ | -------------------: | ---------------------------: | -----------------------: | -----------------------: |
+  | Pre-merge                      |            717 → 722 |     281.1 → 284.9 ms (+1.3%) | 249.9 → 248.1 ms (−0.7%) | 2.879 → 1.921 s (−33.3%) |
+  | Post-merge, parent first       |            720 → 730 |     278.7 → 277.8 ms (−0.3%) | 249.0 → 243.8 ms (−2.1%) | 2.697 → 1.286 s (−52.3%) |
+  | Post-merge, merge commit first |            716 → 725 |    280.6 → 280.5 ms (−0.01%) | 250.4 → 245.8 ms (−1.9%) | 2.775 → 1.420 s (−48.8%) |
+
+  Every run with this change verified at least 720 completions, and client in-flight work fell across its window. Process CPU per verified Turn did not measurably fall: pooled over the two post-merge pairs, it went from 279.6 to 279.2 ms (−0.16%), and main-thread CPU from 249.7 to 244.8 ms (−2.0%). This falls short of the 5–14% per Turn that the local breakdown projected. No cloud profile was taken to explain the gap.
 
 ## 5. Acceptance criteria
 
 - Every failure in §2.1 keeps its current type, and the client classifies it as before. Met by the unit tests.
 - On the local text-commit benchmark, main-thread CPU per commit falls by at least 15% against the base build. Met: about 26%.
-- In the cloud J5 A/B, Harness CPU per verified completion falls against main before this change. #19734 owns the throughput target.
+- In the cloud J5 A/B, Harness CPU per verified completion falls against main before this change. #19734 owns the throughput target. Not met: process CPU per verified Turn moved +1.3%, −0.3% and −0.01% in the three pairs, −0.16% pooled after the merge. The runs with this change did meet the completion and in-flight targets of #19734.

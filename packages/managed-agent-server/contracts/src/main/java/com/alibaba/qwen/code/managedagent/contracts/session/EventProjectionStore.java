@@ -47,6 +47,9 @@ public interface EventProjectionStore {
     StoreModels.MessagePage findMessagePage(String tenantId, String sessionId,
             String cursor, int limit, boolean backward, long afterSequence);
 
+    StoreModels.MessageHandoffPage findMessageHandoffPage(String tenantId, String sessionId,
+            String cursor, int limit);
+
     /** The message projection coverage of each Session, in one read. */
     Map<String, Long> findMessageCoveredSequences(String tenantId,
             List<String> sessionIds);
@@ -74,9 +77,24 @@ public interface EventProjectionStore {
      */
     public void deferMaterializationTarget(String tenantId, String sessionId);
 
+    public record PublicEventWrite(String turnId, String type, Map<String, Object> data,
+            boolean terminal, String sourceKey) {
+    }
+
     public void appendPublicEventIfAbsent(String tenantId, String sessionId,
             String turnId, String type, Map<String, Object> data,
             boolean terminal, String sourceKey);
+
+    public default void appendPublicEventsIfAbsent(String tenantId, String sessionId,
+            List<PublicEventWrite> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        for (PublicEventWrite entry : entries) {
+            appendPublicEventIfAbsent(tenantId, sessionId, entry.turnId(), entry.type(),
+                    entry.data(), entry.terminal(), entry.sourceKey());
+        }
+    }
 
     /**
      * Appends a Session event unless one with the source key exists, when

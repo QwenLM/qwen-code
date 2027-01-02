@@ -51,15 +51,21 @@ vi.mock('node:module', () => ({
 }));
 
 const normalizePath = (path) => String(path).replaceAll('\\', '/');
+const UPDATE_COMPLETE_EXIT_CODE = 79;
+const FATAL_SANDBOX_EXIT_CODE = 44;
 
 describe('scripts/cli-entry.js production entry', () => {
   const originalArgv = process.argv;
   const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const originalQwenEngine = process.env.QWEN_ENGINE;
+  const originalLegacyWarned = process.env.QWEN_LEGACY_ENGINE_WARNED;
   let exitSpy;
 
   beforeEach(() => {
     vi.resetModules();
+    vi.stubEnv('QWEN_CLI_ENTRY', '/previous-install/cli.js');
     vi.clearAllMocks();
+    existsSyncMock.mockImplementation(() => false);
     homedirMock.mockReturnValue('/home/test-user');
     tmpdirMock.mockReturnValue('/tmp');
     // Every import stamps these into the real process.env, and the pin's
@@ -70,6 +76,9 @@ describe('scripts/cli-entry.js production entry', () => {
     // top-level invocation, which starts with neither.
     delete process.env.QWEN_CODE_MANAGED_NPM_PIN;
     delete process.env.QWEN_CODE_MANAGED_NPM_ROOT;
+    delete process.env.QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE;
+    delete process.env.QWEN_ENGINE;
+    delete process.env.QWEN_LEGACY_ENGINE_WARNED;
     // A non-fast-path command on Windows, so the entry takes the spawnSync
     // branch (mocked) instead of importing the real dist/cli.js in-process.
     process.argv = ['node', 'scripts/cli-entry.js', 'review', 'check'];
@@ -79,8 +88,19 @@ describe('scripts/cli-entry.js production entry', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     process.argv = originalArgv;
     Object.defineProperty(process, 'platform', originalPlatform);
+    if (originalQwenEngine === undefined) {
+      delete process.env.QWEN_ENGINE;
+    } else {
+      process.env.QWEN_ENGINE = originalQwenEngine;
+    }
+    if (originalLegacyWarned === undefined) {
+      delete process.env.QWEN_LEGACY_ENGINE_WARNED;
+    } else {
+      process.env.QWEN_LEGACY_ENGINE_WARNED = originalLegacyWarned;
+    }
     exitSpy.mockRestore();
   });
 
@@ -131,9 +151,9 @@ describe('scripts/cli-entry.js production entry', () => {
   });
 
   it('clears the startup version before a managed-update relaunch', async () => {
-    // Behavioural, not source-text: the update child exits 44, and the
-    // relaunch through the launcher must NOT inherit the old session's
-    // stamp, so the new build stamps its own version.
+    // Behavioural, not source-text: the update child exits with
+    // UPDATE_COMPLETE_EXIT_CODE, and the relaunch through the launcher must NOT
+    // inherit the old session's stamp, so the new build stamps its own version.
     const inherited = process.env.QWEN_CODE_STARTUP_VERSION;
     const inheritedShim = process.env.QWEN_CODE_LAUNCHER_PATH;
     process.env.QWEN_CODE_STARTUP_VERSION = '0.21.3';
@@ -149,16 +169,21 @@ describe('scripts/cli-entry.js production entry', () => {
     spawnSyncMock.mockImplementation((_cmd, _args, opts) => {
       spawnEnvs.push({ ...opts.env });
       return spawnEnvs.length === 1
-        ? { status: 44, signal: null }
+        ? { status: UPDATE_COMPLETE_EXIT_CODE, signal: null }
         : { status: 0, signal: null };
     });
     try {
       await import('../cli-entry.js?clears-version-on-relaunch');
       expect(spawnEnvs).toHaveLength(2);
-      // The pre-update child inherits the session's stamp...
+      // The pre-update child inherits the session's stamp and the update
+      // relaunch exit-code handshake...
       expect(spawnEnvs[0].QWEN_CODE_STARTUP_VERSION).toBe('0.21.3');
+      expect(spawnEnvs[0].QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE).toBe(
+        String(UPDATE_COMPLETE_EXIT_CODE),
+      );
       // ...and the post-update relaunch does not.
       expect('QWEN_CODE_STARTUP_VERSION' in spawnEnvs[1]).toBe(false);
+      expect('QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE' in spawnEnvs[1]).toBe(false);
     } finally {
       spawnSyncMock.mockImplementation(spawnImpl);
       existsSyncMock.mockImplementation(() => false);
@@ -187,13 +212,13 @@ describe('scripts/cli-entry.js production entry', () => {
     spawnSyncMock.mockImplementation(() => {
       spawnCount += 1;
       return spawnCount === 1
-        ? { status: 44, signal: null }
+        ? { status: UPDATE_COMPLETE_EXIT_CODE, signal: null }
         : { status: 0, signal: null };
     });
     try {
       await import('../cli-entry.js?verbatim-cmd-relaunch');
-      // First spawn is the managed-update child (exit 44), second is the
-      // relaunch through the standalone shim. The interpreter mirrors the
+      // First spawn is the managed-update child (exit UPDATE_COMPLETE_EXIT_CODE),
+      // second is the relaunch through the standalone shim. The interpreter mirrors the
       // production `process.env['ComSpec'] ?? 'cmd.exe'` so the assertion
       // also holds on a real Windows host, where ComSpec is always set.
       expect(spawnSyncMock).toHaveBeenCalledTimes(2);
@@ -229,7 +254,7 @@ describe('scripts/cli-entry.js production entry', () => {
     spawnSyncMock.mockImplementation(() => {
       spawnCount += 1;
       return spawnCount === 1
-        ? { status: 44, signal: null }
+        ? { status: UPDATE_COMPLETE_EXIT_CODE, signal: null }
         : { status: 0, signal: null };
     });
     const stderrSpy = vi
@@ -243,6 +268,34 @@ describe('scripts/cli-entry.js production entry', () => {
         expect.stringContaining('next run'),
       );
       expect(exitSpy).toHaveBeenCalledWith(0);
+    } finally {
+      stderrSpy.mockRestore();
+      spawnSyncMock.mockImplementation(spawnImpl);
+      existsSyncMock.mockImplementation(() => false);
+      if (inheritedShim === undefined)
+        delete process.env.QWEN_CODE_LAUNCHER_PATH;
+      else process.env.QWEN_CODE_LAUNCHER_PATH = inheritedShim;
+    }
+  });
+
+  it('propagates FatalSandboxError exit code 44 without relaunching or printing update success', async () => {
+    const inheritedShim = process.env.QWEN_CODE_LAUNCHER_PATH;
+    const launcher = 'C:\\Users\\test\\bin\\qwen.cmd';
+    process.env.QWEN_CODE_LAUNCHER_PATH = launcher;
+    existsSyncMock.mockImplementation((p) => p === launcher);
+    const spawnImpl = spawnSyncMock.getMockImplementation();
+    spawnSyncMock.mockImplementation(() => ({
+      status: FATAL_SANDBOX_EXIT_CODE,
+      signal: null,
+    }));
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    try {
+      await import('../cli-entry.js?sandbox-exit-44');
+      expect(spawnSyncMock).toHaveBeenCalledTimes(1);
+      expect(stderrSpy).not.toHaveBeenCalled();
+      expect(exitSpy).toHaveBeenCalledWith(FATAL_SANDBOX_EXIT_CODE);
     } finally {
       stderrSpy.mockRestore();
       spawnSyncMock.mockImplementation(spawnImpl);
@@ -285,7 +338,7 @@ describe('scripts/cli-entry.js production entry', () => {
       expect(exitSpy).toHaveBeenCalledTimes(1);
       const exitCode = exitSpy.mock.calls[0][0];
       // Distinguishable from a CLI that itself exits 1, and from the
-      // managed-update code 44 that triggers a relaunch.
+      // managed-update code that triggers a relaunch.
       expect(exitCode).toBe(126);
     } finally {
       stderrSpy.mockRestore();
@@ -354,7 +407,7 @@ describe('scripts/cli-entry.js production entry', () => {
     spawnSyncMock.mockImplementation(() => {
       spawnCount += 1;
       return spawnCount === 1
-        ? { status: 44, signal: null }
+        ? { status: UPDATE_COMPLETE_EXIT_CODE, signal: null }
         : {
             status: null,
             signal: null,
@@ -467,6 +520,26 @@ describe('scripts/cli-entry.js production entry', () => {
     }
   });
 
+  it('keeps the compile cache out of a spawned managed-runtime-worker env', async () => {
+    const inherited = process.env.NODE_COMPILE_CACHE;
+    delete process.env.NODE_COMPILE_CACHE;
+    process.argv = ['node', 'scripts/cli-entry.js', 'managed-runtime-worker'];
+    try {
+      await import('../cli-entry.js?worker-compile-cache');
+      const spawnEnv = spawnSyncMock.mock.calls.at(-1)?.[2]?.env;
+      expect('NODE_COMPILE_CACHE' in spawnEnv).toBe(false);
+
+      vi.resetModules();
+      process.env.NODE_COMPILE_CACHE = '/tmp/inherited-cache';
+      await import('../cli-entry.js?worker-inherited-compile-cache');
+      const inheritedEnv = spawnSyncMock.mock.calls.at(-1)?.[2]?.env;
+      expect(inheritedEnv.NODE_COMPILE_CACHE).toBe('/tmp/inherited-cache');
+    } finally {
+      if (inherited === undefined) delete process.env.NODE_COMPILE_CACHE;
+      else process.env.NODE_COMPILE_CACHE = inherited;
+    }
+  });
+
   it('keeps an inherited compile cache and a disabled one', async () => {
     const inherited = process.env.NODE_COMPILE_CACHE;
     process.env.NODE_COMPILE_CACHE = '/custom/cache';
@@ -537,10 +610,34 @@ describe('scripts/cli-entry.js production entry', () => {
       expect(process.env.NODE_COMPILE_CACHE).toBe('/tmp/node-compile-cache');
     });
 
+    it('keeps the compile cache out of the managed-runtime-worker process env', async () => {
+      delete process.env.NODE_COMPILE_CACHE;
+      process.argv = ['node', 'scripts/cli-entry.js', 'managed-runtime-worker'];
+      await import('../cli-entry.js?worker-in-process-env');
+
+      expect(spawnSyncMock).not.toHaveBeenCalled();
+      expect(process.argv.slice(1)).toEqual([
+        cliPath,
+        'managed-runtime-worker',
+      ]);
+      expect(enableCompileCacheMock).toHaveBeenCalled();
+      expect('NODE_COMPILE_CACHE' in process.env).toBe(false);
+
+      vi.resetModules();
+      process.env.NODE_COMPILE_CACHE = '/tmp/inherited-cache';
+      await import('../cli-entry.js?worker-inherited-process-env');
+      expect('NODE_COMPILE_CACHE' in process.env).toBe(false);
+    });
+
     it.each([
       ['managed-runtime-bootstrap'],
       ['managed-runtime-bootstrap', '--workspace-file-upload'],
       ['managed-runtime-bootstrap-worker', '/private/runtime/resource'],
+      [
+        '/repo/dist/cli.js',
+        'managed-runtime-bootstrap-worker',
+        '/private/runtime/resource',
+      ],
     ])(
       'keeps pinned %s commands in this process and skips active updates',
       async (...args) => {
@@ -559,20 +656,28 @@ describe('scripts/cli-entry.js production entry', () => {
       },
     );
 
-    it('keeps the spawned child with --expose-gc under Bun', async () => {
+    it('runs a Bun stream-JSON session in process without V8 flags', async () => {
       Object.defineProperty(process.versions, 'bun', {
-        value: '1.3.14',
+        value: '1.4.4',
         configurable: true,
       });
+      const args = [
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+      ];
+      process.argv = ['bun', 'scripts/cli-entry.js', ...args];
+      const setFlagsFromString = vi.fn();
+      vi.doMock('node:v8', () => ({ setFlagsFromString }));
       try {
         await import('../cli-entry.js?bun');
 
-        expect(spawnSyncMock).toHaveBeenCalledWith(
-          process.execPath,
-          ['--expose-gc', expect.stringMatching(/cli\.js$/), 'review', 'check'],
-          expect.anything(),
-        );
+        expect(spawnSyncMock).not.toHaveBeenCalled();
+        expect(setFlagsFromString).not.toHaveBeenCalled();
+        expect(process.argv.slice(1)).toEqual([cliPath, ...args]);
       } finally {
+        vi.doUnmock('node:v8');
         delete process.versions.bun;
       }
     });
@@ -585,6 +690,9 @@ describe('scripts/cli-entry.js production entry', () => {
       );
       try {
         await import('../cli-entry.js?in-process-update');
+        expect(process.env.QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE).toBe(
+          String(UPDATE_COMPLETE_EXIT_CODE),
+        );
         const hook = process
           .listeners('exit')
           .find((l) => !exitListeners.includes(l));
@@ -592,7 +700,11 @@ describe('scripts/cli-entry.js production entry', () => {
         hook(0);
         expect(spawnSyncMock).not.toHaveBeenCalled();
 
-        hook(44);
+        hook(FATAL_SANDBOX_EXIT_CODE);
+        expect(spawnSyncMock).not.toHaveBeenCalled();
+        expect(exitSpy).not.toHaveBeenCalled();
+
+        hook(UPDATE_COMPLETE_EXIT_CODE);
         expect(spawnSyncMock).toHaveBeenCalledWith(
           '/opt/qwen-standalone/bin/qwen',
           [],
@@ -601,6 +713,10 @@ describe('scripts/cli-entry.js production entry', () => {
               QWEN_CODE_RELAUNCH_ARGS: JSON.stringify(['review', 'check']),
             }),
           }),
+        );
+        const relaunchEnv = spawnSyncMock.mock.calls.at(-1)?.[2]?.env;
+        expect('QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE' in relaunchEnv).toBe(
+          false,
         );
         process.removeListener('exit', hook);
       } finally {
@@ -636,7 +752,7 @@ describe('scripts/cli-entry.js production entry', () => {
         hook = process
           .listeners('exit')
           .find((l) => !exitListeners.includes(l));
-        hook(44);
+        hook(UPDATE_COMPLETE_EXIT_CODE);
         const output = stderrSpy.mock.calls.map(([chunk]) => chunk).join('');
         expect(output).toContain('ENOENT');
         expect(output).toContain('next run');
@@ -646,6 +762,473 @@ describe('scripts/cli-entry.js production entry', () => {
         stderrSpy.mockRestore();
         spawnSyncMock.mockImplementation(spawnImpl);
         delete process.env.QWEN_CODE_LAUNCHER_PATH;
+      }
+    });
+  });
+
+  describe('dual-engine dispatching (--engine / QWEN_ENGINE)', () => {
+    it('defaults to qwen-next.js when present, skips 0.x managed updates, and stamps QWEN_ENGINE=next', async () => {
+      existsSyncMock.mockImplementation((p) =>
+        normalizePath(p).endsWith('/dist/qwen-next.js'),
+      );
+
+      await import('../cli-entry.js?engine-default-next');
+
+      expect(process.env.QWEN_ENGINE).toBe('next');
+      expect(
+        vi
+          .mocked(readFileSync)
+          .mock.calls.some(([file]) =>
+            normalizePath(file).endsWith('/active.json'),
+          ),
+      ).toBe(false);
+      const [, spawnArgs, spawnOpts] = spawnSyncMock.mock.calls.at(-1);
+      expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/qwen-next\.js$/);
+      expect(spawnArgs.slice(2)).toEqual(['review', 'check']);
+      expect(spawnOpts.env.QWEN_ENGINE).toBe('next');
+      expect(spawnOpts.env.QWEN_CLI_ENTRY).toBe(spawnArgs[1]);
+    });
+
+    it('leaves QWEN_ENGINE unset in a standard 0.x installation with no flag or env', async () => {
+      await import('../cli-entry.js?engine-default-legacy-0x');
+
+      expect('QWEN_ENGINE' in process.env).toBe(false);
+      const [, spawnArgs, spawnOpts] = spawnSyncMock.mock.calls.at(-1);
+      expect(normalizePath(spawnArgs[1])).toMatch(/\/cli\.js$/);
+      expect('QWEN_ENGINE' in spawnOpts.env).toBe(false);
+      expect(spawnOpts.env.QWEN_CLI_ENTRY).toBe('/previous-install/cli.js');
+    });
+
+    it.each([
+      {
+        label: '--engine=legacy',
+        argv: ['--engine=legacy', 'review', 'check'],
+        envEngine: 'next',
+      },
+      {
+        label: '--engine legacy',
+        argv: ['review', '--engine', 'legacy', 'check'],
+        envEngine: 'next',
+      },
+      {
+        label: 'QWEN_ENGINE=legacy',
+        argv: ['review', 'check'],
+        envEngine: 'legacy',
+      },
+      ...[
+        'daemon logs -f',
+        'daemon logs --follow',
+        'daemon audit -f',
+        'worker service logs -f',
+      ].map((label) => {
+        const forwarded = label.split(' ');
+        return {
+          label,
+          argv: [...forwarded, '--engine=legacy'],
+          envEngine: 'next',
+          forwarded,
+        };
+      }),
+    ])(
+      'routes to cli.js via $label, strips --engine, and stamps QWEN_ENGINE=legacy',
+      async ({ argv, envEngine, forwarded = ['review', 'check'] }) => {
+        existsSyncMock.mockImplementation(
+          (p) =>
+            normalizePath(p).endsWith('/dist/qwen-next.js') ||
+            normalizePath(p).endsWith('/dist/cli.js'),
+        );
+        process.env.QWEN_ENGINE = envEngine;
+        process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+
+        await import('../cli-entry.js');
+
+        expect(process.env.QWEN_ENGINE).toBe('legacy');
+        const [, spawnArgs, spawnOpts] = spawnSyncMock.mock.calls.at(-1);
+        expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/cli\.js$/);
+        expect(spawnArgs.slice(2)).toEqual(forwarded);
+        expect(spawnOpts.env.QWEN_ENGINE).toBe('legacy');
+        expect(spawnOpts.env.QWEN_CLI_ENTRY).toBe(spawnArgs[1]);
+      },
+    );
+
+    it.each([
+      {
+        label: 'worker start',
+        argv: ['worker', 'start'],
+        engine: 'legacy',
+        entry: /\/dist\/cli\.js$/,
+        forwarded: ['worker', 'start'],
+      },
+      {
+        label: 'worker start --config',
+        argv: ['worker', 'start', '--config', '/srv/qwen/worker.json'],
+        engine: 'legacy',
+        entry: /\/dist\/cli\.js$/,
+        forwarded: ['worker', 'start', '--config', '/srv/qwen/worker.json'],
+      },
+      {
+        label: 'an explicit --engine=next worker start',
+        argv: ['--engine=next', 'worker', 'start'],
+        engine: 'next',
+        entry: /\/dist\/qwen-next\.js$/,
+        forwarded: ['worker', 'start'],
+      },
+    ])(
+      'routes a saved personal-worker service definition ($label) to $engine',
+      async ({ argv, engine, entry, forwarded }) => {
+        // A service saved by a published 0.x carries no engine selection, and an
+        // npm upgrade does not rewrite it. `next` has no personal-worker command,
+        // so launching it there would send `worker start` to the model as a prompt.
+        existsSyncMock.mockImplementation(
+          (p) =>
+            normalizePath(p).endsWith('/dist/qwen-next.js') ||
+            normalizePath(p).endsWith('/dist/cli.js'),
+        );
+        process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+
+        await import('../cli-entry.js');
+
+        expect(process.env.QWEN_ENGINE).toBe(engine);
+        const [, spawnArgs, spawnOpts] = spawnSyncMock.mock.calls.at(-1);
+        expect(normalizePath(spawnArgs[1])).toMatch(entry);
+        expect(spawnArgs.slice(2)).toEqual(forwarded);
+        expect(spawnOpts.env.QWEN_ENGINE).toBe(engine);
+      },
+    );
+
+    it('splices stripped cliArgs into process.argv on the in-process serve fast path', async () => {
+      const cliPath = fileURLToPath(new URL('../cli.js', import.meta.url));
+      existsSyncMock.mockImplementation(
+        (p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js') ||
+          normalizePath(p) === normalizePath(cliPath),
+      );
+      vi.doMock(cliPath, () => ({}));
+      process.argv = [
+        'node',
+        'scripts/cli-entry.js',
+        '--engine=legacy',
+        'serve',
+        '--port',
+        '4170',
+      ];
+      try {
+        await import('../cli-entry.js?fast-path-strips-engine');
+
+        expect(spawnSyncMock).not.toHaveBeenCalled();
+        expect(process.argv.slice(1)).toEqual([
+          cliPath,
+          'serve',
+          '--port',
+          '4170',
+        ]);
+        expect(process.env.QWEN_ENGINE).toBe('legacy');
+        expect(process.env.QWEN_CLI_ENTRY).toBe(cliPath);
+      } finally {
+        vi.doUnmock(cliPath);
+      }
+    });
+
+    it('does not parse or strip --engine arguments after --', async () => {
+      existsSyncMock.mockImplementation((p) =>
+        normalizePath(p).endsWith('/dist/qwen-next.js'),
+      );
+      process.argv = [
+        'node',
+        'scripts/cli-entry.js',
+        'review',
+        '--',
+        '--engine=bogus',
+        '--engine',
+        'legacy',
+      ];
+
+      await import('../cli-entry.js?engine-after-double-dash');
+
+      expect(process.env.QWEN_ENGINE).toBe('next');
+      const [, spawnArgs] = spawnSyncMock.mock.calls.at(-1);
+      expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/qwen-next\.js$/);
+      expect(spawnArgs.slice(2)).toEqual([
+        'review',
+        '--',
+        '--engine=bogus',
+        '--engine',
+        'legacy',
+      ]);
+    });
+
+    it('keeps the explicitly selected engine when a prompt value looks like a selector', async () => {
+      existsSyncMock.mockImplementation(
+        (p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js') ||
+          normalizePath(p).endsWith('/dist/cli.js'),
+      );
+      process.argv = [
+        'node',
+        'scripts/cli-entry.js',
+        '--engine=next',
+        '--prompt',
+        '--engine=legacy',
+      ];
+
+      await import('../cli-entry.js?engine-prompt-value');
+
+      expect(exitSpy).not.toHaveBeenCalledWith(1);
+      expect(process.env.QWEN_ENGINE).toBe('next');
+      const [, spawnArgs] = spawnSyncMock.mock.calls.at(-1);
+      expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/qwen-next\.js$/);
+      expect(spawnArgs.slice(2)).toEqual(['--prompt', '--engine=legacy']);
+    });
+
+    it.each([
+      { label: '--prompt', argv: ['--prompt', '--engine=bogus'] },
+      { label: 'root -f', argv: ['-f', '--engine=bogus'] },
+      {
+        label: '--system-prompt',
+        argv: ['--system-prompt', '--engine', 'legacy'],
+      },
+    ])(
+      'passes a $label value through instead of reading it as an engine selector',
+      async ({ argv }) => {
+        existsSyncMock.mockImplementation((p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js'),
+        );
+        process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+
+        await import('../cli-entry.js');
+
+        expect(exitSpy).not.toHaveBeenCalledWith(1);
+        expect(process.env.QWEN_ENGINE).toBe('next');
+        const [, spawnArgs] = spawnSyncMock.mock.calls.at(-1);
+        expect(spawnArgs.slice(2)).toEqual(argv);
+      },
+    );
+
+    it.each(['--debug', '-p', '--print'])(
+      'reads --engine after %s',
+      async (flag) => {
+        existsSyncMock.mockImplementation(
+          (p) =>
+            normalizePath(p).endsWith('/dist/qwen-next.js') ||
+            normalizePath(p).endsWith('/dist/cli.js'),
+        );
+        process.argv = [
+          'node',
+          'scripts/cli-entry.js',
+          flag,
+          '--engine=legacy',
+          'review',
+        ];
+
+        await import('../cli-entry.js?engine-after-boolean-flag');
+
+        expect(process.env.QWEN_ENGINE).toBe('legacy');
+        const [, spawnArgs] = spawnSyncMock.mock.calls.at(-1);
+        expect(normalizePath(spawnArgs[1])).toMatch(/\/dist\/cli\.js$/);
+        expect(spawnArgs.slice(2)).toEqual([flag, 'review']);
+      },
+    );
+
+    it.each([
+      {
+        label: 'invalid --engine=bogus',
+        argv: ['--engine=bogus', 'review'],
+        expectedStderr:
+          'qwen: invalid --engine value "bogus". Expected "next" or "legacy".\n',
+      },
+      {
+        label: 'empty --engine=',
+        argv: ['--engine=', 'review'],
+        expectedStderr:
+          'qwen: --engine requires a value (expected "next" or "legacy").\n',
+      },
+      {
+        label: 'missing --engine value at end',
+        argv: ['review', '--engine'],
+        expectedStderr:
+          'qwen: --engine requires a value (expected "next" or "legacy").\n',
+      },
+      {
+        label: 'missing --engine value before --',
+        argv: ['--engine', '--', 'review'],
+        expectedStderr:
+          'qwen: --engine requires a value (expected "next" or "legacy").\n',
+      },
+      {
+        label: 'invalid QWEN_ENGINE=bogus',
+        argv: ['review'],
+        envEngine: 'bogus',
+        expectedStderr:
+          'qwen: invalid QWEN_ENGINE value "bogus". Expected "next" or "legacy".\n',
+      },
+      {
+        label: '--engine=next when qwen-next.js is absent',
+        argv: ['--engine=next', 'review'],
+        expectedStderr:
+          'qwen: --engine=next is not available in this installation (qwen-next.js not found).\n',
+      },
+    ])(
+      'writes an error to stderr and exits 1 on $label',
+      async ({ argv, envEngine, expectedStderr }) => {
+        if (envEngine !== undefined) {
+          process.env.QWEN_ENGINE = envEngine;
+        }
+        process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+        const stderrSpy = vi
+          .spyOn(process.stderr, 'write')
+          .mockImplementation(() => true);
+        try {
+          await import('../cli-entry.js');
+
+          expect(stderrSpy).toHaveBeenCalledWith(expectedStderr);
+          expect(exitSpy).toHaveBeenCalledWith(1);
+          expect(spawnSyncMock).not.toHaveBeenCalled();
+        } finally {
+          stderrSpy.mockRestore();
+        }
+      },
+    );
+
+    it.each([
+      { label: '--engine=legacy', argv: ['--engine=legacy', '-p', 'ping'] },
+      {
+        label: 'QWEN_ENGINE=legacy',
+        argv: ['-p', 'ping'],
+        envEngine: 'legacy',
+      },
+    ])(
+      'warns once on stderr when using $label in a dual-engine install and suppresses child duplicates',
+      async ({ argv, envEngine }) => {
+        existsSyncMock.mockImplementation(
+          (p) =>
+            normalizePath(p).endsWith('/dist/qwen-next.js') ||
+            normalizePath(p).endsWith('/dist/cli.js'),
+        );
+        if (envEngine !== undefined) {
+          process.env.QWEN_ENGINE = envEngine;
+        }
+        process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+        const stderrSpy = vi
+          .spyOn(process.stderr, 'write')
+          .mockImplementation(() => true);
+        try {
+          await import('../cli-entry.js');
+
+          expect(stderrSpy).toHaveBeenCalledWith(
+            expect.stringContaining('will be removed in 1.x'),
+          );
+          expect(process.env.QWEN_LEGACY_ENGINE_WARNED).toBe('1');
+          const [, , spawnOpts] = spawnSyncMock.mock.calls.at(-1);
+          expect(spawnOpts.env.QWEN_LEGACY_ENGINE_WARNED).toBe('1');
+
+          stderrSpy.mockClear();
+          vi.resetModules();
+          await import('../cli-entry.js');
+          expect(stderrSpy).not.toHaveBeenCalled();
+        } finally {
+          stderrSpy.mockRestore();
+        }
+      },
+    );
+
+    it('renders the legacy deprecation warning in ANSI yellow on TTY stderr unless NO_COLOR or TERM=dumb', async () => {
+      existsSyncMock.mockImplementation(
+        (p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js') ||
+          normalizePath(p).endsWith('/dist/cli.js'),
+      );
+      const origIsTTY = Object.getOwnPropertyDescriptor(
+        process.stderr,
+        'isTTY',
+      );
+      const origNoColor = process.env.NO_COLOR;
+      const origTerm = process.env.TERM;
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      try {
+        Object.defineProperty(process.stderr, 'isTTY', {
+          value: true,
+          configurable: true,
+        });
+        delete process.env.NO_COLOR;
+        process.env.TERM = 'xterm-256color';
+        process.argv = [
+          'node',
+          'scripts/cli-entry.js',
+          '--engine=legacy',
+          '-p',
+          'ping',
+        ];
+        await import('../cli-entry.js');
+        const ttyWarning = stderrSpy.mock.calls[0]?.[0];
+        expect(ttyWarning).toMatch(
+          /^.{5}qwen: warning:.*will be removed in 1\.x\./,
+        );
+        expect(ttyWarning?.startsWith('\x1b[33mqwen: warning:')).toBe(true);
+        expect(ttyWarning?.endsWith('\x1b[0m\n')).toBe(true);
+
+        stderrSpy.mockClear();
+        delete process.env.QWEN_LEGACY_ENGINE_WARNED;
+        process.env.NO_COLOR = '1';
+        vi.resetModules();
+        await import('../cli-entry.js');
+        const noColorWarning = stderrSpy.mock.calls[0]?.[0];
+        expect(noColorWarning?.startsWith('qwen: warning:')).toBe(true);
+        expect(noColorWarning).not.toContain('\x1b[');
+
+        stderrSpy.mockClear();
+        delete process.env.QWEN_LEGACY_ENGINE_WARNED;
+        delete process.env.NO_COLOR;
+        process.env.TERM = 'dumb';
+        vi.resetModules();
+        await import('../cli-entry.js');
+        const dumbTermWarning = stderrSpy.mock.calls[0]?.[0];
+        expect(dumbTermWarning?.startsWith('qwen: warning:')).toBe(true);
+        expect(dumbTermWarning).not.toContain('\x1b[');
+      } finally {
+        stderrSpy.mockRestore();
+        if (origIsTTY) {
+          Object.defineProperty(process.stderr, 'isTTY', origIsTTY);
+        } else {
+          delete process.stderr.isTTY;
+        }
+        if (origNoColor === undefined) delete process.env.NO_COLOR;
+        else process.env.NO_COLOR = origNoColor;
+        if (origTerm === undefined) delete process.env.TERM;
+        else process.env.TERM = origTerm;
+      }
+    });
+
+    it.each([
+      { label: '--version', argv: ['--engine=legacy', '--version'] },
+      { label: '--help', argv: ['--engine=legacy', '--help'] },
+      { label: 'serve --help', argv: ['--engine=legacy', 'serve', '--help'] },
+      { label: '--acp', argv: ['--engine=legacy', '--acp'] },
+      {
+        label: 'internal managed-runtime-worker',
+        argv: ['--engine=legacy', 'managed-runtime-worker'],
+      },
+      { label: 'default next engine', argv: ['-p', 'ping'] },
+    ])('suppresses legacy deprecation warning for $label', async ({ argv }) => {
+      const cliPath = fileURLToPath(new URL('../cli.js', import.meta.url));
+      existsSyncMock.mockImplementation(
+        (p) =>
+          normalizePath(p).endsWith('/dist/qwen-next.js') ||
+          normalizePath(p) === normalizePath(cliPath),
+      );
+      vi.doMock(cliPath, () => ({}));
+      process.argv = ['node', 'scripts/cli-entry.js', ...argv];
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      try {
+        await import('../cli-entry.js');
+
+        expect(stderrSpy).not.toHaveBeenCalled();
+      } finally {
+        stderrSpy.mockRestore();
+        vi.doUnmock(cliPath);
       }
     });
   });

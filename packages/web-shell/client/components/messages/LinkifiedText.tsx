@@ -1,6 +1,12 @@
 import { memo, useMemo } from 'react';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import { splitTextByUrls } from '../../utils/linkify';
+import {
+  parseGitHubPrUrl,
+  shouldInterceptPrLinkClick,
+  usePrLinkOpener,
+} from '../pr-panel/pr-link';
 import { isSafeHref } from './Markdown';
 import styles from './Markdown.module.css';
 
@@ -14,7 +20,9 @@ export const LinkifiedText = memo(function LinkifiedText({
 }: {
   text: string;
 }) {
+  const renderMode = useTranscriptRenderMode();
   const openExternalLink = useExternalLinkOpener();
+  const openPrLink = usePrLinkOpener();
   const segments = useMemo(() => splitTextByUrls(text), [text]);
   if (segments.every((segment) => segment.type === 'text')) {
     return text;
@@ -28,6 +36,10 @@ export const LinkifiedText = memo(function LinkifiedText({
     // them (recorded in the design doc's known deltas).
     const href = segment.value.replace(/%(?![0-9A-Za-z]{2})/g, '%25');
     const safeHref = isSafeHref(href) ? href : undefined;
+    const parsedPr =
+      renderMode === 'interactive' && safeHref && openPrLink
+        ? parseGitHubPrUrl(safeHref)
+        : null;
     return (
       <a
         key={index}
@@ -35,7 +47,25 @@ export const LinkifiedText = memo(function LinkifiedText({
         target="_blank"
         rel="noopener noreferrer"
         className={styles.link}
-        onClick={(event) => openExternalLink(event, safeHref)}
+        onClick={(event) => {
+          if (
+            parsedPr &&
+            openPrLink &&
+            shouldInterceptPrLinkClick(event) &&
+            openPrLink({
+              prNumber: parsedPr.number,
+              prUrl: parsedPr.url,
+              repo: parsedPr.repoSlug,
+              section: parsedPr.section,
+              ...(parsedPr.fragment ? { fragment: parsedPr.fragment } : {}),
+            })
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+          openExternalLink(event, safeHref);
+        }}
       >
         {segment.value}
       </a>

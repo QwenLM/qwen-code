@@ -4,12 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo } from 'react';
 import type { DaemonToolTranscriptBlock } from '@qwen-code/sdk/daemon';
-import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
+import { isShellResultDisplay } from '../../utils/shell-result-display';
 import type { ACPToolCall } from '../../adapters/types';
 import {
-  capEscapedText,
   extractText,
   getExecSource,
   isShellToolName,
@@ -18,50 +16,16 @@ import {
   stringifyValue,
   truncateText,
 } from '../messages/toolFormatting';
-import { extractDiff, fencedCodeBlock } from '../messages/ToolGroup';
-import { Markdown } from '../messages/Markdown';
+import { extractDiff } from '../messages/ToolGroup';
 import { parseShellLiveOutput } from '../messages/tools/shellLiveOutput';
-import styles from './tool-call-content.module.css';
 
 /** The longest stretch of one argument or result put in the DOM by default. */
 export const MAX_DETAIL_LENGTH = MAX_TOOL_PAYLOAD_LENGTH;
 
 export { stringifyValue };
+export { ToolCallDetail } from './tool-call-detail';
 
 const EDIT_TOOL = /^(edit|editfile|write|write_file|writefile)$/;
-
-/**
- * Valid JSON renders as a code block, an explicit language renders as that
- * code; anything else stays plain text.
- */
-export function ToolCallDetail({
-  text,
-  limit = MAX_DETAIL_LENGTH,
-  language,
-}: {
-  text: string;
-  limit?: number;
-  language?: string;
-}) {
-  const json = useMemo(() => {
-    if (language !== undefined) return undefined;
-    try {
-      JSON.parse(text);
-      return text;
-    } catch {
-      return undefined;
-    }
-  }, [text, language]);
-  const displayed = capEscapedText(json ?? text, limit);
-  const fenceLanguage = language ?? (json !== undefined ? 'json' : undefined);
-  return fenceLanguage !== undefined ? (
-    <div className={styles.json}>
-      <Markdown content={fencedCodeBlock(fenceLanguage, displayed)} />
-    </div>
-  ) : (
-    <pre className={styles.detailBody}>{displayed}</pre>
-  );
-}
 
 export function shellDetails(tool: ACPToolCall) {
   const raw = tool.rawOutput;

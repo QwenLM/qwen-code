@@ -5,20 +5,17 @@
  */
 
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { AuthType, expandHomeDir } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { learnCommand } from './learn-command.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import type { SubmitPromptActionReturn } from './types.js';
 import { CommandKind } from './types.js';
 
 const mockReadPathFromWorkspace = vi.hoisted(() => vi.fn());
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original = await importOriginal<object>();
-  return {
-    ...original,
-    readPathFromWorkspace: mockReadPathFromWorkspace,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/pathReader.js', () => ({
+  readPathFromWorkspace: mockReadPathFromWorkspace,
+}));
 
 function createVideoCapableContext() {
   return createMockCommandContext({

@@ -8,6 +8,7 @@ import {
   parseUserMessageContentSafely,
   splitComposerTagContentByAnnotations,
 } from './composerTag';
+import { normalizeDraftTags } from '../hooks/composer-codex-tags';
 
 function referenceAnnotation(
   content: string,
@@ -794,5 +795,66 @@ describe('composer tag input annotations', () => {
       },
       { type: 'text', text: ' @two' },
     ]);
+  });
+
+  it('never marks local-device file references as remote workspace previews', () => {
+    expect(
+      isPreviewableFileComposerTag({
+        id: 'local-file:dir:README.md',
+        kind: 'file',
+        label: 'dir/README.md · On device',
+        value: 'dir/README.md · On device',
+        serialized: '@local-files/README.md',
+        metadata: {
+          fileKind: 'file',
+          filePath: 'README.md',
+          localFile: {
+            source: 'local-device',
+            rootName: 'dir',
+            path: 'README.md',
+          },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isPreviewableFileComposerTag({
+        id: 'file:@README.md',
+        kind: 'file',
+        value: 'README.md',
+        metadata: { fileKind: 'file', filePath: 'README.md' },
+      }),
+    ).toBe(true);
+  });
+});
+
+describe('normalizeDraftTags', () => {
+  it('keeps mixed chips without persisting arbitrary metadata', () => {
+    const file = { id: 'file:a', kind: 'file', serialized: '@a' };
+    const codex = { id: 'builtin:codex', serialized: '@codex' };
+    const unknown = {
+      id: 'unknown',
+      serialized: '@unknown',
+      metadata: { text: 'private' },
+    };
+    const reference = { id: 'unknown', serialized: '@unknown' };
+    expect(normalizeDraftTags({ tags: [unknown], inlineTags: [] })).toEqual({
+      tags: [],
+      inlineTags: [],
+    });
+    expect(
+      normalizeDraftTags({
+        tags: [file, codex, unknown],
+        inlineTags: [
+          { start: 0, end: 2, tag: codex },
+          { start: 3, end: 11, tag: unknown },
+        ],
+      }),
+    ).toEqual({
+      tags: [file, codex, reference],
+      inlineTags: [
+        { start: 0, end: 2, tag: codex },
+        { start: 3, end: 11, tag: reference },
+      ],
+    });
   });
 });

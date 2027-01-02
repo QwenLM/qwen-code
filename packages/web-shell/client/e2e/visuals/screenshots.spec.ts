@@ -21,6 +21,7 @@ import {
   userTextEvent,
   type WebShellDaemonScenario,
 } from '../utils/mockDaemon';
+import { openModelActions } from '../utils/modelSettings';
 import {
   captureScreenshot,
   completeReplay,
@@ -495,9 +496,7 @@ for (const theme of THEMES) {
         await page
           .getByRole('button', { name: 'Add to message', exact: true })
           .tap();
-        await expect(
-          page.getByText('Reference file', { exact: true }),
-        ).toBeVisible();
+        await expect(page.getByText('Add file', { exact: true })).toBeVisible();
         await captureScreenshot(page, `mobile-composer-add-${theme}`);
       } finally {
         await context.close();
@@ -564,8 +563,8 @@ for (const theme of THEMES) {
         .getByRole('button', { name: 'Context Usage', exact: true })
         .click();
       const panel = page.locator('[class*="panel"][aria-busy]');
-      await expect(panel).toContainText('Remaining 40.0k');
-      await panel.locator('summary').filter({ hasText: 'Advanced' }).click();
+      await expect(panel).toContainText('Until auto-compression 30.0k');
+      await expect(panel.getByText('Messages', { exact: true })).toBeVisible();
       await expect(
         panel.getByRole('button', { name: 'Compress context', exact: true }),
       ).toBeEnabled();
@@ -628,8 +627,8 @@ for (const theme of THEMES) {
         .getByRole('button', { name: 'Context Usage', exact: true })
         .click();
       const panel = page.locator('[class*="panel"][aria-busy]');
-      await expect(panel).toContainText('Remaining 40.0k');
-      await panel.locator('summary').filter({ hasText: 'Advanced' }).click();
+      await expect(panel).toContainText('Until auto-compression 30.0k');
+      await expect(panel.getByText('Messages', { exact: true })).toBeVisible();
       await panel
         .locator('summary')
         .filter({ hasText: 'Instruction files' })
@@ -845,7 +844,10 @@ for (const theme of THEMES) {
       await page.route('**/workspace/models', (route) =>
         route.fulfill({ json: { models: [] } }),
       );
-      await page.route('**/daemon/status?*', (route) =>
+      // Only the full-detail request needs this fixture. A bare `?*` glob also
+      // captures the App-level lightweight `?metrics=0` health poll (Playwright
+      // treats `?` literally) and would answer it without a `runtime` block.
+      await page.route('**/daemon/status?detail=*', (route) =>
         route.fulfill({
           json: {
             v: 1,
@@ -921,7 +923,7 @@ for (const theme of THEMES) {
       await page.locator('[data-slot="alert-dialog-action"]').click();
       await expect(
         panel
-          .getByText('No data', { exact: true })
+          .getByText('No matching sessions', { exact: true })
           .or(panel.getByText(/Failed to delete session/)),
       ).toBeVisible();
       await captureScreenshot(
@@ -935,7 +937,9 @@ for (const theme of THEMES) {
       expect(scenario.sessions.map((session) => session.sessionId)).toEqual([
         scenario.sessionId,
       ]);
-      await expect(panel.getByText('No data', { exact: true })).toBeVisible();
+      await expect(
+        panel.getByText('No matching sessions', { exact: true }),
+      ).toBeVisible();
       await expect(panel).not.toContainText('Failed to delete session');
       expect(browserErrors).toEqual([]);
     });
@@ -1616,7 +1620,7 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'Channels' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Settings', level: 1 }),
+        page.getByRole('heading', { name: 'Channels', level: 1 }),
       ).toBeVisible();
       const configuredChannels = page.getByLabel('Configured channels');
       await expect(
@@ -1690,6 +1694,7 @@ for (const theme of THEMES) {
       await editor
         .getByRole('switch', { name: 'Use Local GitHub CLI Authentication' })
         .click();
+      await editor.getByRole('button', { name: 'PR-bound sessions' }).click();
       await editor
         .getByRole('switch', { name: 'Deliver To PR-Bound Sessions' })
         .click();
@@ -1842,9 +1847,9 @@ for (const theme of THEMES) {
         scenario,
         resolveBaseURL(testInfo),
       );
-      // The shared mock daemon does not serve the journal route yet; fulfill
-      // it with a fixed GitHub-heavy journal registered after the catch-all
-      // so this route wins. `user-gh` is deliberately absent from the channel
+      // Fulfill the journal route with a fixed GitHub-heavy journal registered
+      // after the catch-all so this route wins over the shared mock daemon's
+      // empty default. `user-gh` is deliberately absent from the channel
       // listing: it mirrors a channel inherited from user settings, whose
       // link metadata rides on the journal response instead.
       await page.route('**/channels/events*', async (route) => {
@@ -1938,9 +1943,10 @@ for (const theme of THEMES) {
       });
       await gotoSession(page, scenario, daemon, theme);
 
-      await page.getByRole('button', { name: 'Channel events' }).click();
+      await page.getByRole('button', { name: 'Channels' }).click();
+      await page.getByRole('tab', { name: 'Activity logs' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Channel events', level: 1 }),
+        page.getByRole('tab', { name: 'Activity logs', selected: true }),
       ).toBeVisible();
       const list = page.getByTestId('channel-events-list');
       await expect(list).toBeVisible();
@@ -2092,7 +2098,7 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'Channels' }).click();
       await expect(
-        page.getByRole('heading', { name: 'Settings', level: 1 }),
+        page.getByRole('heading', { name: 'Channels', level: 1 }),
       ).toBeVisible();
       await page.getByRole('button', { name: 'Configure GitHub' }).click();
       await expect(
@@ -2140,6 +2146,7 @@ for (const theme of THEMES) {
       // The bound-session panel gates watch events on delivery. Capture the
       // gated state (disabled boxes + hint), then enabled with a selection,
       // so the published pictures document the dependency itself.
+      await page.getByRole('button', { name: 'PR-bound sessions' }).click();
       const watchGroup = page.getByRole('group', { name: 'PR Watch Events' });
       await watchGroup.scrollIntoViewIfNeeded();
       await expect(watchGroup).toBeInViewport({ ratio: 1 });
@@ -2840,7 +2847,9 @@ for (const theme of THEMES) {
 
       await page.getByRole('button', { name: 'PR watches' }).first().click();
       const watchesPage = page.getByTestId('pr-watches-page');
-      await expect(watchesPage.getByTestId('autofix-pr-watch')).toHaveCount(3);
+      await expect(
+        watchesPage.locator('article[data-kind="watch"]'),
+      ).toHaveCount(3);
       await watchesPage.getByText('Needs your decision (1)').click();
       await captureScreenshot(page, `pr-watches-${theme}`);
 
@@ -3015,21 +3024,17 @@ for (const theme of THEMES) {
       await expect(
         models.getByText('Qwen Test', { exact: true }),
       ).toBeVisible();
-      await expect(models.getByText('Current', { exact: true })).toBeVisible();
+      await expect(
+        models.getByRole('radio', { name: 'Qwen Test · Current' }),
+      ).toBeChecked();
       await expect(
         models.getByRole('button', { name: '+ Add Model', exact: true }),
       ).toHaveCount(0);
+      const actions = await openModelActions(page, 'Managed Test Model');
+      await expect(actions).toHaveText(['Provider configuration']);
+      await actions.click();
       await expect(
-        models.getByRole('button', { name: /^Delete / }),
-      ).toHaveCount(0);
-      await expect(
-        models.getByRole('button', {
-          name: 'Set current Managed Test Model',
-          exact: true,
-        }),
-      ).toBeVisible();
-      await expect(
-        models.getByRole('button', {
+        page.getByRole('button', {
           name: 'Provider window limit Managed Test Model',
           exact: true,
         }),

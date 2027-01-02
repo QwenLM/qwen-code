@@ -9,8 +9,12 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonWorkspaceSkillStatus } from '@qwen-code/web-shell/daemon-react-sdk';
+import type {
+  DaemonCommandInfo,
+  DaemonWorkspaceSkillStatus,
+} from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonCapabilities } from '@qwen-code/sdk/daemon';
+import { mapSupportedCommands } from '../../daemon/session/mappers';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -18,6 +22,8 @@ const { connectionState, skillsState, workspaceState } = vi.hoisted(() => ({
   connectionState: {
     current: {
       clientId: 'client-1',
+      commands: undefined as DaemonCommandInfo[] | undefined,
+      skills: undefined as string[] | undefined,
       sessionId: undefined as string | undefined,
       workspaceCwd: '/workspace/demo' as string | undefined,
     },
@@ -41,6 +47,7 @@ const { connectionState, skillsState, workspaceState } = vi.hoisted(() => ({
   },
   workspaceState: {
     current: {
+      baseUrl: '',
       workspaceCwd: '/workspace/demo',
       client: {},
       capabilities: {
@@ -71,6 +78,7 @@ let root: Root;
 async function renderPage(
   workspaceCwd?: string,
   onUseSkill = vi.fn(),
+  skillComposer?: import('./SkillsManagerPage').SkillComposer,
 ): Promise<void> {
   await act(async () => {
     root.render(
@@ -78,6 +86,7 @@ async function renderPage(
         <SkillsManagerPage
           onClose={vi.fn()}
           onUseSkill={onUseSkill}
+          skillComposer={skillComposer}
           workspaceCwd={workspaceCwd}
         />
       </I18nProvider>,
@@ -167,6 +176,8 @@ beforeEach(() => {
   ];
   workspaceState.current.capabilities.limits = undefined;
   connectionState.current.sessionId = undefined;
+  connectionState.current.commands = undefined;
+  connectionState.current.skills = undefined;
   connectionState.current.workspaceCwd = '/workspace/demo';
   workspaceState.current.client = {};
 });
@@ -174,6 +185,11 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('qwen:skill-shortcuts:daemon:')) {
+      localStorage.removeItem(key);
+    }
+  }
 });
 
 describe('SkillsManagerPage', () => {
@@ -387,11 +403,9 @@ describe('SkillsManagerPage', () => {
     skillsState.current.setEnabled.mockRejectedValueOnce(
       new Error('Settings write denied'),
     );
-
     await renderPage();
     await openDisabledSkill('review');
     await selectSkillAction();
-
     expect(container.textContent).toContain('Settings write denied');
     expect(container.textContent).not.toContain('Skill enabled.');
     expect(skillsState.current.reloadConfig).not.toHaveBeenCalled();
@@ -402,7 +416,6 @@ describe('SkillsManagerPage', () => {
     ).toBe(false);
     expect(runButton()?.disabled).toBe(true);
   });
-
   it.each(['system', 'user', 'systemDefaults'] as const)(
     'can disable a workspace declaration while %s settings keep the Skill locked',
     async (lockedScope) => {
@@ -413,11 +426,9 @@ describe('SkillsManagerPage', () => {
       };
       skillsState.current.skills = [locked];
       skillsState.current.reloadConfig.mockResolvedValue({ skills: [locked] });
-
       await renderPage('/workspace/secondary');
       await openDisabledSkill('review');
       await selectSkillAction('Disable in this workspace');
-
       expect(skillsState.current.setEnabled).toHaveBeenCalledExactlyOnceWith(
         'review',
         false,
@@ -429,7 +440,6 @@ describe('SkillsManagerPage', () => {
       expect(runButton()?.disabled).toBe(true);
     },
   );
-
   describe.each(['workspace', 'client', 'unmount'] as const)(
     'when the toggle scope changes via %s',
     (change) => {
@@ -454,7 +464,6 @@ describe('SkillsManagerPage', () => {
               },
             );
           }
-
           await renderPage();
           await openDisabledSkill('review');
           await selectSkillAction();
@@ -470,7 +479,6 @@ describe('SkillsManagerPage', () => {
             finish();
             await pending;
           });
-
           expect(container.textContent).not.toContain(
             'Workspace setting updated.',
           );
@@ -489,7 +497,6 @@ describe('SkillsManagerPage', () => {
       );
     },
   );
-
   it('does not treat the retired Skill toggle capability as settings support', async () => {
     workspaceState.current.capabilities.features = ['workspace_skill_toggle'];
     skillsState.current.skills = [
@@ -503,10 +510,8 @@ describe('SkillsManagerPage', () => {
         disabledReason: 'default',
       },
     ];
-
     await renderPage();
     await openDisabledSkill('review');
-
     const actions = container.querySelector<HTMLElement>(
       '[data-testid="skill-actions"]',
     );
@@ -516,13 +521,11 @@ describe('SkillsManagerPage', () => {
         new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
       );
     });
-
     const enable = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ).find((item) => item.textContent?.trim() === 'Enable');
     expect(enable?.hasAttribute('data-disabled')).toBe(true);
   });
-
   it('allows settings writes for non-user-invocable Skills', async () => {
     const disabledSkill: DaemonWorkspaceSkillStatus = {
       kind: 'skill',
@@ -547,18 +550,15 @@ describe('SkillsManagerPage', () => {
       skills: [enabledSkill],
       errors: [],
     });
-
     await renderPage();
     await openDisabledSkill(disabledSkill.name);
     await selectSkillAction();
-
     expect(skillsState.current.setEnabled).toHaveBeenCalledWith(
       disabledSkill.name,
       true,
       { clientId: 'client-1' },
     );
   });
-
   it('omits the active workspace client id for a selected workspace', async () => {
     skillsState.current.skills = [
       {
@@ -571,11 +571,9 @@ describe('SkillsManagerPage', () => {
         disabledReason: 'default',
       },
     ];
-
     await renderPage('/workspace/secondary');
     await openDisabledSkill('review');
     await selectSkillAction();
-
     expect(skillsState.current.setEnabled).toHaveBeenCalledWith(
       'review',
       true,
@@ -590,7 +588,6 @@ describe('SkillsManagerPage', () => {
       { clientId: undefined },
     );
   });
-
   it('keeps the client id for an explicitly selected active workspace', async () => {
     connectionState.current.workspaceCwd = '/workspace/secondary';
     skillsState.current.skills = [
@@ -604,7 +601,6 @@ describe('SkillsManagerPage', () => {
         disabledReason: 'default',
       },
     ];
-
     await renderPage('/workspace/secondary');
     await openDisabledSkill('review');
     await selectSkillAction();
@@ -639,6 +635,233 @@ describe('SkillsManagerPage', () => {
       true,
       { clientId: 'client-1' },
     );
+  });
+
+  const manual: DaemonWorkspaceSkillStatus = {
+    kind: 'skill',
+    status: 'ok',
+    name: 'manual',
+    level: 'user',
+    description: 'Manual',
+    modelInvocable: false,
+  };
+
+  it('persists only scoped digests and never treats a reference as usage', async () => {
+    const use = vi.fn();
+    skillsState.current.skills = [manual];
+    await renderPage(undefined, use);
+    await openSkill('manual');
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Favorites"]')!
+        .click(),
+    );
+    const key = Object.keys(localStorage).find((k) =>
+      k.startsWith('qwen:skill-shortcuts:daemon:'),
+    )!;
+    expect(key).toMatch(/^qwen:skill-shortcuts:daemon:[a-f0-9]{64}$/);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+      favorites: [expect.stringMatching(/^[a-f0-9]{64}$/)],
+      recent: [],
+    });
+    await act(async () => root.render(null));
+    await renderPage(undefined, use);
+    const quick = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[aria-label="Reference skill: /manual"]',
+      );
+    quick()!.click();
+    expect(use).toHaveBeenCalledWith('manual');
+    expect(container.textContent).not.toContain('Recently used');
+    connectionState.current.workspaceCwd = '/other';
+    await renderPage('/other', use);
+    expect(quick()).toBeNull();
+    connectionState.current.workspaceCwd = '/workspace/demo';
+    await renderPage(undefined, use);
+    expect(quick()).not.toBeNull();
+    await openSkill('manual');
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Remove from favorites"]',
+        )!
+        .click(),
+    );
+    expect(JSON.parse(localStorage.getItem(key)!).favorites).toEqual([]);
+  });
+
+  it.each([
+    { source: 'skill-dir-command', isSkill: false },
+    { source: 'builtin-command' },
+  ])('hides a favorite shadowed by $source', async (meta) => {
+    skillsState.current.skills = [manual];
+    const connection = connectionState.current;
+    connection.sessionId = 'session';
+    const catalog = (_meta: Record<string, unknown>) =>
+      mapSupportedCommands({
+        v: 1,
+        sessionId: 'session',
+        availableSkills: [manual.name],
+        availableCommands: [{ name: manual.name, input: null, _meta }],
+      });
+    Object.assign(connection, catalog({ source: 'skill-dir-command' }));
+    await renderPage();
+    await openSkill(manual.name);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Favorites"]')!
+        .click(),
+    );
+    await act(async () => root.render(null));
+    Object.assign(connection, catalog(meta));
+    await renderPage();
+    const favorite = () =>
+      container.querySelector('[aria-label="Reference skill: /manual"]');
+    expect(favorite()).toBeNull();
+    await openSkill(manual.name);
+    expect(runButton()?.disabled).toBe(true);
+    Object.assign(
+      connection,
+      catalog({ source: 'skill-dir-command', isSkill: true }),
+    );
+    await renderPage();
+    expect(runButton()?.disabled).toBe(false);
+    await act(async () => root.render(null));
+    await renderPage();
+    expect(favorite()).not.toBeNull();
+  });
+
+  it('limits recent shortcuts to successful current-session calls in reverse order', async () => {
+    const use = vi.fn();
+    connectionState.current.sessionId = 'session';
+    const names = [
+      'manual',
+      'oldest',
+      'fourth',
+      'third',
+      'second',
+      'failed',
+      'hidden',
+      'cancelled',
+      'absent',
+      'disabled',
+      'other',
+      'nested',
+      'shadowed',
+    ];
+    Object.assign(
+      connectionState.current,
+      mapSupportedCommands({
+        v: 1,
+        sessionId: 'session',
+        availableSkills: names.filter((name) => name !== 'absent'),
+        availableCommands: [
+          { name: 'shadowed', input: null, _meta: { isSkill: false } },
+        ],
+      }),
+    );
+    skillsState.current.skills = names.map((name) => ({
+      ...manual,
+      name,
+      userInvocable: name === 'hidden' ? false : undefined,
+      status: name === 'disabled' ? 'disabled' : 'ok',
+    }));
+    const composer: import('./SkillsManagerPage').SkillComposer = {
+      workspaceCwd: '/workspace/demo',
+      activity: [
+        {
+          role: 'tool_group',
+          id: 'tools',
+          tools: [...names, 'manual'].map((skill, i) => ({
+            callId: String(i),
+            toolName: skill === 'other' ? 'shell' : 'Skill',
+            args: { skill, args: 'private' },
+            status: skill === 'failed' ? 'failed' : 'completed',
+            wasCancelled: skill === 'cancelled',
+            parentToolCallId: skill === 'nested' ? 'parent' : undefined,
+          })),
+        },
+      ],
+    };
+    await renderPage(undefined, use, composer);
+    const recent = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          'section[aria-label="Recently used"] button',
+        ),
+      );
+    expect(recent().map((b) => b.textContent)).toEqual([
+      '/manual',
+      '/second',
+      '/third',
+      '/fourth',
+    ]);
+    recent()[1].click();
+    expect(use).toHaveBeenCalledWith('second');
+    await renderPage(undefined, use, { ...composer, workspaceCwd: '/other' });
+    expect(recent()).toHaveLength(0);
+    await renderPage(undefined, use, composer);
+    await openSkill('hidden');
+    expect(runButton()?.disabled).toBe(true);
+    expect(
+      container.querySelector('button[aria-label="Favorites"]'),
+    ).toBeNull();
+  });
+
+  it('keeps favorites and recents visible while composer references are blocked', async () => {
+    const use = vi.fn();
+    connectionState.current.sessionId = 'session';
+    connectionState.current.skills = ['manual'];
+    skillsState.current.skills = [manual];
+    const composer: import('./SkillsManagerPage').SkillComposer = {
+      workspaceCwd: '/workspace/demo',
+      referenceBlocked: true,
+      activity: [
+        {
+          role: 'tool_group',
+          id: 'tools',
+          tools: [
+            {
+              callId: '1',
+              toolName: 'Skill',
+              args: { skill: 'manual' },
+              status: 'completed',
+            },
+          ],
+        },
+      ],
+    };
+    await renderPage(undefined, use, composer);
+    await openSkill('manual');
+    const star = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Favorites"]',
+    );
+    expect(star).not.toBeNull();
+    expect(star!.disabled).toBe(false);
+    await act(async () => star!.click());
+    expect(runButton()?.disabled).toBe(true);
+    await act(async () => root.render(null));
+    await renderPage(undefined, use, composer);
+    const quick = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Reference skill: /manual"]',
+    );
+    expect(quick).not.toBeNull();
+    expect(quick!.disabled).toBe(true);
+    expect(
+      container.querySelector('section[aria-label="Favorites"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('section[aria-label="Recently used"]'),
+    ).not.toBeNull();
+    quick!.click();
+    expect(use).not.toHaveBeenCalled();
+    await renderPage(undefined, use, { ...composer, referenceBlocked: false });
+    const enabled = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Reference skill: /manual"]',
+    );
+    expect(enabled!.disabled).toBe(false);
+    enabled!.click();
+    expect(use).toHaveBeenCalledWith('manual');
   });
 
   it('does not run a Skill from a workspace other than the active session', async () => {
@@ -826,4 +1049,63 @@ describe('SkillsManagerPage', () => {
       expect(runButton()?.disabled).toBe(true);
     },
   );
+  it.each(['workspace', 'skill'] as const)(
+    'ignores a delete response that resolves after a %s switch',
+    async (switchKind) => {
+      const features = workspaceState.current.capabilities.features;
+      features.push('workspace_skill_manage');
+      const skill = { ...disabledSkill, status: 'ok' as const };
+      skillsState.current.skills = [skill, { ...skill, name: 'other' }];
+      let resolveRemove!: () => void;
+      skillsState.current.remove.mockReturnValue(
+        new Promise<void>((resolve) => {
+          resolveRemove = resolve;
+        }),
+      );
+      await renderPage();
+      await openSkill('review');
+      await selectSkillAction('Delete skill');
+      const confirm = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>(
+          '[role="alertdialog"] button',
+        ),
+      ).find((button) => button.textContent?.trim() === 'Delete skill')!;
+      await act(async () => confirm.click());
+      if (switchKind === 'workspace') {
+        workspaceState.current.client = { switched: true };
+        await renderPage();
+      } else {
+        await act(async () => {
+          Array.from(container.querySelectorAll('button'))
+            .find((button) => button.textContent?.trim() === 'Skills')!
+            .click();
+        });
+        await openSkill('other');
+      }
+      await act(async () => resolveRemove());
+      await act(async () => Promise.resolve());
+      expect(container.textContent).not.toContain('deleted successfully');
+      expect(
+        container.querySelector('[data-testid="skill-actions"]'),
+      ).not.toBeNull();
+    },
+  );
+  it('closes the delete confirmation when the selected skill disappears', async () => {
+    workspaceState.current.capabilities.features.push('workspace_skill_manage');
+    const skills = [
+      { ...disabledSkill, status: 'ok' as const, disabledReason: undefined },
+    ];
+    skillsState.current.skills = skills;
+    await renderPage();
+    await openSkill('review');
+    await selectSkillAction('Delete skill');
+    expect(document.body.textContent).toContain('Delete skill?');
+    skillsState.current.skills = [];
+    await renderPage();
+    skillsState.current.skills = skills;
+    await renderPage();
+    await openSkill('review');
+    expect(runButton()).not.toBeNull();
+    expect(document.body.textContent).not.toContain('Delete skill?');
+  });
 });

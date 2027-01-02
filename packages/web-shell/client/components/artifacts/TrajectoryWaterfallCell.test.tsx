@@ -112,6 +112,7 @@ describe('TrajectoryWaterfallCell', () => {
   });
   it('shows no invented bar for missing timing', () => {
     const container = draw({ total: 1000 });
+    // The missing marker names absent timing; it is not an invented duration.
     expect(container.textContent).toBe('—');
     expect(bar(container)).toBeNull();
   });

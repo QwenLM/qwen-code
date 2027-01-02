@@ -24,7 +24,7 @@
 
 ### 审批存储
 
-`packages/cli/src/config/hook-approvals.ts` 把决定持久化到 `~/.qwen/hookApprovals.json`（可用 `QWEN_CODE_HOOK_APPROVALS_PATH` 覆盖），每个项目根目录一条记录：`{ hash, status }`，`status` 为 `approved` 或 `rejected`。`hash` 是项目 `hooks` 对象按文件原文（`${VAR}` 解析之前；启动时在项目 `.env` 加载前解析、`/hooks` 在其后解析，解析后的块在两条路径上哈希不同），连同工作区提供的环境变量来源——它自己的每个 `.env` 文件（`loadEnvironment` 读取的非用户级文件，取解析结果，读不了时为 `null`）以及它的 `settings.env`——按键排序序列化后的 SHA-256（使用无原型对象，因此自有的 `__proto__` 键也会参与哈希），因此键顺序无关，但任何行为上的修改（包括只通过项目 `.env` 做的修改）都会改变它。不从命令文本里解析变量名：hook 或它启动的脚本可以读取任何变量，对 shell 展开的任何模拟都不可能完整。用户在工作区之外设置的变量属于用户自己，不参与哈希。哈希与当前 hooks 不匹配、或状态不是这两个值之一的记录视为 `pending`。调用方交给 Config 的是解析后块的副本：hook 注册表会原地给已加载的定义标注来源，而 ACP daemon 会在多个会话间复用同一个设置实例。项目根目录是 hooks 所在 `.qwen/settings.json` 的目录，而不是会话的工作目录，因此 `/cd` 与 `--worktree` 不会改变键；其规范化方式与 `mcpApprovals.json` 相同。文件以 `0600` 写入（已有的更宽松权限会被收紧），`QWEN_CODE_HOOK_APPROVALS_PATH` 与同类存储路径一样不允许由项目 `.env` 设置，并会转发进沙箱容器。每次检查都重新读取文件，因此长期运行的 ACP daemon 能看到在别处做出的决定；保存时重新读取并只替换本项目的记录，读不了文件时直接失败（hooks 保持扣留），而不是覆盖它。
+`packages/serve/src/support/config/hook-approvals.ts` 把决定持久化到 `~/.qwen/hookApprovals.json`（可用 `QWEN_CODE_HOOK_APPROVALS_PATH` 覆盖），每个项目根目录一条记录：`{ hash, status }`，`status` 为 `approved` 或 `rejected`。`hash` 是项目 `hooks` 对象按文件原文（`${VAR}` 解析之前；启动时在项目 `.env` 加载前解析、`/hooks` 在其后解析，解析后的块在两条路径上哈希不同），连同工作区提供的环境变量来源——它自己的每个 `.env` 文件（`loadEnvironment` 读取的非用户级文件，取解析结果，读不了时为 `null`）以及它的 `settings.env`——按键排序序列化后的 SHA-256（使用无原型对象，因此自有的 `__proto__` 键也会参与哈希），因此键顺序无关，但任何行为上的修改（包括只通过项目 `.env` 做的修改）都会改变它。不从命令文本里解析变量名：hook 或它启动的脚本可以读取任何变量，对 shell 展开的任何模拟都不可能完整。用户在工作区之外设置的变量属于用户自己，不参与哈希。哈希与当前 hooks 不匹配、或状态不是这两个值之一的记录视为 `pending`。调用方交给 Config 的是解析后块的副本：hook 注册表会原地给已加载的定义标注来源，而 ACP daemon 会在多个会话间复用同一个设置实例。项目根目录是 hooks 所在 `.qwen/settings.json` 的目录，而不是会话的工作目录，因此 `/cd` 与 `--worktree` 不会改变键；其规范化方式与 `mcpApprovals.json` 相同。文件以 `0600` 写入（已有的更宽松权限会被收紧），`QWEN_CODE_HOOK_APPROVALS_PATH` 与同类存储路径一样不允许由项目 `.env` 设置，并会转发进沙箱容器。每次检查都重新读取文件，因此长期运行的 ACP daemon 能看到在别处做出的决定；保存时重新读取并只替换本项目的记录，读不了文件时直接失败（hooks 保持扣留），而不是覆盖它。
 
 已知事件里有带字符串参数列表的 command hook 时，哈希还会绑定 `execForm: true`。类型可能由环境变量解析的 hook 也按此处理，因此启动和重载对同一原始配置使用相同的哈希。匹配的旧批准会变为待定，仍按现有的目录信任规则处理。匹配的旧拒绝继续生效。
 
@@ -50,6 +50,8 @@ exec 形式 hook 的审批行展示配置中写明的参数列表，并保留变
 
 ### 无头运行
 
+> 在 Docker 和 Podman 整进程沙箱之外，单次运行和 stream-JSON 输入会运行没有被拒绝过的项目 hooks。见[单次无交互运行](2026-12-23-one-shot-headless-runs.zh-CN.md#仓库自带的内容)。
+
 非交互会话无法提示。未审批的项目 hooks 保持不加载，`qwen -p` 在 stderr 上打印一行说明：待定的块提示交互式运行一次，已拒绝的块则给出审批文件的位置。
 
 ## 决策
@@ -68,7 +70,7 @@ exec 形式 hook 的审批行展示配置中写明的参数列表，并保留变
 
 ## 验收标准
 
-- 默认设置下，仓库 hook 在对话框得到回答之前绝不执行。
+- 默认设置下，交互会话中的仓库 hook 在对话框得到回答之前绝不执行。
 - 审批一次即可，直到项目 hooks 发生变化。
 - 拒绝后 hooks 保持不加载，变化之前不再询问。
 - 用户、系统和扩展 hooks 不受影响。

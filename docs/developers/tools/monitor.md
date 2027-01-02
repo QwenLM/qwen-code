@@ -116,18 +116,17 @@ commands without backgrounding instead.
 
 ## Important notes
 
-- **One-shot headless runs (`-p`):** Monitor is disabled by default, even in
-  YOLO mode. `--output-format stream-json` formats the output; it does not keep
-  the session open. If you explicitly allow Monitor, late events during final
-  cleanup are not sent back to the model, and any still-running monitors are
-  stopped before the final result. Run commands in the foreground with
-  `run_shell_command` when the agent needs their output before it can finish.
-  This restriction does not apply to persistent `--input-format stream-json`
-  sessions. The default-disable also does not apply to `--bare` one-shot runs
-  or ACP sessions. In `--bare` one-shot runs Monitor is outside the bare default
-  toolset, so it is unavailable there unless an operator
-  `tools.executionSandbox` policy registers the sandbox toolset (which includes
-  Monitor); ACP sessions keep the previous behaviour.
+- **One-shot headless runs (`-p`):** The run waits for its monitors after the
+  model has answered, for at most 10 minutes each, and each event gives the
+  model another turn. See
+  [Background Work](../../users/features/headless.md#background-work). A
+  command that does more than read the workspace needs an allow rule, approval
+  by the classifier in Auto mode, or YOLO mode. Outside YOLO mode, Monitor is
+  unavailable in an untrusted folder, with `--safe-mode` and in the tool
+  execution sandbox unless a rule names it. In `--bare` runs it is outside the
+  default toolset, so it is unavailable unless an operator
+  `tools.executionSandbox` policy registers the sandbox toolset, which includes
+  Monitor.
 - **Startup failures:** Rejected admission or a startup failure reported by the
   initial monitor call returns a tool error with the full failure message and
   any recovery guidance. In code mode, `await tools.monitor(...)` rejects so callers
@@ -155,14 +154,18 @@ commands without backgrounding instead.
   characters are stripped, and individual lines longer than 2000 characters are
   truncated. High-volume output is rate-limited with a burst of 5 events and
   about 1 event per second after that; lines beyond the rate limit are dropped,
-  not buffered. Monitor output flows into the agent context as
+  not buffered. While the monitor runs, a notice with the number of dropped
+  lines follows within 5 seconds. It is delivered like an event and counts as
+  one. Filter noisy output in the command, for example with
+  `grep --line-buffered`. Monitor output flows into the agent context as
   `<task-notification>` content. Structural notification tags are defanged, but
   the model still reads each line's text, so avoid monitoring streams that
   external parties can write to unless you trust the model to ignore embedded
   instructions.
 - **Permissions:** `monitor` has its own permission boundary and permission
   rules, such as `Monitor(git status)`. Read-only commands are automatically
-  allowed; commands that modify state require user approval; commands containing
+  allowed if they stay inside the workspace; commands that modify state or read
+  elsewhere require user approval; commands containing
   command substitution (`$(...)`, backticks, `<(...)`, or `>(...)`) are rejected
   outright. The `tools.core` and `tools.exclude` settings for
   `run_shell_command` do not apply to `monitor`.

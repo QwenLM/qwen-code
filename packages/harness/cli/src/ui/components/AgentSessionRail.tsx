@@ -121,12 +121,14 @@ function internalAgentElapsed(task: InternalAgentUnifiedTask): string {
   return `${Math.max(0, Math.floor(elapsedMs / 1000))}s`;
 }
 
-function agentStatusText(task: AgentUnifiedTask): string {
-  const status = task.isIdle
-    ? 'idle'
-    : isTerminalStatus(task.status)
-      ? task.status
-      : agentElapsed(task);
+function agentStatusText(task: AgentUnifiedTask, waiting = false): string {
+  const status = waiting
+    ? 'waiting on Bash'
+    : task.isIdle
+      ? 'idle'
+      : isTerminalStatus(task.status)
+        ? task.status
+        : agentElapsed(task);
   return task.isBackgrounded && !isInProcessTeammateTask(task)
     ? `bg · ${status}`
     : status;
@@ -175,9 +177,18 @@ function agentDisplayName(task: AgentUnifiedTask): string {
   return agentTaskDisplayName(task);
 }
 
-function aggregateTaskMarker(tasks: UnifiedTask[]): string {
-  const priority = tasks.find((task) => isActiveStatus(task.status));
-  if (priority) return taskStatusMarker(priority.status).marker;
+function aggregateTaskMarker(
+  tasks: UnifiedTask[],
+  isWaiting?: (task: UnifiedTask) => boolean,
+): string {
+  const priority = tasks.find(
+    (task) => isActiveStatus(task.status) || Boolean(isWaiting?.(task)),
+  );
+  if (priority) {
+    return taskStatusMarker(
+      isWaiting?.(priority) ? 'running' : priority.status,
+    ).marker;
+  }
 
   const paused = tasks.find((task) => task.status === 'paused');
   if (paused) return taskStatusMarker(paused.status).marker;
@@ -191,7 +202,10 @@ function aggregateTaskMarker(tasks: UnifiedTask[]): string {
   return taskStatusMarker(tasks[0].status).marker;
 }
 
-function compactStatusSummary(tasks: UnifiedTask[]): string[] {
+function compactStatusSummary(
+  tasks: UnifiedTask[],
+  isWaiting?: (task: UnifiedTask) => boolean,
+): string[] {
   const counts = {
     running: 0,
     idle: 0,
@@ -202,6 +216,10 @@ function compactStatusSummary(tasks: UnifiedTask[]): string[] {
   };
 
   for (const task of tasks) {
+    if (isWaiting?.(task)) {
+      counts.running += 1;
+      continue;
+    }
     if (isAgentTask(task) && isInProcessTeammateTask(task) && task.isIdle) {
       counts.idle += 1;
       continue;
@@ -301,17 +319,20 @@ function AgentRow({
   task,
   isSelected,
   isViewed,
+  waiting = false,
   onClick,
 }: {
   task: AgentUnifiedTask;
   isSelected: boolean;
   isViewed: boolean;
+  waiting?: boolean;
   onClick?: () => void;
 }) {
   const dimmed = !isSelected && !isViewed;
 
-  const marker = taskStatusMarker(task.status);
-  const statusColor = isTerminalStatus(task.status) ? marker.color : undefined;
+  const marker = taskStatusMarker(waiting ? 'running' : task.status);
+  const statusColor =
+    !waiting && isTerminalStatus(task.status) ? marker.color : undefined;
   const nameColor = isViewed ? theme.ui.focus : undefined;
 
   const name = agentDisplayName(task);
@@ -336,7 +357,7 @@ function AgentRow({
       </Box>
       <Box flexShrink={0} marginLeft={1}>
         <Text color={statusColor} dimColor={!statusColor}>
-          {agentStatusText(task)}
+          {agentStatusText(task, waiting)}
         </Text>
       </Box>
     </Box>
@@ -487,6 +508,9 @@ function CompactRail({
   items: RailItem[];
   hint?: string;
 }) {
+  const registry = useTaskRegistry();
+  const isWaiting = (task: UnifiedTask) =>
+    Boolean(registry?.isWaitingForBackgroundShell(task));
   const agents = items.filter(
     (i): i is RailItem & { task: AgentUnifiedTask } =>
       i.kind === 'agent' && i.task !== undefined,
@@ -527,9 +551,12 @@ function CompactRail({
       internalAgents.length === 0
     ) {
       const task = agents[0].task;
-      const marker = taskStatusMarker(task.status).marker;
+      const waiting = isWaiting(task);
+      const marker = taskStatusMarker(
+        waiting ? 'running' : task.status,
+      ).marker;
       const name = agentDisplayName(task);
-      return `${MAIN_SESSION_MARKER} main · ${marker} ${name} ${agentStatusText(task)}`;
+      return `${MAIN_SESSION_MARKER} main · ${marker} ${name} ${agentStatusText(task, waiting)}`;
     }
 
     if (
@@ -546,10 +573,10 @@ function CompactRail({
     const teammateCount = agentTasks.filter(isInProcessTeammateTask).length;
     const ordinaryAgentCount = agentTasks.length - teammateCount;
     const internalAgentTasks = internalAgents.map((agent) => agent.task);
-    const statusParts = compactStatusSummary([
-      ...agentTasks,
-      ...internalAgentTasks,
-    ]);
+    const statusParts = compactStatusSummary(
+      [...agentTasks, ...internalAgentTasks],
+      isWaiting,
+    );
     const statusSummary =
       statusParts.length > 0 ? ` | ${statusParts.join(' · ')}` : '';
     const internalSummary =
@@ -581,7 +608,7 @@ function CompactRail({
       .filter(Boolean)
       .join(' · ');
 
-    return `${MAIN_SESSION_MARKER} main · ${aggregateTaskMarker(agentTasks)} ${agentSummary}${workflowSummary}${internalSummary}${statusSummary}`;
+    return `${MAIN_SESSION_MARKER} main · ${aggregateTaskMarker(agentTasks, isWaiting)} ${agentSummary}${workflowSummary}${internalSummary}${statusSummary}`;
   })();
   const compactText = hint ? `${summary} · ${hint}` : summary;
 
@@ -727,7 +754,11 @@ export const AgentSessionRail: React.FC<AgentSessionRailProps> = ({
     selectionMode === 'workflows'
       ? selectionWorkflowTasks
       : [...agentTasks, ...workflowTasks, ...internalAgentTasks];
-  const hasRunning = visibleTasks.some((task) => isActiveStatus(task.status));
+  const hasRunning = visibleTasks.some(
+    (task) =>
+      isActiveStatus(task.status) ||
+      Boolean(registry?.isWaitingForBackgroundShell(task)),
+  );
 
   useEffect(() => {
     if (!onFocusRef) return undefined;
@@ -919,6 +950,11 @@ export const AgentSessionRail: React.FC<AgentSessionRailProps> = ({
               task={item.task as AgentUnifiedTask}
               isSelected={isSelected}
               isViewed={isViewed}
+              waiting={Boolean(
+                registry?.isWaitingForBackgroundShell(
+                  item.task as AgentUnifiedTask,
+                ),
+              )}
               onClick={() =>
                 item.taskId && uiActions.viewAgentSession(item.taskId)
               }

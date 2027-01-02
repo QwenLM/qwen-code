@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -12,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedActionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionInstructions;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
@@ -26,6 +28,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.State;
+import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -123,8 +126,9 @@ class HarnessConfigurationTest {
                         "lifecycleV2Profiles", List.of("hosted-workspace-shell/1"))));
         try (var connector = new HarnessConfiguration().hostedHarnessConnector(properties,
                 sessions, mock(JdbcWorkspaceExecutionStore.class), actions, mock(JdbcManagedAgentDefinitionStore.class),
-                resources, mock(JdbcSshWorkspaceStore.class), placements, requests, skills, json, extensions,
-                noObjects(), noTracer())) {
+                resources, mock(JdbcSshWorkspaceStore.class), placements, requests, skills, mock(JdbcManagedSessionInstructions.class),
+                mock(SessionDelegationStore.class), json, extensions,
+                noObjects(), noTracer(), noMetrics())) {
             assertThat(connector.awaitsContract()).isTrue();
             connector.recordHolderPoller("h1", bootId, capabilities);
             assertThat(connector.awaitsContract()).isFalse();
@@ -154,8 +158,10 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
-                mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
-                noObjects(), noTracer())) {
+                mock(JdbcManagedSessionSkills.class), mock(JdbcManagedSessionInstructions.class),
+                mock(SessionDelegationStore.class), new ObjectMapper(),
+                mock(JdbcManagedExtensionRecordStore.class),
+                noObjects(), noTracer(), noMetrics())) {
             assertThat(connector.awaitsContract()).isTrue();
             assertThat(connector.supportsPackagePreparation()).isFalse();
         }
@@ -180,8 +186,10 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 placementStore(), mock(HarnessRequestStore.class),
-                mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
-                withObjects, noTracer())) {
+                mock(JdbcManagedSessionSkills.class), mock(JdbcManagedSessionInstructions.class),
+                mock(SessionDelegationStore.class), new ObjectMapper(),
+                mock(JdbcManagedExtensionRecordStore.class),
+                withObjects, noTracer(), noMetrics())) {
             connector.recordHolderPoller("h1", bootId, capabilities);
             assertThat(connector.supportsPackagePreparation()).isTrue();
         }
@@ -192,8 +200,10 @@ class HarnessConfigurationTest {
                 mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
                 mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
                 mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
-                mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
-                noObjects(), noTracer()))
+                mock(JdbcManagedSessionSkills.class), mock(JdbcManagedSessionInstructions.class),
+                mock(SessionDelegationStore.class), new ObjectMapper(),
+                mock(JdbcManagedExtensionRecordStore.class),
+                noObjects(), noTracer(), noMetrics()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Hosted Harness requires an enabled Session Store and binding key");
     }
@@ -236,6 +246,13 @@ class HarnessConfigurationTest {
     private static ObjectProvider<ManagedTracer> noTracer() {
         ObjectProvider<ManagedTracer> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable(any())).thenReturn(ManagedTracer.NOOP);
+        return provider;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ObjectProvider<ManagedMetrics> noMetrics() {
+        ObjectProvider<ManagedMetrics> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable(any())).thenReturn(ManagedMetrics.NOOP);
         return provider;
     }
 }

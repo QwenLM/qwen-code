@@ -7,6 +7,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { ArtifactPanelTab } from '../components/artifacts/ArtifactPanel';
 import { formatRuntime } from './formatRuntime';
+import { isManagedSubSessionTask } from './managed-sub-session';
 
 interface RemoteRunChipTask {
   kind: 'remote-run';
@@ -38,6 +39,26 @@ export function getRemoteRunChipTasks(
   return tasks;
 }
 
+function isBackgroundShellTask(task: ComposerChipTask): boolean {
+  return task.kind === 'shell' && task.isBackgrounded !== false;
+}
+
+export function isBackgroundChipTask(task: ComposerChipTask): boolean {
+  if (task.kind === 'monitor') return true;
+  if (task.kind === 'shell') return isBackgroundShellTask(task);
+  if (task.kind === 'agent' || task.kind === 'workflow') {
+    return task.isBackgrounded === true;
+  }
+  return false;
+}
+
+export function isActiveBackgroundTask(task: ComposerChipTask): boolean {
+  return (
+    isBackgroundChipTask(task) &&
+    !(task.kind === 'agent' && task.isIdle === true)
+  );
+}
+
 /**
  * Tasks that belong to THIS session's live background state — what the
  * composer chip row draws from and the environment panel lists.
@@ -53,6 +74,7 @@ export function isComposerTask(
   task: DaemonSessionTaskWithWorkflowStatus,
 ): task is Exclude<DaemonSessionTaskWithWorkflowStatus, { kind: 'agent' }> {
   if (task.kind === 'agent') return false;
+  if (task.kind === 'shell') return isBackgroundShellTask(task);
   return !(task.kind === 'workflow' && task.isHistorical === true);
 }
 
@@ -92,7 +114,7 @@ function chipKindFor(
     // (it is retained for the whole session), so it gets no chip: it would pin
     // a stale count. It stays in the environment panel's subagents section.
     return includeAgents &&
-      task.isBackgrounded === true &&
+      isActiveBackgroundTask(task) &&
       task.status === 'running'
       ? 'agent'
       : undefined;
@@ -127,13 +149,29 @@ export function getComposerTaskChipGroups(
       const index = group.findIndex(
         (entry) =>
           entry.kind === 'session' &&
+          entry.daemonLink === task.daemonLink &&
+          entry.managedWorkspaceId === task.managedWorkspaceId &&
           entry.workspaceCwd === task.workspaceCwd &&
           entry.sessionId === task.sessionId,
       );
       const existing = group[index];
       if (existing?.kind === 'session') {
-        if (task.waitingForInput && !existing.waitingForInput) {
-          group[index] = { ...existing, waitingForInput: true };
+        const waitingForInput =
+          existing.waitingForInput === true || task.waitingForInput === true;
+        const trackingStatus =
+          existing.trackingStatus === 'lost-contact' ||
+          task.trackingStatus === 'lost-contact'
+            ? 'lost-contact'
+            : (existing.trackingStatus ?? task.trackingStatus);
+        if (
+          waitingForInput !== existing.waitingForInput ||
+          trackingStatus !== existing.trackingStatus
+        ) {
+          group[index] = {
+            ...existing,
+            waitingForInput,
+            ...(trackingStatus !== undefined ? { trackingStatus } : {}),
+          };
         }
         continue;
       }
@@ -294,6 +332,50 @@ export function sessionTabId(
   return `remote-session:${bytesToHex(sha256(identity))}`;
 }
 
+export function sessionTabIdForTask(
+  tabs: readonly ArtifactPanelTab[],
+  task: Pick<
+    Extract<ArtifactPanelTab, { kind: 'session' }>,
+    'sessionId' | 'workspaceCwd' | 'remote'
+  >,
+): string {
+  const existing = tabs.find(
+    (tab) =>
+      tab.kind === 'session' &&
+      tab.sessionId === task.sessionId &&
+      tab.workspaceCwd === task.workspaceCwd &&
+      (task.remote
+        ? tab.remote?.origin === task.remote.origin &&
+          tab.remote?.workspaceGeneration === task.remote.workspaceGeneration
+        : !tab.remote),
+  );
+  if (existing) return existing.id;
+  const base = sessionTabId(task);
+  if (!tabs.some((tab) => tab.id === base)) return base;
+  const identity = JSON.stringify([
+    task.remote?.origin ?? '',
+    task.workspaceCwd,
+    task.remote?.workspaceGeneration ?? '',
+    task.sessionId,
+  ]);
+  return `${base}:${bytesToHex(sha256(identity))}`;
+}
+
+/** The tabs a view locked to one workspace shows. */
+export function lockedWorkspaceTabs(
+  tabs: ArtifactPanelTab[],
+  lockedWorkspaceCwd: string | undefined,
+): ArtifactPanelTab[] {
+  if (!lockedWorkspaceCwd) return tabs;
+  return tabs.filter(
+    (tab) =>
+      (tab.kind !== 'session' ||
+        tab.repliedHere ||
+        tab.workspaceCwd === lockedWorkspaceCwd) &&
+      (tab.kind !== 'sub_sessions' || tab.workspaceCwd === lockedWorkspaceCwd),
+  );
+}
+
 export function findComposerTaskTab(
   tabs: readonly ArtifactPanelTab[],
   task: ComposerChipTask,
@@ -307,6 +389,7 @@ export function findComposerTaskTab(
     case 'workflow':
       return undefined;
     case 'session': {
+      if (isManagedSubSessionTask(task)) return undefined;
       if (task.daemonLink) {
         const generation = task.workspaceGeneration;
         if (!generation) return undefined;
@@ -318,8 +401,14 @@ export function findComposerTaskTab(
             tab.remote?.workspaceGeneration === generation,
         );
       }
-      ids = [sessionTabId(task)];
-      break;
+      return tabs.find(
+        (tab) =>
+          (activeTabId === undefined || tab.id === activeTabId) &&
+          tab.kind === 'session' &&
+          !tab.remote &&
+          tab.sessionId === task.sessionId &&
+          tab.workspaceCwd === task.workspaceCwd,
+      );
     }
     case 'shell':
       ids = [`shell:${task.id}`, `background:${sourceSessionId}:${task.id}`];

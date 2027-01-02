@@ -6,13 +6,14 @@
 
 import { Buffer } from 'node:buffer';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import {
-  LlmEventType,
-  type Config,
-  type ServerLlmStreamEvent,
-  type ToolCallRequestInfo,
-  type AgentResultDisplay,
+import type {
+  Config,
+  ServerLlmStreamEvent,
+  ToolCallRequestInfo,
+  AgentResultDisplay,
 } from '@qwen-code/qwen-code-core';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
+import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import type { Part, GenerateContentResponseUsageMetadata } from '@google/genai';
 import type {
   CLIMessage,
@@ -1246,6 +1247,31 @@ describe('BaseJsonOutputAdapter', () => {
       if (message.type === 'system') {
         expect(message.subtype).toBe('test_subtype');
       }
+    });
+
+    it('emits chat_compressed system message for repetitive_tool_calls recovery (#20673)', () => {
+      adapter.processEvent({
+        type: LlmEventType.ChatCompressed,
+        value: {
+          originalTokenCount: 500,
+          newTokenCount: 220,
+          originalTokenCountIsEstimated: true,
+          newTokenCountIsEstimated: true,
+          compressionStatus: CompressionStatus.COMPRESSED,
+          triggerReason: 'repetitive_tool_calls',
+        },
+      });
+
+      expect(adapter.emittedMessages).toHaveLength(1);
+      expect(adapter.emittedMessages[0]).toMatchObject({
+        type: 'system',
+        subtype: 'chat_compressed',
+        data: {
+          triggerReason: 'repetitive_tool_calls',
+          originalTokenCount: 500,
+          newTokenCount: 220,
+        },
+      });
     });
   });
 

@@ -28,6 +28,7 @@ import type {
 import { useI18n } from '../../i18n';
 import { useSharedNow } from '../../hooks/useSharedNow';
 import { WEB_SHELL_TURN_INDEX_PAGE_SIZE } from '../../constants/sessions';
+import { fetchTurnIndexPageDeduped } from '../../daemon/session/in-flight-dedup';
 import type { ACPToolCall } from '../../adapters/types';
 import { daemonToolBlockToToolCall } from '../../adapters/transcriptToMessages';
 import {
@@ -300,9 +301,13 @@ export function TurnCallsPanel({
     void (async () => {
       let resolvedRecordId = selectedRecordId;
       if (!resolvedRecordId) {
-        let index = await client.getSessionTurnIndexPage(sessionId, {
-          limit: WEB_SHELL_TURN_INDEX_PAGE_SIZE,
-        });
+        let index = await fetchTurnIndexPageDeduped(
+          daemonClient,
+          sessionId,
+          { limit: WEB_SHELL_TURN_INDEX_PAGE_SIZE },
+          (opts) => client.getSessionTurnIndexPage(sessionId, opts),
+          cwd,
+        );
         for (let page = 0; current && !resolvedRecordId; page += 1) {
           resolvedRecordId = index.turns.find(
             (turn) => turn.promptId === promptId,
@@ -310,11 +315,18 @@ export function TurnCallsPanel({
           if (resolvedRecordId || index.turns.length === 0 || index.start === 0)
             break;
           if (page >= 99) throw new Error('Turn index loading limit exceeded');
-          index = await client.getSessionTurnIndexPage(sessionId, {
+          const olderOpts = {
             snapshot: index.snapshot,
             start: Math.max(0, index.start - WEB_SHELL_TURN_INDEX_PAGE_SIZE),
             limit: Math.min(WEB_SHELL_TURN_INDEX_PAGE_SIZE, index.start),
-          });
+          };
+          index = await fetchTurnIndexPageDeduped(
+            daemonClient,
+            sessionId,
+            olderOpts,
+            (opts) => client.getSessionTurnIndexPage(sessionId, opts),
+            cwd,
+          );
         }
       }
       if (!current) return;
@@ -351,6 +363,8 @@ export function TurnCallsPanel({
       current = false;
     };
   }, [
+    daemonClient,
+    cwd,
     client,
     sessionId,
     turnId,

@@ -110,9 +110,12 @@ name as `--channel=<value>`, so a leading dash remains part of the value.
 An invalid startup field or a validation or lease error before workers start
 skips the automatic restore with a log identifying `serve.channels`; unrelated
 settings remain in effect. A failed worker startup allows the daemon to
-continue only after cleanup succeeds. Global runtime startup timeouts and
-unconfirmed worker stops retain the existing startup-failure behavior. The
-service lease remains held while worker termination is unconfirmed.
+continue only after cleanup succeeds. A settings-driven restore settles in the
+background and is not bounded by the global runtime startup timeout, while an
+explicit `--channel` boot keeps that timeout; unconfirmed worker stops retain the
+existing startup-failure behavior. The service lease remains held while worker
+termination is unconfirmed. See
+[daemon-startup-channel-decouple.md](daemon-startup-channel-decouple.md).
 
 Channel management reports persisted startup settings and actual runtime state.
 Three ways a `serve.channels` name can stay unhosted are reported rather than

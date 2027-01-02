@@ -28,6 +28,12 @@ export interface SessionTitleSidecar {
   updatedAt: string;
 }
 
+/**
+ * Maximum character length for a session custom title.
+ * Shared across CLI, browser, VS Code, and ACP clients.
+ */
+export const SESSION_TITLE_MAX_LENGTH = 200;
+
 export const SESSION_TITLE_SIDECAR_SUFFIX = '.title.json';
 
 /** Matches the cap `PATCH /session/:id/metadata` applies to display names. */
@@ -36,12 +42,13 @@ const BUILTIN_COMPOSER_TAG_KINDS = new Set<unknown>([
   'extension',
   'file',
   'mcp',
-  'session',
   'skill',
 ]);
 
 /** Projects the same first-prompt label for the list and its sidecar. */
-export function firstPromptLabelText(record: ChatRecord): string {
+export function firstPromptLabelText(
+  record: Pick<ChatRecord, 'systemPayload' | 'message'>,
+): string {
   const payload = record.systemPayload as UserPromptRecordPayload | undefined;
   const prompt = payload?.displayText;
   if (typeof prompt !== 'string') {

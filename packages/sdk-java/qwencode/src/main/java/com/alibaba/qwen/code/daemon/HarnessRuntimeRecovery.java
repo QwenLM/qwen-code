@@ -8,14 +8,17 @@ public final class HarnessRuntimeRecovery {
     private final String checkpointId;
     private final String activationId;
     private final List<HarnessRuntimeExecutionRecovery> executions;
+    private final Long savedReplySequence;
 
     HarnessRuntimeRecovery(String phase, String checkpointId,
             String activationId,
-            List<HarnessRuntimeExecutionRecovery> executions) {
+            List<HarnessRuntimeExecutionRecovery> executions,
+            Long savedReplySequence) {
         this.phase = phase;
         this.checkpointId = checkpointId;
         this.activationId = activationId;
         this.executions = List.copyOf(executions);
+        this.savedReplySequence = savedReplySequence;
     }
 
     public String getPhase() {
@@ -32,6 +35,14 @@ public final class HarnessRuntimeRecovery {
 
     public List<HarnessRuntimeExecutionRecovery> getExecutions() {
         return executions;
+    }
+
+    /**
+     * Journal sequence of the last reply the Session saved, or null when it
+     * saved none or the Harness is too old to report it.
+     */
+    public Long getSavedReplySequence() {
+        return savedReplySequence;
     }
 
     public boolean hasUnknownOutcome() {

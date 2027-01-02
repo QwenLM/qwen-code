@@ -3,7 +3,7 @@
   "info": {
     "title": "Qwen Code Daemon REST API",
     "version": "v1",
-    "description": "The supported 25-operation REST/SSE integration surface for qwen serve. The daemon registers a wider route surface, including other public, capability-gated routes that are not part of this compatibility promise.",
+    "description": "The supported 32-operation REST/SSE integration surface for qwen serve. The daemon registers a wider route surface, including other public, capability-gated routes that are not part of this compatibility promise.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -153,6 +153,68 @@
           },
           "401": {
             "description": "Bearer authentication failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/catalog": {
+      "post": {
+        "operationId": "listSessionsCatalog",
+        "tags": ["Sessions"],
+        "summary": "Read independent workspace catalogs",
+        "description": "Reads up to 64 independently paginated workspace catalogs in one request. A selector may carry the ETag from its previous identical member representation; unchanged members return notModified inside the HTTP 200 envelope instead of a full page.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionscatalog"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": "session_catalog_batch",
+        "x-qwen-scope": "persisted-workspace",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.listSessionsCatalog",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionCatalogRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ordered full pages, member-level notModified instructions, or isolated member errors. The envelope is Cache-Control: no-store; member status 304 is not an HTTP 304 response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCatalogResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON body, invalid batch envelope, invalid selector syntax (including over-long cursor or validator strings), invalid shared options, or too many workspaces. Per-workspace lookup, trust, runtime availability, and cursor-decoding failures are returned as isolated member errors inside the 200 envelope; non-matching validators fall back to full members.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1243,6 +1305,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The live session does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session/{id}/retry-now": {
+      "post": {
+        "operationId": "retrySessionNow",
+        "tags": ["Prompts and events"],
+        "summary": "Skip the active retry backoff wait",
+        "description": "Wakes an active model-retry backoff wait on the live session so the next attempt runs immediately. Idempotent: returns skipped=false when no wait is active or the runtime does not support the extension.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionidretry-now"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "live-session-owner",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.retryNow",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether an active backoff wait was skipped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionRetryNowResult"
                 }
               }
             }
@@ -2935,6 +3061,722 @@
           }
         }
       }
+    },
+    "/workspaces/{workspace}/github/prs/{number}/discussion-summary": {
+      "get": {
+        "operationId": "getGitHubPullRequestDiscussionSummary",
+        "tags": ["Workspace reads"],
+        "summary": "Fetch on-demand pull request discussion summary",
+        "description": "Returns a bounded, structured summary of the latest sandboxed verification report, unresolved non-PENDING inline review threads, and recent top-level comments/reviews for one pull request via the selected trusted workspace's host gh CLI.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#get-workspacesworkspacegithubprsnumberdiscussion-summary"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": "workspace_github_pr_discussion_summary",
+        "x-qwen-scope": "selected-runtime",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Workspace identifier or URL-encoded canonical workspace path."
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Positive pull request number."
+          },
+          {
+            "name": "cwd",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Optional session-managed git working directory within the selected runtime."
+          },
+          {
+            "name": "sessionId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Optional session identifier that the supplied cwd must belong to; ignored when cwd is absent."
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Optional [host/]owner/repo slug when the PR lives in another repository or configured Enterprise host."
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["0", "1", "false", "true"]
+            },
+            "description": "Pass 1 or true to bypass the 30-second per-key TTL cache."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded PR discussion summary, or available:false outside a git repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubPrDiscussionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid PR number, refresh flag, repo slug, or disallowed Enterprise host (parse_error); an unresolvable workspace selector (workspace_mismatch); or a cwd outside the resolved workspace (invalid_cwd, body {error, message} without errorKind).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The selected workspace is untrusted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The pull request was not found (github_pr_not_found). Repository-level resolution failures return 502 with the sanitized upstream message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Host gh CLI is unavailable or the upstream GraphQL query failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The selected workspace runtime is draining or closed (workspace_runtime_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session/{id}/report": {
+      "get": {
+        "operationId": "getSessionReport",
+        "tags": ["Prompts and events"],
+        "summary": "Read the saved analysis report draft",
+        "description": "Reads the persisted v1 analysis-report draft and its revision for the owning session runtime.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#get-sessionidreport"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "persisted-workspace",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.sessionReport.get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionReportSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid report request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Caller lacks operator authority for this strict-gated route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The workspace or host cannot write reports.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session or saved report does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The report revision or session state conflicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The owning runtime is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A recoverable legacy draft requires explicit replace or delete.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The saved draft is unreadable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "putSessionReport",
+        "tags": ["Prompts and events"],
+        "summary": "Save an analysis report draft",
+        "description": "Compare-and-swap saves a v1 report snapshot at an expected revision.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#put-sessionidreport"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "persisted-workspace",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.sessionReport.put",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionReportSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid report request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Caller lacks operator authority for this strict-gated route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The workspace or host cannot write reports.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session or saved report does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The report revision or session state conflicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The owning runtime is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The saved draft cannot be read by this daemon.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The report exceeds validation capacity limits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionReportSaveRequest"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteSessionReport",
+        "tags": ["Prompts and events"],
+        "summary": "Delete or discard an analysis report draft",
+        "description": "Deletes a draft at an expected revision or replaces recoverable unreadable state with a deletion record.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#delete-sessionidreport"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "persisted-workspace",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.sessionReport.delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionReportSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid report request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Caller lacks operator authority for this strict-gated route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The workspace or host cannot write reports.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session or saved report does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The report revision or session state conflicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The owning runtime is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The saved draft cannot be read or safely discarded by this daemon.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionReportDeleteRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session/{id}/report/preview": {
+      "post": {
+        "operationId": "previewSessionReport",
+        "tags": ["Prompts and events"],
+        "summary": "Preview an analysis report draft",
+        "description": "Renders the saved report revision as a self-contained HTML document without mutating the draft.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionidreportpreview"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "persisted-workspace",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.sessionReport.preview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionReportPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid report request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Caller lacks operator authority for this strict-gated route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The workspace or host cannot write reports.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session or saved report does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The report revision or session state conflicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The owning runtime is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The rendered HTML exceeds the report output limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A recoverable legacy draft requires explicit replace or delete.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The saved draft is unreadable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionReportRevisionRequest"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2950,6 +3792,611 @@
       "EmptyObject": {
         "type": "object",
         "additionalProperties": false
+      },
+      "SessionCatalogSelector": {
+        "type": "object",
+        "required": ["workspace"],
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Registered workspace id or canonical absolute cwd."
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "etag": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Weak validator returned by the previous full response for this exact workspace, cursor, and options representation."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionCatalogRequest": {
+        "type": "object",
+        "required": ["workspaces"],
+        "properties": {
+          "workspaces": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": ["all"]
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                  "$ref": "#/components/schemas/SessionCatalogSelector"
+                }
+              }
+            ]
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "default": 20
+              },
+              "archiveState": {
+                "type": "string",
+                "enum": ["active", "archived"]
+              },
+              "view": {
+                "type": "string",
+                "enum": ["organized"]
+              },
+              "group": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "sortBy": {
+                "type": "string",
+                "description": "Ordering key for session summaries. `archivedAt` is valid only when `archiveState` is `archived` (otherwise the route returns `400`).",
+                "enum": [
+                  "updatedAt",
+                  "lastUserPromptAt",
+                  "recencyAt",
+                  "createdAt",
+                  "archivedAt",
+                  "alphabetical"
+                ]
+              },
+              "groupByParent": {
+                "type": "boolean",
+                "description": "Rank active parents by descendant activity before pagination; requires `session_parent_activity_sort` and only applies to `updatedAt`, `recencyAt`, or `lastUserPromptAt` sorting."
+              },
+              "parentSessionId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "sourceType": {
+                "type": "string"
+              },
+              "sourceId": {
+                "type": "string"
+              }
+            },
+            "if": {
+              "properties": {
+                "sortBy": {
+                  "const": "archivedAt"
+                }
+              },
+              "required": ["sortBy"]
+            },
+            "then": {
+              "properties": {
+                "archiveState": {
+                  "const": "archived"
+                }
+              },
+              "required": ["archiveState"]
+            },
+            "additionalProperties": false
+          },
+          "includeGroups": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionCatalogGroup": {
+        "type": "object",
+        "required": ["id", "name", "color", "order", "createdAt", "updatedAt"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SessionCatalogGroups": {
+        "type": "object",
+        "required": ["groups", "colorOptions"],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionCatalogGroup"
+            }
+          },
+          "colorOptions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SessionCatalogListSummary": {
+        "type": "object",
+        "description": "List-surface session projection emitted by POST /sessions/catalog. Covers exactly the declared public list fields the daemon serializes into a member; the member ETag hashes this shape verbatim, so it must not be narrowed.",
+        "required": [
+          "sessionId",
+          "workspaceCwd",
+          "createdAt",
+          "clientCount",
+          "hasActivePrompt"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "workspaceCwd": {
+            "type": "string",
+            "description": "Normalized to the enclosing member's canonical cwd."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastUserPromptAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Recorded ISO time of the latest real user input on the active main branch. Absent when unavailable; never substituted by createdAt or updatedAt."
+          },
+          "recencyAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Latest logical turn start, independent of output and maintenance writes."
+          },
+          "groupSortAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Derived ISO activity time for an ancestor promoted by a descendant when groupByParent is enabled; the session's stored activity fields are unchanged."
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "titleSource": {
+            "type": "string",
+            "enum": ["manual", "auto"]
+          },
+          "parentSessionId": {
+            "type": "string"
+          },
+          "sourceType": {
+            "type": "string"
+          },
+          "scheduledTaskPending": {
+            "type": "boolean",
+            "description": "The bound scheduled task is awaiting its first run. Hide this row in conversation lists while preserving direct access."
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "clientCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hasActivePrompt": {
+            "type": "boolean"
+          },
+          "hasActiveSideRequest": {
+            "type": "boolean",
+            "description": "A shell or other side request is currently running in the session. Absent when none is active; never false."
+          },
+          "pendingPromptCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Prompts admitted but not yet finished (running + queued)."
+          },
+          "activeWorkState": {
+            "type": "string",
+            "enum": ["active", "idle", "unknown", "unsupported"]
+          },
+          "backgroundTurn": {
+            "type": "object",
+            "required": ["turnId", "taskId", "kind", "startedAt"],
+            "properties": {
+              "turnId": {
+                "type": "string"
+              },
+              "taskId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["agent", "monitor", "shell", "workflow", "peer"]
+              },
+              "toolUseId": {
+                "type": "string"
+              },
+              "sourceTurnId": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          },
+          "hasRunningBackgroundTasks": {
+            "type": "boolean"
+          },
+          "isWaitingForPermission": {
+            "type": "boolean"
+          },
+          "isWaitingForUserQuestion": {
+            "type": "boolean"
+          },
+          "pendingInteractionCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hasTurnError": {
+            "type": "boolean"
+          },
+          "needsContinuation": {
+            "type": "boolean",
+            "description": "Persisted prompt-ledger evidence that the latest prompt was cut off mid-flight. Absent without ledger evidence; never false."
+          },
+          "turnError": {
+            "type": "object",
+            "required": ["message"],
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              },
+              "errorKind": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "retryStatus": {
+            "type": "object",
+            "required": ["attempt", "maxRetries", "delayMs", "retryAt"],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "retryAt": {
+                "type": "number"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["http", "rate_limit"]
+              },
+              "errorMessage": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "pendingInteractions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingInteraction"
+            }
+          },
+          "isArchived": {
+            "type": "boolean"
+          },
+          "archivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp when the session was archived. Absent for active sessions and pre-upgrade legacy archives."
+          },
+          "isPinned": {
+            "type": "boolean"
+          },
+          "pinnedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "groupId": {
+            "type": ["string", "null"]
+          },
+          "color": {
+            "type": ["string", "null"],
+            "description": "Quick color grouping tag; mutually exclusive with groupId in the UI. Presets: red, orange, yellow, green, blue, purple."
+          },
+          "worktree": {
+            "type": "object",
+            "required": ["slug", "path", "branch"],
+            "properties": {
+              "slug": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "baseCommit": {
+                "type": "string"
+              },
+              "baseBranch": {
+                "type": "string"
+              },
+              "dependsOnSessionIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Read-only stack metadata persisted with the worktree binding."
+              },
+              "worktreeRemoved": {
+                "type": "object",
+                "required": ["archiveKey"],
+                "properties": {
+                  "archiveKey": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "canRestore": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "dependsOnSessionIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Read-only stack metadata: the sessions this one builds on, lifted from the worktree binding. Never orders or blocks execution."
+          },
+          "branch": {
+            "type": "object",
+            "required": ["name", "baseBranch"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "baseBranch": {
+                "type": "string"
+              },
+              "baseCommit": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "baseCommit": {
+            "type": "string",
+            "description": "HEAD captured at creation for a plain session; branch/worktree sessions carry it on their meta instead."
+          },
+          "prs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionPr"
+            }
+          },
+          "artifactCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Present when non-zero. For live entries absent means zero unless artifactCountPending is true; for persisted entries absent means unknown."
+          },
+          "artifactCountPending": {
+            "type": "boolean",
+            "description": "True while artifact restore is in flight: artifactCount is omitted and must not be read as zero."
+          },
+          "goal": {
+            "type": "object",
+            "required": ["status", "objective", "updatedAt"],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "paused",
+                  "blocked",
+                  "usage_limited",
+                  "complete"
+                ]
+              },
+              "objective": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionCatalogPage": {
+        "type": "object",
+        "required": ["workspace", "workspaceId", "cwd", "sessions"],
+        "properties": {
+          "workspace": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionCatalogListSummary"
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "liveMergeFailed": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "groups": {
+            "$ref": "#/components/schemas/SessionCatalogGroups"
+          },
+          "etag": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionCatalogNotModified": {
+        "type": "object",
+        "required": [
+          "workspace",
+          "workspaceId",
+          "cwd",
+          "ok",
+          "status",
+          "notModified",
+          "etag"
+        ],
+        "properties": {
+          "workspace": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [304],
+            "description": "Member-level replay instruction; the batch envelope remains HTTP 200."
+          },
+          "notModified": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "etag": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionCatalogError": {
+        "type": "object",
+        "required": ["workspace", "error"],
+        "properties": {
+          "workspace": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "required": ["code", "message", "status"],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "SessionCatalogResult": {
+        "type": "object",
+        "required": ["workspaces"],
+        "properties": {
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SessionCatalogPage"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionCatalogNotModified"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionCatalogError"
+                }
+              ]
+            }
+          }
+        }
       },
       "Error": {
         "type": "object",
@@ -3092,6 +4539,10 @@
           "workflowsEnabled": {
             "type": "boolean"
           },
+          "generatedUiAvailable": {
+            "type": "boolean",
+            "description": "False when this active workspace structurally cannot use Generated UI; absent means available, inactive, or not advertised by an older daemon."
+          },
           "kind": {
             "type": "string",
             "enum": ["live"],
@@ -3169,6 +4620,11 @@
             "minimum": 1000,
             "description": "Live-session state poll interval in milliseconds. Defaults to 5000; override with QWEN_SESSION_LIVE_STATE_POLL_INTERVAL_MS."
           },
+          "shell": {
+            "type": "string",
+            "enum": ["bash", "powershell", "cmd"],
+            "description": "Host shell the daemon executes shell commands with. Additive to v1; older daemons omit it and clients must not assume platform-specific quoting without it."
+          },
           "supportedLanguages": {
             "type": "array",
             "items": {
@@ -3184,6 +4640,10 @@
         "properties": {
           "slug": {
             "type": "string"
+          },
+          "lazy": {
+            "type": "boolean",
+            "description": "Internal hint: defer materialization of an eligible default Web Shell worktree. Accepted only as the object's sole property; ignored by daemons without lazy-worktree support."
           }
         },
         "additionalProperties": false
@@ -3215,6 +4675,16 @@
           },
           "sourceId": {
             "type": "string"
+          },
+          "displayName": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
+            "description": "Optional initial display title applied best-effort on fresh spawns (attached: false) before the 200 response. Values longer than 200 UTF-16 code units are truncated; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when empty, whitespace-only, or containing C0 control characters or DEL. The response echoes displayName only when the title was applied; it is omitted for attached sessions or when the write failed."
+          },
+          "titleSource": {
+            "type": "string",
+            "enum": ["manual", "auto"],
+            "description": "Optional title provenance paired with displayName (defaults to auto). Rejected with 400 invalid_metadata if supplied without displayName."
           },
           "worktree": {
             "$ref": "#/components/schemas/WorktreeRequest"
@@ -3269,6 +4739,10 @@
           },
           "sourcePersisted": {
             "type": "boolean"
+          },
+          "displayName": {
+            "type": "string",
+            "description": "Initial or live display title when applied on a fresh spawn (attached: false)."
           },
           "modelApplied": {
             "type": "boolean",
@@ -3477,10 +4951,30 @@
           "displayName": {
             "type": "string",
             "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
-            "description": "The daemon first truncates values longer than 256 UTF-16 code units; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when it is empty, whitespace-only, or contains a C0 control character or DEL. Omit the field to leave the name unchanged."
+            "description": "The daemon first truncates values longer than 200 UTF-16 code units; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when it is empty, whitespace-only, or contains a C0 control character or DEL. Omit the field to leave the name unchanged."
           },
           "pr": {
             "$ref": "#/components/schemas/SessionPrInput"
+          },
+          "unbindPr": {
+            "$ref": "#/components/schemas/SessionPrUnbindInput"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrUnbindInput": {
+        "type": "object",
+        "description": "Remove an existing pull request binding from the session. Mutually exclusive with `pr` in the same request; requires the `session_pr_unbind` capability.",
+        "required": ["number"],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\u0000-\\u001F\\u007F]*$"
           }
         },
         "additionalProperties": false
@@ -3525,6 +5019,310 @@
         },
         "additionalProperties": false
       },
+      "SessionPrCommentActivity": {
+        "type": "object",
+        "required": ["id", "createdAt"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "author": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "excerpt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrVerification": {
+        "type": "object",
+        "required": ["status", "updatedAt"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "passed_with_findings",
+              "failed",
+              "inconclusive",
+              "incomplete"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "merge_ready",
+              "findings",
+              "blocked",
+              "flaky",
+              "build_failed",
+              "cancelled",
+              "timeout",
+              "infra_error",
+              "skipped",
+              "unavailable",
+              "inconclusive"
+            ]
+          },
+          "headSha": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{7,64}$"
+          },
+          "assertionsPassed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "assertionsFailed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "assertionsTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "commentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "dependentRequired": {
+          "assertionsPassed": ["assertionsFailed", "assertionsTotal"],
+          "assertionsFailed": ["assertionsPassed", "assertionsTotal"],
+          "assertionsTotal": ["assertionsPassed", "assertionsFailed"]
+        },
+        "additionalProperties": false
+      },
+      "SessionPrActivity": {
+        "type": "object",
+        "required": ["observedAt"],
+        "properties": {
+          "observedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "commentsObservedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "headSha": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{7,64}$"
+          },
+          "inboxAttention": {
+            "type": "object",
+            "description": "Advisory PR attention snapshot, not an execution or approval signal. Incomplete or expired evidence cannot establish resolution.",
+            "additionalProperties": false,
+            "required": [
+              "headSha",
+              "observedAt",
+              "validUntil",
+              "complete",
+              "reasons"
+            ],
+            "properties": {
+              "headSha": { "type": "string", "pattern": "^[0-9a-fA-F]{7,64}$" },
+              "observedAt": { "type": "string", "format": "date-time" },
+              "validUntil": { "type": "string", "format": "date-time" },
+              "complete": { "type": "boolean" },
+              "reasons": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "key", "state", "evidence"],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": ["review", "thread", "ci", "conflict", "behind"]
+                    },
+                    "key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": ["action", "waiting", "unknown", "cleared"]
+                    },
+                    "evidence": {
+                      "type": "string",
+                      "enum": [
+                        "rerequested",
+                        "head_updated",
+                        "prior_review",
+                        "changes_requested",
+                        "recheck_requested",
+                        "review_resolved",
+                        "unresolved",
+                        "threads_resolved",
+                        "checks_failed",
+                        "checks_passed",
+                        "checks_pending",
+                        "conflicting",
+                        "mergeable",
+                        "behind",
+                        "up_to_date",
+                        "incomplete"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "isDraft": {
+            "type": "boolean"
+          },
+          "mergeable": {
+            "type": "string",
+            "enum": ["mergeable", "conflicting", "unknown"]
+          },
+          "mergeStateStatus": {
+            "type": "string",
+            "enum": [
+              "behind",
+              "blocked",
+              "clean",
+              "dirty",
+              "draft",
+              "has_hooks",
+              "unknown",
+              "unstable"
+            ]
+          },
+          "checks": {
+            "type": "string",
+            "enum": ["none", "passing", "failing", "pending"]
+          },
+          "failingChecks": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "failingChecksTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "pendingChecks": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "pendingChecksTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "reviewDecision": {
+            "type": "string",
+            "enum": ["approved", "changes_requested", "review_required"]
+          },
+          "approvedBy": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "approvedByTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "changesRequestedBy": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "changesRequestedByTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "latestComment": {
+            "$ref": "#/components/schemas/SessionPrCommentActivity"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/SessionPrVerification"
+          },
+          "unresolvedReviewThreads": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "unresolvedReviewThreadsTruncated": {
+            "type": "boolean",
+            "const": true
+          },
+          "unresolvedReviewThreadAuthors": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "items": {
+              "$ref": "#/components/schemas/SessionPrUnresolvedReviewThreadAuthor"
+            }
+          },
+          "unresolvedReviewThreadAuthorsTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrUnresolvedReviewThreadAuthor": {
+        "type": "object",
+        "required": ["author", "count"],
+        "properties": {
+          "author": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        },
+        "additionalProperties": false
+      },
       "SessionPr": {
         "type": "object",
         "required": ["number", "url"],
@@ -3542,12 +5340,59 @@
             "type": "string",
             "enum": ["open", "merged", "closed"]
           },
+          "source": {
+            "type": "string",
+            "enum": ["create", "worktree", "review"]
+          },
+          "role": {
+            "type": "string",
+            "enum": ["review", "verify", "fix"]
+          },
+          "activity": {
+            "$ref": "#/components/schemas/SessionPrActivity"
+          },
           "issues": {
             "type": "array",
             "maxItems": 10,
             "items": {
               "$ref": "#/components/schemas/SessionIssue"
             }
+          },
+          "dependsOnPrs": {
+            "description": "Explicit upstream of this delivery PR. The canonical HTTPS pull URL must match the number and must not identify the delivery itself.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["number", "url"],
+              "properties": {
+                "number": { "type": "integer", "minimum": 1 },
+                "url": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "pattern": "^https://[\\w.-]+(:[0-9]+)?/[\\w.-]+/[\\w.-]+/pull/[1-9][0-9]*$"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "dependsOnPrsUpdatedAt": {
+            "description": "Last explicit dependency set/clear write time; orders dependency state across stale snapshots.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "headRefName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Head branch snapshotted by the daemon refresh sweep; absent on bindings persisted before branch refs were recorded and on entries the sweep could not list."
+          },
+          "baseRefName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Base branch the PR targets — the upstream a stacked PR builds on. Same absence semantics as headRefName."
           }
         },
         "additionalProperties": false
@@ -3567,6 +5412,10 @@
             "items": {
               "$ref": "#/components/schemas/SessionPr"
             }
+          },
+          "unboundPr": {
+            "$ref": "#/components/schemas/SessionPr",
+            "description": "Present when an `unbindPr` request matched and removed a binding; omitted when no binding matched."
           }
         },
         "additionalProperties": false
@@ -3591,6 +5440,16 @@
           }
         },
         "additionalProperties": true
+      },
+      "SessionRetryNowResult": {
+        "type": "object",
+        "required": ["skipped"],
+        "properties": {
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "PendingInteraction": {
         "type": "object",
@@ -3716,6 +5575,10 @@
           "hasActivePrompt": {
             "type": "boolean"
           },
+          "hasActiveSideRequest": {
+            "type": "boolean",
+            "description": "A shell or other side request is currently running in the session. Absent when none is active; never false."
+          },
           "activeWorkState": {
             "type": "string",
             "enum": ["active", "idle", "unknown", "unsupported"]
@@ -3752,6 +5615,38 @@
               }
             }
           },
+          "retryStatus": {
+            "type": "object",
+            "required": ["attempt", "maxRetries", "delayMs", "retryAt"],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "retryAt": {
+                "type": "number"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["http", "rate_limit"]
+              },
+              "errorMessage": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
           "pendingInteractions": {
             "type": "array",
             "items": {
@@ -3770,9 +5665,23 @@
               },
               "branch": {
                 "type": "string"
+              },
+              "dependsOnSessionIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Read-only stack metadata persisted with the worktree binding."
               }
             },
             "additionalProperties": false
+          },
+          "dependsOnSessionIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Read-only stack metadata: the sessions this one builds on, lifted from the worktree binding. Never orders or blocks execution."
           },
           "branch": {
             "type": "object",
@@ -3833,30 +5742,22 @@
               "$ref": "#/components/schemas/PromptContentBlock"
             }
           },
-          "pinSkills": {
-            "type": "boolean",
-            "x-qwen-capability": "turn_skill_file_snapshot",
-            "description": "Retain the admitted turn's managed Skill files."
-          },
-          "requireSessionSkillEffects": {
-            "type": "boolean",
-            "x-qwen-capability": "turn_skill_session_effects_check",
-            "description": "With pinSkills, reject before admission if a captured managed Skill requires unsupported session-scoped effects."
-          },
           "pinExtensions": {
             "type": "boolean",
             "x-qwen-capability": "turn_extension_store_lease",
-            "description": "With pinSkills and expectedExtensionGeneration, hold the managed extension store during this turn."
+            "description": "Reserve expectedExtensionGeneration while Skills use their installed paths. Requires turn_extension_lease_only and turn_extension_store_lease."
           },
           "expectedExtensionGeneration": {
             "type": "integer",
             "minimum": 0,
             "description": "The verified workspace extension generation to reserve. Requires pinExtensions."
           },
-          "expectedSkillDigest": {
+          "promptId": {
             "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "Expected admitted Skill file digest. Requires pinSkills."
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "x-qwen-capability": "caller_prompt_id",
+            "description": "Fresh lowercase UUID v4 per logical turn. Check caller_prompt_id before sending. Omit idempotencyKey or set it to the same value. Receipt replay and historical conflict detection are bounded."
           },
           "idempotencyKey": {
             "type": "string",
@@ -3930,19 +5831,10 @@
           "eventEpoch": {
             "type": "string"
           },
-          "sessionSkillEffectsChecked": {
-            "const": true,
-            "description": "The runtime checked the admitted Skill snapshot for unsupported session-scoped effects."
-          },
           "extensionGeneration": {
             "type": "integer",
             "minimum": 0,
             "description": "The extension store generation reserved before admission."
-          },
-          "skillDigest": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "The admitted skill-file snapshot digest."
           },
           "deduplicated": {
             "type": "boolean",
@@ -4547,6 +6439,543 @@
         },
         "additionalProperties": false,
         "description": "Body schema for the separately documented standalone_sessions_v1 lifecycle. startupConfig additionally requires session_startup_config."
+      },
+      "GitHubPrVerificationReport": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "createdAt",
+          "author",
+          "status",
+          "matchesHead",
+          "summaryMarkdown",
+          "truncated"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "url": { "type": "string" },
+          "createdAt": { "type": "string" },
+          "author": { "type": "string" },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "passed_with_findings",
+              "failed",
+              "inconclusive",
+              "incomplete"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "merge_ready",
+              "findings",
+              "blocked",
+              "flaky",
+              "build_failed",
+              "cancelled",
+              "timeout",
+              "infra_error",
+              "skipped",
+              "unavailable",
+              "inconclusive"
+            ]
+          },
+          "headSha": { "type": "string" },
+          "matchesHead": { "type": "boolean" },
+          "assertionsSummary": { "type": "string" },
+          "targetedGatesSummary": { "type": "string" },
+          "flakinessGateSummary": { "type": "string" },
+          "summaryMarkdown": { "type": "string" },
+          "findingsMarkdown": { "type": "string" },
+          "truncated": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "GitHubPrThreadComment": {
+        "type": "object",
+        "required": ["id", "url", "createdAt", "author", "body", "truncated"],
+        "properties": {
+          "id": { "type": "string" },
+          "url": { "type": "string" },
+          "createdAt": { "type": "string" },
+          "author": { "type": "string" },
+          "body": { "type": "string" },
+          "truncated": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "GitHubPrUnresolvedThread": {
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "line",
+          "isOutdated",
+          "url",
+          "commentCount",
+          "firstComment"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "path": { "type": "string" },
+          "line": { "type": ["integer", "null"], "minimum": 1 },
+          "isOutdated": { "type": "boolean" },
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "suggestion"]
+          },
+          "url": { "type": "string" },
+          "commentCount": { "type": "integer", "minimum": 1 },
+          "firstComment": {
+            "$ref": "#/components/schemas/GitHubPrThreadComment"
+          },
+          "latestComment": {
+            "$ref": "#/components/schemas/GitHubPrThreadComment"
+          }
+        },
+        "additionalProperties": false
+      },
+      "GitHubPrRecentComment": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "author",
+          "createdAt",
+          "url",
+          "body",
+          "truncated"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": {
+            "type": "string",
+            "enum": ["verify", "review", "comment"]
+          },
+          "author": { "type": "string" },
+          "createdAt": { "type": "string" },
+          "url": { "type": "string" },
+          "reviewState": { "type": "string" },
+          "body": { "type": "string" },
+          "truncated": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "GitHubPrDiscussion": {
+        "type": "object",
+        "required": [
+          "number",
+          "title",
+          "url",
+          "state",
+          "headSha",
+          "observedAt",
+          "verificationReportWindowTruncated",
+          "unresolvedThreads",
+          "totalUnresolvedThreads",
+          "unresolvedThreadsTruncated",
+          "unresolvedThreadsWindowTruncated",
+          "recentComments",
+          "recentCommentsTruncated"
+        ],
+        "properties": {
+          "number": { "type": "integer", "minimum": 1 },
+          "title": { "type": "string" },
+          "url": { "type": "string" },
+          "state": {
+            "type": "string",
+            "enum": ["open", "closed", "merged"]
+          },
+          "headSha": { "type": "string" },
+          "reviewDecision": {
+            "type": "string",
+            "enum": ["approved", "changes_requested", "review_required"]
+          },
+          "observedAt": { "type": "string" },
+          "verificationReport": {
+            "$ref": "#/components/schemas/GitHubPrVerificationReport"
+          },
+          "verificationReportWindowTruncated": { "type": "boolean" },
+          "unresolvedThreads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitHubPrUnresolvedThread"
+            }
+          },
+          "totalUnresolvedThreads": { "type": "integer", "minimum": 0 },
+          "unresolvedThreadsTruncated": { "type": "boolean" },
+          "unresolvedThreadsWindowTruncated": { "type": "boolean" },
+          "recentComments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitHubPrRecentComment"
+            }
+          },
+          "recentCommentsTruncated": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "GitHubPrDiscussionResponse": {
+        "type": "object",
+        "required": ["v", "workspaceCwd", "available"],
+        "properties": {
+          "v": { "const": 1 },
+          "workspaceCwd": { "type": "string" },
+          "available": { "type": "boolean" },
+          "discussion": {
+            "$ref": "#/components/schemas/GitHubPrDiscussion"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionReportDocument": {
+        "type": "object",
+        "description": "Versioned v1 analysis report snapshot validated by web-templates.",
+        "required": [
+          "schemaVersion",
+          "id",
+          "revision",
+          "title",
+          "description",
+          "createdAt",
+          "updatedAt",
+          "blocks"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "id": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "title": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "description": {
+            "$ref": "#/components/schemas/SessionReportText"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/SessionReportTimestamp"
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/SessionReportTimestamp"
+          },
+          "blocks": {
+            "type": "array",
+            "maxItems": 30,
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SessionReportTextBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionReportTableBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionReportChartBlock"
+                }
+              ]
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionReportSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "document"],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "document": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionReportDocument"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SessionReportSaveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedRevision", "document"],
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "document": {
+            "$ref": "#/components/schemas/SessionReportDocument"
+          }
+        }
+      },
+      "SessionReportRevisionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedRevision"],
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "SessionReportDeleteRequest": {
+        "description": "Choose exactly one request form. Explicit discard applies only to recoverable unreadable drafts.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SessionReportRevisionRequest"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["discard"],
+            "properties": {
+              "discard": {
+                "type": "boolean",
+                "const": true
+              }
+            }
+          }
+        ]
+      },
+      "SessionReportText": {
+        "type": "string",
+        "maxLength": 4000
+      },
+      "SessionReportVisibleText": {
+        "type": "string",
+        "maxLength": 4000,
+        "pattern": "[^\\s\\p{Cc}\\p{Cf}\\p{Default_Ignorable_Code_Point}\\u2800]"
+      },
+      "SessionReportTimestamp": {
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{3})?Z$"
+      },
+      "SessionReportScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sourceType",
+          "selection",
+          "capturedAt",
+          "actualRows",
+          "actualColumns",
+          "availableRows",
+          "availableColumns",
+          "sampled",
+          "truncated"
+        ],
+        "properties": {
+          "sourceType": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "capturedAt": {
+            "$ref": "#/components/schemas/SessionReportTimestamp"
+          },
+          "actualRows": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "actualColumns": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "availableRows": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "availableColumns": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sampled": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SessionReportTextBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "type", "text"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "title": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "type": {
+            "type": "string",
+            "const": "text"
+          },
+          "text": {
+            "$ref": "#/components/schemas/SessionReportText"
+          }
+        }
+      },
+      "SessionReportTableBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "type", "scope", "columns", "rows"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "title": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "type": {
+            "type": "string",
+            "const": "table"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SessionReportScope"
+          },
+          "columns": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/SessionReportColumn"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SessionReportText"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "SessionReportColumn": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "label"],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "label": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          }
+        }
+      },
+      "SessionReportChartBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "type", "scope", "alt", "image"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "title": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "type": {
+            "type": "string",
+            "const": "chart"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SessionReportScope"
+          },
+          "alt": {
+            "$ref": "#/components/schemas/SessionReportVisibleText"
+          },
+          "image": {
+            "$ref": "#/components/schemas/SessionReportPng"
+          }
+        }
+      },
+      "SessionReportPng": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "dataUri"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "png-data-uri"
+          },
+          "dataUri": {
+            "type": "string",
+            "pattern": "^data:image/png;base64,",
+            "maxLength": 699074
+          }
+        }
+      },
+      "SessionReportPreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "html"],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "html": {
+            "type": "string"
+          }
+        }
       }
     }
   }

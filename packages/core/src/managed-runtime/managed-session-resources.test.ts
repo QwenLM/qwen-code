@@ -16,7 +16,10 @@ import {
   LocalManagedSessionResourceStore,
   MANAGED_SESSION_RESOURCE_LIMITS,
 } from './managed-session-resources.js';
-import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import {
+  ManagedSessionResourceUnreadableError,
+  type ManagedSessionDurableRef,
+} from './managed-session-records.js';
 import { UNVERIFIABLE_IDENTITY_CODE } from '../utils/no-follow-open.js';
 
 type DirectorySyncFault = (Error & NodeJS.ErrnoException) | null;
@@ -242,9 +245,9 @@ describe('managed session resource store', () => {
       'tampered',
       'utf8',
     );
-    await expect(store.read(ref)).rejects.toThrow(
-      /does not match its recorded digest/,
-    );
+    const failure = await store.read(ref).catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(ManagedSessionResourceUnreadableError);
+    expect(String(failure)).toMatch(/does not match its recorded digest/);
   });
 
   it('rejects content whose length changed', async () => {
@@ -258,9 +261,9 @@ describe('managed session resource store', () => {
       'short',
       'utf8',
     );
-    await expect(store.read(ref)).rejects.toThrow(
-      /on disk where 8 was recorded/,
-    );
+    const failure = await store.read(ref).catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(ManagedSessionResourceUnreadableError);
+    expect(String(failure)).toMatch(/on disk where 8 was recorded/);
   });
 
   it('rejects content truncated after it was read', async () => {
@@ -275,9 +278,9 @@ describe('managed session resource store', () => {
       close: async () => undefined,
     });
     try {
-      await expect(store.read(ref)).rejects.toThrow(
-        /is 5 bytes where 8 was recorded/,
-      );
+      const failure = await store.read(ref).catch((cause: unknown) => cause);
+      expect(failure).toBeInstanceOf(ManagedSessionResourceUnreadableError);
+      expect(String(failure)).toMatch(/is 5 bytes where 8 was recorded/);
     } finally {
       noFollowFault.override = null;
     }
@@ -297,9 +300,9 @@ describe('managed session resource store', () => {
       close: async () => undefined,
     });
     try {
-      await expect(store.read(ref)).rejects.toThrow(
-        /changed while it was being read/,
-      );
+      const failure = await store.read(ref).catch((cause: unknown) => cause);
+      expect(failure).not.toBeInstanceOf(ManagedSessionResourceUnreadableError);
+      expect(String(failure)).toMatch(/changed while it was being read/);
     } finally {
       noFollowFault.override = null;
     }
@@ -314,7 +317,9 @@ describe('managed session resource store', () => {
       byteLength: 1,
       digest: 'a'.repeat(64),
     };
-    await expect(store.read(ref)).rejects.toThrow(/is not present for session/);
+    const failure = await store.read(ref).catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(ManagedSessionResourceUnreadableError);
+    expect(String(failure)).toMatch(/is not present for session/);
   });
 
   it('refuses a kind or resource id that escapes its directory', async () => {

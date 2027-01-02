@@ -4,24 +4,27 @@ import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
 
 // jsdom computes no CSS cascade, so pin the stylesheet source instead. These
-// surfaces render LTR-indexed code — terminal output, unified-diff rows and
-// the minigame board — and must not inherit the Arabic shell's RTL direction:
-// RTL would right-align output and reorder it through bidi, swap the diff
-// lineNo/marker/content columns, and mirror the game grid against its arrow
-// keys. Each rule below carries an explicit `direction: ltr`; dropping it
+// surfaces render LTR-indexed code — terminal output and unified-diff rows —
+// and must not inherit the Arabic shell's RTL direction: RTL would right-align
+// output and reorder it through bidi, or swap the diff lineNo/marker/content
+// columns. Each rule below carries an explicit `direction: ltr`; dropping it
 // reopens the corresponding RTL defect with no other test signal.
 const LTR_CODE_SURFACES: Array<[string, string]> = [
-  ['./WaitingMinigame.module.css', '.cells'],
   ['./messages/UserShellMessage.module.css', '.output'],
   ['./messages/UserShellMessage.module.css', '.command'],
   ['./messages/PlanExecutionView.module.css', '.dagCanvas'],
   ['./messages/tools/DiffView.module.css', '.line'],
-  ['./messages/TasksStatusMessage.module.css', '.shellOutput'],
-  ['./messages/TasksStatusMessage.module.css', '.monitorCommand'],
+  ['./tasks/tasks-detail.module.css', '.outputPre'],
+  ['./tasks/tasks-detail.module.css', '.commandBlock'],
+  ['./tasks/tasks-detail.module.css', '.childCommand'],
+  ['./tasks/tasks-detail.module.css', '.eventLine'],
   ['./messages/ToolApproval.module.css', '.codeBlock'],
-  ['./dialogs/GitDiffDialog.module.css', '.diffLine'],
+  ['./changes/GitDiffHunks.module.css', '.diffLine'],
+  ['./pr-panel/PrPanelFileDiff.module.css', '.diffScroll'],
+  ['./pr-panel/PrPanelFileDiff.module.css', '.diffLine'],
   ['./dialogs/DaemonStatusDialog.module.css', '.slowRoutesRoute'],
   ['./dialogs/DaemonStatusDialog.module.css', '.diskMountPath'],
+  ['./dialogs/worktree-cleanup/WorktreeCleanup.module.css', '.previewItemPath'],
   [
     './artifacts/ArtifactPanel.module.css',
     '.codeMirrorDiff :global(.cm-editor)',
@@ -39,7 +42,8 @@ const LTR_CODE_SURFACES: Array<[string, string]> = [
 // identifying the render, and how many such renders must carry the pin — so
 // pinning a localized sibling fails here too.
 const LTR_MACHINE_RENDERS: Array<[string, string, string, number]> = [
-  ['./messages/TasksStatusMessage.tsx', 'div', 'shellFieldValue', 2],
+  ['./tasks/ShellTaskDetail.tsx', 'div', 'fieldValue', 2],
+  ['./tasks/MonitorTaskDetail.tsx', 'div', 'fieldValue', 1],
   ['./messages/MemoryMessage.tsx', 'div', 'detailPath', 1],
   ['./messages/ModelManagementSection.tsx', 'bdi', 'modelId', 1],
   ['./messages/ModelManagementSection.tsx', 'bdi', 'modelBaseUrl', 1],
@@ -183,12 +187,6 @@ describe('RTL shell keeps code surfaces LTR', () => {
   // The sibling localized renders of the same shared classes must stay
   // unpinned, or an Arabic placeholder would be forced LTR.
   it('leaves the localized siblings of the shared machine classes unpinned', () => {
-    expect(
-      directions(
-        './messages/TasksStatusMessage.module.css',
-        '.shellFieldValue',
-      ),
-    ).toEqual([]);
     expect(
       directions('./messages/tools/ToolChrome.module.css', '.shellFailure'),
     ).toEqual([]);

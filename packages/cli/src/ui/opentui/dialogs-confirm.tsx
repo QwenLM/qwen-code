@@ -40,6 +40,7 @@ import {
   type ReactNode,
 } from 'react';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { offersSwitchToDefault } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationPayload,
@@ -65,6 +66,7 @@ import {
 } from './dialogs-shared.js';
 import { renderDiffBody } from './diff-render.js';
 import {
+  CONFIRMATION_MAX_BODY_ROWS,
   headWindowPhysical,
   hiddenLinesLabel,
   hiddenTailLinesLabel,
@@ -96,16 +98,18 @@ import {
 } from '../components/messages/AskUserQuestionDialog.js';
 import type { PendingMcpServer } from '../hooks/useMcpApproval.js';
 import { t } from '../../i18n/index.js';
+import { localizeAutoModeMessage } from '../../i18n/auto-mode.js';
 
 /** Structural mirror of live-session's `WaitingCallInfo` (no import cycle). */
 export interface PendingToolConfirmation {
   callId: string;
   name: string;
   confirmationDetails: ToolCallConfirmationDetails;
+  requestedBy?: string;
 }
 
 /** Max body rows before the tail window truncates (keeps dialogs bounded). */
-const MAX_BODY_ROWS = 20;
+const MAX_BODY_ROWS = CONFIRMATION_MAX_BODY_ROWS;
 
 /**
  * Cells the free-text answer row may draw. ink holds this exact field in a
@@ -308,16 +312,12 @@ export function buildConfirmationPrompt(
   details: SelectableConfirmationDetails,
   isTrustedFolder: boolean,
 ): ConfirmationPrompt {
-  const hideAlways = details.hideAlwaysAllow === true;
+  const hideAlways =
+    details.hideAlwaysAllow === true ||
+    (details.type === 'info' && details.permissionRules?.length === 0);
   const prompt = buildTypePrompt(details, isTrustedFolder && !hideAlways);
 
-  // An AUTO-mode call that fell back to manual confirmation because the
-  // classifier was unavailable offers to leave AUTO mode as part of approving.
-  const reason = details.autoModeFallback?.reason;
-  if (
-    reason === 'classifier_unavailable' ||
-    reason === 'consecutive_unavailable'
-  ) {
+  if (offersSwitchToDefault(details.autoModeFallback)) {
     const cancelIndex = prompt.options.findIndex(
       (option) => option.value === ToolConfirmationOutcome.Cancel,
     );
@@ -618,12 +618,21 @@ export function OpenTuiToolConfirmation(props: OpenTuiToolConfirmationProps) {
     }
   });
 
+  const requestedBy = call.requestedBy && (
+    <box marginBottom={1}>
+      <text fg={C.dim}>
+        {t('Requested by {{agent}}', { agent: call.requestedBy })}
+      </text>
+    </box>
+  );
+
   if (details.type === 'ask_user_question') {
     // ink's ToolConfirmationMessage early-returns this dialog, so neither its
     // border nor the payload title is rendered — the question's own header is
     // the title row.
     return (
       <InlineConfirmation>
+        {requestedBy}
         <AskUserQuestionFlow
           details={details}
           onAnswered={(answers) => {
@@ -641,12 +650,20 @@ export function OpenTuiToolConfirmation(props: OpenTuiToolConfirmationProps) {
   const prompt = buildConfirmationPrompt(details, config.isTrustedFolder());
   return (
     <InlineConfirmation>
+      {requestedBy}
       <box
         flexDirection="column"
         marginLeft={1}
         paddingLeft={1}
         marginBottom={1}
       >
+        {details.autoModeFallback && (
+          <text fg={C.yellow}>
+            {sanitizeTerminalText(
+              `⚠ ${localizeAutoModeMessage(details.autoModeFallback)}`,
+            )}
+          </text>
+        )}
         <ConfirmationBody details={details} />
       </box>
       <box marginBottom={1}>
@@ -1253,7 +1270,7 @@ function AskUserQuestionFlow(props: {
                     cell has nowhere to go, exactly as in ink's fixed-width
                     TextInput. */}
                 {customField.caretInside ? (
-                  <text bg={C.accent}>
+                  <text fg={C.hover} bg={C.accent}>
                     {sanitizeTerminalText(customField.at) || ' '}
                   </text>
                 ) : null}
@@ -1261,7 +1278,9 @@ function AskUserQuestionFlow(props: {
               </>
             ) : (
               <>
-                <text bg={C.accent}>{placeholder.slice(0, 1)}</text>
+                <text fg={C.hover} bg={C.accent}>
+                  {placeholder.slice(0, 1)}
+                </text>
                 <text fg={C.dim}>{placeholder.slice(1)}</text>
               </>
             )}
@@ -1416,6 +1435,7 @@ export function OpenTuiActionConfirmation(
             scrollOffset={select.scrollOffset}
             showNumbers={false}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>
@@ -1448,14 +1468,26 @@ const MCP_APPROVAL_OPTIONS: Array<DialogListItem<McpApprovalChoice>> = [
   { key: 'reject', value: McpApprovalChoice.REJECT },
 ];
 
-function mcpApprovalLabel(choice: McpApprovalChoice): string {
+const MCP_APPROVAL_OPTIONS_AFTER_SAVE_FAILURE: Array<
+  DialogListItem<McpApprovalChoice>
+> = [
+  ...MCP_APPROVAL_OPTIONS,
+  { key: 'skip_for_session', value: McpApprovalChoice.SKIP_FOR_SESSION },
+];
+
+function mcpApprovalLabel(
+  choice: McpApprovalChoice,
+  canSkipForSession: boolean,
+): string {
   switch (choice) {
     case McpApprovalChoice.APPROVE:
       return t('Approve this server');
     case McpApprovalChoice.APPROVE_ALL:
       return t('Approve all pending servers in this workspace');
+    case McpApprovalChoice.SKIP_FOR_SESSION:
+      return t('Keep this server off for this session (esc)');
     default:
-      return t('Reject (esc)');
+      return canSkipForSession ? t('Retry rejection') : t('Reject (esc)');
   }
 }
 
@@ -1469,14 +1501,22 @@ function mcpApprovalLabel(choice: McpApprovalChoice): string {
 export function OpenTuiMcpApprovalDialog(props: OpenTuiMcpApprovalProps) {
   const { server, pendingServers, remaining, onSelect } = props;
   const { width } = useTerminalDimensions();
+  const canSkipForSession = Boolean(server.rejectionSaveError);
+  const items = canSkipForSession
+    ? MCP_APPROVAL_OPTIONS_AFTER_SAVE_FAILURE
+    : MCP_APPROVAL_OPTIONS;
   const select = useDialogSelect<DialogListItem<McpApprovalChoice>>({
-    items: MCP_APPROVAL_OPTIONS,
+    items,
     onSelect: (value) => onSelect(value),
   });
 
   useKeyboard((key) => {
     if (toOriginalKey(key).name === 'escape') {
-      onSelect(McpApprovalChoice.REJECT);
+      onSelect(
+        canSkipForSession
+          ? McpApprovalChoice.SKIP_FOR_SESSION
+          : McpApprovalChoice.REJECT,
+      );
     }
   });
 
@@ -1520,15 +1560,19 @@ export function OpenTuiMcpApprovalDialog(props: OpenTuiMcpApprovalProps) {
               </box>
             ) : null}
           </box>
+          {server.rejectionSaveError ? (
+            <text fg={C.red}>{server.rejectionSaveError}</text>
+          ) : null}
           <DialogSelect
-            items={MCP_APPROVAL_OPTIONS}
+            items={items}
             activeIndex={select.activeIndex}
             scrollOffset={select.scrollOffset}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>
-                {mcpApprovalLabel(item.value)}
+                {mcpApprovalLabel(item.value, canSkipForSession)}
               </text>
             )}
           />
@@ -1607,6 +1651,7 @@ export function OpenTuiProjectHooksApprovalDialog(
             activeIndex={select.activeIndex}
             scrollOffset={select.scrollOffset}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>

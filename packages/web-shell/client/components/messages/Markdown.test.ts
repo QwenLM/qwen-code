@@ -612,8 +612,10 @@ describe('markdown image fallback', () => {
     expect(container.querySelector('img')).toBeNull();
 
     render('![chart](https://example.invalid/b.png)');
+    // Live chat relays remote images same-origin; the retry must surface the
+    // new src through the proxy, not the old failed one.
     expect(container.querySelector('img')?.getAttribute('src')).toBe(
-      'https://example.invalid/b.png',
+      `/image-proxy?url=${encodeURIComponent('https://example.invalid/b.png')}`,
     );
 
     act(() => root.unmount());

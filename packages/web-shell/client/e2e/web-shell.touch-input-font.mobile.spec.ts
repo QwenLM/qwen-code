@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 
 const landscapeTablet = { width: 1024, height: 768 };
 
@@ -50,7 +50,7 @@ for (const entry of ['standalone', 'embedded'] as const) {
   for (const dialog of ['skill', 'runtime'] as const) {
     for (const shadow of [false, true]) {
       const destination = shadow ? 'shadow portal' : 'document portal';
-      test(`${entry} ${dialog} inputs reach 16px in the ${destination} @smoke`, async ({
+      test(`${entry} ${dialog} inputs reach 16px in the ${destination}`, async ({
         page,
       }, testInfo) => {
         await page.setViewportSize(landscapeTablet);
@@ -93,9 +93,7 @@ for (const entry of ['standalone', 'embedded'] as const) {
 test.describe('desktop pointer', () => {
   test.use({ hasTouch: false, isMobile: false, viewport: landscapeTablet });
 
-  test('keeps desktop portal fields at the compact size @smoke', async ({
-    page,
-  }) => {
+  test('keeps desktop portal fields at the compact size', async ({ page }) => {
     await page.goto(harnessUrl('embedded', 'skill', true));
     const input = page.locator(
       '[data-web-shell-portal-root] input[data-slot="input"]:not([type])',

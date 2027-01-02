@@ -708,17 +708,43 @@ describe('CronScheduler', () => {
       expectOnly(fired, { prompt: 'second' });
     });
 
+    it('knows which work chain armed the pending wakeup', () => {
+      expect(scheduler.hasWorkFromChain('chain-1')).toBe(false);
+      const w = scheduler.scheduleWakeup(300, 'check again', 'chain-1');
+      expect(scheduler.hasWorkFromChain('chain-1')).toBe(true);
+      expect(scheduler.hasWorkFromChain('chain-2')).toBe(false);
+      scheduler.cancelWakeup(w.id);
+      expect(scheduler.hasWorkFromChain('chain-1')).toBe(false);
+    });
+
     it('cancelWakeup removes a pending wakeup', () => {
       const fired = collectFires();
+      expect(scheduler.hasPendingWakeups).toBe(false);
       const w = wake(300);
+      expect(scheduler.hasPendingWakeups).toBe(true);
 
       expect(scheduler.cancelWakeup(w.id)).toBe(true);
+      expect(scheduler.hasPendingWakeups).toBe(false);
       expect(scheduler.sessionSize).toBe(0);
       expect(scheduler.hasPendingWork).toBe(false);
 
       scheduler.tick(at(10, 35));
       expect(fired).toHaveLength(0);
       expect(scheduler.cancelWakeup(w.id)).toBe(false);
+    });
+
+    it('clears hasPendingWakeups when a wakeup fires or stop() runs', () => {
+      const fired = collectFires();
+      const w = wake(300);
+      expect(scheduler.hasPendingWakeups).toBe(true);
+      scheduler.tick(new Date(w.scheduledFor));
+      expect(fired).toHaveLength(1);
+      expect(scheduler.hasPendingWakeups).toBe(false);
+
+      wake(300);
+      expect(scheduler.hasPendingWakeups).toBe(true);
+      scheduler.stop();
+      expect(scheduler.hasPendingWakeups).toBe(false);
     });
 
     it('cancels a same-id session cron without selecting its wakeup or durable sibling', () => {
@@ -2973,6 +2999,28 @@ describe('CronScheduler', () => {
       expect(fired).toHaveLength(0);
       // Disk state untouched — the live owner manages this task.
       expect((await readCronTasks(tmpDir))[0]!.lastFiredAt).toBe(createdAt);
+    });
+
+    it.each(['reload', 'tick'])('records expiry on %s', async (mode) => {
+      const task = hourly('report', 'report', hoursAgo(8 * 24), {
+        sessionId: 'session-1',
+        lastFiredAt: mode === 'reload' ? hoursAgo(2) : Date.now(),
+        delivery: dingtalk(),
+      });
+      const fired = await loadStarted([task]);
+      if (mode === 'tick') {
+        expect(fired).toHaveLength(0);
+        scheduler.tick(new Date(nextDurableFireMs(task)! + 1000));
+      }
+      expectOnly(fired, { prompt: 'report' });
+      await waitForEmptyDisk();
+      const recorded = (owner: string, target = dingtalk().target) =>
+        cronTasksFile.isCronDeliveryCurrent(tmpDir, owner, task.id, [target]);
+      expect(await recorded('session-1')).toBe(true);
+      expect(await recorded('session-2')).toBe(false);
+      expect(
+        await recorded('session-1', { ...dingtalk().target, id: 'other' }),
+      ).toBe(false);
     });
 
     it('fires an aged overdue recurring task one final time at load and deletes it', async () => {

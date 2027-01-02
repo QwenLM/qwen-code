@@ -46,7 +46,7 @@ import {
   POWERSHELL_TOOL_NAME,
   WRITE_FILE_TOOL_NAME,
 } from '../../tools/tool-names.js';
-import { buildForkContextMessages } from '../../utils/forkContextUtils.js';
+import { buildForkContextWithInstructionBudget } from '../../utils/forkContextUtils.js';
 import { buildModelProjectionOptions } from '../../utils/modelProjectionOptions.js';
 import { runWithAgentContext } from '../../utils/agentContext.js';
 import { coreEvents } from '../../utils/events.js';
@@ -367,7 +367,7 @@ ${root.sessionIds.map((id) => `- ${id}`).join('\n')}`;
         model: this.config.getModel(),
         promptId: `dream-${root.scope}`,
         systemPrompt: ctx.systemPrompt,
-        forkContextMessages: buildForkContextMessages(
+        ...buildForkContextWithInstructionBudget(
           ctx.messages,
           this.config.getMemoryContextManager?.()?.getUserContext(),
           buildModelProjectionOptions(this.config, this.config.getModel()),

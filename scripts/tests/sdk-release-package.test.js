@@ -971,9 +971,14 @@ if (args[0] === 'view') {
     const workflow = parse(
       readFileSync('.github/workflows/release-sdk.yml', 'utf8'),
     );
-    const publish = workflow.jobs['release-sdk'].steps.find(
-      (s) => s.name === 'Publish @qwen-code/sdk',
-    );
+    const publish =
+      dryRun === 'true'
+        ? workflow.jobs.build.steps.find(
+            (s) => s.name === 'Dry-run npm publish check',
+          )
+        : workflow.jobs.publish.steps.find(
+            (s) => s.name === 'Publish @qwen-code/sdk',
+          );
     const result = spawnSync('bash', ['-eo', 'pipefail', '-c', publish.run], {
       cwd: root,
       encoding: 'utf8',
@@ -983,7 +988,6 @@ if (args[0] === 'view') {
         RUNNER_TEMP: root,
         RELEASE_VERSION: '1.2.3',
         NPM_TAG: 'latest',
-        DRY_RUN: dryRun,
         NPM_CASE: mode,
         LOCAL_INTEGRITY:
           'sha512-' + createHash('sha512').update(bytes).digest('base64'),
@@ -1001,8 +1005,13 @@ if (args[0] === 'view') {
     for (const args of publishes) {
       expect(args[1]).toBe(tarball);
       expect(args).toContain('--ignore-scripts');
-      expect(args).toContain('--provenance');
-      expect(args.includes('--dry-run')).toBe(dryRun === 'true');
+      if (dryRun === 'true') {
+        expect(args).toContain('--dry-run');
+        expect(args).not.toContain('--provenance');
+      } else {
+        expect(args).toContain('--provenance');
+        expect(args).not.toContain('--dry-run');
+      }
     }
     if (dryRun === 'true')
       expect(calls.some((args) => args[0] === 'view')).toBe(false);

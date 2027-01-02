@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
+import { offersSwitchToDefault } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   AgentSideConnection,
@@ -13,6 +15,12 @@ import type {
   RequestPermissionResponse,
   ToolCallContent,
 } from '@agentclientprotocol/sdk';
+import {
+  formatAskUserOptionTitle,
+  uniqueQuestionOptions,
+} from './ask-user-elicitation.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { isStandardAutoModeMessage } from '../../i18n/auto-mode.js';
 
 const basicPermissionOptions = [
   {
@@ -71,15 +79,15 @@ function filterAlwaysAllowOptions(
   const hideAlwaysAllow =
     forceHideAlwaysAllow ||
     confirmation.autoModeFallback !== undefined ||
+    (confirmation.type === 'info' &&
+      confirmation.permissionRules?.length === 0 &&
+      !confirmation.canTrustSkillHooks) ||
     (supportsHideAlwaysAllow(confirmation) &&
       confirmation.hideAlwaysAllow === true);
   const visibleOptions = hideAlwaysAllow
     ? options.filter((option) => option.kind !== 'allow_always')
     : options;
-  if (
-    confirmation.autoModeFallback?.reason !== 'classifier_unavailable' &&
-    confirmation.autoModeFallback?.reason !== 'consecutive_unavailable'
-  ) {
+  if (!offersSwitchToDefault(confirmation.autoModeFallback)) {
     return visibleOptions;
   }
 
@@ -126,23 +134,44 @@ export function interactionMetaFields(
 ): Record<string, unknown> {
   return confirmation.type === 'ask_user_question'
     ? {
-        qwenInteractionKind: 'user_question',
-        qwenQuestions: confirmation.questions,
+        [META_KEYS.interactionKind]: 'user_question',
+        [META_KEYS.questions]: confirmation.questions,
       }
     : {};
 }
 
+export function stripFallbackQuestionData(
+  toolCall: RequestPermissionRequest['toolCall'],
+  structuredQuestions: boolean,
+): void {
+  if (
+    !structuredQuestions &&
+    toolCall._meta?.[META_KEYS.interactionKind] === 'user_question'
+  ) {
+    // Older form clients recognize questions by rawInput or metadata alone.
+    delete toolCall.rawInput;
+    delete toolCall._meta[META_KEYS.questions];
+  }
+}
+
 export function buildPermissionRequestContent(
   confirmation: ToolCallConfirmationDetails,
+  structuredQuestions = false,
 ): ToolCallContent[] {
   const content: ToolCallContent[] = [];
 
   if (confirmation.autoModeFallback) {
+    const { reason, message, detail, inPlan } = confirmation.autoModeFallback;
     content.push({
       type: 'content',
       content: {
         type: 'text',
-        text: confirmation.autoModeFallback.message,
+        text: message,
+        ...(isStandardAutoModeMessage(confirmation.autoModeFallback) && {
+          _meta: {
+            autoModeFallback: { reason, detail, ...(inPlan && { inPlan }) },
+          },
+        }),
       },
     });
   }
@@ -191,6 +220,27 @@ export function buildPermissionRequestContent(
     });
   }
 
+  if (confirmation.type === 'ask_user_question') {
+    const lines = confirmation.questions.map((question) =>
+      [
+        question.question,
+        ...uniqueQuestionOptions(question.options).map(
+          ({ label, description, recommended }) =>
+            `- ${formatAskUserOptionTitle(label, recommended)} — ${description}`,
+        ),
+      ].join('\n'),
+    );
+    if (!structuredQuestions) {
+      lines.push(
+        'To reply in chat, cancel this request and send your answer as a new message.',
+      );
+    }
+    content.push({
+      type: 'content',
+      content: { type: 'text', text: lines.join('\n\n') },
+    });
+  }
+
   return content;
 }
 
@@ -234,19 +284,69 @@ export function requestPermissionWithAbort(
   });
 }
 
+/**
+ * The log-safe ACP channel reduces a rejected permission request to its generic
+ * code label and keeps only the bounded `data.hint`, so the daemon's actionable
+ * reason has to be read back from there. An unguarded channel leaves the reason
+ * inside `message`, where appending it again would duplicate it.
+ */
+export function permissionFailureHint(error: unknown): string {
+  const shape = error as
+    | { message?: string; data?: { hint?: string } }
+    | null
+    | undefined;
+  const hint = shape?.data?.hint;
+  if (typeof hint !== 'string' || hint.length === 0) return '';
+  return shape?.message?.includes(hint) ? '' : `: ${hint}`;
+}
+
 export function resolvePermissionOutcome(
-  response: RequestPermissionResponse,
+  response: RequestPermissionResponse & { answers?: Record<string, string> },
   offeredOptions: readonly PermissionOption[],
-): ToolConfirmationOutcome {
+  confirmation: ToolCallConfirmationDetails,
+): {
+  outcome: ToolConfirmationOutcome;
+  answers?: Record<string, string>;
+  planApprovalId?: string;
+  grantSessionAccess?: boolean;
+} {
   if (response.outcome.outcome === 'cancelled') {
-    return ToolConfirmationOutcome.Cancel;
+    return { outcome: ToolConfirmationOutcome.Cancel };
   }
 
   const optionId = response.outcome.optionId;
-  if (!offeredOptions.some((option) => option.optionId === optionId)) {
+  const index = offeredOptions.findIndex(
+    (option) => option.optionId === optionId,
+  );
+  if (index === -1) {
     throw new Error(
       `Permission response selected unoffered option: ${optionId}`,
     );
+  }
+  if (confirmation.type === 'plan' && optionId === 'execute_in_sub_session') {
+    const planApprovalId = response._meta?.['planApprovalId'];
+    if (typeof planApprovalId !== 'string' || !planApprovalId) {
+      throw new Error('Missing sub-session plan approval.');
+    }
+    return { outcome: ToolConfirmationOutcome.RestorePrevious, planApprovalId };
+  }
+  if (
+    optionId === 'allow_session_workspace' ||
+    optionId === 'allow_session_directory'
+  ) {
+    return {
+      outcome: ToolConfirmationOutcome.ProceedOnce,
+      grantSessionAccess: true,
+    };
+  }
+  if (
+    confirmation.type === 'ask_user_question' &&
+    optionId.startsWith('question:')
+  ) {
+    return {
+      outcome: ToolConfirmationOutcome.ProceedOnce,
+      answers: { '0': confirmation.questions[0].options[index].label },
+    };
   }
   if (
     !Object.values(ToolConfirmationOutcome).includes(
@@ -255,13 +355,20 @@ export function resolvePermissionOutcome(
   ) {
     throw new Error(`Permission response selected invalid option: ${optionId}`);
   }
-  return optionId as ToolConfirmationOutcome;
+  return {
+    outcome: optionId as ToolConfirmationOutcome,
+    answers:
+      optionId === ToolConfirmationOutcome.ProceedOnce
+        ? response.answers
+        : undefined,
+  };
 }
 
 export function toPermissionOptions(
   confirmation: ToolCallConfirmationDetails,
   forceHideAlwaysAllow = false,
   persistencePolicy?: PermissionPersistencePolicy,
+  structuredQuestions = false,
 ): PermissionOption[] {
   switch (confirmation.type) {
     case 'edit':
@@ -349,6 +456,15 @@ export function toPermissionOptions(
           name: `Yes, restore previous mode (${confirmation.prePlanMode ?? 'default'})`,
           kind: 'allow_once',
         },
+        ...(confirmation.canExecuteInSubSession
+          ? [
+              {
+                optionId: 'execute_in_sub_session',
+                name: 'Implement in a new sub-session with only the plan',
+                kind: 'allow_once' as const,
+              },
+            ]
+          : []),
         {
           optionId: ToolConfirmationOutcome.ProceedAlways,
           name: 'Yes, and auto-accept edits',
@@ -366,6 +482,27 @@ export function toPermissionOptions(
         },
       ];
     case 'ask_user_question':
+      if (!structuredQuestions) {
+        const [question] = confirmation.questions;
+        const cancel: PermissionOption = {
+          optionId: ToolConfirmationOutcome.Cancel,
+          name: 'Cancel (reply in chat)',
+          kind: 'reject_once',
+        };
+        if (confirmation.questions.length !== 1 || question.multiSelect) {
+          return [cancel];
+        }
+        return [
+          ...question.options.map(
+            ({ label }): PermissionOption => ({
+              optionId: `question:${randomUUID()}`,
+              name: label.trim() === cancel.name ? `Answer “${label}”` : label,
+              kind: 'allow_once',
+            }),
+          ),
+          cancel,
+        ];
+      }
       return [
         {
           optionId: ToolConfirmationOutcome.ProceedOnce,

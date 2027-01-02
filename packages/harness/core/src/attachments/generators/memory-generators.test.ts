@@ -434,6 +434,7 @@ describe('getRelevantMemoriesAttachments()', () => {
     // Injected content has the frontmatter block removed, body preserved.
     expect(first[0]?.files[0]?.content).toBe('# Rule\nBody v1\n');
     expect(first[0]?.files[0]?.content).not.toContain('paths:');
+    expect(first[0]?.files[0]?.ruleGlobs).toEqual(['src/x']);
 
     // readFileState seeded with RAW disk bytes + isPartialView (injected ≠ disk).
     expect(ctx.readFileState.get(rulePath)).toMatchObject({

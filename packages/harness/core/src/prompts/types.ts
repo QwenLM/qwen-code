@@ -119,6 +119,7 @@ export interface SessionGuidanceInput extends PromptBundleSectionInput {
   computeForBundle(
     bundle: PromptBundle,
     skillApplicabilityGuidance?: boolean,
+    agentExplicitRequestGuidance?: boolean,
   ): string | null | Promise<string | null>;
 }
 
@@ -149,6 +150,8 @@ export interface PromptAssemblyContext {
   readonly frontendGuidance?: { readonly text?: string };
   /** 按本轮实际模型解析的 Skill 适用性判断指导，缺省关闭。 */
   readonly skillApplicabilityGuidance?: boolean;
+  /** 按本轮实际模型解析的 Agent 显式请求约束，缺省关闭。 */
+  readonly agentExplicitRequestGuidance?: boolean;
 }
 
 export interface PromptSectionDescriptor {

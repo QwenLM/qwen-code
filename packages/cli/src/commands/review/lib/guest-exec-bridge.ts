@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
@@ -996,7 +997,7 @@ export function executeViaGuestBridgeSync(
   const deadlineMs = Math.max(1, Math.round(request.timeoutMs));
 
   const r = spawnSync(
-    process.execPath,
+    getJsInterpreterCommand(import.meta.url).command,
     [
       '--input-type=module',
       '-e',
@@ -1236,7 +1237,7 @@ export function closeGuestSessionSync(
       encodeFrame('C', closePayload),
     ]);
     const r = spawnSync(
-      process.execPath,
+      getJsInterpreterCommand(import.meta.url).command,
       [
         '--input-type=module',
         '-e',

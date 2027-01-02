@@ -583,6 +583,13 @@ public class ManagedAutomationService {
             "automation_mode_disabled", "automation_gate_unsupported",
             "automation_gate_invalid");
 
+    // The holder channel refuses with these before any Harness receives the
+    // operation: the placement moved or lapsed, for example after a crashed
+    // Harness's last poll took the claim. The same key reaches the next
+    // holder, so the caller must not read a final 409.
+    private static final Set<String> UNDELIVERED = Set.of(
+            "harness_placement_changed", "harness_placement_released");
+
     /**
      * The relay of a claimed mutation. Only a refusal in
      * {@link #PRE_COMMIT_REFUSALS} — the funnel's business answers that
@@ -620,7 +627,7 @@ public class ManagedAutomationService {
     }
 
     /** The answer to an operation whose outcome the Harness did not settle. */
-    private static RuntimeException unobtained(RuntimeException error) {
+    static RuntimeException unobtained(RuntimeException error) {
         if (error instanceof HarnessHttpFailure refusal) {
             return translate(refusal);
         }
@@ -629,7 +636,9 @@ public class ManagedAutomationService {
                     "automation_unavailable",
                     "The Hosted Harness is not available.");
         }
-        if (error instanceof HarnessFailure || error instanceof HarnessClaimWait) {
+        if (error instanceof HarnessFailure || error instanceof HarnessClaimWait
+                || error instanceof ManagedAgentException refused
+                        && UNDELIVERED.contains(refused.getCode())) {
             return new ManagedAgentException(503,
                     "automation_operation_unknown",
                     "The Hosted Harness answer was lost; retry the same key.");
@@ -643,9 +652,8 @@ public class ManagedAutomationService {
      */
     private long claimForManualRun(String tenantId, String automationId) {
         for (int attempt = 0; attempt < 40; attempt++) {
-            long now = clock.get();
             long fence = ledger.claim(tenantId, automationId, owner,
-                    now + settings.getLease().toMillis(), now);
+                    settings.getLease().toMillis(), clock.get());
             if (fence >= 0) {
                 return fence;
             }

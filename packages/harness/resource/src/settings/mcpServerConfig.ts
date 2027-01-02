@@ -7,7 +7,7 @@
 
 import type { MCPOAuthConfig } from './settingsValueTypes.js';
 import type { AuthProviderType } from './settingsEnums.js';
-import type { McpMarketplaceMetadata } from '../resource/marketplaceMetadata.js';
+import type { McpMarketplaceMetadata } from '../resource/kinds/general/marketplaceMetadata.js';
 
 // Structural settings view; constructors and SDK helpers remain in Core.
 // Keep runtime ownership fields aligned with Core's McpPluginOwner; this
@@ -16,6 +16,7 @@ export interface McpPluginOwner {
   name: string;
   path: string;
   id: string;
+  projectDirectory?: string;
   version?: string;
   mcpServers?: Record<string, MCPServerConfig>;
 }

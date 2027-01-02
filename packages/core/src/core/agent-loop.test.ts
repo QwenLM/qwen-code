@@ -1015,6 +1015,38 @@ describe('runToolBatch', () => {
     expect(result.responses?.every(({ record }) => !record)).toBe(true);
   });
 
+  it('marks the final tool result as a recovery boundary only for a plan handoff', async () => {
+    for (const [name, terminateTurn] of [
+      ['exit_plan_mode', false],
+      ['exit_plan_mode', true],
+      ['propose_goal', true],
+    ] as const) {
+      const { client } = fakeClient([]);
+      const { config, recordToolResult } = fakeConfig();
+      const result = await runToolBatch(
+        [toolRequest('first', name), toolRequest('sibling')],
+        {
+          config,
+          client,
+          signal: new AbortController().signal,
+          duplicates: duplicates(),
+          executor: fakeExecutor((req) =>
+            okResponse(req, {
+              terminateTurn: terminateTurn && req.callId === 'first',
+            }),
+          ).executor,
+        },
+      );
+      expect(result.stop === 'tool_ended_turn').toBe(terminateTurn);
+      expect(recordToolResult.mock.calls[0][2]).toBeUndefined();
+      expect(recordToolResult.mock.calls[1][2]).toEqual(
+        name === 'exit_plan_mode' && terminateTurn
+          ? { subtype: 'tool_loop_end' }
+          : undefined,
+      );
+    }
+  });
+
   it('leaves recording to the surface when it defers it', async () => {
     const { client } = fakeClient([]);
     const { config, recordToolResult } = fakeConfig();
@@ -1090,6 +1122,139 @@ describe('createSchedulerExecutor', () => {
       'probe output',
     );
     expect(outputs).toContainEqual(['exec-1', 'probing']);
+  }, 20_000);
+
+  /** Called without `url`, it fails validation the same way every time. */
+  const fetchProbe = () =>
+    new MockTool({
+      name: 'fetch_probe',
+      kind: Kind.Read,
+      params: {
+        type: 'object',
+        properties: { url: { type: 'string' } },
+        required: ['url'],
+        additionalProperties: false,
+      },
+      execute: async () => ({ llmContent: 'ok', returnDisplay: 'ok' }),
+    });
+
+  it('counts a repeated validation failure across batches', async () => {
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.YOLO,
+      chatRecording: false,
+      targetDir: '/tmp',
+      cwd: '/tmp',
+    });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    registry.registerTool(fetchProbe());
+    const executor = createSchedulerExecutor(config);
+    const flagged: boolean[] = [];
+
+    for (const callId of ['retry-1', 'retry-2', 'retry-3']) {
+      const [completed] = await executor.run(
+        [toolRequest(callId, 'fetch_probe')],
+        new AbortController().signal,
+        { beforeLaunch: () => true, output: () => {} },
+      );
+      flagged.push(
+        completed.response.error?.message.includes('RETRY LOOP DETECTED') ??
+          false,
+      );
+    }
+
+    expect(flagged).toEqual([false, false, true]);
+  });
+
+  it('starts the count again after a batch without the failing tool', async () => {
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.YOLO,
+      chatRecording: false,
+      targetDir: '/tmp',
+      cwd: '/tmp',
+    });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    registry.registerTool(fetchProbe());
+    registry.registerTool(
+      new MockTool({
+        name: 'read_probe',
+        kind: Kind.Read,
+        params: { type: 'object', additionalProperties: false },
+        execute: async () => ({ llmContent: 'read', returnDisplay: 'read' }),
+      }),
+    );
+    const executor = createSchedulerExecutor(config);
+    const flagged: boolean[] = [];
+
+    for (const name of [
+      'fetch_probe',
+      'read_probe',
+      'fetch_probe',
+      'fetch_probe',
+      'fetch_probe',
+    ]) {
+      const [completed] = await executor.run(
+        [toolRequest(`${name}-${flagged.length}`, name)],
+        new AbortController().signal,
+        { beforeLaunch: () => true, output: () => {} },
+      );
+      flagged.push(
+        completed.response.error?.message.includes('RETRY LOOP DETECTED') ??
+          false,
+      );
+    }
+
+    // A batch drops the counts of the tools it leaves out, so the failure
+    // before the read-only batch is not counted.
+    expect(flagged).toEqual([false, false, false, false, true]);
+  });
+
+  it("keeps a batch's retry counts through the calls its exec script makes", async () => {
+    const config = makeFakeConfig({
+      approvalMode: ApprovalMode.YOLO,
+      chatRecording: false,
+      targetDir: '/tmp',
+      cwd: '/tmp',
+    });
+    const registry = new ToolRegistry(config);
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    registry.registerTool(new ExecTool(config));
+    registry.registerTool(
+      new MockTool({
+        name: 'read_probe',
+        kind: Kind.Read,
+        params: { type: 'object', additionalProperties: false },
+        execute: async () => ({ llmContent: 'read', returnDisplay: 'read' }),
+      }),
+    );
+    registry.registerTool(fetchProbe());
+    const executor = createSchedulerExecutor(config);
+    const flagged: boolean[] = [];
+    const run = async (requests: ToolCallRequestInfo[]) => {
+      const completed = await executor.run(
+        requests,
+        new AbortController().signal,
+        { beforeLaunch: () => true, output: () => {} },
+      );
+      const fetch = completed.find(
+        (call) => call.request.name === 'fetch_probe',
+      );
+      flagged.push(
+        fetch?.response.error?.message.includes('RETRY LOOP DETECTED') ?? false,
+      );
+    };
+
+    await run([
+      toolRequest('fetch-1', 'fetch_probe'),
+      toolRequest('exec-1', 'exec', {
+        source: 'const r = await tools.read_probe({}); text(r.output);',
+      }),
+    ]);
+    await run([toolRequest('fetch-2', 'fetch_probe')]);
+    await run([toolRequest('fetch-3', 'fetch_probe')]);
+
+    expect(flagged).toEqual([false, false, true]);
   }, 20_000);
 
   it('forwards scheduler options to the CoreToolScheduler', async () => {

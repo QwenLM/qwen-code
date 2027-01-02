@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
+import * as runtimeInfo from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { assertFullIcuAvailable, icuSmallNeedsProbe } from './icu-check.js';
 import { scrubNodeOptionsLoaderFlags } from '../config/shared-env-keys.js';
 
@@ -40,6 +41,17 @@ describe('assertFullIcuAvailable', () => {
     process.exit = originalExit;
     process.stderr.write = originalStderr;
     vi.restoreAllMocks();
+  });
+
+  it('isolates the compiled probe and rejects a failed child', () => {
+    vi.spyOn(runtimeInfo, 'isCompiledBun').mockReturnValue(true);
+    const probe = vi.fn(okProbe);
+    assertFullIcuAvailable(probe);
+    expect(probe).toHaveBeenCalledWith(process.execPath, [
+      '--internal-icu-probe',
+    ]);
+    captureFailure();
+    expect(() => assertFullIcuAvailable(segfaultProbe)).toThrow('exit:1');
   });
 
   function captureFailure() {

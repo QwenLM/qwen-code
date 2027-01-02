@@ -511,4 +511,39 @@ describe('Excel preview projection', () => {
   it('rejects malformed files', async () => {
     await expect(loadExcelWorkbook(new ArrayBuffer(10))).rejects.toThrow();
   });
+
+  it('extracts explicit positive worksheet column widths up to content extent without touching model', async () => {
+    const book = new ExcelJS.Workbook();
+    const sheet = book.addWorksheet('Widths');
+    sheet.columns = [
+      { width: 8 },
+      { width: 28 },
+      {},
+      { width: 14 },
+      { width: 45 },
+    ];
+    sheet.addRow(['ID', 'Project', 'Notes', 'Budget']);
+    const plain = book.addWorksheet('NoWidths');
+    plain.addRow(['A', 'B']);
+
+    const loaded = await preview(book);
+    const modelSpy = vi.spyOn(loaded.worksheets[0]!, 'model', 'get');
+    const projected = projectExcelSheet(loaded, 0);
+    expect(modelSpy).not.toHaveBeenCalled();
+    expect(projected.columns).toBe(4);
+    expect(projected.columnWidths).toEqual([8, 28, undefined, 14]);
+
+    // Non-positive widths in an in-memory worksheet are ignored as undefined.
+    const zeroBook = new ExcelJS.Workbook();
+    const zeroSheet = zeroBook.addWorksheet('Zero');
+    zeroSheet.columns = [{ width: 0 }, { width: 12 }];
+    zeroSheet.addRow(['Hidden', 'Visible']);
+    expect(projectExcelSheet(zeroBook, 0).columnWidths).toEqual([
+      undefined,
+      12,
+    ]);
+
+    const projectedPlain = projectExcelSheet(loaded, 1);
+    expect(projectedPlain.columnWidths).toBeUndefined();
+  });
 });

@@ -1,25 +1,19 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+import { openRecentActivity, selectSidebarView } from './utils/sidebar';
 
 const workspaceCwd = '/tmp/continuation-primary';
 
 // The workspace tree is the live-state-owned surface: its rows merge the
 // live-state ticks (and the continuation watermark) through the catalog
-// store. The cross-workspace Recent region re-reads raw pages on its own
-// 10 s cadence and is asserted separately.
+// store. The cross-workspace Recent region re-reads raw pages separately.
 function treeBadge(page: Page) {
   return page
     .locator(`[data-sidebar-workspace="${workspaceCwd}"]`)
-    .locator('[data-web-shell-session-continuation]');
-}
-
-function recentBadge(page: Page) {
-  return page
-    .getByTestId('recent-sessions')
     .locator('[data-web-shell-session-continuation]');
 }
 
@@ -47,14 +41,14 @@ function scenarioSessions() {
   ];
 }
 
-function scenarioCapabilities() {
+function scenarioCapabilities({ liveState = true } = {}) {
   return {
     sessionLiveStatePollIntervalMs: 250,
     features: [
       'session_events',
       'session_source_metadata',
       'workspace_session_metadata',
-      'workspace_session_live_state',
+      ...(liveState ? ['workspace_session_live_state'] : []),
       'workspace_qualified_rest_core',
     ],
     workspaces: [
@@ -129,9 +123,37 @@ test('sidebar marks a cold interrupted session and hides the badge while it runs
     'aria-label',
     'Continue execution needed',
   );
-  await expect(recentBadge(page)).toBeVisible();
+  const sidebar = page.locator('[data-web-shell-sidebar-body]');
+  const recent = sidebar.getByTestId('recent-sessions');
+  const projects = sidebar
+    .locator('[data-session-view-header]')
+    .getByRole('button', { name: 'Workspaces', exact: true });
+  await expect(projects).toBeVisible();
+  await expect(recent).toHaveCount(0);
+  await expect(sidebar.getByText('Resume', { exact: true })).toHaveCount(0);
+
+  const titles = recent.locator('[data-web-shell-session-title]');
+  await selectSidebarView(page, 'Recently visited');
+  await expect(projects).toHaveCount(0);
+  await expect(
+    sidebar.getByText('Recently visited', { exact: true }),
+  ).toBeVisible();
+  await expect(titles).toHaveText(['current-chat']);
+  await expect(treeBadge(page)).toBeHidden();
+
+  await selectSidebarView(page, 'Recent activity');
+  await expect(
+    sidebar.getByText('Recent activity', { exact: true }),
+  ).toBeVisible();
+  await expect(titles).toHaveText(['current-chat', 'interrupted-chat']);
+  await expect(
+    recent.locator('[data-web-shell-session-continuation]'),
+  ).toBeVisible();
 
   // A live-state tick showing the prompt running hides the tree badge.
+  await selectSidebarView(page, 'Workspace');
+  await expect(treeBadge(page)).toBeVisible();
+  await expect(recent).toHaveCount(0);
   await installLiveStateOverride(page, { hasActivePrompt: true });
   await expect(treeBadge(page)).toHaveCount(0);
   await expect(
@@ -164,8 +186,8 @@ test('a newer live terminal watermark clears the tree badge ahead of any catalog
 
   // The continuation settled: the live watermark advances past the row's
   // persisted activity while the session is idle again. The raw catalog
-  // fixture still carries the flag and the Recent region only re-reads every
-  // 10 s, so clearing within 5 s proves the watermark path, not a re-read.
+  // fixture still carries the flag, so only the newer live watermark can
+  // clear this badge.
   await installLiveStateOverride(page, {
     hasActivePrompt: false,
     updatedAt: '2026-01-01T00:09:00.000Z',
@@ -182,7 +204,8 @@ test('the Recent region clears the badge on its raw catalog re-read', async ({
     displayName: 'current-chat',
     sessions: scenarioSessions(),
     sessionCatalogVersion: { generation: 'continuation-gen', revision: 1 },
-    capabilities: scenarioCapabilities(),
+    // A healthy live-state channel extends the idle poll from 10 s to 60 s.
+    capabilities: scenarioCapabilities({ liveState: false }),
   });
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
@@ -192,7 +215,9 @@ test('the Recent region clears the badge on its raw catalog re-read', async ({
   await daemon.sendEvent(
     replayCompleteEvent({ sessionId: scenario.sessionId, replayedCount: 0 }),
   );
-  await expect(recentBadge(page)).toBeVisible();
+  const recent = await openRecentActivity(page);
+  const badge = recent.locator('[data-web-shell-session-continuation]');
+  await expect(badge).toBeVisible();
 
   // The server stops reporting the flag (the continuation settled and the
   // ledger's last terminal is now completed). The Recent region re-reads raw
@@ -208,5 +233,5 @@ test('the Recent region clears the badge on its raw catalog re-read', async ({
       }),
     });
   });
-  await expect(recentBadge(page)).toHaveCount(0, { timeout: 15_000 });
+  await expect(badge).toHaveCount(0, { timeout: 15_000 });
 });

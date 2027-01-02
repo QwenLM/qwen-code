@@ -47,9 +47,18 @@ import { zodToToolJsonSchema } from '../../utils/zodToolJsonSchema.js';
 export const defaultTimeoutMs = 120000;
 /** Maximum foreground timeout for Bash in milliseconds (10 minutes). */
 export const maxTimeoutMs = 600000;
-export const defaultBackgroundTimeoutMs = 600000;
+export const singleShotBackgroundTimeoutMs = 600000;
+export const defaultBackgroundTimeoutMs = 1800000;
 export const maxBackgroundTimeoutMs = 7200000;
 export const longBashSleepSeconds = 25;
+
+export function resolveDefaultBackgroundTimeoutMs(
+  singleShotPrint = false,
+): number {
+  return singleShotPrint
+    ? singleShotBackgroundTimeoutMs
+    : defaultBackgroundTimeoutMs;
+}
 
 const GIT_BASH_NOTE =
   'This tool runs Git Bash (POSIX sh), not cmd.exe or PowerShell. Use Unix shell syntax: `/dev/null` not `NUL`, forward slashes, `$VAR` not `%VAR%` or `$env:VAR`.';
@@ -57,11 +66,67 @@ const GIT_BASH_NOTE =
 const BASH_CWD_GUIDANCE =
   "A successful foreground command in the main session carries its final directory to the next call. If it ends outside the workspace, the next call starts in the original directory. Shell variables and functions are reset between calls, and the shell environment is initialized from the user's profile.";
 
-const BASH_BACKGROUND_TIMEOUT_GUIDANCE =
-  `For a non-PTY command started in the background, a positive \`timeout\` sets the time limit in milliseconds (default ${defaultBackgroundTimeoutMs}, max ${maxBackgroundTimeoutMs}). A command moved to the background after starting in the foreground gets the default limit from that point. Bash attempts to stop the command at the limit and reports the outcome in a task notification.`;
+function buildBashBackgroundTimeoutGuidance(backgroundDefaultMs: number): string {
+  return `For a non-PTY command started in the background, a positive \`timeout\` sets the time limit in milliseconds (default ${backgroundDefaultMs}, max ${maxBackgroundTimeoutMs}). A command moved to the background after starting in the foreground gets the default limit from that point. Bash attempts to stop the command at the limit and reports the outcome in a task notification.`;
+}
 
 const BASH_SLEEP_GUIDANCE =
-  `Keep foreground sleeps short. A leading literal \`sleep\` of at least ${longBashSleepSeconds} seconds starts in the background when eligible. Use Monitor with an \`until\` loop to wait for a condition when Monitor is available.`;
+  'Long leading `sleep` commands are blocked. To poll until a condition is met, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`) — you get a notification when the loop exits. Do not chain shorter sleeps to work around the block.';
+
+const BASH_FILE_OPERATION_COMMANDS = '`cat`, `head`, `tail`, `sed`, `awk`, or `echo`';
+
+export const LEAN_BASH_FILE_TOOL_GUIDANCE =
+  `- IMPORTANT: Avoid using this tool to run ${BASH_FILE_OPERATION_COMMANDS} commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user.`;
+
+/** Applies the session's Lean YOLO Bash description variant. */
+export function applyLeanYoloBashToolSchemas<
+  T extends { name?: string; description?: string },
+>(
+  tools: T[],
+  options: {
+    bundle?: PromptBundle;
+    startedInYolo?: boolean;
+    leanBashGuidanceEnabled?: boolean;
+  },
+): T[] {
+  if (
+    options.bundle !== 'lean' ||
+    !options.startedInYolo ||
+    options.leanBashGuidanceEnabled === false
+  ) {
+    return tools;
+  }
+  const guidanceLine = `${LEAN_BASH_FILE_TOOL_GUIDANCE}\n`;
+  let changed = false;
+  const next = tools.map((tool) => {
+    if (
+      tool.name === SHELL_TOOL_NAME &&
+      tool.description?.includes(guidanceLine)
+    ) {
+      changed = true;
+      return {
+        ...tool,
+        description: tool.description.replace(guidanceLine, ''),
+      };
+    }
+    return tool;
+  });
+  return changed ? next : tools;
+}
+
+const LEAN_BASH_DESCRIPTION_PARAM_GUIDANCE = `Clear, concise description of what this command does in active voice. Never use words like "complex" or "risk" in the description - just describe what it does.
+
+Say what the command does in plain words: do not echo the command's text, its flags, or file paths - the user reads this description, often without seeing the command.
+
+For simple commands (git, npm, standard CLI tools), keep it brief (5-10 words):
+- ls → "List files in current directory"
+- git status → "Show working tree status"
+- npm install → "Install package dependencies"
+
+For commands that are harder to parse at a glance (piped commands, obscure flags, etc.), add enough context to clarify what it does:
+- find . -name "*.tmp" -exec rm {} \\; → "Find and delete all .tmp files recursively"
+- git reset --hard origin/main → "Discard all local changes and match remote main"
+- curl -s url | jq '.data[]' → "Fetch JSON from URL and extract data array elements"`;
 
 /**
  * Generates the description for the shell tool: the full Bash prompt with
@@ -70,11 +135,14 @@ const BASH_SLEEP_GUIDANCE =
 export function getShellToolDescription(
   enableBashPtyTools: boolean = isBashPtyToolsEnabled(),
   bundle: PromptBundle = 'full',
+  singleShotPrint = false,
+  isInteractive = false,
 ): string {
+  const backgroundDefaultMs = resolveDefaultBackgroundTimeoutMs(singleShotPrint);
+  const backgroundTimeoutGuidance =
+    buildBashBackgroundTimeoutGuidance(backgroundDefaultMs);
   const platformSection =
     os.platform() === 'win32' ? `\n\n${GIT_BASH_NOTE}\n` : '\n';
-
-  const avoidCommands = '`cat`, `head`, `tail`, `sed`, `awk`, or `echo`';
 
   const toolPreferenceItems = [
     `- Read files: Use ${READ_FILE_TOOL_NAME} (NOT cat/head/tail)`,
@@ -102,20 +170,20 @@ export function getShellToolDescription(
       'Executes a bash command and returns its output.',
       os.platform() === 'win32' ? GIT_BASH_NOTE : '',
       '',
-      `- ${BASH_CWD_GUIDANCE} Prefer absolute paths. A compound \`cd\` can trigger a permission prompt. Use \`(cd "path" && command)\` for a one-call directory change.`,
-      `- Use dedicated tools for file operations. Use ${avoidCommands} only when explicitly requested or when a dedicated tool cannot do the task.`,
+      "- `cd` carries to the next call only in the main session, if the command succeeds and ends inside the working directories. Outside them the shell returns to the start folder; otherwise it stays where it was. Prefer absolute paths — `cd` in a compound command can trigger a permission prompt. Shell state (env vars, functions) does not persist; the shell is initialized from the user's profile.",
+      LEAN_BASH_FILE_TOOL_GUIDANCE,
       '- Command output is displayed to you, not reliably to the user.',
-      `- \`timeout\` is in milliseconds (foreground default ${defaultTimeoutMs}, max ${maxTimeoutMs}).`,
-      `- \`run_in_background\` detaches a command across turns. Omit the trailing \`&\`. ${BASH_BACKGROUND_TIMEOUT_GUIDANCE}`,
-      `- ${BASH_SLEEP_GUIDANCE}`,
+      `- \`timeout\` is in milliseconds: default ${defaultTimeoutMs}, max ${maxTimeoutMs} for a foreground command.`,
+      `- \`run_in_background\` runs the command detached: it keeps running across turns and re-invokes you when it exits. With it, \`timeout\` is how long the command may run in the background (default ${backgroundDefaultMs}, max ${maxBackgroundTimeoutMs}); at that limit it is stopped and you are re-invoked. No \`&\` needed.${isInteractive ? ' You will be notified when it exits — do not poll its output file while waiting.' : ''} Foreground \`sleep\` is blocked; use Monitor with an until-loop to wait on a condition.`,
       leanPtyGuideline,
       '',
       '# Git',
-      '- Interactive flags such as `git rebase -i` and `git add -i` are unsupported.',
-      '- Use `gh` for GitHub operations when it is installed. Otherwise use an available GitHub integration.',
-      '- Bare `@name` mentions in issues, pull requests, and comments can notify GitHub users. Use them only for people you intend to notify. Put placeholders and code in backticks.',
-      '- Commit or push only when the user asks. Branch first when starting from the default branch.',
-      '- Include any attribution lines supplied in a system reminder at the end of commit messages and pull request descriptions.',
+      '- Interactive flags (`-i`, e.g. `git rebase -i`, `git add -i`) are not supported in this environment.',
+      '- Use the `gh` CLI for GitHub operations (PRs, issues, API).',
+      '- GitHub notifies the owner of any `@name` written in a PR, issue, or comment. Write a bare `@name` only for a real login you mean to notify. Put roles, placeholders, and code (`@human`, `@reviewer`, `@types/node`) in backticks or drop the `@`, even when copied from project files.',
+      '- Commit or push only when the user asks. If on the default branch, branch first.',
+      '- Do not commit files that likely contain secrets (.env, credentials.json, settings.local.json, etc). Warn the user if they specifically request to commit those files.',
+      "- End git commit messages and PR bodies with the attribution lines given in the conversation's system-reminder, when one is present.",
     ]
       .filter((line, index, lines) => line || lines[index - 1] !== '')
       .join('\n');
@@ -124,7 +192,7 @@ export function getShellToolDescription(
   return `Executes a given bash command and returns its output.${platformSection}
 ${BASH_CWD_GUIDANCE}
 
-IMPORTANT: Avoid using this tool to run ${avoidCommands} commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user:
+IMPORTANT: Avoid using this tool to run ${BASH_FILE_OPERATION_COMMANDS} commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user:
 
 ${toolPreferenceItems}
 While the ${SHELL_TOOL_NAME} tool can do similar things, it's better to use the built-in tools as they provide a better user experience and make it easier to review tool calls and give permission.
@@ -134,7 +202,7 @@ While the ${SHELL_TOOL_NAME} tool can do similar things, it's better to use the 
  - Always quote file paths that contain spaces with double quotes in your command (e.g., cd "path with spaces/file.txt")
  - Prefer absolute paths. Use \`(cd "path" && command)\` to change directories for one call. In particular, never prepend \`cd <current-directory>\` to a \`git\` command — \`git\` already operates on the current working tree, and the compound triggers a permission prompt.
  - For non-PTY foreground commands, \`timeout\` is in milliseconds (default ${defaultTimeoutMs}, max ${maxTimeoutMs}). Eligible commands move to the background at this limit.
- - Use \`run_in_background\` when you can continue without the result. Omit the trailing \`&\`. Bash notifies you when it ends. ${BASH_BACKGROUND_TIMEOUT_GUIDANCE}${bashPtyGuidelines}
+ - Use \`run_in_background\` when you can continue without the result. Omit the trailing \`&\`. Bash notifies you when it ends. ${backgroundTimeoutGuidance}${bashPtyGuidelines}
  - For git commands:
   - Prefer to create a new commit rather than amending an existing commit.
   - Before running destructive operations (e.g., git reset --hard, git push --force, git checkout --), consider whether there is a safer alternative that achieves the same goal. Only use destructive operations when they are truly the best approach.
@@ -238,7 +306,10 @@ Important:
 export function getShellDeclaration(
   enableBashPtyTools: boolean = isBashPtyToolsEnabled(),
   bundle: PromptBundle = 'full',
+  singleShotPrint = false,
+  isInteractive = false,
 ): FunctionDeclaration {
+  const backgroundDefaultMs = resolveDefaultBackgroundTimeoutMs(singleShotPrint);
   const ptyProperties = enableBashPtyTools
     ? {
         pty: {
@@ -270,13 +341,21 @@ export function getShellDeclaration(
     : {};
   return {
     name: SHELL_TOOL_NAME,
-    description: getShellToolDescription(enableBashPtyTools, bundle),
+    description: getShellToolDescription(
+      enableBashPtyTools,
+      bundle,
+      singleShotPrint,
+      isInteractive,
+    ),
     parametersJsonSchema: {
       type: 'object',
       properties: {
         [SHELL_PARAM_COMMAND]: {
           type: 'string',
-          description: 'Bash command to run from the session working directory.',
+          description:
+            bundle === 'lean'
+              ? 'The command to execute'
+              : 'Bash command to run from the session working directory.',
         },
         risk: {
           type: 'boolean',
@@ -286,17 +365,24 @@ export function getShellDeclaration(
         [PARAM_DESCRIPTION]: {
           type: 'string',
           description:
-            'Describe what the command does in plain words and active voice. The user may read this description without seeing the command. For simple commands, use about 5–10 words. For commands with pipes or unfamiliar flags, explain the overall effect.\n\n- ls → "List files in current directory"\n- git status → "Show working tree status"\n- npm install → "Install package dependencies"\n- curl -s url | jq \'.data[]\' → "Fetch JSON and extract data array elements"',
+            bundle === 'lean'
+              ? LEAN_BASH_DESCRIPTION_PARAM_GUIDANCE
+              : 'Describe what the command does in plain words and active voice. The user may read this description without seeing the command. For simple commands, use about 5–10 words. For commands with pipes or unfamiliar flags, explain the overall effect.\n\n- ls → "List files in current directory"\n- git status → "Show working tree status"\n- npm install → "Install package dependencies"\n- curl -s url | jq \'.data[]\' → "Fetch JSON and extract data array elements"',
         },
         [SHELL_PARAM_RUN_IN_BACKGROUND]: {
           type: 'boolean',
           description:
-            'Set to true to run a non-PTY command detached and send a task notification when it ends. ' +
-            BASH_BACKGROUND_TIMEOUT_GUIDANCE,
+            bundle === 'lean'
+              ? `Set to true to run this command in the background. With it, \`timeout\` limits how long the command may run in the background before it is stopped (default ${backgroundDefaultMs} ms, max ${maxBackgroundTimeoutMs}).`
+              : 'Set to true to run a non-PTY command detached and send a task notification when it ends. ' +
+                buildBashBackgroundTimeoutGuidance(backgroundDefaultMs),
         },
         timeout: {
           type: 'number',
-          description: `Time limit in milliseconds for non-PTY Bash (foreground default ${defaultTimeoutMs}, max ${maxTimeoutMs}). A command started in the background uses a positive timeout (default ${defaultBackgroundTimeoutMs}, max ${maxBackgroundTimeoutMs}).`,
+          description:
+            bundle === 'lean'
+              ? `Optional timeout in milliseconds (max ${maxTimeoutMs} for a foreground command)`
+              : `Time limit in milliseconds for non-PTY Bash (foreground default ${defaultTimeoutMs}, max ${maxTimeoutMs}). A command started in the background uses a positive timeout (default ${backgroundDefaultMs}, max ${maxBackgroundTimeoutMs}).`,
         },
         ...ptyProperties,
       },
@@ -345,27 +431,27 @@ export function getExitPlanModeDeclaration(): FunctionDeclaration {
   return EXIT_PLAN_MODE_DECLARATION;
 }
 
-/**
- * Cached FunctionDeclaration for activating a skill (fully static).
- */
-const ACTIVATE_SKILL_DECLARATION: FunctionDeclaration = (() => {
-  const schema = z.object({
+export const ACTIVATE_SKILL_PARAMETER_VALIDATION_SCHEMA = zodToToolJsonSchema(
+  z.object({
     [SKILL_PARAM_NAME]: z
       .string()
       .describe(
         'The name of a skill from the available-skills list. Do not guess names.',
       ),
-    args: z
-      .string()
-      .optional()
-      .describe('Optional arguments to pass to the skill.'),
-  });
-  return {
-    name: SKILL_TOOL_NAME,
-    description: getActivateSkillDescription(),
-    parametersJsonSchema: zodToToolJsonSchema(schema),
-  };
-})();
+    args: z.string().optional().describe('Optional arguments for the skill'),
+  }),
+);
+
+const {
+  additionalProperties: _additionalProperties,
+  ...skillParametersJsonSchema
+} = ACTIVATE_SKILL_PARAMETER_VALIDATION_SCHEMA;
+
+const ACTIVATE_SKILL_DECLARATION: FunctionDeclaration = {
+  name: SKILL_TOOL_NAME,
+  description: getActivateSkillDescription(),
+  parametersJsonSchema: skillParametersJsonSchema,
+};
 
 export function getActivateSkillDeclaration(): FunctionDeclaration {
   return ACTIVATE_SKILL_DECLARATION;

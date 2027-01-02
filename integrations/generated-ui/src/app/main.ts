@@ -10,8 +10,14 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 import { ViewController } from './controller.js';
-import type { CaptureResult, ViewState, ViewStateHost } from './controller.js';
-import { buildContinuationText } from './continuation.js';
+import type {
+  Capture,
+  CaptureResult,
+  ViewState,
+  ViewStateHost,
+} from './controller.js';
+import { NON_BLANK_TEXT, sweep } from '../contracts.js';
+import { buildContextText } from './context.js';
 import { translator, type MessageKey } from './messages.js';
 import { DOWNLOAD_TYPES, MAX_STATE_BYTES } from './runtime-contract.js';
 import type { UiEffect } from './runtime-contract.js';
@@ -30,23 +36,23 @@ const element = <T extends HTMLElement = HTMLElement>(id: string) =>
   doc.getElementById(id) as T;
 const title = element('title');
 const summary = element('summary');
-const summaryToggle = element<HTMLButtonElement>('summary-toggle');
 const status = element('status');
 const notice = element('notice');
-const localNotice = element('local-notice');
-const stop = element<HTMLButtonElement>('stop');
 const frame = element<HTMLIFrameElement>('view');
 const stoppedOverlay = element('stopped');
 const stoppedTitle = element('stopped-title');
 const stoppedBody = element('stopped-body');
-const continueAnalysis = element<HTMLButtonElement>('continue-analysis');
-const continuationStatus = element('continuation-status');
-const continuationHelp = element('continuation-help');
+const continueView = element<HTMLButtonElement>('continue-analysis');
+const fixView = element<HTMLButtonElement>('fix-view');
+const messageStatus = element('message-status');
+const footer = fixView.closest('footer')!;
 
 // Review outcomes the host reports for a message it never sent, and the
 // host's reason when sending failed before the session accepted it.
 const REVIEW_OUTCOME = 'qwen-code/message-review';
 const REVIEW_REASON = 'qwen-code/message-error';
+// Marks a message the view composed for the user's click.
+const VIEW_MESSAGE = 'qwen-code/generated-ui-message';
 // Values settle for this long before they are offered as model context.
 const CONTEXT_SYNC_DELAY = 800;
 // The host keeps the card's saved state. It knows which card this frame shows,
@@ -67,122 +73,97 @@ let documentTitle = '';
 let state: ViewState = {
   phase: 'waiting',
   viewAvailable: false,
+  edited: false,
   rejectedEvents: 0,
 };
-let canReview = false;
-// Hosts that accept model context get the applied values after each change,
-// so the user can keep chatting without pressing the continue action.
+let canMessage = false;
+// Hosts that accept model context get the current values after each change,
+// so whatever the user types next carries them.
 let canSyncContext = false;
 let contextTimer: ReturnType<typeof setTimeout> | undefined;
 let capturingContext = false;
 let syncedContext = '';
-// Host-provided reason a message was not sent, shown after the status.
-let continuationDetail = '';
-let interacted = false;
-// Saves are sent only after the saved state was read; then the host, not
-// this frame's page-local notice, says what is kept.
+// The values of the view's last accepted message; never offered again.
+let deliveredContext = '';
+// Saves are sent only after the saved state was read.
 let canSaveState = false;
-let savingState = false;
 let effectUnavailable = false;
 let hostStyle: HostStyle = {};
-let continuationState:
-  | 'idle'
-  | 'pending'
-  | 'accepted'
-  | 'unconfirmed'
-  | 'terminal' = 'idle';
-let continuationMessage: MessageKey | undefined;
+let messageState: 'idle' | 'pending' | 'accepted' | 'unconfirmed' = 'idle';
+let messageNote: MessageKey | undefined;
+// Host-provided reason a message was not sent, shown after the note.
+let messageDetail = '';
+let pendingMessage: AbortController | undefined;
+let waitingForParameters = false;
 // The latest failure caused by the generated document, offered back to the
 // session for correction. Host or browser unavailability is not offered.
 let failure: string | undefined;
 const HOST_FAILURE =
   /^(The interactive host is unavailable|This browser cannot)/;
-interface ContinuationAttempt {
-  abort: AbortController;
-  capture?: Extract<CaptureResult, { ok: true }>;
-  text?: string;
-}
-let pendingAttempt: ContinuationAttempt | undefined;
 
 function setText(target: HTMLElement, text: string): void {
   if (target.textContent !== text) target.textContent = text;
 }
 
-function renderContinuation(): void {
-  const phase = state.phase;
-  const fixing = phase === 'error' && failure !== undefined;
-  continueAnalysis.disabled = fixing
-    ? !canReview ||
-      continuationState === 'pending' ||
-      continuationState === 'accepted'
-    : !canReview ||
-      phase !== 'ready' ||
-      continuationState === 'pending' ||
-      continuationState === 'terminal';
+function renderMessage(): void {
+  continueView.hidden =
+    !canMessage ||
+    canSyncContext ||
+    !state.edited ||
+    (state.phase !== 'ready' && state.phase !== 'running');
+  continueView.disabled = messageState === 'pending' || waitingForParameters;
   setText(
-    continueAnalysis,
-    t(
-      continuationState === 'unconfirmed'
-        ? 'continue.again'
-        : fixing
-          ? 'continue.fix'
-          : 'continue.label',
-    ),
+    continueView,
+    t(messageState === 'unconfirmed' ? 'continue.again' : 'continue.label'),
+  );
+  fixView.hidden =
+    !canMessage || state.phase !== 'error' || failure === undefined;
+  fixView.disabled = messageState === 'pending' || messageState === 'accepted';
+  setText(
+    fixView,
+    t(messageState === 'unconfirmed' ? 'fix.again' : 'fix.label'),
   );
   setText(
-    continuationHelp,
-    t(
-      !canReview
-        ? 'help.unavailable'
-        : fixing
-          ? 'help.fix'
-          : canSyncContext
-            ? 'help.continueChat'
-            : 'help.continue',
-    ),
-  );
-  setText(
-    continuationStatus,
-    continuationMessage
-      ? [t(continuationMessage), continuationDetail].filter(Boolean).join(' ')
+    messageStatus,
+    messageNote
+      ? [t(messageNote), messageDetail].filter(Boolean).join(' ')
       : '',
   );
-  continuationStatus.hidden = !continuationMessage;
-  continuationStatus.dataset['state'] = continuationState;
+  messageStatus.hidden = !messageNote;
+  messageStatus.dataset['state'] = messageState;
+  footer.hidden = continueView.hidden && fixView.hidden && messageStatus.hidden;
 }
 
 function renderState(): void {
-  const { phase } = state;
-  const terminal = phase === 'stopped' || phase === 'error';
-  setText(
-    status,
-    phase === 'error'
-      ? state.error
-        ? t.error(state.error)
-        : t('status.error')
-      : t(`status.${phase}` as MessageKey),
-  );
-  status.title = status.textContent ?? '';
+  const { phase, viewAvailable } = state;
+  const failed = phase === 'error';
+  status.hidden = viewAvailable && !failed;
+  if (failed)
+    setText(status, state.error ? t.error(state.error) : t('status.error'));
+  else if (phase === 'ready' || phase === 'running') setText(status, '');
+  else setText(status, t(`status.${phase}`));
   status.dataset['state'] = phase;
-  stop.disabled = terminal;
-  stop.hidden = terminal;
+  // The view speaks for itself; the summary stands in when it cannot.
+  summary.hidden = !failed && (phase !== 'stopped' || viewAvailable);
   const wasHidden = frame.hidden;
-  frame.hidden = !state.viewAvailable;
+  frame.hidden = !viewAvailable;
   // The view can only be measured once it is laid out.
   if (wasHidden && !frame.hidden) surface.fit();
   frame.setAttribute(
     'aria-busy',
     String(phase === 'starting' || phase === 'running'),
   );
-  stoppedOverlay.hidden = phase !== 'stopped' || !state.viewAvailable;
+  stoppedOverlay.hidden = phase !== 'stopped' || !viewAvailable;
   const notices: string[] = [];
   // Without a view to overlay, the notice line says how to start again.
-  if (phase === 'stopped' && !state.viewAvailable)
-    notices.push(t('stopped.body'));
-  if (!terminal) {
+  if (phase === 'stopped' && !viewAvailable) notices.push(t('stopped.body'));
+  // A queued round usually catches up, so only a settled view says it lags.
+  if (phase === 'ready') {
     if (state.lastUpdate === 'superseded') notices.push(t('notice.superseded'));
     else if (state.lastUpdate === 'outdated')
       notices.push(t('notice.outdated'));
+  }
+  if (!failed && phase !== 'stopped') {
     if (state.rejectedEvents) notices.push(t('notice.queue'));
     if (state.effectDropped) notices.push(t('notice.effectDropped'));
     else if (effectUnavailable) notices.push(t('notice.effectUnavailable'));
@@ -190,42 +171,25 @@ function renderState(): void {
   const message = notices.join(' ');
   setText(notice, message);
   notice.hidden = !message;
-  localNotice.hidden = !interacted || terminal || savingState;
-  renderContinuation();
+  renderMessage();
 }
 
 function renderLabels(): void {
   if (!documentTitle) {
     setText(title, t('title.placeholder'));
-    setText(summary, t('status.waiting'));
   }
   frame.title = t('view.label');
-  setText(stop, t('stop'));
   setText(stoppedTitle, t('stopped.title'));
   setText(stoppedBody, t('stopped.body'));
-  setText(localNotice, t('notice.local'));
-  setText(
-    summaryToggle,
-    t(summary.dataset['collapsed'] === 'true' ? 'showMore' : 'showLess'),
-  );
   renderState();
 }
 
-function fitSummary(): void {
-  // Only a collapsed summary shows whether it overflows; an expanded one keeps
-  // its toggle until collapsing measures it again.
-  if (summary.dataset['collapsed'] !== 'true') return;
-  summaryToggle.hidden = summary.scrollHeight <= summary.clientHeight + 1;
-}
-
-function endContinuation(): void {
-  const attempt = pendingAttempt;
-  pendingAttempt = undefined;
-  // Only a built message can have reached the host; a capture failure sent nothing.
-  if (continuationState === 'pending' && attempt?.text)
-    continuationMessage = 'continuation.stopped';
-  continuationState = 'terminal';
-  attempt?.abort.abort();
+function endMessage(): void {
+  if (!pendingMessage) return;
+  pendingMessage.abort();
+  pendingMessage = undefined;
+  messageState = 'unconfirmed';
+  messageNote = 'message.unconfirmed';
 }
 
 function fixText(error: string): string {
@@ -237,99 +201,105 @@ function fixText(error: string): string {
   );
 }
 
-async function send(
-  attempt: ContinuationAttempt,
-  previous: typeof continuationState,
-): Promise<void> {
-  let outcome: unknown;
-  let reason: unknown;
-  continuationDetail = '';
+/**
+ * Sends one message for the user's click: text the view composed from the
+ * values in `sent`, which the host sends at once, or a request to continue or
+ * repair, which it reviews first.
+ */
+async function sendMessage(text: string, sent?: Capture): Promise<void> {
+  if (pendingMessage) return;
+  if (!NON_BLANK_TEXT.test(text)) {
+    messageNote = 'message.notSent';
+    messageDetail = '';
+    renderMessage();
+    return;
+  }
+  const attempt = new AbortController();
+  const previous = messageState;
+  pendingMessage = attempt;
+  messageState = 'pending';
+  messageNote = sent ? undefined : 'message.waitingFix';
+  messageDetail = '';
+  renderMessage();
+  // The message speaks for the values it was written from; do not attach them.
+  const sentContext = (sent && buildContextText(documentTitle, sent)) ?? '';
+  if (sent) syncedContext = sentContext;
+  let result: { isError?: boolean; _meta?: Record<string, unknown> } = {
+    isError: true,
+  };
   try {
-    const result = await app.sendMessage(
-      { role: 'user', content: [{ type: 'text', text: attempt.text! }] },
+    result = await app.sendMessage(
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text,
+            ...(sent ? { _meta: { [VIEW_MESSAGE]: true } } : {}),
+          },
+        ],
+      },
       // Cover the host’s 90 s review + 90 s admission windows and transport.
-      { signal: attempt.abort.signal, timeout: 210_000 },
+      { signal: attempt.signal, timeout: 210_000 },
     );
-    if (pendingAttempt !== attempt) return;
-    const meta = (result as { _meta?: Record<string, unknown> })._meta;
-    outcome = meta?.[REVIEW_OUTCOME];
-    reason = meta?.[REVIEW_REASON];
-    continuationState = result.isError ? 'unconfirmed' : 'accepted';
   } catch {
-    if (pendingAttempt !== attempt) return;
-    continuationState = 'unconfirmed';
+    // The outcome is unknown.
   }
-  pendingAttempt = undefined;
-  if (
-    continuationState === 'unconfirmed' &&
-    (outcome === 'cancelled' || outcome === 'expired' || outcome === 'failed')
+  if (pendingMessage !== attempt) return;
+  pendingMessage = undefined;
+  const outcome = result._meta?.[REVIEW_OUTCOME];
+  const reason = result._meta?.[REVIEW_REASON];
+  if (!result.isError) {
+    messageState = 'accepted';
+    // The view's own message already shows in the conversation.
+    messageNote = sent ? undefined : 'message.accepted';
+    if (sent) deliveredContext = sentContext;
+  } else if (
+    outcome === 'cancelled' ||
+    outcome === 'expired' ||
+    outcome === 'failed'
   ) {
-    // The host reports that nothing was sent: offer it again as is, keeping
-    // the warning of an earlier attempt that may still be in flight.
-    continuationState = previous;
-    continuationMessage =
+    // The host reports that nothing was sent; keep the warning of an earlier
+    // message that may still be on its way.
+    messageState = previous === 'unconfirmed' ? previous : 'idle';
+    messageNote =
       previous === 'unconfirmed'
-        ? 'continuation.notSentEarlier'
+        ? 'message.notSentEarlier'
         : outcome === 'expired'
-          ? 'continuation.expired'
-          : 'continuation.notSent';
+          ? 'message.expired'
+          : 'message.notSent';
     if (outcome === 'failed' && typeof reason === 'string')
-      continuationDetail = reason.replace(/\s+/g, ' ').trim().slice(0, 200);
+      messageDetail = reason.replace(/\s+/g, ' ').trim().slice(0, 200);
   } else {
-    continuationMessage =
-      continuationState === 'accepted'
-        ? 'continuation.accepted'
-        : 'continuation.unconfirmed';
+    messageState = 'unconfirmed';
+    messageNote = 'message.unconfirmed';
   }
-  renderContinuation();
+  // The host drops the values it holds once a message is on its way.
+  if (sent && messageState !== 'accepted') {
+    syncedContext = deliveredContext;
+    scheduleContextSync();
+  }
+  renderMessage();
 }
 
-async function askToFix(): Promise<void> {
-  if (continueAnalysis.disabled || pendingAttempt || !failure) return;
-  const previous = continuationState;
-  const attempt: ContinuationAttempt = {
-    abort: new AbortController(),
-    text: fixText(failure),
-  };
-  pendingAttempt = attempt;
-  continuationState = 'pending';
-  continuationMessage = 'continuation.waitingFix';
-  renderContinuation();
-  await send(attempt, previous);
-}
-
-async function continueWithParameters(): Promise<void> {
-  if (continueAnalysis.disabled || pendingAttempt) return;
-  // Lock before capture: capture publishes synchronously and re-reads the DOM.
-  const attempt: ContinuationAttempt = {
-    abort: new AbortController(),
-  };
-  pendingAttempt = attempt;
-  const previousState = continuationState;
-  continuationState = 'pending';
-  renderContinuation();
+function continueWithParameters(): void {
+  if (continueView.hidden || pendingMessage) return;
   const capture = controller.captureSnapshot();
-  if (pendingAttempt !== attempt) return;
   if (!capture.ok) {
-    pendingAttempt = undefined;
-    continuationState = previousState;
-    continuationMessage = 'continuation.notReady';
-    renderContinuation();
+    if (capture.reason === 'busy') {
+      waitingForParameters = true;
+      renderMessage();
+    }
     return;
   }
-  const message = buildContinuationText(documentTitle, capture);
-  if (!message.ok) {
-    pendingAttempt = undefined;
-    continuationState = previousState;
-    continuationMessage = 'continuation.tooLarge';
-    renderContinuation();
+  const text = buildContextText(documentTitle, capture, 'continue');
+  if (text === undefined) {
+    messageNote = 'continue.tooLarge';
+    messageDetail = '';
+    renderMessage();
     return;
   }
-  attempt.capture = capture;
-  attempt.text = message.text;
-  continuationMessage = 'continuation.waiting';
-  renderContinuation();
-  await send(attempt, previousState);
+  void sendMessage(text);
 }
 
 async function createWorker(): Promise<Worker> {
@@ -358,9 +328,9 @@ async function createWorker(): Promise<Worker> {
   }
 }
 
+/** Offers the current values as context, unless the host already has them. */
 function syncContext(): void {
-  contextTimer = undefined;
-  if (!canSyncContext || !interacted || state.phase !== 'ready') return;
+  if (!canSyncContext || !state.edited || state.phase !== 'ready') return;
   // Capturing publishes the state again; that publish must not reschedule.
   capturingContext = true;
   let capture: CaptureResult;
@@ -370,18 +340,18 @@ function syncContext(): void {
     capturingContext = false;
   }
   if (!capture.ok) return;
-  const message = buildContinuationText(documentTitle, capture, 'context');
-  if (!message.ok || message.text === syncedContext) return;
-  syncedContext = message.text;
+  const text = buildContextText(documentTitle, capture);
+  if (text === undefined || text === syncedContext) return;
+  syncedContext = text;
   void app
-    .updateModelContext({ content: [{ type: 'text', text: message.text }] })
+    .updateModelContext({ content: [{ type: 'text', text }] })
     .catch(() => {
       syncedContext = '';
     });
 }
 
 function scheduleContextSync(): void {
-  if (!canSyncContext || !interacted || capturingContext) return;
+  if (!canSyncContext || !state.edited || capturingContext) return;
   if (state.phase !== 'ready') return;
   clearTimeout(contextTimer);
   contextTimer = setTimeout(syncContext, CONTEXT_SYNC_DELAY);
@@ -391,17 +361,20 @@ function onState(next: ViewState): void {
   state = next;
   const terminal = next.phase === 'stopped' || next.phase === 'error';
   if (terminal && failure === undefined) {
-    endContinuation();
+    endMessage();
     const error = next.error ?? '';
     if (next.phase === 'error' && error && !HOST_FAILURE.test(error)) {
-      // A fresh request about the failure replaces the ended continuation.
       failure = error;
-      continuationState = 'idle';
+      // An earlier message must not keep the request to fix the view disabled.
+      if (messageState === 'accepted') messageState = 'idle';
     }
   }
   if (terminal) clearTimeout(contextTimer);
   else scheduleContextSync();
+  const resume = waitingForParameters && next.phase === 'ready';
+  if (resume || terminal) waitingForParameters = false;
   renderState();
+  if (resume) continueWithParameters();
 }
 
 // ext-apps types only its own methods; the host registers these two.
@@ -439,10 +412,6 @@ const stateHost: ViewStateHost = {
   },
   save(json) {
     if (!canSaveState) return;
-    if (!savingState) {
-      savingState = true;
-      renderState();
-    }
     void hostRequest(
       STATE_SAVE,
       { value: JSON.parse(json) as unknown },
@@ -451,10 +420,13 @@ const stateHost: ViewStateHost = {
   },
 };
 
-function performEffect(effect: UiEffect): void {
+function performEffect(effect: UiEffect, capture: Capture): void {
   const capabilities = app.getHostCapabilities();
   let request: Promise<unknown> | undefined;
-  if (effect.kind === 'copy') {
+  if (effect.kind === 'send') {
+    // The user must be able to read all of what is sent for them.
+    if (canMessage) request = sendMessage(sweep(effect.text), capture);
+  } else if (effect.kind === 'copy') {
     if (capabilities?.experimental?.[COPY_CAPABILITY])
       request = hostRequest(COPY_WRITE, { text: effect.text }, z.object({}));
   } else if (capabilities?.downloadFile) {
@@ -479,7 +451,7 @@ function performEffect(effect: UiEffect): void {
       ],
     });
   }
-  // The host reports the outcome itself, including a refusal.
+  // The host reports a copy or download itself, including a refusal.
   request?.catch(() => {});
   if (effectUnavailable !== !request) {
     effectUnavailable = !request;
@@ -489,13 +461,7 @@ function performEffect(effect: UiEffect): void {
 
 const surface = new ViewSurface(
   frame,
-  (event) => {
-    if (!interacted) {
-      interacted = true;
-      renderState();
-    }
-    controller.event(event);
-  },
+  (event) => controller.event(event),
   (error) => controller.fail(error),
 );
 const controller = new ViewController(
@@ -505,7 +471,6 @@ const controller = new ViewController(
     documentTitle = document.title;
     setText(title, document.title);
     setText(summary, document.summary);
-    fitSummary();
   },
   onState,
   stateHost,
@@ -535,31 +500,24 @@ app.onteardown = async () => {
   controller.stop();
   return {};
 };
-stop.addEventListener('click', () => controller.stop());
-summaryToggle.addEventListener('click', () => {
-  const collapsed = summary.dataset['collapsed'] !== 'true';
-  summary.dataset['collapsed'] = String(collapsed);
-  summaryToggle.setAttribute('aria-expanded', String(!collapsed));
-  setText(summaryToggle, t(collapsed ? 'showMore' : 'showLess'));
-  fitSummary();
+fixView.addEventListener('click', () => {
+  if (!fixView.disabled && failure !== undefined)
+    void sendMessage(fixText(failure));
 });
-globalThis.addEventListener('resize', fitSummary);
-continueAnalysis.addEventListener('click', () =>
-  state.phase === 'error' && failure !== undefined
-    ? void askToFix()
-    : void continueWithParameters(),
-);
+continueView.addEventListener('click', () => {
+  if (!continueView.disabled) continueWithParameters();
+});
 globalThis.addEventListener('pagehide', () => controller.stop(), {
   once: true,
 });
 renderLabels();
 app.connect().then(
   () => {
-    canReview =
+    canMessage =
       app.getHostVersion()?.name === 'qwen-code-web-shell' &&
       !!app.getHostCapabilities()?.message?.text;
     canSyncContext =
-      canReview && !!app.getHostCapabilities()?.updateModelContext?.text;
+      canMessage && !!app.getHostCapabilities()?.updateModelContext?.text;
     syncHostContext();
   },
   () =>

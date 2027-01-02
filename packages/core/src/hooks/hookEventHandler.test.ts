@@ -628,6 +628,19 @@ describe('HookEventHandler', () => {
       expect(input).not.toHaveProperty('source_id');
     });
 
+    it('should pass the custom session title as session_title', async () => {
+      Object.assign(mockConfig, {
+        getChatRecordingService: () => ({
+          getCurrentCustomTitle: () => 'Named',
+          getCurrentTitleSource: () => 'manual',
+        }),
+      });
+
+      const input = await captureInput(fireStartup);
+
+      expect(input).toMatchObject({ session_title: 'Named' });
+    });
+
     it('should use default permission mode when not provided', () =>
       expectInput(
         () =>
@@ -945,17 +958,34 @@ describe('HookEventHandler', () => {
       expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
     });
 
-    it('matches sequential registry and session hooks against their updated input', async () => {
+    it('matches sequential group hooks against their updated input while keeping separate session hooks on original input', async () => {
       const rewrite = commandHook('format-note');
       const draft = { file_path: 'notes/draft.md' };
       const prepared = { file_path: 'notes/prepared.md' };
       const draftHook = guard('Edit(notes/draft.md)', 'inspect-draft');
-      const preparedHook = guard('Edit(notes/prepared.md)', 'inspect-prepared');
-      arrange([rewrite, draftHook], { sequential: true });
+      const inGroupPreparedHook = guard(
+        'Edit(notes/prepared.md)',
+        'inspect-prepared-in-group',
+      );
+      const sessionDraftHook = guard(
+        'Edit(notes/draft.md)',
+        'session-inspect-draft',
+      );
+      const sessionPreparedHook = guard(
+        'Edit(notes/prepared.md)',
+        'session-inspect-prepared',
+      );
+      arrange([rewrite, draftHook, inGroupPreparedHook], { sequential: true });
       vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue([
         {
           ...createSessionHookEntry(HookEventName.PreToolUse, 'write_file'),
-          config: preparedHook,
+          hookId: 'session-draft',
+          config: sessionDraftHook,
+        },
+        {
+          ...createSessionHookEntry(HookEventName.PreToolUse, 'write_file'),
+          hookId: 'session-prepared',
+          config: sessionPreparedHook,
         },
       ]);
 
@@ -989,10 +1019,14 @@ describe('HookEventHandler', () => {
           hook,
           'tool_input' in input ? input.tool_input : undefined,
         ]),
-      ).toEqual([
-        [rewrite, draft],
-        [preparedHook, prepared],
-      ]);
+      ).toEqual(
+        expect.arrayContaining([
+          [rewrite, draft],
+          [inGroupPreparedHook, prepared],
+          [sessionDraftHook, draft],
+        ]),
+      );
+      expect(execute.mock.calls).toHaveLength(3);
     });
 
     it('never runs a hook with if on an event without a tool', async () => {

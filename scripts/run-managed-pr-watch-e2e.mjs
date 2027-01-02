@@ -329,7 +329,12 @@ function startCli(ws, controlPlaneUrl) {
     ],
     {
       cwd: ws.cwd,
-      env: { ...process.env, QWEN_HOME: ws.home },
+      env: {
+        ...process.env,
+        QWEN_HOME: ws.home,
+        QWEN_USAGE_STATISTICS_ENABLED:
+          process.env['QWEN_USAGE_STATISTICS_ENABLED'] ?? 'false',
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );

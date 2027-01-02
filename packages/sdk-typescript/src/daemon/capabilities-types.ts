@@ -12,6 +12,12 @@ export interface DaemonCapabilitiesLimits {
   maxTotalSessions?: number | null;
   /** Server-side deadline for ACP session load/resume. */
   sessionRestoreTimeoutMs?: number;
+  /** Present when `workspace_session_live_state_batch` is advertised. */
+  maxSessionLiveStateBatchWorkspaces?: number;
+  maxSessionBundleBytes?: number;
+  maxSessionHistoryBytes?: number;
+  maxSessionBundleManifestBytes?: number;
+  maxSessionBundleArtifacts?: number;
   /** Present when `workspace_file_upload` is advertised. */
   maxWorkspaceFileUploadBytes?: number;
   /** Only raw Skill archives and zip-file sources; legacy limits are unchanged. */

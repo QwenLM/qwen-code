@@ -19,15 +19,19 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.net.URI;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
@@ -586,6 +590,39 @@ class DurableLocalProcessRuntimeProvisionerTest {
     }
 
     @Test
+    @EnabledOnOs(OS.LINUX)
+    void procStatThatDisappearsDuringReadIsAbsent() throws Exception {
+        Path stat = directory.resolve("stat");
+        assertEquals(0, new ProcessBuilder("mkfifo", stat.toString()).start().waitFor());
+        try (var writer = FileChannel.open(stat, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            var absent = new CompletableFuture<Boolean>();
+            var reader = new Thread(() -> absent.complete(LocalRuntimeStore.linuxProcessAbsent(stat, "ticks:987654321")));
+            reader.start();
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (openDescriptors(stat) < 2) {
+                assertTrue(System.nanoTime() < deadline, "reader did not open the stat entry");
+                Thread.sleep(10);
+            }
+            Files.delete(stat);
+            writer.close();
+            assertTrue(absent.get(5, TimeUnit.SECONDS));
+            reader.join(5000);
+        }
+    }
+
+    private static long openDescriptors(Path target) throws IOException {
+        try (var descriptors = Files.list(Path.of("/proc/self/fd"))) {
+            return descriptors.filter(descriptor -> {
+                try {
+                    return Files.readSymbolicLink(descriptor).equals(target);
+                } catch (IOException gone) {
+                    return false;
+                }
+            }).count();
+        }
+    }
+
+    @Test
     void anInvalidReadyRecordReapsTheWorkerAndRetiresTheBinding() throws Exception {
         var request = request(false);
         var store = store();
@@ -707,7 +744,7 @@ class DurableLocalProcessRuntimeProvisionerTest {
             assertTrue(receipt.matches(binding));
             assertTrue(registration(store, request, handle).processAbsent());
             assertEquals(LocalRuntimeStore.State.RETIRED, registration(store, request, handle).state());
-            assertFalse(worker.isAlive());
+            assertFalse(worker.onExit().get(5, TimeUnit.SECONDS).isAlive());
             assertTrue(await(provider.stopDrained(binding)).matches(binding));
             assertThrows(Exception.class, () -> await(provider.provision(request, SEED)));
         }
@@ -790,6 +827,47 @@ class DurableLocalProcessRuntimeProvisionerTest {
             assertNotEquals(LocalRuntimeStore.State.RETIRED, registration(store, request, handle).state());
             assertNotNull(registration(store, request, handle).process());
             assertFalse(registration(store, request, handle).processAbsent());
+        }
+    }
+
+    @Test
+    void durableReadyPollUsesShortExponentialBackoff() {
+        assertEquals(5L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(0));
+        assertEquals(10L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(1));
+        assertEquals(20L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(2));
+        assertEquals(50L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(3));
+        assertEquals(50L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(4));
+        assertEquals(50L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(100));
+    }
+
+    @Test
+    void durableBrokerWarmAttestsWorkerExactlyOnce() throws Exception {
+        Path hits = directory.resolve("durable-attest-hits.log");
+        var store = store();
+        var scope = new RuntimeScope("tenant", "workspace", "1",
+                directory.toAbsolutePath().toString(), WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:durable-attest-dedup-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
+        try (var provider = provisioner(store, "--probe=" + hits);
+                var service = new RuntimeBrokerService(
+                        ignored -> CompletableFuture.completedFuture(scope),
+                        provider, TRANSPORT,
+                        new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
+                        new JdbcRuntimeSessionRepository(source),
+                        new JdbcToolExecutionRepository(source),
+                        "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            RuntimeBindingRecord ready = await(service.warm("harness-durable"));
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            var process = store.locked(ready.getRequest(), ready.getProvisionSeed(),
+                    ready.getResourceHandle(), false, (resource, registration) -> registration.process());
+            if (process != null) {
+                workers.add(process);
+            }
+            List<String> lines = Files.readAllLines(hits);
+            assertEquals(1, lines.size(),
+                    "Durable warm must send exactly one HTTP attest request to the worker, saw: " + lines);
         }
     }
 

@@ -7,6 +7,7 @@ import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { Folder, PinIcon, Server } from 'lucide-react';
 import { useDaemonTargetOptional } from '../../config/daemon-target';
 import { WorkspaceMenu } from '../sidebar/WorkspaceMenu';
+import { useTouchSidebarActions } from '../sidebar/use-touch-sidebar-actions';
 import { useWorkspaceRemoval } from './useWorkspaceRemoval';
 import { WorkspaceRemovalDialog } from './WorkspaceRemovalDialog';
 import {
@@ -22,12 +23,20 @@ import {
   type WorkspaceHost,
 } from '../../config/workspace-hosts';
 import { useI18n } from '../../i18n';
+import { treeRowFocusHandlers } from '../sidebar/SelectableSessionRow';
+import { SessionTreeToggleButton } from '../sidebar/SessionTreeControls';
+import type { SessionTreeRenderOptions } from '../sidebar/sessionTree';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
+import { getScheduledTaskRunTitle } from '../sidebar/scheduled-task-session-groups';
 import { WorkspaceSection } from '../sidebar/WorkspaceSection';
-import { resolveSessionSort } from '../sidebar/SessionSortMenu';
+import {
+  resolveSessionSortState,
+  type SessionSort,
+} from '../sidebar/SessionSortMenu';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { HostLabel } from './HostLabel';
+import { SessionTitle } from '../../sidebar-core/SessionRow';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
 
 const GROUP_LABEL_CLASS =
@@ -135,22 +144,30 @@ function useOpenHostedWorkspaceFlow(): (
 export function OtherHostProjects({
   onOpenHostSession,
   rankOf,
+  foldWorking = false,
 }: {
   onOpenHostSession?: OpenHostSessionHandler;
   rankOf?: (origin: string) => number;
+  foldWorking?: boolean;
 }) {
   const enabled = useContext(WorkspaceHostsEnabled);
   return enabled ? (
-    <OtherHosts onOpenHostSession={onOpenHostSession} rankOf={rankOf} />
+    <OtherHosts
+      onOpenHostSession={onOpenHostSession}
+      rankOf={rankOf}
+      foldWorking={foldWorking}
+    />
   ) : null;
 }
 
 function OtherHosts({
   onOpenHostSession,
   rankOf,
+  foldWorking = false,
 }: {
   onOpenHostSession?: OpenHostSessionHandler;
   rankOf?: (origin: string) => number;
+  foldWorking?: boolean;
 }) {
   const origin = useCurrentHostOrigin();
   const origins = useOtherOrigins(origin);
@@ -171,6 +188,7 @@ function OtherHosts({
           }
           onOpenHostSession={onOpenHostSession}
           order={rankOf?.(hostOrigin)}
+          foldWorking={foldWorking}
         />
       ))}
     </div>
@@ -184,23 +202,21 @@ function FanoutHostGroup({
   saved,
   onOpenHostSession,
   order,
+  foldWorking = false,
 }: {
   origin: string;
   saved: WorkspaceHost['workspaces'];
   onOpenHostSession?: OpenHostSessionHandler;
   /** Flex paint order inside the ranked host list (#13727). */
   order?: number;
+  foldWorking?: boolean;
 }) {
   const { t } = useI18n();
   const { workspaces, features, status, generation, refresh } =
     useHostCapabilities(origin);
   // The sidebar's preference is per host, so a group must read its own value
-  // and only ask for question ordering when that host advertises it.
-  const sortBy =
-    features?.includes('session_last_user_prompt_sort') ||
-    features?.includes('session_recency_sort')
-      ? resolveSessionSort(origin, features)
-      : undefined;
+  // and only ask for a non-default ordering when that host advertises it.
+  const { requestSort: sortBy } = resolveSessionSortState(origin, features);
   const openHostWorkspace = useOpenHostedWorkspaceFlow();
   // Workspace removal runs over the host's own client: it is catalog
   // management with the user's own per-origin token, distinct from the
@@ -269,6 +285,7 @@ function FanoutHostGroup({
               workspace={workspace}
               generation={generation}
               sortBy={sortBy}
+              foldWorking={foldWorking}
               onOpenHostSession={onOpenHostSession}
               onRemoveWorkspace={removal.request}
             />
@@ -302,17 +319,20 @@ function LiveHostWorkspace({
   workspace,
   generation,
   sortBy,
+  foldWorking = false,
   onOpenHostSession,
   onRemoveWorkspace,
 }: {
   origin: string;
   workspace: DaemonWorkspaceCapability;
   generation: number;
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionSort;
+  foldWorking?: boolean;
   onOpenHostSession?: OpenHostSessionHandler;
   onRemoveWorkspace?: (workspace: DaemonWorkspaceCapability) => void;
 }) {
   const { t } = useI18n();
+  const { isTouchActions } = useTouchSidebarActions();
   const openSession = (session: DaemonSessionSummary) => {
     if (onOpenHostSession) {
       onOpenHostSession(origin, session.sessionId, workspace.cwd);
@@ -336,6 +356,7 @@ function LiveHostWorkspace({
       loadErrorLabel={t('sidebar.loadFailed')}
       untitledSessionLabel={t('sidebar.untitledSession')}
       sortBy={sortBy}
+      foldWorking={foldWorking}
       organizationEnabled={false}
       channelGroupingEnabled={false}
       ungroupedLabel={t('sidebar.groupUngrouped')}
@@ -347,14 +368,18 @@ function LiveHostWorkspace({
                 workspace={workspace}
                 actions={{ remove: () => onRemoveWorkspace(workspace) }}
                 triggerClassName={sectionStyles.workspaceHeaderAction}
+                touchFriendly={isTouchActions}
               />
             )
           : undefined
       }
-      renderSession={(session) => (
+      renderSession={(session, options) => (
         <FanoutSessionRow
           key={session.sessionId}
           session={session}
+          taskLabel={options?.taskLabel}
+          tree={options?.taskLabel === undefined ? undefined : options.tree}
+          isTouchActions={isTouchActions}
           onOpen={() => openSession(session)}
         />
       )}
@@ -416,12 +441,19 @@ function SnapshotHostWorkspaceRow({
  */
 function FanoutSessionRow({
   session,
+  taskLabel,
+  tree,
+  isTouchActions,
   onOpen,
 }: {
   session: DaemonSessionSummary;
+  taskLabel: string | undefined;
+  tree: SessionTreeRenderOptions | undefined;
+  isTouchActions: boolean;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
+  const desktopTitle = !isTouchActions;
   const displayName = session.displayName?.trim();
   const label = displayName || t('sidebar.untitledSession');
   // No visible id and no details tooltip on this row: two nameless sessions
@@ -431,7 +463,18 @@ function FanoutSessionRow({
     : `${label} · ${session.sessionId.slice(0, 8)}`;
   return (
     <div
-      className={sidebarStyles.sessionRow}
+      className={[
+        sidebarStyles.sessionRow,
+        tree?.depth === 1 && sidebarStyles.sessionTreeRow,
+        tree &&
+          (tree.depth === 1 || tree.childCount > 0) &&
+          !isTouchActions &&
+          sidebarStyles.compactTreeRow,
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      data-session-tree-depth={tree?.depth}
+      data-session-tree-last-child={tree?.isLastChild ? 'true' : undefined}
       role="button"
       tabIndex={0}
       title={title}
@@ -439,7 +482,10 @@ function FanoutSessionRow({
       onKeyDown={(event) => {
         if (event.key === 'Enter') onOpen();
       }}
-      onMouseEnter={(event) => measureSessionTitleScroll(event.currentTarget)}
+      onMouseEnter={(event) => {
+        if (!desktopTitle) measureSessionTitleScroll(event.currentTarget);
+      }}
+      {...treeRowFocusHandlers<HTMLDivElement>(tree)}
     >
       {session.isPinned && (
         <PinIcon
@@ -450,9 +496,17 @@ function FanoutSessionRow({
           data-testid="fanout-pinned-session"
         />
       )}
-      <span className={sidebarStyles.sessionText} data-web-shell-session-title>
-        <span className={sidebarStyles.sessionTextInner}>{label}</span>
-      </span>
+      <SessionTitle
+        {...getScheduledTaskRunTitle(label, taskLabel)}
+        desktop={desktopTitle}
+      />
+      {tree?.childCount ? (
+        <SessionTreeToggleButton
+          tree={tree}
+          className={sidebarStyles.sessionTreeToggle}
+          dotClassName={sidebarStyles.sessionTreeCountBadgeDot}
+        />
+      ) : null}
     </div>
   );
 }

@@ -14,6 +14,8 @@
 
 在[成功基线](https://github.com/QwenLM/qwen-code/actions/runs/47022279235/job/143966697946)中，Surefire 默认阶段耗时 63 分钟，Failsafe 耗时 44 分钟，两者在同一个 job 中。全量 Java 工作流改用两个独立的矩阵 runner 并行执行这两个阶段。两边都构建 Node 前置产物，并使用各自的 Maven 依赖仓库。单元测试 job 执行 Maven 到 `test` 阶段，无需 MySQL。
 
+在 CI 去重 profile 中，仅 Surefire 的 `default-test` 最多同时运行两个测试类。每个类使用独立的新 JVM，堆上限为可用内存的 25%。各类的 H2 数据库保持隔离，两个依赖原生生产端的类仍单独串行执行。
+
 MySQL job 启用仅在 CI 使用的 profile，跳过 verification 模块的 Surefire `default-test` 执行，并保持单独的 `artifact-packaging` Surefire 执行。MySQL job 保留完整的非 Hosted Failsafe 用例、两个独立 MySQL 实例、报告覆盖检查、Checkstyle、SpotBugs、打包和两种 embedding 检查。默认 Maven 调用和 Hosted profile 保持原有覆盖。
 
 矩阵保留既有的全量触发条件和缓存回写锁。失败的 job 分别上传报告。两个 job 均成功时，全量 Java 工作流才通过。对于早于新 profile 的不可变发布 ref，MySQL job 按原方式合并执行。

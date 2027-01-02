@@ -73,14 +73,23 @@ public class SignatureAuthFilter extends OncePerRequestFilter
             return true;
         }
         String path = PublicSurface.pathWithinApplication(request);
-        // The terminal upgrade authenticates with the single-use ticket, not
-        // the signature headers a browser WebSocket cannot set.
-        if (PublicSurface.terminalUpgrade(request)) {
+        // The terminal and ticket-authenticated ACP WebSocket upgrades
+        // authenticate with a single-use ticket, not the signature headers a
+        // browser WebSocket cannot set.
+        if (PublicSurface.terminalUpgrade(request)
+                || PublicSurface.acpTicketUpgrade(request)) {
             return true;
         }
         // Coverage follows the routed path (as the tenant filter does); the
         // canonical string still signs the raw request URI.
-        return !PublicSurface.covers(path);
+        return !PublicSurface.covers(path)
+                && !ManagedLocalWorkspaceMembersController.QUERY.equals(path)
+                && !ManagedLocalWorkspaceMembersController.SET.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.QUERY.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.READ.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.SHARE.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.CHAT_CONTEXT.equals(path)
+                && !ManagedLocalWorkspaceSessionsController.CHAT_COMMIT.equals(path);
     }
 
     @Override

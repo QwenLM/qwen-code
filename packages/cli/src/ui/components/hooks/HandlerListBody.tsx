@@ -38,11 +38,21 @@ export function HandlerListBody({
       {configs.map((config, index) => {
         const isSelected = index === selectedIndex;
         // Only project hooks withheld by the approval gate are listed disabled.
-        const sourceDisplay = config.enabled
-          ? getConfigSourceDisplay(config)
-          : `${getConfigSourceDisplay(config)} · ${config.rejected ? t('disabled (rejected)') : t('disabled (not approved)')}`;
+        const gateDisplay = config.enabled
+          ? ''
+          : ` · ${config.rejected ? t('disabled (rejected)') : t('disabled (not approved)')}`;
+        const listDisplay = config.disabledByList
+          ? ` · ${t('disabled (hooks.disabled)')}`
+          : config.disabledByConfig
+            ? ` · ${t('disabled (enabled: false)')}`
+            : '';
+        const sourceDisplay = `${getConfigSourceDisplay(config)}${gateDisplay}${listDisplay}`;
         const hookDisplay = describeHook(config);
         const typeDisplay = formatTypeDisplay(config);
+        const healthDisplay =
+          config.health && config.health.status !== 'ok'
+            ? `[${config.health.status}] `
+            : '';
         const skippedLabel =
           config.enabled &&
           config.source !== HooksConfigSource.Session &&
@@ -65,7 +75,7 @@ export function HandlerListBody({
                 bold={isSelected}
                 wrap="wrap"
               >
-                {`${index + 1}. [${typeDisplay}] ${skippedLabel}${hookDisplay}`}
+                {`${index + 1}. [${typeDisplay}] ${healthDisplay}${skippedLabel}${hookDisplay}`}
               </Text>
             </Box>
             <Box width={2} />
@@ -79,7 +89,7 @@ export function HandlerListBody({
       })}
       <Box marginTop={1}>
         <Text color={theme.text.secondary}>
-          {t('Enter to select · Esc to go back')}
+          {t('Space or d to toggle · Enter to select · Esc to go back')}
         </Text>
       </Box>
     </>

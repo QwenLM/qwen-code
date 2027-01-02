@@ -5,13 +5,13 @@ import {
   vi,
   beforeEach,
   afterEach,
+  onTestFinished,
   type Mock,
 } from 'vitest';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -19,6 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import * as nodeFs from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -32,12 +33,22 @@ import {
   getWorkspaceScopeDirName,
   MAX_POLL_INTERVAL_MS,
   PairingStore,
-  type ChannelAgentBridge,
   type ChannelBoundSessions,
   type ChannelConfig,
   type Envelope,
-  type PrBindingSummary,
 } from '@qwen-code/channel-base';
+import {
+  boundDeadLetterPath,
+  inboundTaskPath,
+  makeInboundTaskRecord,
+  readInboundTasks,
+  writeInboundTasks,
+} from './__tests__/inbound-task-store-harness.js';
+import {
+  makeBinding,
+  makeBridge,
+  makeConfig,
+} from './__tests__/github-adapter-fixture.js';
 
 const mockExecFile = vi.hoisted(() => vi.fn());
 
@@ -53,61 +64,12 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...actual };
 });
 
-vi.mock('@octokit/rest', () => {
-  const mockOctokit = {
-    rest: {
-      users: {
-        getAuthenticated: vi.fn(),
-      },
-      activity: {
-        listNotificationsForAuthenticatedUser: vi.fn(),
-        markNotificationsAsRead: vi.fn(),
-      },
-      issues: {
-        listComments: vi.fn(),
-        listEvents: vi.fn(),
-        createComment: vi.fn(),
-        get: vi.fn(),
-      },
-      reactions: {
-        createForIssueComment: vi.fn(),
-        deleteForIssueComment: vi.fn(),
-      },
-      pulls: {
-        get: vi.fn(),
-        listReviewComments: vi.fn(),
-      },
-      checks: {
-        listForRef: vi.fn(),
-      },
-      repos: {
-        getCombinedStatusForRef: vi.fn(),
-      },
-    },
-    paginate: vi.fn(),
-    // connect() registers a request hook to record the success-path budget.
-    // Store the wrapper on a stable property (not the mock call log, which
-    // initChannel's clearAllMocks wipes) so a test can feed it a response
-    // with rate-limit headers. The real-paginator test uses a real Octokit.
-    hook: {
-      wrap: vi.fn((_name: string, wrapper: unknown) => {
-        (
-          mockOctokit as {
-            __requestWrapper?: unknown;
-            __requestHookName?: string;
-          }
-        ).__requestWrapper = wrapper;
-        (mockOctokit as { __requestHookName?: string }).__requestHookName =
-          _name;
-      }),
-    },
-    __requestWrapper: undefined as unknown,
-    __requestHookName: undefined as unknown,
-  };
-  return {
-    Octokit: vi.fn(() => mockOctokit),
-    __mockOctokit: mockOctokit,
-  };
+vi.mock('@octokit/rest', async () => {
+  const { createOctokitMock } = await import(
+    './__tests__/github-adapter-fixture.js'
+  );
+  const mockOctokit = createOctokitMock();
+  return { Octokit: vi.fn(() => mockOctokit), __mockOctokit: mockOctokit };
 });
 
 vi.mock('@qwen-code/channel-base', async (importOriginal) => {
@@ -167,35 +129,6 @@ const mockOctokit = octokitModule.__mockOctokit as {
   __requestHookName: unknown;
 };
 
-function makeConfig(
-  overrides: Record<string, unknown> = {},
-): ChannelConfig & Record<string, unknown> {
-  return {
-    type: 'github',
-    token: 'test-token',
-    senderPolicy: 'open',
-    allowedUsers: [],
-    sessionScope: 'chat_thread',
-    cwd: '/tmp/test',
-    groupPolicy: 'open',
-    dmPolicy: 'open',
-    groups: { '*': {} },
-    ...overrides,
-  };
-}
-
-function makeBridge(): ChannelAgentBridge {
-  return {
-    newSession: vi.fn().mockResolvedValue('session-1'),
-    loadSession: vi.fn(),
-    prompt: vi.fn().mockResolvedValue('response'),
-    cancelSession: vi.fn(),
-    on: vi.fn(),
-    off: vi.fn(),
-    emit: vi.fn(),
-  } as unknown as ChannelAgentBridge;
-}
-
 function makeNotification(overrides: Record<string, unknown> = {}) {
   return {
     id: '100',
@@ -240,22 +173,6 @@ function makeIssueEvent(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function inboundTaskPath(
-  cwd = '/tmp/test',
-  channelName = 'test-github',
-): string {
-  const nameHash = createHash('sha256')
-    .update(channelName)
-    .digest('hex')
-    .slice(0, 16);
-  return join(
-    process.env.QWEN_HOME!,
-    'channels',
-    getWorkspaceScopeDirName(cwd),
-    `${channelName}-${nameHash}-github-inbound-tasks.json`,
-  );
-}
-
 /** Mirrors channelFilePath('github-bound-delivered.json') for assertions. */
 function boundDeliveredRingPath(
   cwd = '/tmp/test',
@@ -298,61 +215,6 @@ function readChannelEvents(
 }
 
 /** Mirrors channelFilePath('github-bound-deadletter.jsonl') for assertions. */
-function boundDeadLetterPath(
-  cwd = '/tmp/test',
-  channelName = 'test-github',
-): string {
-  const nameHash = createHash('sha256')
-    .update(channelName)
-    .digest('hex')
-    .slice(0, 16);
-  return join(
-    process.env.QWEN_HOME!,
-    'channels',
-    getWorkspaceScopeDirName(cwd),
-    `${channelName}-${nameHash}-github-bound-deadletter.jsonl`,
-  );
-}
-
-function makeInboundTaskRecord(overrides: Record<string, unknown> = {}) {
-  const envelope = {
-    channelName: 'test-github',
-    senderId: 'alice',
-    senderName: 'alice',
-    chatId: 'owner/repo',
-    threadId: 'issue:42',
-    messageId: '1001',
-    text: 'please fix this',
-    isGroup: true,
-    isMentioned: true,
-    isExplicitMention: true,
-    isReplyToBot: false,
-    metadata: 'Trigger: mention.',
-  };
-  return {
-    version: 1,
-    id: 'inbound-task-1',
-    createdAt: '2026-07-02T10:00:00.000Z',
-    updatedAt: '2026-07-02T10:00:00.000Z',
-    state: 'accepted',
-    issueNumber: 42,
-    source: {
-      chatId: envelope.chatId,
-      threadId: envelope.threadId,
-      messageId: envelope.messageId,
-    },
-    envelope,
-    dedupe: { dispatchedComments: ['C_1001'] },
-    ...overrides,
-  };
-}
-
-function writeInboundTasks(records: unknown[]): void {
-  const path = inboundTaskPath();
-  mkdirSync(join(path, '..'), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(records)}\n`, 'utf-8');
-}
-
 function makePublicInboundTasks(
   count: number,
   options: {
@@ -389,12 +251,6 @@ function makePublicInboundTasks(
       ...options.overrides,
     });
   });
-}
-
-function readInboundTasks(): Array<Record<string, unknown>> {
-  return JSON.parse(readFileSync(inboundTaskPath(), 'utf-8')) as Array<
-    Record<string, unknown>
-  >;
 }
 
 /** Subclass that captures envelopes instead of running the full ChannelBase pipeline. */
@@ -471,13 +327,24 @@ class LiveGithubChannel extends GithubChannel {
   }
 }
 
+// Async filesystem work lets the worker drain Vitest RPC replies between
+// cases, even when the mocked GitHub calls resolve entirely in microtasks.
+async function useTestHome(prefix: string) {
+  const savedQwenHome = process.env.QWEN_HOME;
+  const home = await mkdtemp(join(tmpdir(), prefix));
+  process.env.QWEN_HOME = home;
+  onTestFinished(async () => {
+    if (savedQwenHome === undefined) delete process.env.QWEN_HOME;
+    else process.env.QWEN_HOME = savedQwenHome;
+    await rm(home, { recursive: true, force: true });
+  });
+}
+
 describe('GithubChannel', () => {
   let channel: TestableGithubChannel;
-  let savedQwenHome: string | undefined;
 
+  beforeEach(() => useTestHome('qwen-gh-test-'));
   beforeEach(() => {
-    savedQwenHome = process.env.QWEN_HOME;
-    process.env.QWEN_HOME = mkdtempSync(join(tmpdir(), 'qwen-gh-test-'));
     vi.clearAllMocks();
     // The bound/watch describe installs a persistent paginate routing
     // implementation; clear it so a shuffled watch test cannot route this
@@ -500,9 +367,6 @@ describe('GithubChannel', () => {
   });
 
   afterEach(() => {
-    rmSync(process.env.QWEN_HOME!, { recursive: true, force: true });
-    if (savedQwenHome === undefined) delete process.env.QWEN_HOME;
-    else process.env.QWEN_HOME = savedQwenHome;
     vi.unstubAllEnvs();
   });
 
@@ -4315,12 +4179,14 @@ describe('GithubChannel', () => {
         senderId: 'maintainer',
         threadId: 'pr:99',
         isMentioned: true,
+        inputSource: 'automated',
       });
       expect(channel.inboundEnvelopes[1]).toMatchObject({
         senderId: 'bob',
         threadId: 'pr:99',
         text: ' /review check this review note',
         isMentioned: true,
+        inputSource: 'human-mention',
       });
       expect(channel.inboundEnvelopes[0]!.metadata).toContain(
         'Branch: divide → main',
@@ -4468,6 +4334,7 @@ describe('GithubChannel', () => {
       expect(channel.inboundEnvelopes[0]).toMatchObject({
         senderId: 'maintainer',
         isMentioned: true,
+        inputSource: 'automated',
         text: 'Triage this issue and respond with the next action.',
       });
       expect(channel.inboundEnvelopes[1]).toMatchObject({
@@ -5399,9 +5266,7 @@ describe('GithubChannel', () => {
           read: true,
         });
         expect(stderrWrite).toHaveBeenCalledWith(
-          expect.stringContaining(
-            'skipping notification (reason=comment not in reasonFilter, subject=https://api.github.com/repos/owner/repo/issues/42)',
-          ),
+          '[Channel:test-github] skipped 1 notification(s) by filters (repoFilter=0, reasonFilter=1)\n',
         );
       } finally {
         stderrWrite.mockRestore();
@@ -5513,9 +5378,7 @@ describe('GithubChannel', () => {
         expect(channel.inboundEnvelopes).toHaveLength(1);
         expect(channel.inboundEnvelopes[0]!.chatId).toBe('owner/repo');
         expect(stderrWrite).toHaveBeenCalledWith(
-          expect.stringContaining(
-            'skipping notification (repository=noise/archive excluded by repoFilter allowlist',
-          ),
+          '[Channel:test-github] skipped 1 notification(s) by filters (repoFilter=1, reasonFilter=0)\n',
         );
         expect(
           readChannelEvents().filter(
@@ -5656,27 +5519,61 @@ describe('GithubChannel', () => {
       expect(channel.cursor.lastProcessedAt).toBe('2026-07-02T10:00:00.000Z');
     });
 
-    it('journals at most 20 individual skips plus one counted row', async () => {
+    it('collapses a mixed filter flood without losing observability', async () => {
       await initWithoutLoop({
         repoFilterMode: 'allowlist',
         repoFilter: ['owner/repo'],
+        reasonFilter: ['mention'],
       });
-      const flood = Array.from({ length: 25 }, (_, index) =>
+      const flood = Array.from({ length: 100 }, (_, index) =>
         notificationFor(`noise/repo-${index}`, 100 + index),
       );
-      mockOctokit.paginate.mockResolvedValueOnce(flood);
+      const reasonFlood = Array.from({ length: 100 }, (_, index) => ({
+        ...notificationFor('owner/repo', 300 + index),
+        reason: 'comment',
+      }));
+      mockOctokit.paginate
+        .mockResolvedValueOnce([
+          ...flood,
+          ...reasonFlood,
+          notificationFor('owner/repo', 42),
+        ])
+        .mockResolvedValueOnce([makeComment()]);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      vi.stubEnv('QWEN_CHANNEL_DEBUG_PAYLOAD', 'test-github');
+      let stderrLines: string[] = [];
+      try {
+        await pollOnce();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
 
-      await pollOnce();
+      const filterLines = stderrLines.filter(
+        (line) =>
+          line.includes('skipping notification (') ||
+          line.includes('notification(s) by filters'),
+      );
+      expect(filterLines).toEqual([
+        '[Channel:test-github] skipped 200 notification(s) by filters (repoFilter=100, reasonFilter=100)\n',
+      ]);
+      expect(
+        ['repoFilter', 'reasonFilter'].map(
+          (kind) =>
+            stderrLines.filter((line) => line.includes(`"${kind}.skip"`))
+              .length,
+        ),
+      ).toEqual([100, 100]);
+      expect(channel.inboundEnvelopes).toHaveLength(1);
 
       const events = readChannelEvents().filter(
         (event) => event['reason'] === 'repo_filter',
       );
       expect(events).toHaveLength(21);
-      const individual = events.filter(
-        (event) => event['detail'] === undefined,
-      );
-      expect(individual).toHaveLength(20);
-      expect(individual[0]).toMatchObject({
+      expect(
+        events.filter((event) => event['detail'] === undefined),
+      ).toHaveLength(20);
+      expect(events[0]).toMatchObject({
         repository: 'noise/repo-0',
         thread: 'issue:100',
         number: 100,
@@ -5686,7 +5583,7 @@ describe('GithubChannel', () => {
           type: 'inbound',
           outcome: 'skipped',
           reason: 'repo_filter',
-          detail: { filtered: 5 },
+          detail: { filtered: 80 },
         }),
       );
       expect(events.at(-1)).not.toHaveProperty('repository');
@@ -8485,9 +8382,12 @@ describe('GithubChannel', () => {
   });
 
   describe('first contact (new issue body)', () => {
-    it.each(['subscribed', 'mention'])(
-      'feeds a mentioned issue body for %s notifications',
-      async (reason) => {
+    it.each([
+      ['subscribed', 'User', 'human-mention'],
+      ['mention', 'Bot', 'automated'],
+    ])(
+      'feeds a mentioned issue body for %s notifications from a %s',
+      async (reason, authorType, inputSource) => {
         await initWithoutLoop();
         mockOctokit.paginate
           .mockResolvedValueOnce([
@@ -8498,7 +8398,7 @@ describe('GithubChannel', () => {
           data: {
             body: '@test-bot implement this feature',
             created_at: '2026-07-02T08:00:00.000Z',
-            user: { id: 10002, login: 'bob' },
+            user: { id: 10002, login: 'bob', type: authorType },
           },
         });
 
@@ -8509,6 +8409,7 @@ describe('GithubChannel', () => {
         const env = channel.inboundEnvelopes[0]!;
         expect(env.text).toBe(' implement this feature');
         expect(env.senderId).toBe('bob');
+        expect(env.inputSource).toBe(inputSource);
       },
     );
 
@@ -8789,10 +8690,10 @@ describe('GithubChannel', () => {
       ]);
     });
 
-    it('keeps a machine-authored comment that names the bot', async () => {
+    it.each(['mention', 'comment'])('marks %s bot input', async (reason) => {
       await initWithoutLoop();
       mockOctokit.paginate
-        .mockResolvedValueOnce([makeNotification({ reason: 'comment' })])
+        .mockResolvedValueOnce([makeNotification({ reason })])
         .mockResolvedValueOnce([
           makeComment({
             body: '@test-bot the gate is red, please look',
@@ -8806,6 +8707,7 @@ describe('GithubChannel', () => {
       expect(channel.inboundEnvelopes[0]).toMatchObject({
         senderId: 'github-actions[bot]',
         isExplicitMention: true,
+        inputSource: 'automated',
       });
     });
 
@@ -8926,7 +8828,9 @@ describe('GithubChannel', () => {
       await initWithoutLoop();
       mockOctokit.paginate
         .mockResolvedValueOnce([makeNotification()])
-        .mockResolvedValueOnce([makeComment()]);
+        .mockResolvedValueOnce([
+          makeComment({ user: { id: 20001, login: 'ci-app', type: 'Bot' } }),
+        ]);
 
       await pollOnce();
 
@@ -8939,7 +8843,10 @@ describe('GithubChannel', () => {
         expect.objectContaining({
           state: 'failed',
           issueNumber: 42,
-          envelope: expect.objectContaining({ messageId: '1001' }),
+          envelope: expect.objectContaining({
+            messageId: '1001',
+            inputSource: 'automated',
+          }),
           dedupe: { dispatchedComments: ['C_1001'] },
           error: 'agent down',
         }),
@@ -9079,6 +8986,10 @@ describe('GithubChannel', () => {
       }
 
       expect(inbound).toHaveBeenCalledTimes(2);
+      const [first, retry] = inbound.mock.calls.map(([message]) => message);
+      expect(first?.inputSource).toBe('human-mention');
+      expect(retry?.inputSource).toBe(first?.inputSource);
+      expect(retry?.messageId).toBe(first?.messageId);
       expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
       expect(
         readChannelEvents()
@@ -11449,25 +11360,6 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
     listPrBindings: Mock;
     deliverPrompt: Mock;
   };
-  let savedQwenHome: string | undefined;
-
-  function makeBinding(
-    overrides: Partial<PrBindingSummary> = {},
-  ): PrBindingSummary {
-    return {
-      sessionId: 'bound-session',
-      workspaceCwd: '/tmp/test',
-      updatedAt: '2026-07-02T00:00:00.000Z',
-      prs: [
-        {
-          number: 42,
-          url: 'https://github.com/owner/repo/pull/42',
-          state: 'open',
-        },
-      ],
-      ...overrides,
-    };
-  }
 
   function makePrMeta(overrides: Record<string, unknown> = {}) {
     return {
@@ -11482,9 +11374,8 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
     };
   }
 
+  beforeEach(() => useTestHome('qwen-gh-bound-'));
   beforeEach(() => {
-    savedQwenHome = process.env.QWEN_HOME;
-    process.env.QWEN_HOME = mkdtempSync(join(tmpdir(), 'qwen-gh-bound-'));
     vi.clearAllMocks();
     // clearAllMocks keeps implementations, so a persistent issues.get (and
     // the watch describe's persistent paginate routing) would leak in from an
@@ -11511,9 +11402,6 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
 
   afterEach(() => {
     channel?.disconnect();
-    rmSync(process.env.QWEN_HOME!, { recursive: true, force: true });
-    if (savedQwenHome === undefined) delete process.env.QWEN_HOME;
-    else process.env.QWEN_HOME = savedQwenHome;
   });
 
   async function initChannel(
@@ -13463,6 +13351,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'session-b',
         expect.any(String),
         expect.any(String),
+        'human',
       );
       expect(channel.inboundEnvelopes).toHaveLength(0);
     });
@@ -13613,6 +13502,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'newer-session',
         expect.any(String),
         expect.any(String),
+        'human',
       );
     });
 
@@ -17083,6 +16973,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'T',
         expect.any(String),
         expect.any(String),
+        'human',
       );
 
       // A complete snapshot establishes absence: recovery re-drives the
@@ -17154,6 +17045,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'newer-A',
         expect.any(String),
         expect.any(String),
+        'human',
       );
       expect(channel.inboundEnvelopes).toHaveLength(0);
     });
@@ -17175,6 +17067,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'session-a',
         expect.any(String),
         expect.any(String),
+        'human',
       );
       const tasks = readInboundTasks();
       expect(tasks[0]!['delivery']).toEqual({
@@ -17192,6 +17085,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'session-b',
         expect.any(String),
         expect.any(String),
+        'human',
       );
       expect(existsSync(inboundTaskPath())).toBe(false);
       expect(channel.inboundEnvelopes).toHaveLength(0);
@@ -17426,6 +17320,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'bound-session',
         expect.any(String),
         expect.any(String),
+        'human',
       );
       expect(channel.inboundEnvelopes).toHaveLength(0);
       const cursor = (
@@ -20028,6 +19923,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'review-session',
         expect.any(String),
         expect.any(String),
+        'human',
       );
 
       // Restart with every follower gone AND the cursor lost: the same
@@ -20805,6 +20701,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'older-fix',
         expect.any(String),
         expect.any(String),
+        'human',
       );
     });
 
@@ -20857,6 +20754,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'unknown-verify',
         expect.any(String),
         expect.any(String),
+        'human',
       );
     });
 
@@ -20891,6 +20789,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'untyped-session',
         expect.any(String),
         expect.any(String),
+        'human',
       );
     });
 
@@ -20910,6 +20809,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'watchless-verify',
         expect.any(String),
         expect.any(String),
+        'human',
       );
     });
 
@@ -21299,6 +21199,7 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         'watchless-verify',
         expect.any(String),
         expect.any(String),
+        'human',
       );
       expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
       expect(existsSync(inboundTaskPath())).toBe(false);

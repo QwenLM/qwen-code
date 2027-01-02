@@ -2,6 +2,12 @@
   container-type: inline-size;
 }
 
+/* The historical viewport restores its own source row when a page is evicted.
+   Native scroll anchoring can apply a second adjustment a frame later. */
+.root[data-history-viewport='historical'] [data-web-shell-message-list] {
+  overflow-anchor: none;
+}
+
 .searchAction {
   display: none;
   position: absolute;
@@ -16,6 +22,23 @@
   .searchAction {
     display: block;
   }
+}
+
+.headerAction {
+  display: inline-flex;
+}
+
+.headerAction > button {
+  width: 32px;
+  height: 32px;
+  margin-inline-start: 0;
+  margin-top: 0;
+  border-radius: 6px;
+}
+
+.headerAction > button > svg {
+  width: 16px;
+  height: 16px;
 }
 
 .navigation {

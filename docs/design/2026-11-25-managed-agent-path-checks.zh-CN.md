@@ -12,32 +12,32 @@
 ## 分流
 
 每个指向 main 的 PR、main push 和 merge group 都会报告
-`Managed Agent gate`。工作流内部按变更路径选择检查。
+`Managed Agent gate`。工作流内部按变更路径选择快检任务。
 
-| 改动                                                                               | 快检           | 维护者批准后运行全量套件 |
-| ---------------------------------------------------------------------------------- | -------------- | ------------------------ |
-| SDK 或 Managed Agent Server Java 包、Java CI 脚本                                  | Java           | 是                       |
-| Daemon 和 CLI serve 代码、ACP bridge、managed runtime 或 daemon E2E 测试夹具       | Daemon         | 是                       |
-| Java daemon SDK 客户端、共用门禁或 SDK Java 工作流，或同时涉及 Java 和 daemon 路径 | Java 和 daemon | 是                       |
-| Managed channel 适配器或 Hosted 集成测试夹具                                       | 无             | 是                       |
-| 文档及无关路径，包括旧版 GitHub 适配器                                             | 无             | 否                       |
+| 改动                                                                               | 快检（`Managed Agent gate`） | 全量套件（`sdk-java.yml`）                 |
+| ---------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------ |
+| SDK 或 Managed Agent Server Java 包、Java CI 脚本                                  | Java                         | 夜间定时、`release-sdk-java.yml`、手动触发 |
+| Daemon 和 CLI serve 代码、ACP bridge、managed runtime 或 daemon E2E 测试夹具       | 无                           | 夜间定时、`release-sdk-java.yml`、手动触发 |
+| Java daemon SDK 客户端、共用门禁或 SDK Java 工作流，或同时涉及 Java 和 daemon 路径 | Java                         | 夜间定时、`release-sdk-java.yml`、手动触发 |
+| Managed channel 适配器或 Hosted 集成测试夹具                                       | 无                           | 夜间定时、`release-sdk-java.yml`、手动触发 |
+| 文档及无关路径，包括旧版 GitHub 适配器                                             | 无                           | 夜间定时、`release-sdk-java.yml`、手动触发 |
 
 Java 快检使用 Linux Java 21 跑 SDK 单测，编译到 Server 的 verification 模块，
 并检查类大小约束、SDK 与 Server 的 Checkstyle 以及 Flyway 迁移版本。全量套件
-保留完整的 Server 和 Hosted 覆盖。Daemon 快检使用 Java 11 客户端连接真实
-daemon，模型由测试服务模拟。测试夹具关闭宿主机负载准入，让共享 CI runner
-处于高负载时仍能验证会话契约。生产环境的负载准入由专门的测试覆盖。
+保留完整的 Server、MySQL、RocketMQ 和 Hosted 跨平台（Linux/macOS/Windows）覆盖。
 
-符合条件的 head 仍在首次收到维护者批准时启动全量套件，结果报告为
-`Managed Agent full suite`。夜间、手动和发布检查保留全量覆盖。
-未启动全量套件的评审使用独立的检查名，避免后续评审覆盖全量结果。
+PR 审批（`pull_request_review`）不再自动拉起约 60 分钟的参考性
+`SDK Java (full)` 套件：已批准的 PR 通常会在几分钟内合入，后台全量任务反而
+持续消耗共享 ECS runner，且自动协作账号（`qwen-code-dev-bot`）的批准也会触发
+该全量运行。全量回归统一由 `sdk-java.yml` 每日夜间定时任务、Java SDK 发布前
+的 `release-sdk-java.yml` 以及按需手动 `workflow_dispatch` 承担。
 
 ## 上线与验收
 
 - 验证文档或旧版 GitHub 适配器改动会报告门禁，并跳过 SDK Java 工作流。
-- 验证纯 Java、纯 daemon 和两者同时改动的 PR 分别运行对应快检，失败时由
-  `Managed Agent gate` 报告。
-- 验证符合条件的 PR 首次收到维护者批准后单独报告后台结果，重复批准不会覆盖它。
+- 验证涉及 Java 和共享路径的 PR 运行快检，失败时由 `Managed Agent gate` 报告。
+- 验证 `pull_request_review` 事件不再触发 `managed-agent-gate.yml` 或在 PR 批准
+  时拉起参考性 `SDK Java (full)`。
 - 在 GitHub Actions 上观察有代表性的快检，稳定后再将 `Managed Agent gate`
-  加入 main ruleset 的必需项。路径判断失败或取消时门禁必须失败。路径范围外的
-  依赖改动由夜间检查兜底。
+  加入 main ruleset 的必需项。路径判断失败或取消时门禁必须失败。全量集成与跨模块
+  回归由夜间定时、手动触发和 `release-sdk-java.yml` 兜底。

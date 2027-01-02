@@ -24,6 +24,13 @@
  */
 export const MID_TURN_MESSAGE_INJECTED_EVENT = 'mid_turn_message_injected';
 
+/** Clients refresh the mid-turn snapshot for this session after a move. */
+export const MID_TURN_MESSAGES_REORDERED_EVENT = 'mid_turn_messages_reordered';
+
+/** The prompt's client should reload the daemon's workspace list. */
+export const WORKSPACE_REGISTRATION_CHANGED_EVENT =
+  'workspace_registration_changed';
+
 /**
  * Published when a prompt is accepted into the per-session FIFO queue
  * (i.e. a previous prompt is still running, so this one must wait).

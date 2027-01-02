@@ -5,14 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export interface LoopIterationReportParams {
-  task_id: string;
-  iteration_index: number;
-  duration_ms: number;
-  tool_calls_in_iteration: number;
-  has_thought: boolean;
-  context_usage_pct_bucket?: string;
-}
+import type { outputLimitRecoverySkipReason } from './query-recovery.js';
 
 export interface TaskEndedReportParams {
   task_id: string;
@@ -36,6 +29,12 @@ export interface TaskEndedReportParams {
   thought_count: number;
   loop_detected: boolean;
   retry_count: number;
+  output_limit_hit_count?: number;
+  /** Last truncation decision; absent when recovery was eligible. */
+  output_limit_skip_reason?: ReturnType<typeof outputLimitRecoverySkipReason>;
+  output_limit_recovery_attempt_count?: number;
+  output_limit_recovery_success_count?: number;
+  output_limit_escalation_attempt_count?: number;
   hit_max_turns: boolean;
   compaction_count: number;
   approval_count: number;

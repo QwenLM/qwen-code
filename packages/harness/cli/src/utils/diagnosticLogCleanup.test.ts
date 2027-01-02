@@ -34,6 +34,9 @@ describe('cleanupDiagnosticLogs', () => {
       path.join(runDir, 'manifest.json'),
       JSON.stringify({ run_id: runId, started_at: startedAt }) + '\n',
     );
+    for (const name of ['qodercli.log', 'qodercli.41.log', 'qodercli.42.log']) {
+      await fs.writeFile(path.join(runDir, name), 'diagnostic\n');
+    }
     const timestamp = new Date(startedAt);
     await fs.utimes(runDir, timestamp, timestamp);
   }
@@ -89,6 +92,13 @@ describe('cleanupDiagnosticLogs', () => {
     expect(result.deletedSegments).toBe(3);
     expect(await exists(path.join(logsRoot, 'runs', 'run-old'))).toBe(false);
     expect(await exists(path.join(logsRoot, 'runs', 'run-recent'))).toBe(true);
+    expect(await fs.readdir(path.join(logsRoot, 'runs', 'run-recent'))).toEqual(
+      expect.arrayContaining([
+        'qodercli.log',
+        'qodercli.41.log',
+        'qodercli.42.log',
+      ]),
+    );
     expect(
       await exists(
         path.join(
@@ -155,9 +165,16 @@ describe('cleanupDiagnosticLogs', () => {
     const liveRun = `2025-12-01T00-00-00-000Z-live-p${process.pid}`;
     await createRun(liveRun, '2025-12-01T00:00:00.000Z');
     const jsonl = await createSegment(liveRun, '2025-12-01T00:00:00.000Z');
-    const log = await createSegment(liveRun, '2025-12-01T00:00:00.000Z', '.log');
+    const log = await createSegment(
+      liveRun,
+      '2025-12-01T00:00:00.000Z',
+      '.log',
+    );
     await createRun('run-latest', '2026-01-19T00:00:00.000Z');
-    await fs.symlink(path.join('runs', 'run-latest'), path.join(logsRoot, 'latest'));
+    await fs.symlink(
+      path.join('runs', 'run-latest'),
+      path.join(logsRoot, 'latest'),
+    );
 
     const result = await cleanupDiagnosticLogs({
       logsRoot,
@@ -169,6 +186,9 @@ describe('cleanupDiagnosticLogs', () => {
     expect(result.deletedRuns).toBe(0);
     expect(result.deletedSegments).toBe(0);
     expect(await exists(path.join(logsRoot, 'runs', liveRun))).toBe(true);
+    expect(
+      await exists(path.join(logsRoot, 'runs', liveRun, 'qodercli.42.log')),
+    ).toBe(true);
     expect(await exists(jsonl)).toBe(true);
     expect(await exists(log)).toBe(true);
   });
@@ -277,6 +297,11 @@ describe('cleanupDiagnosticLogs', () => {
       true,
     );
     expect(await exists(path.join(logsRoot, 'runs', 'run-recent'))).toBe(true);
+    expect(
+      await exists(
+        path.join(logsRoot, 'runs', 'run-boundary', 'qodercli.42.log'),
+      ),
+    ).toBe(true);
     expect(await exists(boundary)).toBe(true);
     expect(await exists(recent)).toBe(true);
     expect(await exists(expired)).toBe(false);

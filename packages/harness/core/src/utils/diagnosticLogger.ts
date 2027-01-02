@@ -8,6 +8,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as util from 'node:util';
+import { createRotatingLogWriter } from './rotatingLogWriter.js';
 import { redactSecrets } from './diagnosticRedaction.js';
 import { getConfigHomeDir, sanitizePath } from './paths.js';
 import { CLI_VERSION as GENERATED_CLI_VERSION } from '../generated/git-commit.js';
@@ -547,21 +548,40 @@ interface LogWriter {
   close(): void;
 }
 
-function createLogWriter(filePath: string): LogWriter | undefined {
+function createLogWriter(filePath: string, rotate = false): LogWriter | undefined {
   try {
+    if (rotate) return createRotatingLogWriter(filePath);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const fd = fs.openSync(filePath, 'a');
+    // Idempotent close: a second closeSync could hit an unrelated fd that the OS reused.
+    let closed = false;
     return {
       write(line: string): void {
+        if (closed) return;
         fs.writeSync(fd, line);
       },
       close(): void {
+        if (closed) return;
+        closed = true;
         fs.closeSync(fd);
       },
     };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Idle session writers are reclaimed lazily on the next segment write.
+ * Writers are unbuffered append-mode fds, so eviction is lossless: a later
+ * write reopens the same file with 'a'.
+ */
+export const SESSION_WRITER_IDLE_MS = 5 * 60_000;
+
+interface SessionWriterEntry {
+  writer: LogWriter;
+  sessionId: string;
+  lastUsedAt: number;
 }
 
 const DIAGNOSTIC_LEVEL_PRIORITY: Record<DiagnosticLogLevel, number> = {
@@ -586,7 +606,7 @@ class DiagnosticLogger {
   private initialized = false;
   private closed = false;
   private processLogWriter: LogWriter | undefined;
-  private readonly sessionLogWriters = new Map<string, LogWriter>();
+  private readonly sessionLogWriters = new Map<string, SessionWriterEntry>();
   private readonly ensuredSessionDirs = new Set<string>();
   private readonly sessionProjectIds = new Map<string, string>();
   private exitContext: ExitContext | undefined;
@@ -635,7 +655,47 @@ class DiagnosticLogger {
   }
 
   clearSessionProject(sessionId: string): void {
+    this.closeSession(sessionId);
+  }
+
+  /**
+   * Release every segment writer owned by a session. Late fire-and-forget
+   * logs may still arrive afterwards; they reopen the segment in append mode,
+   * and the idle backstop reclaims those fds too.
+   */
+  closeSession(sessionId: string): void {
+    if (!sessionId) return;
+    for (const [jsonlPath, entry] of this.sessionLogWriters) {
+      if (entry.sessionId === sessionId) {
+        this.closeSessionWriter(jsonlPath, entry);
+      }
+    }
     this.sessionProjectIds.delete(sessionId);
+    // sessionDir is always sessions/<projectId>/<sessionId>/segments; the exact
+    // suffix also reclaims dirs whose writers were already idle-evicted.
+    const suffix = path.sep + path.join(sessionId, 'segments');
+    for (const dir of this.ensuredSessionDirs) {
+      if (dir.endsWith(suffix)) {
+        this.ensuredSessionDirs.delete(dir);
+      }
+    }
+  }
+
+  private closeSessionWriter(jsonlPath: string, entry: SessionWriterEntry): void {
+    this.sessionLogWriters.delete(jsonlPath);
+    try {
+      entry.writer.close();
+    } catch {
+      // Best-effort
+    }
+  }
+
+  private evictSessionWriters(now: number): void {
+    for (const [jsonlPath, entry] of this.sessionLogWriters) {
+      if (now - entry.lastUsedAt >= SESSION_WRITER_IDLE_MS) {
+        this.closeSessionWriter(jsonlPath, entry);
+      }
+    }
   }
 
   /**
@@ -667,7 +727,7 @@ class DiagnosticLogger {
         JSON.stringify(this.createManifest(), null, 2) + '\n',
         'utf8',
       );
-      this.processLogWriter = createLogWriter(this.processLogPath);
+      this.processLogWriter = createLogWriter(this.processLogPath, true);
       this.updateLatestSymlink();
       this.initialized = true;
       this.event({
@@ -744,9 +804,12 @@ class DiagnosticLogger {
       'segments',
     );
     const jsonlPath = path.join(sessionDir, `${this.runId}.jsonl`);
-    let writer = this.sessionLogWriters.get(jsonlPath);
-    if (writer) {
-      return writer;
+    const now = Date.now();
+    this.evictSessionWriters(now);
+    const existing = this.sessionLogWriters.get(jsonlPath);
+    if (existing) {
+      existing.lastUsedAt = now;
+      return existing.writer;
     }
     if (!this.ensuredSessionDirs.has(sessionDir)) {
       try {
@@ -756,9 +819,13 @@ class DiagnosticLogger {
       }
       this.ensuredSessionDirs.add(sessionDir);
     }
-    writer = createLogWriter(jsonlPath);
+    const writer = createLogWriter(jsonlPath);
     if (writer) {
-      this.sessionLogWriters.set(jsonlPath, writer);
+      this.sessionLogWriters.set(jsonlPath, {
+        writer,
+        sessionId: ids.session_id,
+        lastUsedAt: now,
+      });
     }
     return writer;
   }
@@ -901,9 +968,9 @@ class DiagnosticLogger {
       // Best-effort
     }
     this.processLogWriter = undefined;
-    for (const writer of this.sessionLogWriters.values()) {
+    for (const entry of this.sessionLogWriters.values()) {
       try {
-        writer.close();
+        entry.writer.close();
       } catch {
         // Best-effort
       }

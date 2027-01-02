@@ -419,7 +419,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
     expect(missingIso.mountsInspected).toBe(false);
     expect(missingIso.noNic).toBe(false);
     expect(missingIso.hasDirectoryShare).toBe(true);
-  }, 15_000);
+  });
 
   it.skipIf(process.platform === 'win32')(
     'drives the full 7-step guest-runner lifecycle end to end through runHardwareRound (input 53 + model proxy 54 + collector 52 + verify-pr-check)',
@@ -1102,7 +1102,6 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       );
       expect(nonceLog.error).toMatch(/\/__health nonce mismatch/);
     },
-    20_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -1269,7 +1268,6 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       expect(portRes.checkExitCode).toBe(0);
       expect(readFileSync(capturedPortFile, 'utf8').trim()).toBe('5401');
     },
-    15_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -1410,7 +1408,6 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       await new Promise((r) => setTimeout(r, 1500));
       expect(existsSync(childMarker)).toBe(false);
     },
-    15_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -2043,7 +2040,6 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         vi.resetModules();
       }
     },
-    20_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -2386,7 +2382,6 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       expect(dotdotSymReport).toContain('version-v2 check');
       expect(dotdotSymReport).not.toContain('default check');
     },
-    30_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -2705,7 +2700,6 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         upstream.close();
       }
     },
-    30_000,
   );
 
   it.skipIf(process.platform === 'win32')(

@@ -1,18 +1,89 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
-shard="${1:?usage: run-release-workspace-tests.sh <shard>}"
-retry_arg=()
+group="${1:?usage: run-release-workspace-tests.sh <cli|core|web-shell|other> [shard]}"
+shard="${2:-}"
+
+validate_shard() {
+  local value="$1"
+  if [[ ! "${value}" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]]; then
+    echo "::error::Invalid shard '${value}' for group '${group}' (expected <index>/<total>)." >&2
+    exit 1
+  fi
+  if [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+    echo "::error::Shard index exceeds total in '${value}' for group '${group}'." >&2
+    exit 1
+  fi
+}
+
+workspace_args=()
+case "${group}" in
+  cli)
+    validate_shard "${shard}"
+    workspace_args=('--workspace=@qwen-code/qwen-code' '--workspace=@qwen-code/serve')
+    ;;
+  core)
+    validate_shard "${shard}"
+    workspace_args=('--workspace=@qwen-code/qwen-code-core')
+    ;;
+  web-shell)
+    validate_shard "${shard}"
+    workspace_args=('--workspace=@qwen-code/web-shell')
+    ;;
+  other)
+    if [ -n "${shard}" ]; then
+      validate_shard "${shard}"
+    fi
+    metadata="$(npm pkg get scripts.test:ci --workspaces --json)"
+    discovered="$(
+      printf '%s' "${metadata}" | node -e '
+        const fs = require("node:fs");
+        const data = JSON.parse(fs.readFileSync(0, "utf8"));
+        const dedicated = new Set([
+          "@qwen-code/qwen-code",
+          "@qwen-code/serve",
+          "@qwen-code/qwen-code-core",
+          "@qwen-code/web-shell",
+        ]);
+        const names = Object.entries(data)
+          .filter(
+            ([name, script]) =>
+              typeof script === "string" && !dedicated.has(name),
+          )
+          .map(([name]) => name);
+        if (names.length === 0) {
+          console.error("No remaining workspace test suites were discovered");
+          process.exit(1);
+        }
+        process.stdout.write(names.join("\n") + "\n");
+      '
+    )"
+    while IFS= read -r ws; do
+      [ -n "${ws}" ] && workspace_args+=("--workspace=${ws}")
+    done <<< "${discovered}"
+    ;;
+  *)
+    echo "::error::Unknown release workspace test group: ${group}" >&2
+    exit 1
+    ;;
+esac
+
+vitest_args=('--coverage.enabled=false')
+if [ -n "${shard}" ]; then
+  vitest_args+=("--shard=${shard}" '--passWithNoTests')
+fi
 if [ -n "${VITEST_RETRY}" ] && [ "${VITEST_RETRY}" != 'off' ]; then
-  retry_arg=("--retry=${VITEST_RETRY}")
+  vitest_args+=("--retry=${VITEST_RETRY}")
 fi
 
 # `tee` so the annotation can name WHICH failure this is: a shard killed by
 # Vitest's own worker RPC timing out reads identically to a real break, and this
 # release lost two attempts to that (run 33713579913). The status is re-raised
 # untouched either way; this script supplies `-o pipefail`, so `$?` is npm's.
-log="${RUNNER_TEMP:-/tmp}/workspace-tests-${shard}.log"
-npm run test:release:workspaces -- --shard="${shard}/3" --passWithNoTests "${retry_arg[@]}" 2>&1 | tee "${log}" || {
+log_suffix="${group}${shard:+-$shard}"
+log_suffix="${log_suffix//\//-}"
+log="${RUNNER_TEMP:-/tmp}/workspace-tests-${log_suffix}.log"
+NODE_OPTIONS='--max-old-space-size=3072' npm run test:ci "${workspace_args[@]}" -- "${vitest_args[@]}" 2>&1 | tee "${log}" || {
   status=$?
   if grep -qE '^[[:space:]]*FAIL ' "${log}"; then
     : # A failing test names itself; an annotation adds nothing.

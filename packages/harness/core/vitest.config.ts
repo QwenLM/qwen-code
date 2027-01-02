@@ -17,6 +17,8 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const runSlowTests =
   process.env.QWEN_RUN_SLOW_TESTS === '1' || process.env.CI === 'true';
 const slowTests = [
+  'src/utils/bash/searchCommands.integration.test.ts',
+  'src/mcp/tools/mcp-client-stdio-handshake.test.ts',
   'src/utils/pdfNative.test.ts',
   'src/utils/windowsBashTermination.integration.test.ts',
   'src/services/terminal/terminalPtyProcess.integration.test.ts',

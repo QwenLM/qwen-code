@@ -15,8 +15,11 @@ On allocation, the workspace catalog can display the draft's provisional
 title. Web Shell starts persistence in the background through the newly
 allocated session client. The existing [first-prompt navigation flow](web-shell-first-prompt-navigation.md)
 uses that session even when creation finishes after the user switches away.
-The host's `onSessionCreated` callback and a manual title carried by
-`/clear` keep their existing preparation order.
+The host's `onSessionCreated` callback is still awaited before attach and
+prompt dispatch. On a legacy daemon or a standalone session, the fallback
+rename for a `/clear`-carried manual title starts after that callback without
+being awaited, and the catalog `renamed`/`sessionCreated` notifications flush
+after the first prompt is dispatched.
 
 The owner-scoped metadata PATCH sends a distinct `initialDisplayName` field.
 An older daemon or ACP worker receives no `displayName` to treat as an
@@ -31,6 +34,22 @@ and the live session has no newer title. The browser reconciles names from
 daemon events and catalog reads, so a delayed PATCH response cannot restore
 an older title in the UI.
 
+The first prompt now folds the initial title into workspace session
+creation. `POST /session` accepts optional `displayName` and `titleSource`
+(`manual` or `auto`) fields, validated with the same rules as the metadata
+PATCH (truncated to 200 UTF-16 code units) before the session is spawned,
+applied best-effort before the `200` response, and echoed in the created
+session only when applied. A legacy daemon that omits `displayName` from its
+response falls back to an unawaited metadata rename so the fallback never
+blocks session attachment. Folded automatic titles persist through the
+initial-title path rather than a second custom-title metadata event.
+
+The browser no longer waits for title persistence or the post-create
+catalog notification before attaching the session and dispatching the
+first prompt. Those post-create effects are deferred and flushed once
+after dispatch, and flushed on every early return and error path so a
+failed or superseded submission cannot strand the catalog entry.
+
 ## Acceptance
 
 - With the title PATCH held open, Chromium observes the first prompt reach
@@ -40,3 +59,8 @@ an older title in the UI.
 - With the automatic PATCH held before application, perform a manual
   rename, release the PATCH, and check that the catalog and stored title
   show the manual name.
+- With the title folded into session creation, creating a session and
+  submitting the first prompt issues no metadata PATCH and no catalog
+  refresh before the prompt request is dispatched.
+- An older daemon that does not echo `displayName` still receives the
+  rename in the background without delaying the first prompt.

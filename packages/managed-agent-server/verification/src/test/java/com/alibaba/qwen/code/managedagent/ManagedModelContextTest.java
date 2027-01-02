@@ -54,7 +54,6 @@ class ManagedModelContextTest {
     @BeforeEach
     void setUp() {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         var counted = new DelegatingDataSource(source) {
             @Override
             public java.sql.Connection getConnection() throws java.sql.SQLException {
@@ -83,6 +82,7 @@ class ManagedModelContextTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:model-context-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
         return source;
     }
 
@@ -583,6 +583,88 @@ class ManagedModelContextTest {
                 .path("outcome").asText()).isEqualTo("compressed");
         assertThat(jdbc.queryForObject("SELECT revision FROM ma_session_record WHERE domain ="
                 + " 'hosted_context_compaction'", Long.class)).isEqualTo(terminal.firstSequence());
+    }
+
+    @Test
+    void upgradesStatisticsFromV1ToV2RejectsDowngradeAndProjectsV3MaintenanceStats() throws Exception {
+        var journal = open(TENANT, "v2-upgrade", true);
+        ObjectNode v1 = diagnosticBody("main-zero", 1);
+        commit(journal, diagnosticRequest(journal, "cmd-v1", v1, ManagedModelDiagnostics.MAIN_KIND, "output_committed"));
+        assertThat(records.findModelDiagnostics(TENANT, "v2-upgrade").statistics().path("version").asInt())
+                .isEqualTo(1);
+
+        ObjectNode v2 = json.readTree(VerificationFixtures.moduleRoot()
+                .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile())
+                .get("valid").get(0).get("body").deepCopy();
+        v2.withObject("/statistics").put("snapshotRevision", 2);
+        commit(journal, diagnosticRequest(journal, "cmd-v2", v2, ManagedModelDiagnostics.MAIN_KIND, "output_committed"));
+        var afterUpgrade = records.findModelDiagnostics(TENANT, "v2-upgrade").statistics();
+        assertThat(afterUpgrade.path("version").asInt()).isEqualTo(2);
+        assertThat(afterUpgrade.at("/totals/timing/totalOutputSpeedDurationMs").asLong()).isEqualTo(2450L);
+
+        ObjectNode downgrade = diagnosticBody("main-zero", 3);
+        var downgradeReq = diagnosticRequest(journal, "cmd-downgrade", downgrade,
+                ManagedModelDiagnostics.MAIN_KIND, "output_committed");
+        assertThatThrownBy(() -> commit(journal, downgradeReq))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("Statistics version cannot decrease");
+
+        // history_maintenance schemaVersion=3 with modelStatsRef updates the O(1) latest statistics snapshot.
+        ObjectNode v2Stats = json.createObjectNode().put("version", 1).putNull("budget").putNull("context");
+        ObjectNode statsCopy = afterUpgrade.deepCopy();
+        statsCopy.put("snapshotRevision", 3);
+        v2Stats.set("statistics", statsCopy);
+        byte[] statsBytes = ExtensionRecordJournal.bytes(v2Stats);
+        CommitResource statsResource = ManagedExtensionRecordStoreTest.hookResource(
+                ExtensionRecordJournal.resourceId(statsBytes), ManagedModelDiagnostics.STATS_KIND, statsBytes);
+        byte[] pinnedBytes = "{}".getBytes(StandardCharsets.UTF_8);
+        CommitResource pinned = ManagedExtensionRecordStoreTest.hookResource("pinned-v3", "managed-message", pinnedBytes);
+        ObjectNode maint = json.createObjectNode().put("schemaVersion", 3).put("kind", "context_compression")
+                .put("operationId", "op_v3_noop").put("expectedCompactionRevision", 0).put("historyCutSequence", 0)
+                .put("phase", "admitted").put("attempt", 0);
+        maint.set("requestRef", ManagedExtensionRecordStoreTest.hookRef(pinned));
+        for (String key : List.of("candidateRef", "outcome", "failureCode", "compactionRevision",
+                "modelStatsRef", "apiErrorDetail")) {
+            maint.putNull(key);
+        }
+        ObjectNode run = maint.putObject("run").put("state", "admitted");
+        for (String key : List.of("reason", "definition", "executionCallId", "effectId", "dispatchId",
+                "deliveryId", "execution", "runtime", "delivery")) {
+            run.putNull(key);
+        }
+        commit(journal, journal.requestDomain("v3-admit", "history_maintenance", maint, List.of(pinned), 1_500));
+        maint.put("phase", "generating").put("attempt", 1);
+        run.put("state", "running");
+        commit(journal, journal.requestDomain("v3-gen", "history_maintenance", maint, List.of(pinned), 1_800));
+        maint.put("phase", "settled").put("outcome", "noop");
+        maint.set("modelStatsRef", ManagedExtensionRecordStoreTest.hookRef(statsResource));
+        run.put("state", "settled");
+        commit(journal, journal.requestDomain("v3-settle", "history_maintenance", maint,
+                List.of(pinned, statsResource), 2_000));
+        assertThat(records.findModelDiagnostics(TENANT, "v2-upgrade").statistics().path("snapshotRevision").asLong())
+                .isEqualTo(3L);
+    }
+
+    @Test
+    void countsSessionTurnsScopedByTenantAndSession() {
+        open(TENANT, "count-a", true);
+        open(TENANT, "count-b", true);
+        assertThat(records.countSessionTurns(TENANT, "count-a")).isZero();
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, status, input_json,"
+                + " payload_digest, gmt_create, gmt_modified)"
+                + " VALUES (?, ?, 'turn_1', 'p1', 'COMPLETED', '[]', 'd1', 100, 100)",
+                TENANT, "count-a");
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, status, input_json,"
+                + " payload_digest, gmt_create, gmt_modified)"
+                + " VALUES (?, ?, 'turn_2', 'p2', 'COMPLETED', '[]', 'd2', 200, 200)",
+                TENANT, "count-a");
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, status, input_json,"
+                + " payload_digest, gmt_create, gmt_modified)"
+                + " VALUES (?, ?, 'turn_3', 'p3', 'COMPLETED', '[]', 'd3', 300, 300)",
+                TENANT, "count-b");
+        assertThat(records.countSessionTurns(TENANT, "count-a")).isEqualTo(2L);
+        assertThat(records.countSessionTurns(TENANT, "count-b")).isEqualTo(1L);
+        assertThat(records.countSessionTurns("other-tenant", "count-a")).isZero();
     }
 
     private ExtensionRecordJournal open(String tenant, String session, boolean bound) {

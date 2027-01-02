@@ -11,6 +11,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -34,13 +35,13 @@ class WorkspaceCreationAdmissionLockTest {
         var data = new JdbcDataSource();
         data.setURL("jdbc:h2:mem:workspace-admission-lock-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(data);
         return data;
     }
 
     @BeforeEach
     void setup() {
         source = dataSource();
-        ManagedSchema.initialize(source);
         trace = new StoreLockTrace(source);
         jdbc = new ManagedSchemaJdbcTemplate(trace);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(trace));
@@ -104,7 +105,9 @@ class WorkspaceCreationAdmissionLockTest {
     @ParameterizedTest
     @ValueSource(strings = {"default", "grant", "inactive", "registration"})
     void lockingResolutionSeesChangesAfterAnEarlierReadView(String mutation) {
-        transactions.executeWithoutResult(status -> {
+        var readView = new TransactionTemplate(transactions.getTransactionManager());
+        readView.setIsolationLevel(readViewIsolation());
+        readView.executeWithoutResult(status -> {
             boolean mysql = Boolean.TRUE.equals(jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection -> {
                 boolean isMySql = "MySQL".equals(connection.getMetaData().getDatabaseProductName());
                 if (isMySql) {
@@ -126,6 +129,10 @@ class WorkspaceCreationAdmissionLockTest {
             }
             assertCurrentResolution(mutation);
         });
+    }
+
+    protected int readViewIsolation() {
+        return TransactionDefinition.ISOLATION_DEFAULT;
     }
 
     protected void assertCurrentResolution(String mutation) {

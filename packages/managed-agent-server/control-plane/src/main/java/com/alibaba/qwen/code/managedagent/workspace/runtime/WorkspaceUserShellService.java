@@ -23,14 +23,23 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** Runs a WebShell composer command under the existing user-terminal authority. */
-public final class WorkspaceUserShellService {
+public final class WorkspaceUserShellService implements AutoCloseable {
+    public static final String CODE_WORKSPACE_UNAVAILABLE = "workspace_unavailable";
+    public static final String CODE_OUTCOME_UNKNOWN = "user_shell_outcome_unknown";
+
     private static final String WORKER_PATH = "/internal/managed-runtime/v3/user-shell";
     private static final String PROCESS_SUFFIX = ":process";
+    private static final String CODE_NOT_STARTED = "managed_user_shell_not_started";
+    private static final String CODE_IDENTITY_CONFLICT = "managed_runtime_identity_conflict";
     private static final int MAX_WORKER_BODY_BYTES = 128 * 1024;
+    private static final int MAX_ERROR_BODY_BYTES = 4096;
     private static final int MAX_PREVIEW_CHARS = 8192;
     private static final Duration BODY_READ_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(30);
@@ -40,19 +49,31 @@ public final class WorkspaceUserShellService {
     private final WorkspaceTerminalRelayService terminal;
     private final ObjectMapper json;
     private final HttpClient http;
+    private final boolean ownsHttpClient;
+    private final ExecutorService readExecutor;
+    private final boolean ownsReadExecutor;
 
     public WorkspaceUserShellService(ManagedAgentService sessions, RuntimeBrokerOperations broker,
             WorkspaceTerminalRelayService terminal, ObjectMapper json) {
-        this(sessions, broker, terminal, json, defaultHttpClient());
+        this(sessions, broker, terminal, json, null, null);
     }
 
     public WorkspaceUserShellService(ManagedAgentService sessions, RuntimeBrokerOperations broker,
             WorkspaceTerminalRelayService terminal, ObjectMapper json, HttpClient http) {
+        this(sessions, broker, terminal, json, http, null);
+    }
+
+    public WorkspaceUserShellService(ManagedAgentService sessions, RuntimeBrokerOperations broker,
+            WorkspaceTerminalRelayService terminal, ObjectMapper json, HttpClient http,
+            ExecutorService readExecutor) {
         this.sessions = sessions;
         this.broker = broker;
         this.terminal = terminal;
         this.json = json;
+        this.ownsHttpClient = http == null;
         this.http = http == null ? defaultHttpClient() : http;
+        this.ownsReadExecutor = readExecutor == null;
+        this.readExecutor = readExecutor == null ? defaultReadExecutor() : readExecutor;
     }
 
     private static HttpClient defaultHttpClient() {
@@ -60,6 +81,21 @@ public final class WorkspaceUserShellService {
                 // A cleartext HTTP/2 upgrade would enter the worker's WebSocket handler.
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(5)).build();
+    }
+
+    private static ExecutorService defaultReadExecutor() {
+        return Executors.newThreadPerTaskExecutor(
+                Thread.ofVirtual().name("managed-user-shell-read-", 0).factory());
+    }
+
+    @Override
+    public void close() {
+        if (ownsHttpClient) {
+            http.close();
+        }
+        if (ownsReadExecutor) {
+            readExecutor.shutdownNow();
+        }
     }
 
     public UserShellCommandResult execute(String tenantId, String actorId,
@@ -91,7 +127,13 @@ public final class WorkspaceUserShellService {
                 throw unavailable("The Session runtime changed before shell execution.");
             }
             dispatched = true;
-            UserShellCommandResult result = invoke(current.getLease(), sessionId, executionId, cwd, command);
+            UserShellCommandResult result;
+            try {
+                result = invoke(current.getLease(), sessionId, executionId, cwd, command);
+            } catch (CommandNotStartedException notStarted) {
+                dispatched = false;
+                throw unavailable(notStarted.getMessage());
+            }
             sessions.recordUserShellCompleted(tenantId, sessionId, result);
             recorded = true;
             settle(tenantId, sessionId, executionId, hold, invocationId, dispatched, recorded);
@@ -115,11 +157,13 @@ public final class WorkspaceUserShellService {
             var settledAndReleased = settlement.thenCompose(process -> process != null && process.isTerminal()
                     ? broker.release(sessionId, runtimeSessionId, false, null)
                     : CompletableFuture.completedFuture(false)).exceptionally(error -> false);
-            if (recorded) {
-                // A recorded command outcome is already durable. Release the hold
-                // best-effort when the Broker observes the process terminal; an
-                // observe failure leaves the hold unsettled, so the next composer
-                // command is refused rather than assuming the process died.
+            if (recorded || !dispatched) {
+                // A recorded command outcome is already durable, and an undispatched
+                // hold must finish abandoning before returning so immediate retries do
+                // not falsely observe a stale cmd-* hold. Release the hold best-effort
+                // when the Broker observes the process terminal; an observe failure
+                // leaves the hold unsettled so the next composer command is refused
+                // rather than assuming the process died.
                 settledAndReleased.toCompletableFuture()
                         .orTimeout(SETTLE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
                         .exceptionally(error -> null).join();
@@ -145,16 +189,27 @@ public final class WorkspaceUserShellService {
                             "executionId", executionId, "cwdRelative", cwd, "command", command))))
                     .build();
             HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            if (response.statusCode() != 200) {
+            int status = response.statusCode();
+            if (status != 200) {
+                if (status == 400 || status == 404) {
+                    closeQuietly(response.body());
+                    throw new CommandNotStartedException("The Session worker did not return a shell result.");
+                }
+                if (status == 409) {
+                    if (isNotStartedConflict(response.body())) {
+                        throw new CommandNotStartedException("The Session worker did not return a shell result.");
+                    }
+                    throw outcomeUnknown("The Session worker did not return a shell result.");
+                }
                 closeQuietly(response.body());
-                throw unavailable("The Session worker did not return a shell result.");
+                throw outcomeUnknown("The Session worker did not return a shell result.");
             }
             byte[] body;
             try (InputStream bodyStream = response.body()) {
-                body = readBounded(bodyStream, MAX_WORKER_BODY_BYTES, BODY_READ_TIMEOUT);
+                body = readBounded(bodyStream, MAX_WORKER_BODY_BYTES, BODY_READ_TIMEOUT, readExecutor);
             }
             if (body == null) {
-                throw unavailable("The Session worker did not return a shell result.");
+                throw outcomeUnknown("The Session worker did not return a shell result.");
             }
             JsonNode result = json.readTree(body);
             if (result == null || !result.path("protocolVersion").isIntegralNumber()
@@ -164,16 +219,16 @@ public final class WorkspaceUserShellService {
                     || !result.path("exitCode").isIntegralNumber() || !result.path("exitCode").canConvertToInt()
                     || !result.path("timedOut").isBoolean() || !result.path("aborted").isBoolean()
                     || !result.path("truncated").isBoolean()) {
-                throw unavailable("The Session worker returned an invalid shell result.");
+                throw outcomeUnknown("The Session worker returned an invalid shell result.");
             }
             return new UserShellCommandResult(sessionId, executionId, command, result.path("output").asText(),
                     result.path("exitCode").asInt(), result.path("truncated").asBoolean(),
                     result.path("timedOut").asBoolean(), result.path("aborted").asBoolean());
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            throw unavailable("Shell execution was interrupted; check the Session before retrying.");
+            throw outcomeUnknown("Shell execution was interrupted; check the Session before retrying.");
         } catch (IOException transport) {
-            throw unavailable("Shell execution status is unknown; check the Session before retrying.");
+            throw outcomeUnknown("Shell execution status is unknown; check the Session before retrying.");
         }
     }
 
@@ -193,25 +248,33 @@ public final class WorkspaceUserShellService {
     }
 
     static byte[] readBounded(InputStream in, int limit, Duration deadline) throws IOException {
-        CompletableFuture<byte[]> read = CompletableFuture.supplyAsync(() -> {
-            try {
-                return readBounded(in, limit);
-            } catch (IOException error) {
-                throw new CompletionException(error);
-            }
-        });
+        ExecutorService executor = defaultReadExecutor();
+        try {
+            return readBounded(in, limit, deadline, executor);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    static byte[] readBounded(InputStream in, int limit, Duration deadline, ExecutorService executor)
+            throws IOException {
+        Future<byte[]> read = executor.submit(() -> readBounded(in, limit));
         try {
             return read.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
+            read.cancel(true);
+            closeQuietly(in);
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while reading the worker response", interrupted);
         } catch (ExecutionException error) {
             Throwable cause = error.getCause();
-            if (cause instanceof CompletionException completion && completion.getCause() instanceof IOException io) {
+            if (cause instanceof IOException io) {
                 throw io;
             }
             throw new IOException("Failed to read the worker response", cause);
         } catch (TimeoutException timeout) {
+            read.cancel(true);
+            closeQuietly(in);
             throw new IOException("Timed out reading the worker response", timeout);
         }
     }
@@ -228,7 +291,36 @@ public final class WorkspaceUserShellService {
         return left.getBindingId().equals(right.getBindingId()) && left.getGeneration() == right.getGeneration();
     }
 
+    private boolean isNotStartedConflict(InputStream bodyStream) {
+        if (bodyStream == null) {
+            return false;
+        }
+        try (InputStream stream = bodyStream) {
+            byte[] body = readBounded(stream, MAX_ERROR_BODY_BYTES, BODY_READ_TIMEOUT, readExecutor);
+            if (body == null || body.length == 0) {
+                return false;
+            }
+            JsonNode error = json.readTree(body);
+            String code = error == null ? null : error.path("code").asText(null);
+            return CODE_NOT_STARTED.equals(code) || CODE_IDENTITY_CONFLICT.equals(code);
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static final class CommandNotStartedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        private CommandNotStartedException(String message) {
+            super(message);
+        }
+    }
+
     private static ManagedAgentException unavailable(String message) {
-        return new ManagedAgentException(409, "workspace_unavailable", message);
+        return new ManagedAgentException(409, CODE_WORKSPACE_UNAVAILABLE, message);
+    }
+
+    private static ManagedAgentException outcomeUnknown(String message) {
+        return new ManagedAgentException(409, CODE_OUTCOME_UNKNOWN, message);
     }
 }

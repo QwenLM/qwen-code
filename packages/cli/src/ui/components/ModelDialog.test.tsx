@@ -15,7 +15,8 @@ import { ConfigContext } from '../contexts/ConfigContext.js';
 import { SettingsContext } from '../contexts/SettingsContext.js';
 import { UIStateContext, type UIState } from '../contexts/UIStateContext.js';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { AuthType, DEFAULT_QWEN_MODEL } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { DEFAULT_QWEN_MODEL } from '@qwen-code/qwen-code-core/utils/default-qwen-model.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { SettingScope } from '../../config/settings.js';
 import { getFilteredQwenModels } from '../models/availableModels.js';
@@ -173,6 +174,36 @@ describe('<ModelDialog />', () => {
     cleanup();
   });
 
+  it.each(['org/jk2', 'NDIG', 'OPENAI'])(
+    'filters by %s and resets on Esc',
+    (query) => {
+      const models = [
+        { id: 'alpha', label: 'First', authType: AuthType.USE_ANTHROPIC },
+        { id: 'org/jk2', label: 'Indigo', authType: AuthType.USE_OPENAI },
+      ];
+      const config = {
+        getAuthType: () => AuthType.USE_OPENAI,
+        getAllConfiguredModels: () => models,
+      };
+      const { props } = renderComponent({}, config);
+      const key = { ctrl: false, meta: false, shift: false, paste: false };
+      const press = (name: string, sequence = name) =>
+        act(() => {
+          const handle = mockedUseKeypress.mock.calls.at(-1)![0];
+          handle({ name, sequence, ...key });
+        });
+      const list = () => mockedSelect.mock.calls.at(-1)![0];
+      for (const char of '/' + query) press(char);
+      expect(list().items).toHaveLength(1);
+      expect(list().items[0].value).toBe('openai::org/jk2');
+      press('x');
+      expect(list().items).toHaveLength(0);
+      press('escape', '');
+      expect(list().items).toHaveLength(2);
+      expect(props.onClose).not.toHaveBeenCalled();
+    },
+  );
+
   it('renders the title', () => {
     const { getByText } = renderComponent();
     expect(getByText('Select Model')).toBeDefined();
@@ -287,7 +318,7 @@ describe('<ModelDialog />', () => {
       expect(current().items[current().initialIndex!]?.value).toBe(
         scenario === 'removed-highlight' ? apiValue : highlighted,
       );
-      expect(dialog.getByText(/Base URL/)).toBeDefined();
+      expect(dialog.getByText(/api\.example\/v1/)).toBeDefined();
       if (changed) {
         expect(current().items.map(({ value }) => value)).not.toContain(
           before[0],
@@ -782,7 +813,7 @@ describe('<ModelDialog />', () => {
 
     const props = mockedSelect.mock.calls[0][0];
     expect(props.items).toHaveLength(12);
-    expect(props.maxItemsToShow).toBe(6);
+    expect(props.maxItemsToShow).toBe(8);
     // The picker deliberately leaves the ▲/▼ scroll indicators off: they are
     // two always-rendered chrome rows better spent on two more entries.
     expect(props.showScrollArrows).toBeUndefined();
@@ -827,7 +858,7 @@ describe('<ModelDialog />', () => {
     );
     const select = mockedSelect.mock.calls.at(-1)![0];
     act(() => select.onHighlight?.(select.items[0].value));
-    expect(queryByText(/Base URL/)).not.toBeNull();
+    expect(queryByText(/example\.test\/v1/)).not.toBeNull();
   });
 
   it('keeps model selection and shortcuts while omitting details on short screens', () => {
@@ -850,8 +881,8 @@ describe('<ModelDialog />', () => {
     expect(
       getByText('Enter to select, ↑↓ to navigate, Esc to close'),
     ).toBeDefined();
-    expect(queryByText(/Base URL/)).toBeNull();
-    expect(mockedSelect.mock.calls[0][0].maxItemsToShow).toBe(5);
+    expect(queryByText(/example\.test\/v1/)).toBeNull();
+    expect(mockedSelect.mock.calls[0][0].maxItemsToShow).toBe(6);
   });
 
   it('accounts for the taller two-row option height when descriptions are present', () => {
@@ -872,7 +903,7 @@ describe('<ModelDialog />', () => {
     );
 
     const props = mockedSelect.mock.calls[0][0];
-    expect(props.maxItemsToShow).toBe(3);
+    expect(props.maxItemsToShow).toBe(4);
   });
 
   it('falls back to the default max item count when no terminal height is given', () => {
@@ -893,7 +924,7 @@ describe('<ModelDialog />', () => {
     );
 
     const props = mockedSelect.mock.calls[0][0];
-    expect(props.maxItemsToShow).toBe(10);
+    expect(props.maxItemsToShow).toBe(18);
   });
 
   it('clamps visible model options to the default max when the terminal is tall', () => {
@@ -913,9 +944,9 @@ describe('<ModelDialog />', () => {
       },
     );
 
-    // floor((100 - 14) / 1) = 86 rows of budget, clamped to the 10-item max.
+    // floor((100 - 13) / 1) = 87 rows of budget, clamped to the 18-item max.
     const props = mockedSelect.mock.calls[0][0];
-    expect(props.maxItemsToShow).toBe(10);
+    expect(props.maxItemsToShow).toBe(18);
   });
 
   it('shrinks visible model options to leave room for a displayed error message', async () => {
@@ -939,7 +970,7 @@ describe('<ModelDialog />', () => {
     );
 
     const initialProps = mockedSelect.mock.calls[0][0];
-    expect(initialProps.maxItemsToShow).toBe(6);
+    expect(initialProps.maxItemsToShow).toBe(8);
 
     await act(async () => {
       await initialProps.onSelect(initialProps.items[0].value);
@@ -949,13 +980,13 @@ describe('<ModelDialog />', () => {
       mockedSelect.mock.calls[mockedSelect.mock.calls.length - 1][0];
     // errorMessage = "Failed to switch model to 'model-1'.\n\nnetwork down"
     // (3 lines) -> errorMessageRows = 2 + 3 = 5 ->
-    // max(1, floor((20 - 14 - 5) / 1)) = 1.
-    expect(propsAfterError.maxItemsToShow).toBe(1);
+    // max(1, floor((20 - 12 - 5) / 1)) = 3.
+    expect(propsAfterError.maxItemsToShow).toBe(3);
   });
 
   it('compacts a standard-height model picker when a failed switch needs error rows', async () => {
     const { getByText, queryByText } = renderComponent(
-      { availableTerminalHeight: 19 },
+      { availableTerminalHeight: 17 },
       {
         getModel: vi.fn(() => 'model-1'),
         getAuthType: vi.fn(() => AuthType.USE_OPENAI),
@@ -973,10 +1004,10 @@ describe('<ModelDialog />', () => {
     );
     const select = mockedSelect.mock.calls.at(-1)![0];
     act(() => select.onHighlight?.(select.items[0].value));
-    expect(queryByText(/Base URL/)).not.toBeNull();
+    expect(queryByText(/example\.test\/v1/)).not.toBeNull();
     await act(async () => select.onSelect(select.items[0].value));
     expect(getByText(/network down/)).toBeDefined();
-    expect(queryByText(/Base URL/)).toBeNull();
+    expect(queryByText(/example\.test\/v1/)).toBeNull();
     expect(
       getByText('Enter to select, ↑↓ to navigate, Esc to close'),
     ).toBeDefined();
@@ -1337,10 +1368,10 @@ describe('<ModelDialog />', () => {
       })),
     } as unknown as Partial<Config>);
 
-    expect(getByText('Modality:')).toBeDefined();
-    expect(getByText('text · image · video')).toBeDefined();
-    expect(getByText('Context Window:')).toBeDefined();
-    expect(getByText('1,000,000 tokens')).toBeDefined();
+    expect(getByText('1M context · text · image · video')).toBeDefined();
+    expect(
+      getByText('https://api.minimaxi.com/v1 · MINIMAX_API_KEY'),
+    ).toBeDefined();
   });
 
   it('hydrates provider API key env from settings.env before switching', async () => {
@@ -2452,7 +2483,7 @@ describe('<ModelDialog />', () => {
     expect(typeof childOnHighlight).toBe('function');
   });
 
-  it('reports the unchanged model when "escape" closes the primary picker', () => {
+  it('closes the primary picker silently when "escape" is pressed', () => {
     const { props, mockHistoryManager } = renderComponent();
 
     expect(mockedUseKeypress).toHaveBeenCalled();
@@ -2470,16 +2501,10 @@ describe('<ModelDialog />', () => {
       paste: false,
       sequence: '',
     });
-    expect(mockHistoryManager.addItem).toHaveBeenCalledWith(
-      {
-        type: 'info',
-        text: `Kept model as ${DEFAULT_QWEN_MODEL}`,
-      },
-      expect.any(Number),
-    );
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
     expect(props.onClose).toHaveBeenCalledTimes(1);
 
-    // A second Escape byte in the same stdin chunk must not double-report.
+    // A second Escape byte in the same stdin chunk must not double-close.
     keyPressHandler({
       name: 'escape',
       ctrl: false,
@@ -2488,7 +2513,7 @@ describe('<ModelDialog />', () => {
       paste: false,
       sequence: '',
     });
-    expect(mockHistoryManager.addItem).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
     expect(props.onClose).toHaveBeenCalledTimes(1);
 
     keyPressHandler({
@@ -2499,13 +2524,13 @@ describe('<ModelDialog />', () => {
       paste: false,
       sequence: '',
     });
-    expect(mockHistoryManager.addItem).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('records dismissal feedback for resumed history', () => {
+  it('does not record dismissal noise in resumed history when closed without selection', () => {
     const recordSlashCommand = vi.fn();
-    const { mockHistoryManager } = renderComponent({}, {
+    const { props, mockHistoryManager } = renderComponent({}, {
       getChatRecordingService: vi.fn(() => ({ recordSlashCommand })),
     } as unknown as Partial<Config>);
 
@@ -2519,14 +2544,9 @@ describe('<ModelDialog />', () => {
       sequence: '',
     });
 
-    expect(mockHistoryManager.addItem).toHaveBeenCalledTimes(1);
-    expect(recordSlashCommand).toHaveBeenCalledWith({
-      phase: 'result',
-      rawCommand: '/model',
-      outputHistoryItems: [
-        { type: 'info', text: `Kept model as ${DEFAULT_QWEN_MODEL}` },
-      ],
-    });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
+    expect(recordSlashCommand).not.toHaveBeenCalled();
   });
 
   it('does not close the primary picker on "left"', () => {
@@ -2577,8 +2597,8 @@ describe('<ModelDialog />', () => {
     },
   );
 
-  it('reports the active runtime model when closing the primary picker', () => {
-    const { mockHistoryManager } = renderComponent({}, {
+  it('stays silent when closing the primary picker with an active runtime model', () => {
+    const { props, mockHistoryManager } = renderComponent({}, {
       getModel: vi.fn(() => 'configured-model'),
       getActiveRuntimeModelSnapshot: vi.fn(() => ({
         id: '$runtime|qwen-oauth|runtime-model',
@@ -2597,10 +2617,8 @@ describe('<ModelDialog />', () => {
       sequence: '',
     });
 
-    expect(mockHistoryManager.addItem).toHaveBeenCalledWith(
-      { type: 'info', text: 'Kept model as runtime-model' },
-      expect.any(Number),
-    );
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalled();
   });
 
   it('does not report the unchanged model when a selection is made', async () => {
@@ -2712,8 +2730,10 @@ describe('<ModelDialog />', () => {
     });
 
     expect(props.onClose).toHaveBeenCalledTimes(1);
-    expect(mockHistoryManager.addItem).toHaveBeenCalledWith(
-      { type: 'info', text: 'Kept model as gpt-4' },
+    expect(mockHistoryManager.addItem).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining('Kept model as'),
+      }),
       expect.any(Number),
     );
   });

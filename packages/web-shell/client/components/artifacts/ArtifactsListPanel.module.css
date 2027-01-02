@@ -19,12 +19,41 @@
   color: var(--foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 13px;
-  text-align: left;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  text-align: start;
 }
 
-.file:hover,
-.file:focus-visible {
+.file:disabled {
+  cursor: default;
+  color: var(--muted-foreground);
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.metadata {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+}
+
+.file:hover:not(:disabled),
+.file:focus-visible:not(:disabled) {
   background: var(--accent);
   outline: none;
 }
@@ -41,9 +70,24 @@
   white-space: nowrap;
 }
 
+.groupHeading {
+  margin: 4px 0 0;
+  padding: 4px 8px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+}
+
 .emptyDescription {
   margin: 10px 0 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.5;
 }

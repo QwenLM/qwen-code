@@ -918,9 +918,9 @@ describe('bounded project batches', () => {
           {
             path: 'MEMORY.md',
             content: Array.from(
-              { length: 16 },
+              { length: 4 },
               (_, i) =>
-                `# Source ${i}\ncwd: /synthetic/${i % 2 ? 'alpha' : 'beta'}\nIndependent durable fact ${i}.`,
+                `# Source ${i}\ncwd: /synthetic/${i % 2 ? 'two' : 'one'}\nIndependent durable fact ${i}.`,
             ).join('\n\n'),
           },
         ],
@@ -929,14 +929,10 @@ describe('bounded project batches', () => {
         a.id.localeCompare(b.id),
       );
       const groups = sorted.map((item) => item.groupId);
-      expect(
-        groups.some(
-          (group, i) =>
-            i > 1 &&
-            group !== groups[i - 1] &&
-            groups.slice(0, i - 1).includes(group),
-        ),
-      ).toBe(true);
+      // Two writes per project are enough to expose a stale baseline.
+      const [a, b] = groups;
+      expect(a).not.toBe(b);
+      expect(groups).toEqual([a, b, a, b]);
       const propose = vi.fn(async (input: MemoryImportModelInput) => ({
         items: input.sources.map(({ id }) => ({
           id,
@@ -958,7 +954,7 @@ describe('bounded project batches', () => {
       const task = await svc.submit(input, selections(input), 'interleaved');
       const result = await svc.idle(task.id);
       expect(result.items.map((item) => item.status)).toEqual(
-        Array(16).fill('added'),
+        Array(4).fill('added'),
       );
       expect(propose).toHaveBeenCalledTimes(2);
     }));
@@ -1582,5 +1578,86 @@ describe('bounded project batches', () => {
         'duplicate',
       ]);
       expect(done.result?.newDocuments).toBe(1);
+    }));
+  it('commits retry atomically if shutdown fires after cancel.json removal, and leaves cancel.json intact if aborted before', () =>
+    context(async () => {
+      const failing = service(
+        vi.fn(async () => {
+          throw new Error('Synthetic interruption');
+        }),
+      );
+      const submitted = await failing.submit(
+        source,
+        selection(),
+        'retry-atomic-shutdown',
+      );
+      expect((await failing.idle(submitted.id)).status).toBe('partial');
+      expect((await failing.cancel(submitted.id)).status).toBe('cancelled');
+
+      const owner = digest(path.resolve(project));
+      const dir = path.join(
+        runtime,
+        'memory-import',
+        'batches',
+        owner,
+        submitted.id,
+      );
+      const cancelPath = path.join(dir, 'cancel.json');
+      const taskPath = path.join(dir, 'task.json');
+
+      // 1) Aborted before fs.rm(cancel.json): leaves cancel.json and partial task.json intact.
+      const preStopped = new AbortController();
+      preStopped.abort(new Error('stopped before retry'));
+      const stoppedSvc = new MemoryImportService({
+        projectRoot: project,
+        assertActive: () => {},
+        shutdownSignal: preStopped.signal,
+        propose: async () => {
+          throw new Error('should not propose');
+        },
+      });
+      await expect(stoppedSvc.retry(submitted.id)).rejects.toThrow(
+        'stopped before retry',
+      );
+      await expect(fs.stat(cancelPath)).resolves.toBeDefined();
+      expect(JSON.parse(await fs.readFile(taskPath, 'utf8')).status).toBe(
+        'partial',
+      );
+
+      // 2) Aborted right after fs.rm(cancel.json): still writes queued task.json (no split-brain).
+      const midShutdown = new AbortController();
+      const midSvc = new MemoryImportService({
+        projectRoot: project,
+        assertActive: () => {},
+        shutdownSignal: midShutdown.signal,
+        propose: async () => {
+          throw new Error('should not propose after shutdown');
+        },
+      });
+      const originalRm = fs.rm;
+      let intercepted = false;
+      const rmSpy = vi
+        .spyOn(fs, 'rm')
+        .mockImplementation(async (target, options) => {
+          const result = await originalRm(target, options);
+          if (String(target) === cancelPath) {
+            intercepted = true;
+            midShutdown.abort(new Error('stopped mid retry'));
+          }
+          return result;
+        });
+      try {
+        const retried = await midSvc.retry(submitted.id);
+        expect(intercepted).toBe(true);
+        expect(retried.status).toBe('queued');
+        expect(JSON.parse(await fs.readFile(taskPath, 'utf8')).status).toBe(
+          'queued',
+        );
+        await expect(fs.stat(cancelPath)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+      } finally {
+        rmSpy.mockRestore();
+      }
     }));
 });

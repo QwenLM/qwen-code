@@ -216,17 +216,42 @@ describe('<DefaultAppLayout />', () => {
     unmount();
   });
 
-  it('replaces the composer with a return hint in detailed transcript mode', async () => {
+  it('replaces the composer with a return hint and Ctrl+E toggle in main-screen detailed transcript mode', async () => {
     mockUIState.conversationScreen = 'transcript';
 
     const { lastFrame, unmount } = await render(<DefaultAppLayout />);
 
     expect(lastFrame()).toContain('MainContent');
     expect(lastFrame()).toContain(
-      'Showing detailed transcript · Ctrl+O to return',
+      'Showing detailed transcript · Ctrl+O to return · Ctrl+E to show all',
     );
     expect(lastFrame()).not.toContain('Composer');
     unmount();
+
+    mockUIState = {
+      ...createMockUIState(),
+      conversationScreen: 'transcript',
+      showAllInTranscript: true,
+    } as UIState;
+    const expanded = await render(<DefaultAppLayout />);
+
+    expect(expanded.lastFrame()).toContain(
+      'Showing detailed transcript · Ctrl+O to return · Ctrl+E to collapse',
+    );
+    expanded.unmount();
+
+    mockUIState = {
+      ...createMockUIState(),
+      conversationScreen: 'transcript',
+      viewedAgentTaskId: 'agent-1',
+    } as UIState;
+    const agentView = await render(<DefaultAppLayout />);
+
+    expect(agentView.lastFrame()).toContain(
+      'Showing detailed transcript · Ctrl+O to return',
+    );
+    expect(agentView.lastFrame()).not.toContain('Ctrl+E');
+    agentView.unmount();
   });
 
   it('keeps full-screen dialogs above detailed transcript mode', async () => {
@@ -259,7 +284,9 @@ describe('<DefaultAppLayout />', () => {
       settings,
     );
 
-    expect(lastFrame()).toContain('正在显示详细记录 · 按 Ctrl+O 返回');
+    expect(lastFrame()).toContain(
+      '正在显示详细记录 · 按 Ctrl+O 返回 · 按 Ctrl+E 展开全部',
+    );
     unmount();
   });
 });

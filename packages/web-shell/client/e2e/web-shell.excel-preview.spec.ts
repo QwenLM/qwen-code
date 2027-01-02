@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from './utils/test';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { readFile } from 'node:fs/promises';
@@ -281,11 +287,26 @@ test('previews artifact and @file with lazy Excel loading, formats and virtual s
     exact: true,
   });
   await expect(missingForegroundCell).toHaveCSS('font-weight', '700');
-  await expect(missingForegroundCell).toHaveCSS('color', 'rgb(0, 0, 0)');
+  const themeColors = await missingForegroundCell.evaluate((element) => {
+    const sample = document.createElement('span');
+    sample.style.color = 'var(--foreground)';
+    sample.style.backgroundColor = 'var(--card)';
+    element.append(sample);
+    const computed = getComputedStyle(sample);
+    const colors = {
+      color: computed.color,
+      backgroundColor: computed.backgroundColor,
+    };
+    sample.remove();
+    return colors;
+  });
+  await expect(missingForegroundCell).toHaveCSS('color', themeColors.color);
   await expect(missingForegroundCell).toHaveCSS(
     'background-color',
-    'rgb(255, 255, 255)',
+    themeColors.backgroundColor,
   );
+  expect(themeColors.backgroundColor).not.toBe('rgb(255, 255, 255)');
+  expect(themeColors.backgroundColor).not.toBe('rgb(0, 0, 0)');
   expect(modules.some((url) => url.includes('SpreadsheetPreview'))).toBe(true);
   // Worker creation is observable in both dev and the production inline build.
   expect(workers).toHaveLength(1);
@@ -527,6 +548,105 @@ test('keeps large worksheets virtual while scrolling through wrapped and merged 
     table.getByRole('cell', { name: 'Record 1', exact: true }),
   ).toBeVisible();
   expect(await scroll.evaluate((element) => element.scrollTop)).toBe(0);
+});
+
+test('keeps the focused cell horizontally visible during arrow navigation', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Wide');
+  sheet.columns = Array.from({ length: 20 }, () => ({ width: 20 }));
+  for (let r = 1; r <= 5; r++) {
+    sheet.addRow(
+      Array.from(
+        { length: 20 },
+        (_, c) => `${String.fromCharCode(65 + c)}${r}`,
+      ),
+    );
+  }
+  const bytes = Buffer.from(await workbook.xlsx.writeBuffer());
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      toolCallEvent(
+        'make-workbook',
+        'Artifact',
+        { file_path: workbookPath },
+        { id: 1 },
+      ),
+      turnCompleteEvent('report', { id: 2 }),
+    ],
+    artifacts: [artifact()],
+  });
+  scenario.capabilities.features.push('session_artifacts');
+  const mock = await install(page, info, scenario, bytes);
+  await mock.open();
+  await page
+    .locator('[data-web-shell-message-list] [title="quarterly.xlsx"] > button')
+    .click();
+  const preview = page.locator(previewSelector);
+  const table = preview.getByRole('table', { name: 'Wide', exact: true });
+  const scroller = preview.locator('[data-web-shell-excel-scroll]');
+  await expect(table).toBeVisible();
+  const cell = (row: number, col: number) =>
+    table.locator(`tbody tr[data-index="${row}"] td[data-col="${col}"]`);
+  const expectVisibleInsideGrid = async (target: Locator) => {
+    const geometry = await target.evaluate((element) => {
+      const scroll = element.closest<HTMLElement>(
+        '[data-web-shell-excel-scroll]',
+      )!;
+      const rect = element.getBoundingClientRect();
+      const view = scroll.getBoundingClientRect();
+      const gutter =
+        element.parentElement?.querySelector('th')?.getBoundingClientRect()
+          .width ?? 0;
+      return {
+        left: rect.left,
+        right: rect.right,
+        visibleLeft: view.left + scroll.clientLeft + gutter,
+        visibleRight: view.left + scroll.clientLeft + scroll.clientWidth,
+      };
+    });
+    expect(geometry.left).toBeGreaterThanOrEqual(geometry.visibleLeft - 1);
+    expect(geometry.right).toBeLessThanOrEqual(geometry.visibleRight + 1);
+  };
+
+  await cell(0, 1).click();
+  await expect(cell(0, 1)).toBeFocused();
+  for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowRight');
+  await expect(cell(0, 8)).toBeFocused();
+  await expect(cell(0, 8)).toHaveAttribute('data-selected', 'true');
+  await expect(
+    preview.locator('[data-web-shell-spreadsheet-inspector]'),
+  ).toContainText('I1');
+  await expectVisibleInsideGrid(cell(0, 8));
+  const rightScroll = await scroller.evaluate((element) => element.scrollLeft);
+  expect(rightScroll).toBeGreaterThan(0);
+
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowLeft');
+  await expect(cell(0, 4)).toBeFocused();
+  await expect(cell(0, 4)).toHaveAttribute('data-selected', 'true');
+  await expect(
+    preview.locator('[data-web-shell-spreadsheet-inspector]'),
+  ).toContainText('E1');
+  await expectVisibleInsideGrid(cell(0, 4));
+  expect(
+    await scroller.evaluate((element) => element.scrollLeft),
+  ).toBeGreaterThan(0);
+
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowLeft');
+  await expect(cell(0, 0)).toBeFocused();
+  await expect(cell(0, 0)).toHaveAttribute('data-selected', 'true');
+  await expect(
+    preview.locator('[data-web-shell-spreadsheet-inspector]'),
+  ).toContainText('A1');
+  await expectVisibleInsideGrid(cell(0, 0));
+  expect(await scroller.evaluate((element) => element.scrollLeft)).toBeLessThan(
+    rightScroll,
+  );
+  await preview.screenshot({
+    path: info.outputPath('excel-horizontal-visibility.png'),
+  });
 });
 
 test('bounds worksheet tabs and reaches the final sheet across groups', async ({

@@ -9,22 +9,20 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import type { DeviceAuthorizationData } from '@qwen-code/qwen-code-core';
 import { useQwenAuth } from './useQwenAuth.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
-  AuthType,
   qwenOAuth2Events,
   QwenOAuth2Event,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/qwen/qwenOAuth2.js';
 
 // Mock the qwenOAuth2Events
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual('@qwen-code/qwen-code-core');
+vi.mock('@qwen-code/qwen-code-core/qwen/qwenOAuth2.js', () => {
   const mockEmitter = {
     on: vi.fn().mockReturnThis(),
     off: vi.fn().mockReturnThis(),
     emit: vi.fn().mockReturnThis(),
   };
   return {
-    ...actual,
     qwenOAuth2Events: mockEmitter,
     QwenOAuth2Event: {
       AuthUri: 'authUri',

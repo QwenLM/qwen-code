@@ -104,36 +104,44 @@ describe('parseCustomProviderSettings', () => {
     });
   });
 
-  it('uses the built-in Alibaba models without implicit size routing', () => {
-    const result = parseCustomProviderSettings({
-      alibaba: {
-        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-        apiKey: 'secret-value',
-      },
-    });
-
-    expect(result.issues).toEqual([]);
-    expect(result.providers).toHaveLength(1);
-    const provider = result.providers[0];
-    expect(provider.defaultModel).toBe('qwen3.8-max');
-    expect(provider.routing).toEqual({});
-    expect([...provider.models.keys()]).toEqual(['qwen3.8-max']);
-    expect(provider.models.get('qwen3.8-max')).toMatchObject({
-      capabilities: {
-        vision: true,
-        thinking: {
-          modes: ['enabled'],
-          requiresBudgetForEnabled: false,
-          supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+  it.each([undefined, [{ model: 'qwen3.8-max' }]])(
+    'defers the output fallback and preserves built-in Alibaba capabilities with models %j',
+    (models) => {
+      const result = parseCustomProviderSettings({
+        alibaba: {
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          apiKey: 'secret-value',
+          ...(models === undefined ? {} : { models }),
         },
-      },
-    });
-    expect(provider.models.get('qwen3.8-max')).not.toHaveProperty(
-      'generationDefaults',
-    );
-    expect(provider.timeouts.firstPayloadTimeoutMs).toBe(180_000);
-    expect(provider).not.toHaveProperty('image');
-  });
+      });
+
+      expect(result.issues).toEqual([]);
+      expect(result.providers).toHaveLength(1);
+      const provider = result.providers[0];
+      expect(provider.defaultModel).toBe('qwen3.8-max');
+      expect(provider.routing).toEqual({});
+      expect([...provider.models.keys()]).toEqual(['qwen3.8-max']);
+      expect(provider.models.get('qwen3.8-max')).toMatchObject({
+        contextWindow: 1_000_000,
+        capabilities: {
+          vision: true,
+          thinking: {
+            modes: ['enabled'],
+            requiresBudgetForEnabled: false,
+            supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+          },
+        },
+      });
+      expect(
+        provider.models.get('qwen3.8-max')?.maxOutputTokens,
+      ).toBeUndefined();
+      expect(provider.models.get('qwen3.8-max')).not.toHaveProperty(
+        'generationDefaults',
+      );
+      expect(provider.timeouts.firstPayloadTimeoutMs).toBe(180_000);
+      expect(provider).not.toHaveProperty('image');
+    },
+  );
 
   it('accepts an Alibaba default model without a models metadata entry', () => {
     const result = parseCustomProviderSettings({
@@ -149,7 +157,6 @@ describe('parseCustomProviderSettings', () => {
     expect(result.providers[0]?.models.get('qwen-plus')).toMatchObject({
       modelId: 'qwen-plus',
       contextWindow: 200_000,
-      maxOutputTokens: 32_000,
       implicit: true,
       capabilities: {
         tools: true,
@@ -214,6 +221,7 @@ describe('parseCustomProviderSettings', () => {
     expect(provider.adapter).toBe('alibaba');
     expect(provider.defaultModel).toBe('qwen3.8-max');
     expect([...provider.models.keys()]).toEqual(['qwen3.8-max']);
+    expect(provider.models.get('qwen3.8-max')?.maxOutputTokens).toBeUndefined();
     expect(provider.models.get('qwen3.8-max')).not.toHaveProperty(
       'generationDefaults',
     );

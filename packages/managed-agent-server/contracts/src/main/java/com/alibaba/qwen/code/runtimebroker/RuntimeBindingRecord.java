@@ -205,6 +205,11 @@ public final class RuntimeBindingRecord {
         return lossEvidence != null && stopEvidence != null;
     }
 
+    /** Whether the provider confirmed that the Worker of this binding is gone for good, or the Worker proved its drain. */
+    public boolean isWorkerTerminated() {
+        return hasStoppedWriters() && stopEvidence.endsWorker();
+    }
+
     public RuntimeBindingRecord withRecoveryEvidence(RuntimeRecoveryEvidence loss,
             RuntimeRecoveryEvidence stop, Instant activeAt) {
         requireEvidence(loss, RuntimeRecoveryEvidence.Fact.JOURNAL_LOST);

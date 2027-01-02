@@ -38,8 +38,9 @@ class RuntimeDispatchPayloadAdmissionTest {
 
     private final RuntimePublicationVerifier verifier = mock(RuntimePublicationVerifier.class);
     private final ToolExecutionRepository executions = mock(ToolExecutionRepository.class);
+    private final ExternalBackgroundRuns externalRuns = mock(ExternalBackgroundRuns.class);
     private final RuntimeDispatchPayloadAdmission admission =
-            new RuntimeDispatchPayloadAdmission(verifier, executions, Clock.fixed(
+            new RuntimeDispatchPayloadAdmission(verifier, executions, externalRuns, Clock.fixed(
                     Instant.parse("2026-11-20T00:00:00Z"), java.time.ZoneOffset.UTC));
 
     @Test
@@ -141,7 +142,7 @@ class RuntimeDispatchPayloadAdmissionTest {
         // foreground Tool v3 Shell observable after admission. A broker with
         // no verifier cannot prove that channel, so the row must settle as
         // unsupported instead of dispatching an unaccountable command.
-        var unverified = new RuntimeDispatchPayloadAdmission(null, executions, Clock.fixed(
+        var unverified = new RuntimeDispatchPayloadAdmission(null, executions, externalRuns, Clock.fixed(
                 Instant.parse("2026-11-20T00:00:00Z"), java.time.ZoneOffset.UTC));
         String payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"pwd\",\"is_background\":false}}";
         var record = record(payload);
@@ -163,6 +164,90 @@ class RuntimeDispatchPayloadAdmissionTest {
                 () -> admission.admit(context, record, true, payload));
         assertEquals("runtime_payload_invalid", refusal.getCode());
         verify(executions).settlePrepared(eq(record), any(), any(Instant.class));
+    }
+
+    @Test
+    void externalExtensionPlacementAdmitsForegroundShellAndRefusesBackgroundAndMonitorOnV3() {
+        var context = extensionContext();
+        String foreground = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"echo ok\",\"is_background\":false}}";
+        var admitted = admission.admit(context, record(foreground), true, foreground);
+        assertEquals("run_shell_command", admitted.payload().get("toolName"));
+        verify(executions, never()).settlePrepared(any(), any(), any());
+
+        for (String rejected : new String[] {
+                "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"sleep 60\",\"is_background\":true}}",
+                "{\"toolName\":\"monitor\",\"input\":{\"command\":\"tail -f app.log\"}}"
+        }) {
+            var record = record(rejected);
+            RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
+                    () -> admission.admit(context, record, true, rejected));
+            assertEquals("runtime_payload_invalid", refusal.getCode());
+            verify(executions).settlePrepared(eq(record), any(), any(Instant.class));
+        }
+
+        when(verifier.externalShell()).thenReturn(null);
+        var noProducerRecord = record(foreground);
+        RuntimeBrokerException noProducer = assertThrows(RuntimeBrokerException.class,
+                () -> admission.admit(context, noProducerRecord, true, foreground));
+        assertEquals("runtime_payload_invalid", noProducer.getCode());
+    }
+
+    @Test
+    void aWorkerThatDeclaredItTakesBackgroundShellAndMonitorOnV3() {
+        var context = extensionContext();
+        when(externalRuns.admits(context.binding())).thenReturn(true);
+        String background = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"sleep 60\",\"is_background\":true}}";
+        String monitor = "{\"toolName\":\"monitor\",\"input\":{\"command\":\"tail -f app.log\"}}";
+        for (String accepted : List.of(background, monitor)) {
+            assertEquals(accepted.contains("monitor") ? "monitor" : "run_shell_command",
+                    admission.admit(context, record(accepted), true, accepted).payload().get("toolName"));
+        }
+        verify(executions, never()).settlePrepared(any(), any(), any());
+
+        String other = "{\"toolName\":\"write_file\",\"input\":{\"is_background\":true}}";
+        assertEquals("runtime_payload_invalid", assertThrows(RuntimeBrokerException.class,
+                () -> admission.admit(context, record(other), true, other)).getCode());
+    }
+
+    @Test
+    void grepSearchAdmitsAsReadOnlyToolV2OnExternalFilesAndShellAndRejectsUnknownOrV3() {
+        String grepPayload = "{\"toolName\":\"grep_search\",\"input\":{\"pattern\":\"needle\"}}";
+        for (var ctx : List.of(externalWorkspaceContext(), context())) {
+            var admitted = admission.admit(ctx, record(grepPayload, Map.of("dispatchMode", "deferred")),
+                    false, grepPayload);
+            assertEquals("grep_search", admitted.payload().get("toolName"));
+            assertTrue(admitted.verified().readOnly());
+        }
+        verify(executions, never()).settlePrepared(any(), any(), any());
+
+        String unknown = "{\"toolName\":\"delete_file\",\"input\":{\"file_path\":\"a.txt\"}}";
+        for (var ctx : List.of(externalWorkspaceContext(), context())) {
+            var unknownRecord = record(unknown, Map.of("dispatchMode", "deferred"));
+            RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
+                    () -> admission.admit(ctx, unknownRecord, false, unknown));
+            assertEquals("runtime_payload_invalid", refusal.getCode());
+            verify(executions).settlePrepared(eq(unknownRecord), any(), any(Instant.class));
+        }
+
+        var v3GrepRecord = record(grepPayload);
+        RuntimeBrokerException v3Refusal = assertThrows(RuntimeBrokerException.class,
+                () -> admission.admit(context(), v3GrepRecord, true, grepPayload));
+        assertEquals("runtime_payload_invalid", v3Refusal.getCode());
+        verify(executions).settlePrepared(eq(v3GrepRecord), any(), any(Instant.class));
+    }
+
+    private SessionContext extensionContext() {
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST,
+                "workspace");
+        var request = new RuntimeProvisionRequest(scope, null, "external-workspace", "workspace");
+        var binding = mock(RuntimeBindingRecord.class);
+        when(binding.getRequest()).thenReturn(request);
+        var context = mock(SessionContext.class);
+        when(context.binding()).thenReturn(binding);
+        when(verifier.externalShell()).thenReturn(
+                mock(com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication.class));
+        return context;
     }
 
     private SessionContext context() {

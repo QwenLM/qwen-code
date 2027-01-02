@@ -343,6 +343,51 @@ function renderNewFile(
 // Public API
 // ---------------------------------------------------------------------------
 
+function capHunksToLineBudget(
+  hunks: Hunk[],
+  lineBudget: number,
+): { hunks: Hunk[]; omittedLines: number } {
+  let remaining = lineBudget;
+  let omittedLines = 0;
+  const kept: Hunk[] = [];
+
+  for (const hunk of hunks) {
+    if (remaining <= 0) {
+      omittedLines += hunk.lines.length;
+      continue;
+    }
+    if (hunk.lines.length <= remaining) {
+      kept.push(hunk);
+      remaining -= hunk.lines.length;
+    } else {
+      const slicedLines = hunk.lines.slice(0, remaining);
+      omittedLines += hunk.lines.length - remaining;
+      let oldCount = 0;
+      let newCount = 0;
+      for (const line of slicedLines) {
+        const prefix = line[0];
+        if (prefix === '-') {
+          oldCount++;
+        } else if (prefix === '+') {
+          newCount++;
+        } else {
+          oldCount++;
+          newCount++;
+        }
+      }
+      kept.push({
+        ...hunk,
+        oldLines: oldCount,
+        newLines: newCount,
+        lines: slicedLines,
+      });
+      remaining = 0;
+    }
+  }
+
+  return { hunks: kept, omittedLines };
+}
+
 export interface RenderDiffParams {
   diffContent: string;
   filePath?: string;
@@ -351,6 +396,8 @@ export interface RenderDiffParams {
   disableColor?: boolean;
   splitGutter?: boolean;
   isNewFile?: boolean;
+  /** Optional visible-height hint to avoid highlighting thousands of hidden diff lines. */
+  maxLines?: number;
 }
 
 /**
@@ -378,40 +425,59 @@ function renderDiffImpl(
     disableColor = false,
     splitGutter = false,
     isNewFile,
+    maxLines,
   }: RenderDiffParams,
   bulk: boolean,
 ): React.ReactNode[] {
-  const hunks = getHunksFromDiffString(diffContent);
-  if (hunks.length === 0) return [];
+  const parsedHunks = getHunksFromDiffString(diffContent);
+  if (parsedHunks.length === 0) return [];
+
+  const lineBudget =
+    maxLines !== undefined && maxLines > 0
+      ? Math.max(maxLines * 2, 40)
+      : undefined;
+  const { hunks, omittedLines } =
+    lineBudget !== undefined
+      ? capHunksToLineBudget(parsedHunks, lineBudget)
+      : { hunks: parsedHunks, omittedLines: 0 };
 
   const resolvedPath = filePath ?? '';
 
-  if (resolveIsNewFile(hunks, diffContent, isNewFile)) {
-    return renderNewFile(
-      hunks,
-      resolvedPath,
-      colorDiffTheme,
-      terminalWidth,
-      disableColor,
-      bulk,
+  const nodes = resolveIsNewFile(parsedHunks, diffContent, isNewFile)
+    ? renderNewFile(
+        hunks,
+        resolvedPath,
+        colorDiffTheme,
+        terminalWidth,
+        disableColor,
+        bulk,
+      )
+    : renderHunksCore(
+        hunks,
+        extractFirstLine(parsedHunks),
+        resolvedPath,
+        colorDiffTheme,
+        terminalWidth,
+        disableColor,
+        splitGutter,
+        bulk ? blockEntryRenderer : lineEntryRenderer,
+      );
+
+  if (omittedLines > 0) {
+    nodes.push(
+      <Text key="diff-truncated-tail" dimColor>
+        {`… (+${omittedLines} more lines)`}
+      </Text>,
     );
   }
-
-  return renderHunksCore(
-    hunks,
-    extractFirstLine(hunks),
-    resolvedPath,
-    colorDiffTheme,
-    terminalWidth,
-    disableColor,
-    splitGutter,
-    bulk ? blockEntryRenderer : lineEntryRenderer,
-  );
+  return nodes;
 }
 
 // ---------------------------------------------------------------------------
 // DiffRenderer component
 // ---------------------------------------------------------------------------
+
+const MAX_FALLBACK_RAW_DIFF_CHARS = 8000;
 
 interface DiffRendererProps {
   diffContent: string;
@@ -420,6 +486,8 @@ interface DiffRendererProps {
   disableColor?: boolean;
   /** When provided, overrides hunk-based heuristic for new-file detection. */
   isNewFile?: boolean;
+  /** Optional visible-height hint to cap diff rendering work when constrained. */
+  maxLines?: number;
 }
 
 export const DiffRenderer: React.FC<DiffRendererProps> = ({
@@ -428,6 +496,7 @@ export const DiffRenderer: React.FC<DiffRendererProps> = ({
   terminalWidth,
   disableColor = false,
   isNewFile,
+  maxLines,
 }) => {
   const themeRevision = useThemeRevision();
   const screenReaderEnabled = useIsScreenReaderEnabled();
@@ -465,6 +534,7 @@ export const DiffRenderer: React.FC<DiffRendererProps> = ({
         disableColor,
         splitGutter: isAlternateBuffer,
         isNewFile,
+        maxLines,
       });
 
       if (blocks.length === 0) return NO_CHANGES;
@@ -477,12 +547,16 @@ export const DiffRenderer: React.FC<DiffRendererProps> = ({
     } catch {
       // If diff rendering fails (e.g. corrupted diff from a restored session),
       // fall back to displaying the raw diff text instead of crashing the UI.
+      const safeRaw =
+        diffContent.length > MAX_FALLBACK_RAW_DIFF_CHARS
+          ? `${diffContent.slice(0, MAX_FALLBACK_RAW_DIFF_CHARS)}\n… [+${diffContent.length - MAX_FALLBACK_RAW_DIFF_CHARS} chars]`
+          : diffContent;
       return (
         <Box flexDirection="column" width={renderWidth}>
           <Text color={semanticTheme.status.warning}>
             Failed to render diff. Raw content:
           </Text>
-          <Text>{diffContent}</Text>
+          <Text>{safeRaw}</Text>
         </Box>
       );
     }
@@ -496,6 +570,7 @@ export const DiffRenderer: React.FC<DiffRendererProps> = ({
     terminalWidth,
     disableColor,
     isNewFile,
+    maxLines,
   ]);
 
   return renderedOutput;

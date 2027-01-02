@@ -1,9 +1,6 @@
 ---
 name: terminal-capture
-description: Automates terminal UI screenshot testing for CLI commands. Applies
-  when reviewing PRs that affect CLI output, testing slash commands (/about,
-  /context, /auth, /export), generating visual documentation, or when 'terminal
-  screenshot', 'CLI test', 'visual test', or 'terminal-capture' is mentioned.
+description: Capture terminal screenshots for CLI visual tests, slash commands, PR reviews or docs.
 ---
 
 # Terminal Capture — CLI Terminal Screenshot Automation

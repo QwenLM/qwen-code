@@ -29,12 +29,15 @@ import { transcriptInputToModelBlock } from '../transcript/conversions.js';
 import { runLogger } from '../../utils/runLogger.js';
 import {
   ENV_MAX_REQUEST_IMAGES,
+  ENV_REQUEST_IMAGE_HEADROOM_RATIO,
   positiveIntegerFromEnv,
 } from '../../config/brand.js';
 import { addCacheBreakpoints } from '../../prompts/cache-control.js';
 import { normalizeAttachmentForAPI } from '../../attachments/normalize.js';
 import { restoreAttachment } from '../../attachments/transcript-conversion.js';
 import type {
+  AttachmentMessage,
+  AttachmentType,
   Message,
   ContentBlockParam as RuntimeContentBlockParam,
 } from '../transcript/message.js';
@@ -43,6 +46,9 @@ import { EXIT_PLAN_MODE_TOOL_NAME } from '../../tools/definitions/base-declarati
 import { isRecord } from '../../utils/markdownUtils.js';
 import { hasUnparsedToolInput } from './tool-input.js';
 import { projectRefusalContext } from './refusal-context.js';
+import { limitProjectInstructionHistory } from './project-instruction-history.js';
+import { PROJECT_INSTRUCTION_TOTAL_BYTES } from '../../utils/projectInstructionBudget.js';
+import { SESSION_IMAGE_REFERENCE_PREFIX } from '../../utils/session-images.js';
 import {
   isSupportedImageMediaType,
   normalizeImageMediaType,
@@ -77,6 +83,8 @@ export interface ConvertMessagesOptions {
    * `model_config`, keeping payload and declared capability consistent.
    */
   supportsVision?: boolean;
+  /** Whether a separate vision model can analyze images for the target model. */
+  supportsVisionWithFallback?: boolean;
   /** Images allowed in one request before older ones are trimmed. */
   maxRequestImages?: number;
 }
@@ -313,6 +321,8 @@ function hasUsableImageSource(source: ModelImageBlock['source']): boolean {
 function convertImageBlock(
   block: ModelImageBlock,
   supportsVision: boolean,
+  supportsVisionWithFallback = false,
+  finalProjection = false,
 ): ModelInputContentBlock {
   if (!hasUsableImageSource(block.source)) {
     return {
@@ -327,19 +337,41 @@ function convertImageBlock(
       type: 'text',
       text: unsupportedMediaType
         ? unsupportedImagePlaceholder(unsupportedMediaType)
-        : NON_VISION_IMAGE_PLACEHOLDER,
+        : (supportsVisionWithFallback
+            ? imageReferencePlaceholder(block.source)
+            : undefined) ?? NON_VISION_IMAGE_PLACEHOLDER,
       ...(block.cacheControl ? { cacheControl: block.cacheControl } : {}),
     };
   }
-  return block.source.type === 'base64'
-    ? {
-        ...block,
-        source: {
-          ...block.source,
-          mediaType: normalizeImageMediaType(block.source.mediaType),
-        },
-      }
-    : block;
+  if (block.source.type !== 'base64') return block;
+  const { sourcePath, ...source } = block.source;
+  return {
+    ...block,
+    source: {
+      ...source,
+      mediaType: normalizeImageMediaType(source.mediaType),
+      ...(!finalProjection && sourcePath ? { sourcePath } : {}),
+    },
+  };
+}
+
+function imageReferencePlaceholder(
+  source: ModelImageBlock['source'],
+): string | undefined {
+  const prefix = '[Image omitted but available for analysis. Pass this ';
+  if (
+    source.type === 'url' &&
+    /^https?:\/\//i.test(source.url) &&
+    URL.canParse(source.url)
+  ) {
+    return `${prefix}URL to image-understand tool if any: ${JSON.stringify(source.url)}]`;
+  }
+  if (source.type === 'base64' && source.sourcePath) {
+    const reference =
+      SESSION_IMAGE_REFERENCE_PREFIX + source.sourcePath.replaceAll('\\', '/');
+    return `${prefix}path to image-understand tool if any: ${JSON.stringify(reference)}]`;
+  }
+  return undefined;
 }
 
 /** 附件正文进入 user 消息前统一为内容块；工具结果单独保留来源形态。 */
@@ -517,6 +549,32 @@ export function normalizeMessagesForAPI(
   messages: readonly Message[],
   options: NormalizeMessagesForAPIOptions = {},
 ): ModelStreamMessage[] {
+  return normalizeMessagesWithInstructionBudget(messages, options).messages;
+}
+
+export function normalizeMessagesWithInstructionBudget(
+  messages: readonly Message[],
+  options: NormalizeMessagesForAPIOptions,
+  remainingBytes = PROJECT_INSTRUCTION_TOTAL_BYTES,
+  workingDirectory?: string,
+  projectRuleRoots?: readonly string[],
+) {
+  const budget = limitProjectInstructionHistory(
+    messages,
+    remainingBytes,
+    workingDirectory,
+    projectRuleRoots,
+  );
+  return {
+    ...budget,
+    messages: normalizeRequestHistory(budget.boundedMessages, options),
+  };
+}
+
+export function normalizeRequestHistory(
+  messages: readonly Message[],
+  options: NormalizeMessagesForAPIOptions,
+): ModelStreamMessage[] {
   // A compacted session prefix is a separate user-context region. Normalize
   // each region before merging users so the ordinary attachment/tool folding
   // rules cannot move announcements into a retained historical tool result.
@@ -527,26 +585,18 @@ export function normalizeMessagesForAPI(
     const prefix = messages.filter(
       (m) => m.isCompactionPrefix && !m.isCompactSummary,
     );
-    const recovery = messages.filter(
-      (m) =>
-        m.type === 'attachment' &&
-        m.attachment.type === 'post_compact_restored_files',
-    );
-    const body = messages.filter(
-      (m) => !prefix.includes(m) && !recovery.includes(m),
-    );
+    const body = messages.filter((m) => !prefix.includes(m));
     const at = body.indexOf(compactSummary);
     const unmark = (m: Message): Message => ({
       ...m,
       isCompactionPrefix: undefined,
     });
     return mergeUserMessages([
-      ...normalizeMessagesForAPI(
+      ...normalizeRequestHistory(
         [...body.slice(0, at), ...prefix].map(unmark),
         options,
       ),
-      ...normalizeMessagesForAPI(recovery.map(unmark), options),
-      ...normalizeMessagesForAPI(body.slice(at).map(unmark), options),
+      ...normalizeRequestHistory(body.slice(at).map(unmark), options),
     ]);
   }
   const reordered = reorderRawAttachmentsForAPI(
@@ -839,11 +889,18 @@ function mergeUserMessages(
   const result: ModelStreamMessage[] = [];
   let tools: ModelStreamToolResultMessage[] = [];
   let content: ModelInputContentBlock[] = [];
+  // Positions in `content` whose blocks came from a multimodal user message.
+  let multimodalPositions: Set<number> | undefined;
   const flush = () => {
+    // Only skip `<system-reminder>` blocks that originated in a multimodal user
+    // message (e.g. a restored notebook carrying images), so ordinary reminders
+    // from separate text-only messages still fold into the trailing tool_result.
     const reminders = tools.length
       ? content.filter(
-          (block) =>
-            block.type === 'text' && block.text.startsWith('<system-reminder>'),
+          (block, position) =>
+            block.type === 'text' &&
+            block.text.startsWith('<system-reminder>') &&
+            !multimodalPositions?.has(position),
         )
       : [];
     if (reminders.length) {
@@ -861,6 +918,7 @@ function mergeUserMessages(
     if (content.length) result.push({ role: 'user', content });
     tools = [];
     content = [];
+    multimodalPositions = undefined;
   };
   for (const message of messages) {
     if (message.role === 'tool') {
@@ -870,7 +928,15 @@ function mergeUserMessages(
         typeof message.content === 'string'
           ? [textBlock(message.content)]
           : message.content;
+      const start = content.length;
+      // joinTextAtSeam keeps every existing block at its position.
       content = joinTextAtSeam(content, blocks);
+      if (blocks.some((block) => block.type !== 'text')) {
+        multimodalPositions ??= new Set();
+        for (let position = start; position < content.length; position++) {
+          multimodalPositions.add(position);
+        }
+      }
     } else {
       flush();
       result.push(message);
@@ -995,6 +1061,8 @@ function sanitizeErrorToolResults(
 function sanitizeImages(
   messages: readonly ModelStreamMessage[],
   supportsVision: boolean,
+  supportsVisionWithFallback = false,
+  finalProjection = false,
 ): ModelStreamMessage[] {
   return messages.map((message) => {
     if (
@@ -1006,7 +1074,12 @@ function sanitizeImages(
       ...message,
       content: message.content.map((block) =>
         block.type === 'image'
-          ? convertImageBlock(block, supportsVision)
+          ? convertImageBlock(
+              block,
+              supportsVision,
+              supportsVisionWithFallback,
+              finalProjection,
+            )
           : block,
       ),
     };
@@ -1095,9 +1168,14 @@ function limitImagesForAPI(
   messages: readonly ModelStreamMessage[],
   maxRequestImages: number,
 ): ModelStreamMessage[] {
+  const rawRatio = process.env[ENV_REQUEST_IMAGE_HEADROOM_RATIO];
+  const ratio = rawRatio?.trim() ? Number(rawRatio) : REQUEST_IMAGE_HEADROOM_RATIO;
+  const headroomRatio =
+    Number.isFinite(ratio) && ratio >= 0 && ratio < 1
+      ? ratio
+      : REQUEST_IMAGE_HEADROOM_RATIO;
   const trimTarget =
-    maxRequestImages -
-    Math.floor(maxRequestImages * REQUEST_IMAGE_HEADROOM_RATIO);
+    maxRequestImages - Math.floor(maxRequestImages * headroomRatio);
   let retainedImages = 0;
   let imagesToRemove = 0;
   for (const message of messages) {
@@ -1159,7 +1237,12 @@ export function convertMessages(
   options?: ConvertMessagesOptions,
 ): ModelStreamMessage[] {
   const supportsVision = options?.supportsVision ?? true;
-  const sanitized = sanitizeImages(ensureToolResultPairing(messages), supportsVision);
+  const sanitized = sanitizeImages(
+    ensureToolResultPairing(messages),
+    supportsVision,
+    options?.supportsVisionWithFallback ?? false,
+    true,
+  );
   // Forks may join separately normalized prefixes and suffixes, so limit only
   // the final conversation and inject cache breakpoints after trimming.
   const limited = supportsVision
@@ -1179,6 +1262,84 @@ export const SYNTHETIC_MODEL = '<synthetic>';
 const API_ERROR_MESSAGE_PREFIX = '[API Error';
 
 /**
+ * Stability order for attachments in the initial pre-assistant segment.
+ * Static session baselines stay ahead of startup project instructions/memory;
+ * volatile snapshots (git status, current date) and per-turn attachments stay
+ * after them so changing repo state or date does not break the static prefix.
+ */
+const LEADING_PRE_PREFIX_TIERS: ReadonlyArray<readonly AttachmentType[]> = [
+  ['hook_output', 'hook_success', 'async_hook_response'],
+  ['environment'],
+  ['model'],
+  ['agent_listing_delta'],
+  ['skill_listing'],
+  ['mcp_instructions_delta', 'mcp_lazy_tools_delta'],
+];
+const LEADING_POST_PREFIX_TIERS: ReadonlyArray<readonly AttachmentType[]> = [
+  ['session_context'],
+  ['date_change'],
+  ['critical_system_reminder'],
+];
+const LEADING_TIERS = [
+  ...LEADING_PRE_PREFIX_TIERS,
+  ...LEADING_POST_PREFIX_TIERS,
+];
+const LEADING_TIER_BY_TYPE = new Map(
+  LEADING_TIERS.flatMap((types, tier) =>
+    types.map((type) => [type, tier] as const),
+  ),
+);
+
+function leadingAttachmentTier(message: AttachmentMessage): number {
+  return (
+    LEADING_TIER_BY_TYPE.get(message.attachment.type) ?? LEADING_TIERS.length
+  );
+}
+
+function reorderLeadingSegmentForAPI(segment: readonly Message[]): Message[] {
+  const prePrefixAttachments: AttachmentMessage[] = [];
+  const postPrefixAttachments: AttachmentMessage[] = [];
+  const leadingMetaUsers: Message[] = [];
+  const remaining: Message[] = [];
+  let collectingLeadingMeta = true;
+
+  for (const message of segment) {
+    if (!message) continue;
+    if (message.type === 'attachment') {
+      if (leadingAttachmentTier(message) < LEADING_PRE_PREFIX_TIERS.length) {
+        prePrefixAttachments.push(message);
+      } else {
+        postPrefixAttachments.push(message);
+      }
+      continue;
+    }
+    if (
+      collectingLeadingMeta &&
+      message.type === 'user' &&
+      message.isMeta === true &&
+      !message.isCompactSummary
+    ) {
+      leadingMetaUsers.push(message);
+      continue;
+    }
+    collectingLeadingMeta = false;
+    remaining.push(message);
+  }
+
+  const byTier = (a: AttachmentMessage, b: AttachmentMessage) =>
+    leadingAttachmentTier(a) - leadingAttachmentTier(b);
+  prePrefixAttachments.sort(byTier);
+  postPrefixAttachments.sort(byTier);
+
+  return [
+    ...prePrefixAttachments,
+    ...leadingMetaUsers,
+    ...postPrefixAttachments,
+    ...remaining,
+  ];
+}
+
+/**
  * Moves attachments toward the preceding assistant or tool-result boundary.
  * Transcript order remains append-only (`user -> attachments`), while the
  * provider sees contextual attachments before the current user prompt.
@@ -1188,10 +1349,21 @@ function reorderRawAttachmentsForAPI(messages: readonly Message[]): Message[] {
     return [...messages];
   }
 
-  const result: Message[] = [];
+  let firstStop = messages.length;
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i];
+    if (message && isRawAttachmentStoppingPoint(message)) {
+      firstStop = i;
+      break;
+    }
+  }
+
+  const leading = reorderLeadingSegmentForAPI(messages.slice(0, firstStop));
+
+  const tailResult: Message[] = [];
   const pendingAttachments: Message[] = [];
 
-  for (let i = messages.length - 1; i >= 0; i--) {
+  for (let i = messages.length - 1; i >= firstStop; i--) {
     const message = messages[i];
     if (!message) continue;
 
@@ -1204,18 +1376,18 @@ function reorderRawAttachmentsForAPI(messages: readonly Message[]): Message[] {
       isRawAttachmentStoppingPoint(message) &&
       pendingAttachments.length > 0
     ) {
-      result.push(...pendingAttachments);
-      result.push(message);
+      tailResult.push(...pendingAttachments);
+      tailResult.push(message);
       pendingAttachments.length = 0;
       continue;
     }
 
-    result.push(message);
+    tailResult.push(message);
   }
 
-  result.push(...pendingAttachments);
-  result.reverse();
-  return result;
+  tailResult.push(...pendingAttachments);
+  tailResult.reverse();
+  return [...leading, ...tailResult];
 }
 
 function isRawAttachmentStoppingPoint(message: Message): boolean {

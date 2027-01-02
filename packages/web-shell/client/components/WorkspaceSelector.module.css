@@ -1,0 +1,137 @@
+.sheetBody {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  padding-inline: 12px;
+  outline: none;
+}
+
+.sheetHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 4px 2px;
+}
+
+.sheetTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.sheetList {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sheetGroupLabel {
+  padding: 6px 10px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.sheetItem {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: start;
+  cursor: pointer;
+}
+
+.sheetItemSelected {
+  background: color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+.sheetItem:hover:not(:disabled),
+.sheetItem:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+
+.sheetItem:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sheetItemContent {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sheetItemLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.sheetItemMeta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.sheetItemCheck {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  color: var(--primary);
+}
+
+.sheetSeparator {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.sheetEmpty {
+  padding: 16px 10px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.sheetFooter {
+  padding: 8px 12px 0;
+  flex-shrink: 0;
+}
+
+/* The sheet stands in for the dropdown in narrow desktop windows too, so touch
+   floors stay keyed on coarse pointers just like the model sheet. */
+@media (hover: none) and (pointer: coarse) {
+  :global([data-web-shell-workspace-sheet]) .sheetItem,
+  :global([data-web-shell-workspace-sheet])
+    [data-web-shell-workspace-sheet-done] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

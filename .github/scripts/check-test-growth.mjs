@@ -1,22 +1,27 @@
 #!/usr/bin/env node
 /**
- * Report how much test code a pull request adds, and flag large additions.
+ * Report how much test code a pull request adds across all packages, flag
+ * large additions, and block unbounded test bloat.
  *
- * Nothing else counts test lines: the size rules in AGENTS.md and the triage
- * skill count production lines only. In September 2026, PRs added 1.84 test
- * lines per production line in core, cli and web-shell, and the 8% of PRs
- * adding 2,000 or more net test lines carried half of that growth (#13007
- * removed 178,000 Core test lines, a few weeks of it). This step writes the
- * numbers to the job summary on every PR and, at FLAG_THRESHOLD net test
- * lines, emits a warning annotation so authors and reviewers see them. It
- * reports only: nothing blocks on it.
+ * Nothing else counts total PR test lines: the size rules in AGENTS.md and the
+ * triage skill count production lines only, and check-test-file-size.mjs guards
+ * individual files. Without a PR-wide ceiling, an agent can bypass the per-file
+ * limit by spawning multiple large test files in a single PR.
+ *
+ * Tiers:
+ *   - Advisory (>= FLAG_THRESHOLD = 2,000 net test lines): warning annotation
+ *     + summary guidance.
+ *   - Blocking (> HARD_LIMIT_THRESHOLD = 4,000 net test lines): error
+ *     annotation + exit 1, unless the PR carries the `large-test-approved`
+ *     label.
  *
  * The diff is taken from the true merge base, which the compare API reports:
  * the PR's base.sha is the base tip, and diffing against it would count the
  * base's newer changes, reversed, on any branch that is behind. The lane's
  * checkout is shallow, so the merge base is fetched at depth 1.
  *
- * Advisory only: every error is a warning and the step exits 0.
+ * Dependency-free (node:* builtins only) so it runs in lint_and_static before
+ * dependency installation and in HELPER_TESTS_DEP_FREE.
  */
 import { execFile } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
@@ -26,8 +31,17 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export const FLAG_THRESHOLD = 2000;
+export const HARD_LIMIT_THRESHOLD = 4000;
+export const BYPASS_LABEL = 'large-test-approved';
 
 export const PACKAGES = ['core', 'cli', 'serve', 'settings', 'web-shell'];
+
+// Exempt from PR test-growth limits:
+// - `harness` is synced from upstream and its unit tests do not run in this
+//   repository's CI.
+// - `qwen` is temporarily exempt while the new CLI and its isolated Harness CI
+//   suite are actively being built out.
+export const EXEMPT_PACKAGES = new Set(['harness', 'qwen']);
 
 // Test code: test and spec files, test helpers, fixtures, mocks, snapshots.
 const TEST_PATTERNS = [
@@ -43,10 +57,10 @@ const TEST_PATTERNS = [
 const GENERATED = /(\.schema\.(ts|json)|\.generated\.ts)$|(^|\/)generated\//;
 const SOURCE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 
-/** The package a path belongs to, or null outside the tracked packages. */
+/** The top-level package under `packages/` a path belongs to, or null outside `packages/`. */
 export function packageOf(path) {
   const match = /^packages\/([^/]+)\//.exec(path);
-  return match && PACKAGES.includes(match[1]) ? match[1] : null;
+  return match ? match[1] : null;
 }
 
 /** 'test', 'production' or 'other' (data, docs, styles, generated code). */
@@ -79,7 +93,8 @@ export function tally(entries) {
   for (const { added, deleted, path } of entries) {
     const name = packageOf(path);
     const kind = classify(path);
-    if (!name || kind === 'other') continue;
+    if (!name || EXEMPT_PACKAGES.has(name) || kind === 'other') continue;
+    byPackage[name] ??= zero();
     for (const bucket of [byPackage[name][kind], total[kind]]) {
       bucket.added += added;
       bucket.deleted += deleted;
@@ -98,8 +113,28 @@ export function isFlagged({ total }) {
   return net(total.test) >= FLAG_THRESHOLD;
 }
 
-export function renderSummary(tallied) {
-  const rows = PACKAGES.map(
+export function isBlocked({ total }) {
+  return net(total.test) > HARD_LIMIT_THRESHOLD;
+}
+
+function hasActivity(bucket) {
+  return (
+    bucket.test.added > 0 ||
+    bucket.test.deleted > 0 ||
+    bucket.production.added > 0 ||
+    bucket.production.deleted > 0
+  );
+}
+
+export function renderSummary(tallied, { bypassed = false } = {}) {
+  const extraPackages = Object.keys(tallied.byPackage)
+    .filter(
+      (name) =>
+        !PACKAGES.includes(name) && hasActivity(tallied.byPackage[name]),
+    )
+    .sort();
+  const visiblePackages = [...PACKAGES, ...extraPackages];
+  const rows = visiblePackages.map(
     (name) =>
       `| ${name} | ${cell(tallied.byPackage[name].test)} | ` +
       `${cell(tallied.byPackage[name].production)} |`,
@@ -113,9 +148,27 @@ export function renderSummary(tallied) {
     `| **Total** | ${cell(tallied.total.test)} | ${cell(tallied.total.production)} |`,
     '',
   ];
-  if (isFlagged(tallied)) {
+  const netTest = net(tallied.total.test);
+  if (isBlocked(tallied)) {
+    if (bypassed) {
+      lines.push(
+        `This PR adds ${fmt(netTest)} net test lines across packages, above the ` +
+          `${fmt(HARD_LIMIT_THRESHOLD)}-line hard limit, and was bypassed by the ` +
+          `\`${BYPASS_LABEL}\` label.`,
+        '',
+      );
+    } else {
+      lines.push(
+        `This PR adds ${fmt(netTest)} net test lines across packages, above the ` +
+          `${fmt(HARD_LIMIT_THRESHOLD)}-line hard limit. Consolidate redundant cases ` +
+          'with shared fixtures or parameterized tables (`it.each`), split unrelated ' +
+          `changes into smaller PRs, or have a maintainer add the \`${BYPASS_LABEL}\` label.`,
+        '',
+      );
+    }
+  } else if (isFlagged(tallied)) {
     lines.push(
-      `This PR adds ${fmt(net(tallied.total.test))} net test lines, at or ` +
+      `This PR adds ${fmt(netTest)} net test lines, at or ` +
         `above the ${fmt(FLAG_THRESHOLD)}-line flag. Consider whether shared ` +
         'fixtures, parameterized tables or whole-result expectations would ' +
         'cover the same behavior in less code.',
@@ -125,13 +178,30 @@ export function renderSummary(tallied) {
   return lines.join('\n');
 }
 
-export function renderAnnotation(tallied) {
+export function renderAnnotation(tallied, { bypassed = false } = {}) {
+  const netTest = net(tallied.total.test);
+  if (isBlocked(tallied)) {
+    if (bypassed) {
+      return (
+        `::warning title=Test growth (bypassed)::This PR adds ` +
+        `${fmt(netTest)} net test lines across packages ` +
+        `(hard limit ${fmt(HARD_LIMIT_THRESHOLD)}). ` +
+        `Bypassed by label '${BYPASS_LABEL}'.`
+      );
+    }
+    return (
+      `::error title=Test growth limit::This PR adds ` +
+      `${fmt(netTest)} net test lines across packages ` +
+      `(hard limit ${fmt(HARD_LIMIT_THRESHOLD)}). ` +
+      'Consolidate with shared fixtures or it.each, split the PR, ' +
+      `or apply the '${BYPASS_LABEL}' label if justified.`
+    );
+  }
   if (!isFlagged(tallied)) return null;
   return (
     `::warning title=Test growth::This PR adds ` +
-    `${fmt(net(tallied.total.test))} net test lines in ` +
-    `${PACKAGES.slice(0, -1).join(', ')} and ${PACKAGES.at(-1)} ` +
-    `(flag at ${fmt(FLAG_THRESHOLD)}). ` +
+    `${fmt(netTest)} net test lines across packages ` +
+    `(flag at ${fmt(FLAG_THRESHOLD)}, hard limit ${fmt(HARD_LIMIT_THRESHOLD)}). ` +
     'Consider shared fixtures or parameterized tables; see the job summary.'
   );
 }
@@ -171,6 +241,27 @@ export async function curlJson(path, token, run = execFileAsync) {
       `GET ${path} failed (curl exit ${error.code ?? '?'})${stderr ? `: ${stderr}` : ''}`,
     );
   }
+}
+
+export async function hasBypassLabel({
+  fetchJson,
+  repo,
+  prNumber,
+  retryDelayMs = 1000,
+}) {
+  if (!prNumber) return false;
+  const path = `/repos/${repo}/pulls/${prNumber}`;
+  let pr;
+  try {
+    pr = await fetchJson(path);
+  } catch {
+    if (retryDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    }
+    pr = await fetchJson(path);
+  }
+  if (!Array.isArray(pr?.labels)) return false;
+  return pr.labels.some((label) => label?.name === BYPASS_LABEL);
 }
 
 async function git(...args) {
@@ -225,7 +316,7 @@ export async function measure({ fetchJson, runGit, repo, baseSha, headSha }) {
       mergeBase,
       headSha,
       '--',
-      ...PACKAGES.map((name) => `packages/${name}`),
+      'packages',
     );
     return { mergeBase, tallied: tally(parseNumstat(numstat)) };
   } finally {
@@ -242,7 +333,8 @@ export async function measure({ fetchJson, runGit, repo, baseSha, headSha }) {
 }
 
 async function main() {
-  const { GITHUB_TOKEN, BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY } = process.env;
+  const { GITHUB_TOKEN, BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY, PR_NUMBER } =
+    process.env;
   if (!GITHUB_TOKEN || !BASE_SHA || !HEAD_SHA || !GITHUB_REPOSITORY) {
     console.log(
       '::warning::test growth: BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY or ' +
@@ -250,27 +342,52 @@ async function main() {
     );
     return;
   }
+  const fetchJson = (path) => curlJson(path, GITHUB_TOKEN);
+  let measured;
   try {
-    const { mergeBase, tallied } = await measure({
-      fetchJson: (path) => curlJson(path, GITHUB_TOKEN),
+    measured = await measure({
+      fetchJson,
       runGit: git,
       repo: GITHUB_REPOSITORY,
       baseSha: BASE_SHA,
       headSha: HEAD_SHA,
     });
-    const summary = renderSummary(tallied);
-    console.log(`Merge base ${mergeBase.slice(0, 12)}\n\n${summary}`);
-    if (process.env.GITHUB_STEP_SUMMARY) {
-      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
-    }
-    const annotation = renderAnnotation(tallied);
-    if (annotation) console.log(annotation);
   } catch (error) {
     // One line: an annotation ends at the first newline.
     const reason = String(error.message).split('\n')[0];
     console.log(
       `::warning::test growth check could not run (${reason}); skipping it`,
     );
+    return;
+  }
+
+  const { mergeBase, tallied } = measured;
+  let bypassed = false;
+  if (isBlocked(tallied) && PR_NUMBER) {
+    try {
+      bypassed = await hasBypassLabel({
+        fetchJson,
+        repo: GITHUB_REPOSITORY,
+        prNumber: PR_NUMBER,
+      });
+    } catch (error) {
+      const reason = String(error.message).split('\n')[0];
+      console.log(
+        `::error::test growth: could not verify '${BYPASS_LABEL}' label after retry (${reason}); failing closed`,
+      );
+    }
+  }
+
+  const summary = renderSummary(tallied, { bypassed });
+  console.log(`Merge base ${mergeBase.slice(0, 12)}\n\n${summary}`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+  }
+  const annotation = renderAnnotation(tallied, { bypassed });
+  if (annotation) console.log(annotation);
+
+  if (isBlocked(tallied) && !bypassed) {
+    process.exitCode = 1;
   }
 }
 

@@ -15,7 +15,10 @@
  */
 
 import type { AskHandleResult } from '../manager/decision/index.js';
-import { PermissionModes, type PermissionMode } from '../manager/decision/index.js';
+import {
+  PermissionModes,
+  type PermissionMode,
+} from '../manager/decision/index.js';
 import { runLogger } from '../../utils/runLogger.js';
 import type { SessionPermissionManager } from '../manager/session-permission-manager.js';
 import {
@@ -30,7 +33,10 @@ import type {
   ToolPermissionExtra,
   ToolPermissionReason,
 } from '../../tools/tool-checkers/checker-reasons.js';
-import { isUnskippable } from '../../tools/tool-checkers/mode-layer.js';
+import {
+  isPreToolUseHookAsk,
+  isUnskippable,
+} from '../../tools/tool-checkers/mode-layer.js';
 import {
   isBypassImmune,
   isManagedAsk,
@@ -151,7 +157,10 @@ export function promptForCheck(
     input: result.extra?.promptInput ?? call.input,
     reason: result.reason,
     ...(result.suggestions ? { suggestions: result.suggestions } : {}),
-    skippable: !isUnskippable(result) && !isBypassImmune(result),
+    skippable:
+      !isUnskippable(result) &&
+      !isBypassImmune(result) &&
+      !isPreToolUseHookAsk(result),
     persistable:
       result.extra?.persistable !== false &&
       !isBypassImmune(result) &&
@@ -258,6 +267,11 @@ export function createAskHandler(
           return;
         }
         if (fresh.kind === 'deny') {
+          if (fresh.extra?.autoClassifier?.outcome === 'aborted') {
+            // A cancelled recheck is not a permission answer or a user refusal.
+            settle({ kind: 'aborted' });
+            return;
+          }
           // A recheck's deny settles the prompt only in non-prompting modes
           // (auto, dontAsk); elsewhere the prompt stands so a rule written
           // mid-decision cannot dismiss the dialog.

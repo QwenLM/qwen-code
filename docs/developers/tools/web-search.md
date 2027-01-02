@@ -98,7 +98,7 @@ Notes:
 - Search registration is re-evaluated after successful authentication changes. Signing in to Qwen Subscription enables search in the current session without restarting. Explicit disabling, bare/safe mode, and tool permission rules still apply.
 - Automatic host detection intentionally accepts only known DashScope regional hosts, Model Studio and QwenCloud MaaS hosts (including their `token-plan.` subscription subdomains), and internal Alibaba hosts. Generic `*.alicloudapi.com` gateways, `DASHSCOPE_PROXY_BASE_URL` and any host you only added to `allowedHosts` are excluded from that automatic path, because it runs without your involvement and would otherwise hand your main provider's key to a host nobody declared. For a gateway you do declare, list it in `tools.webSearch.allowedHosts` and point `WEB_SEARCH_BASE_URL` (or a `modelProviders` entry) at it.
 - If enabled explicitly but misconfigured, the tool stays off and a startup notice explains which condition failed. Automatic activation never emits a notice.
-- DashScope searches bill your DashScope key (`usage.x_tools` counts). Auto approval mode (the default) lets the classifier approve searches without prompting; in `default` approval mode the tool asks, and approving with "always allow" persists a standard `WebSearch` permission rule, like other tools.
+- DashScope searches bill your DashScope key (`usage.x_tools` counts). Auto approval mode (the default in interactive sessions) lets the classifier approve searches without prompting; in `default` approval mode the tool asks (a one-shot run, which starts in this mode, declines the call unless a rule such as `WebSearch` allows it), and approving with "always allow" persists a standard `WebSearch` permission rule, like other tools.
 - There is no client-side model allowlist; a model the Responses endpoint does not serve fails loudly on first use.
 - A search that exceeds its time budget returns what arrived as a partial result once at least one search call has completed; if the budget expires before the first search call finishes, the tool reports a timeout error instead, because narration with no executed search is not auditable evidence. When a search call did complete but the narrated answer never arrived, the result carries at most 6,000 characters of the page text the agent had read, labeled as raw page content.
 - The per-session cap counts `web_search` tool calls, not the searches one call runs internally, and a call that fails still counts because the request was sent. A skipped call is not an error: it tells the model the budget is used and to ask you to raise `tools.webSearch.maxPerSession` if more searches are genuinely needed.
@@ -628,3 +628,300 @@ qwen mcp add searchapi \
 Replace `${SEARCHAPI_MCP_TOKEN}` with your integration's MCP token, or set it as an environment variable. The token goes in the `X-MCP-Token` header, not in `Authorization`, which SearchApi reserves for OAuth.
 
 ---
+
+### Sofya
+
+A hosted MCP server from Sofya with web search, page reading, question answering over a page and multi-step research. Search results come from Sofya's own index. Search queries, the URLs you ask it to read and research questions are sent to Sofya.
+
+- **Documentation:** https://sofya.co/docs
+- **Cost:** Paid (prepaid credits, charged per call)
+- **Get API Key:** https://sofya.co/dashboard
+- **Best for:** Web search with domain and date filters, and reading pages or documents (PDF, Word, spreadsheets) as Markdown
+
+#### Available Tools
+
+- `search`: Web or news search, optionally returning each result's page text
+- `fetch`: Read pages or documents as Markdown
+- `extract`: Get one specific answer from a page
+- `research`: Multi-step research returning a report with citations
+
+The server also exposes `get_balance` and `buy_credits` for the account's credits.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add sofya \
+  -t http \
+  "https://mcp.sofya.co/mcp" \
+  -H "Authorization: Bearer ${SOFYA_API_KEY}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "sofya": {
+      "httpUrl": "https://mcp.sofya.co/mcp",
+      "headers": {
+        "Authorization": "Bearer ${SOFYA_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${SOFYA_API_KEY}` with your actual API key, or set it as an environment variable.
+
+---
+
+### TinyFish
+
+TinyFish's hosted MCP server, with web search, page reading as Markdown, HTML or JSON, and a web agent that carries out a task on a website in a real browser. Search queries, the URLs you ask it to read and the tasks you give the web agent are sent to TinyFish.
+
+- **Documentation:** https://docs.tinyfish.ai/mcp-integration
+- **Cost:** See https://www.tinyfish.ai/pricing
+- **Get API Key:** https://agent.tinyfish.ai/api-keys
+- **Best for:** Searching and then reading the result pages with one server, including pages that only render their text with JavaScript, and site tasks that need clicks or forms
+
+#### Available Tools
+
+- `search` — Web search with ranked results (title, URL, snippet), with optional location, language, domain and date filters
+- `fetch_content` — Read up to 10 URLs at once as Markdown, HTML or JSON
+- `run_web_automation` — Carry out a goal on a website in a real browser (navigating, clicking, filling forms) and return the result
+
+The server also exposes tools for research reports, datasets, page monitors and browser sessions in a TinyFish account.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add tinyfish \
+  -t http \
+  "https://agent.tinyfish.ai/mcp" \
+  -H "X-API-Key: ${TINYFISH_API_KEY}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "tinyfish": {
+      "httpUrl": "https://agent.tinyfish.ai/mcp",
+      "headers": {
+        "X-API-Key": "${TINYFISH_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${TINYFISH_API_KEY}` with your TinyFish API key, or set it as an environment variable. The key goes in the `X-API-Key` header.
+
+---
+
+### Parallel
+
+A hosted MCP server from Parallel with web search, page reading, research, evidence-backed decisions, image search and vertical search. Search objectives and queries, the URLs you ask it to read, and research, decision, image or vertical-search inputs are sent to Parallel. See Parallel's [Privacy Policy](https://parallel.ai/privacy-policy) and [Terms of Service](https://parallel.ai/terms-of-service) for data handling details.
+
+- **Documentation:** https://docs.parallel.ai/integrations/mcp
+- **Cost:** Free without an API key at lower rate limits; an API key adds `web_research` and higher limits (see [Parallel pricing](https://parallel.ai/pricing))
+- **Get API Key:** https://platform.parallel.ai
+- **Best for:** Web search and page reading without an API key, with optional research and higher limits for authenticated users
+
+#### Available Tools
+
+- `web_search` — Search the web and return relevant excerpts
+- `web_fetch` — Read specific URLs as relevant excerpts or full Markdown
+- `web_decisions` — Answer typed questions from current web evidence
+- `image_search` — Find images and their source pages (`fast` mode without a key)
+- `find_verticals`, `search_vertical` — Discover and search supported verticals
+
+With an API key, the server also offers `web_research` (research one question and return an answer with citations) and `advanced` mode for `image_search`. The server also exposes `send_feedback` for reporting tool issues.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP, no key)**
+
+```bash
+qwen mcp add parallel -t http "https://mcp.parallel.ai/mcp"
+```
+
+**Method 2: `settings.json` (Remote MCP, no key)**
+
+```json
+{
+  "mcpServers": {
+    "parallel": {
+      "httpUrl": "https://mcp.parallel.ai/mcp"
+    }
+  }
+}
+```
+
+**Method 3: CLI command (Remote MCP, with key)**
+
+```bash
+qwen mcp add parallel \
+  -t http \
+  "https://mcp.parallel.ai/mcp" \
+  -H "Authorization: Bearer ${PARALLEL_API_KEY}"
+```
+
+**Method 4: `settings.json` (Remote MCP, with key)**
+
+```json
+{
+  "mcpServers": {
+    "parallel": {
+      "httpUrl": "https://mcp.parallel.ai/mcp",
+      "headers": {
+        "Authorization": "Bearer ${PARALLEL_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${PARALLEL_API_KEY}` with your actual API key, or set it as an environment variable.
+Without an API key, use Method 1 or Method 2 and omit the `Authorization` header; sending an unset `${PARALLEL_API_KEY}` header returns HTTP 401.
+
+---
+
+### WebRouter
+
+WebRouter runs as a local stdio MCP server and routes web searches and page-reading requests to external services. Without provider credentials, the default router tries keyless services in order. Search stops at the first service that returns results. Page reading can retry URLs that a service could not read.
+
+- `search` can send the query to Nimble (`sdk.nimbleway.com`), Tavily (`api.tavily.com`), You.com MCP (`api.you.com`), Exa MCP (`mcp.exa.ai`), Parallel Search MCP (`search.parallel.ai`), and Keenable (`api.keenable.ai`), in that order.
+- `extract` can send page URLs to Nimble (`sdk.nimbleway.com`), Tavily (`api.tavily.com`), Jina Reader (`r.jina.ai`), Firecrawl (`api.firecrawl.dev`), and Keenable (`api.keenable.ai`), in that order.
+
+Local stdio carries requests between Qwen Code and WebRouter. The fallback services still receive the queries or URLs sent to them. The server can pick up credentials from its environment and configured or discovered `.env` files. Run it without those credentials to use the keyless routes. If you configure credentials, eligible authenticated services can also receive requests and may charge for them. See the [WebRouter MCP documentation](https://docs.webrouter.net/mcp-server) for credential sources and routing options.
+
+#### Setup
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) so `uvx` is available on your PATH. Register the server, then confirm it shows as connected:
+
+```bash
+qwen mcp add web-router uvx --from "webrouter[mcp]" web-router-mcp
+qwen mcp list
+```
+
+In Qwen Code, try asking “Use WebRouter to find the Python pathlib documentation.” Use the `search` tool for queries and `extract` for URLs you already have.
+
+---
+
+### Keenable
+
+Keenable's hosted MCP server, providing semantic web search and page reading without an API key, with optional keyed access for higher per-organization limits. Search queries, search objectives, fetched URLs, fetch prompts, results, and client IP addresses are sent to and logged by Keenable on keyless requests and accounts on the default data policy (don't send secrets or personal data in queries or URLs). See Keenable's [Data and privacy](https://docs.keenable.ai/data-privacy), [Privacy Policy](https://keenable.ai/privacy), and [Terms of Service](https://keenable.ai/terms) for details.
+
+- **Documentation:** https://docs.keenable.ai/mcp-server
+- **Cost:** Free without an API key within per-IP rate limits; an API key gives higher per-organization limits and a monthly free allowance (see [pricing](https://docs.keenable.ai/pricing) and [current rate limits](https://docs.keenable.ai/rate-limits))
+- **Get API Key:** Not needed for keyless use. For keyed access: https://keenable.ai (see [Authentication](https://docs.keenable.ai/authentication))
+- **Best for:** Keyless web search and page reading on providers that cannot back the built-in `web_search` tool (such as OpenRouter, DeepSeek, or local models), with optional keyed access for higher limits
+
+#### Available Tools
+
+Without an API key, the server exposes three tools:
+
+- `search_web_pages` — Semantic web search returning ranked results with titles, URLs, and snippets (supports domain, date, and result-count filters)
+- `fetch_page_content` — Fetch and read a web page's content as clean text/Markdown
+- `get_billing` — Check current usage and billing status
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP, no key)**
+
+```bash
+qwen mcp add keenable -t http "https://api.keenable.ai/mcp"
+```
+
+**Method 2: `settings.json` (Remote MCP, no key)**
+
+```json
+{
+  "mcpServers": {
+    "keenable": {
+      "httpUrl": "https://api.keenable.ai/mcp"
+    }
+  }
+}
+```
+
+**Method 3: CLI command (Remote MCP, with key)**
+
+```bash
+qwen mcp add keenable \
+  -t http \
+  "https://api.keenable.ai/mcp" \
+  -H "X-API-Key: ${KEENABLE_API_KEY}"
+```
+
+**Method 4: `settings.json` (Remote MCP, with key)**
+
+```json
+{
+  "mcpServers": {
+    "keenable": {
+      "httpUrl": "https://api.keenable.ai/mcp",
+      "headers": {
+        "X-API-Key": "${KEENABLE_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${KEENABLE_API_KEY}` with your actual Keenable API key, or set it as an environment variable.
+Without an API key, use Method 1 or Method 2 and omit the `X-API-Key` header; sending an invalid or unset `X-API-Key` header returns HTTP 401. If a client fails on OAuth discovery without a key, use `https://api.keenable.ai/mcp-public` instead.
+
+---
+
+### Olostep
+
+Olostep's hosted MCP server, with web search, page reading as Markdown, answers with sources, site maps, crawls and batch scraping. Search queries, the URLs you ask it to read, map or crawl, and the questions you send to `answers` are sent to Olostep. See Olostep's [Privacy Policy](https://www.olostep.com/privacy-policy) and [Terms of Service](https://www.olostep.com/terms) for data handling details.
+
+- **Documentation:** https://docs.olostep.com/integrations/mcp-server
+- **Cost:** Paid (new accounts get 500 free credits, no credit card required)
+- **Get API Key:** https://www.olostep.com/dashboard/api-keys
+- **Best for:** Searching and then reading the result pages as Markdown with one server, including pages that only render their text with JavaScript
+
+#### Available Tools
+
+- `search_web` — Web search with up to 25 results (URL, title, description), with optional domain filters and an option to return each result page as Markdown
+- `scrape_website` — Read one URL as Markdown, HTML, text or JSON, after rendering JavaScript
+- `answers` — Answer a question from the live web with its source URLs, optionally as JSON
+- `create_map` — List the URLs on a website without their content
+
+The server also exposes `create_crawl` and `get_crawl_results` for reading a whole site or section, and `batch_scrape_urls` and `get_batch_results` for scraping a list of up to 100k URLs.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add olostep \
+  -t http \
+  "https://mcp.olostep.com/mcp" \
+  -H "Authorization: Bearer ${OLOSTEP_API_KEY}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "olostep": {
+      "httpUrl": "https://mcp.olostep.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${OLOSTEP_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${OLOSTEP_API_KEY}` with your actual API key, or set it as an environment variable.

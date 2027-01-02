@@ -108,6 +108,7 @@ describe('qwen serve Web Shell live journal recovery', () => {
     const workspace = makeTempWorkspace('web-shell-live-journal-recovery');
     const originalFetch = globalThis.fetch;
     const requestPaths: string[] = [];
+    const observerAbort = new AbortController();
     try {
       globalThis.fetch = async (input, init) => {
         const url =
@@ -132,13 +133,16 @@ describe('qwen serve Web Shell live journal recovery', () => {
       const created = await activeDaemon.client.createOrAttachSession({
         sessionScope: 'thread',
       });
-      const observerAbort = new AbortController();
+      let sawLastChunkText = false;
       const sawLastChunk = (async () => {
         for await (const event of activeDaemon!.client.subscribeEvents(
           created.sessionId,
           { signal: observerAbort.signal },
         )) {
-          if (eventText(event) === 'chunk-19') return;
+          if (eventText(event)?.includes('chunk-19')) {
+            sawLastChunkText = true;
+            return;
+          }
         }
       })();
       const prompt = activeDaemon.client.prompt(created.sessionId, {
@@ -146,6 +150,7 @@ describe('qwen serve Web Shell live journal recovery', () => {
       });
       await sawLastChunk;
       observerAbort.abort();
+      expect(sawLastChunkText).toBe(true);
 
       let blocks: readonly DaemonTranscriptBlock[] = [];
       function Harness() {
@@ -203,6 +208,7 @@ describe('qwen serve Web Shell live journal recovery', () => {
       ).toHaveLength(1);
       expect(JSON.stringify(blocks).match(/chunk-0/g)).toHaveLength(1);
     } finally {
+      observerAbort.abort();
       globalThis.fetch = originalFetch;
       if (root) {
         await act(async () => root?.unmount());

@@ -11,11 +11,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ReactNode } from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import {
   WorkspaceMenu,
   hasWorkspaceMenuActions,
   type WorkspaceMenuActions,
+  type WorkspaceMenuProps,
 } from './WorkspaceMenu';
+import { resolveWorkspaceManagementTargets } from './workspaceOverviewModel';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 if (!globalThis.PointerEvent) {
@@ -90,6 +93,41 @@ function labels(items: HTMLElement[]): string[] {
   return items.map((item) => item.textContent ?? '');
 }
 
+const sheetEl = () =>
+  document.querySelector<HTMLElement>('[data-web-shell-workspace-menu-sheet]');
+const triggerEl = () =>
+  container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Workspace actions"]',
+  )!;
+const menuItems = () =>
+  Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+const itemByText = (text: string) =>
+  menuItems().find((item) => item.textContent?.includes(text));
+const escapeSheet = async () => {
+  await act(async () => {
+    sheetEl()?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+  });
+};
+const touchMenu = (
+  actions: WorkspaceMenuActions,
+  props: Partial<WorkspaceMenuProps> = {},
+) => (
+  <WorkspaceMenu
+    workspace={workspace}
+    actions={actions}
+    touchFriendly
+    {...props}
+  />
+);
+const clickItem = async (item: HTMLElement) => {
+  await act(async () => {
+    item.click();
+    await Promise.resolve();
+  });
+};
+
 describe('WorkspaceMenu', () => {
   it('renders nothing without actions', async () => {
     expect(hasWorkspaceMenuActions({})).toBe(false);
@@ -156,20 +194,20 @@ describe('WorkspaceMenu', () => {
     await render(<WorkspaceMenu workspace={workspace} actions={actions} />);
     const items = await open();
     expect(labels(items)).toEqual([
+      'New session',
       'Copy path',
       'Open folder',
       'Open terminal',
-      'New session',
     ]);
     await act(async () => {
-      click(items[1]!);
+      click(items[2]!);
       await Promise.resolve();
     });
     expect(openFolder).toHaveBeenCalledTimes(1);
     // Selecting an item closes the menu; reopen for the next one.
     const reopened = await open();
     await act(async () => {
-      click(reopened[2]!);
+      click(reopened[3]!);
       await Promise.resolve();
     });
     expect(openTerminal).toHaveBeenCalledTimes(1);
@@ -239,9 +277,9 @@ describe('WorkspaceMenu', () => {
     );
     const items = await open();
     expect(onOpenChange).toHaveBeenLastCalledWith(true);
-    expect(labels(items)).toEqual(['Rename…', 'New worktree session']);
+    expect(labels(items)).toEqual(['New worktree session', 'Rename…']);
     await act(async () => {
-      click(items[0]!);
+      click(items[1]!);
     });
     expect(rename).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
@@ -264,6 +302,32 @@ describe('WorkspaceMenu', () => {
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 
+  it('signals close when the renderer swaps to touch while open', async () => {
+    const onOpenChange = vi.fn();
+    const actions = { copyPath: vi.fn() };
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={actions}
+        onOpenChange={onOpenChange}
+      />,
+    );
+    await open();
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    // The dropdown unmounts but WorkspaceMenu stays mounted, so the
+    // empty-deps unmount cleanup never runs; the swap itself must emit the
+    // close signal or the sidebar's menu-open state latches true.
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={actions}
+        onOpenChange={onOpenChange}
+        touchFriendly
+      />,
+    );
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
   it('renders the management section as one flat group', async () => {
     await render(
       <WorkspaceMenu
@@ -278,32 +342,26 @@ describe('WorkspaceMenu', () => {
     expect(document.body.textContent).toContain('Manage');
   });
 
-  it('keeps the full action set in its documented order', async () => {
-    await render(
-      <WorkspaceMenu
-        workspace={workspace}
-        actions={{
-          rename: vi.fn(),
-          copyPath: vi.fn(),
-          openFolder: vi.fn(),
-          openTerminal: vi.fn(),
-          newSession: vi.fn(),
-          newWorktreeSession: vi.fn(),
-          createGroup: vi.fn(),
-          openManagement: vi.fn(),
-          reload: vi.fn(),
-          remove: vi.fn(),
-        }}
-      />,
-    );
-    const items = await open();
-    expect(labels(items)).toEqual([
+  it('keeps the full action set in its documented order on desktop and touch', async () => {
+    const allActions: WorkspaceMenuActions = {
+      rename: vi.fn(),
+      copyPath: vi.fn(),
+      openFolder: vi.fn(),
+      openTerminal: vi.fn(),
+      newSession: vi.fn(),
+      newWorktreeSession: vi.fn(),
+      createGroup: vi.fn(),
+      openManagement: vi.fn(),
+      reload: vi.fn(),
+      remove: vi.fn(),
+    };
+    const expectedOrder = [
+      'New session',
+      'New worktree session',
       'Rename…',
       'Copy path',
       'Open folder',
       'Open terminal',
-      'New session',
-      'New worktree session',
       'Create group',
       'MCP',
       'Skills',
@@ -312,7 +370,12 @@ describe('WorkspaceMenu', () => {
       'Settings',
       'Reload runtime',
       'Remove workspace',
-    ]);
+    ];
+    await render(<WorkspaceMenu workspace={workspace} actions={allActions} />);
+    expect(labels(await open())).toEqual(expectedOrder);
+
+    await render(touchMenu(allActions));
+    expect(labels(await open())).toEqual(expectedOrder);
   });
 
   it('disables the trigger', async () => {
@@ -404,8 +467,256 @@ describe('WorkspaceMenu', () => {
     );
     expect(gitSummary?.textContent).toBe('2 modified');
     expect(gitSummary?.getAttribute('title')).toBe('2 modified');
+    expect(gitSummary?.classList.contains('ps-5')).toBe(true);
+    expect(gitSummary?.classList.contains('pl-5')).toBe(false);
     expect(items.every((item) => item.className.includes('min-h-11'))).toBe(
       true,
     );
+    const sheet = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-workspace-menu-sheet]',
+    );
+    expect(sheet).not.toBeNull();
+    expect(sheet?.hasAttribute('data-web-shell-session-action-sheet')).toBe(
+      true,
+    );
+    expect(sheet?.style.touchAction).toBe('pan-y');
+    const pathSpan = summary?.querySelector<HTMLElement>(
+      'span[title="/repo/demo"]',
+    );
+    expect(pathSpan).not.toBeNull();
+    expect(pathSpan?.className).toContain('truncate');
+    expect(pathSpan?.className).not.toContain('break-all');
+  });
+
+  it('closes the touch sheet cleanly on action or unmount', async () => {
+    const rename = vi.fn();
+    const onOpenChange = vi.fn();
+    await render(
+      touchMenu(
+        { rename, copyPath: vi.fn(), remove: vi.fn() },
+        {
+          summary: {
+            path: '/home/shaojin.wensj/git/qwen-code',
+            branch: 'main',
+          },
+          onOpenChange,
+        },
+      ),
+    );
+    const touchItems = await open();
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    const renameBtn = touchItems.find((item) =>
+      item.textContent?.includes('Rename…'),
+    );
+    expect(renameBtn).toBeDefined();
+    await clickItem(renameBtn!);
+    expect(rename).toHaveBeenCalledOnce();
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+
+    // Reopen and unmount directly to verify dismissal guard cleanup.
+    await open();
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    await act(async () => {
+      root.render(null);
+      await Promise.resolve();
+    });
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('restores focus to the touch-sheet trigger after Escape without reopening details tooltip', async () => {
+    await render(
+      <WorkspaceDetailsTooltip label="api-service" cwd={workspace.cwd}>
+        <div>
+          {touchMenu({ copyPath: vi.fn() }, { contentStyle: { zIndex: 99 } })}
+        </div>
+      </WorkspaceDetailsTooltip>,
+    );
+    await open();
+    expect(sheetEl()?.style.zIndex).toBe('99');
+    const trigger = triggerEl();
+    await escapeSheet();
+    await vi.waitFor(() => {
+      expect(sheetEl()).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+    // Wait past WorkspaceDetailsTooltip's 300ms focus-open delay: restoring
+    // focus from the dismissed sheet must not reopen the details popover.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+
+    // Positive control: a normal subsequent keyboard focus still opens the
+    // details popover after the 300ms delay.
+    await act(async () => {
+      trigger.blur();
+      trigger.focus();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(
+      document.querySelector('[data-slot="popover-content"]'),
+    ).not.toBeNull();
+  });
+
+  it('honors caller onCloseAutoFocus and does not steal focus after invoking a sheet action', async () => {
+    const outsideTarget = document.createElement('input');
+    document.body.appendChild(outsideTarget);
+    const rename = vi.fn(() => {
+      // Mimics a follow-up dialog focusing its own field after the close
+      // state update commits; the closing sheet must not steal focus back.
+      queueMicrotask(() => outsideTarget.focus());
+    });
+    await render(touchMenu({ rename }));
+    await open();
+    const trigger = triggerEl();
+    const renameBtn = itemByText('Rename');
+    expect(renameBtn).toBeDefined();
+    await clickItem(renameBtn!);
+    await vi.waitFor(() => {
+      expect(sheetEl()).toBeNull();
+    });
+    expect(document.activeElement).not.toBe(trigger);
+    outsideTarget.remove();
+
+    const preventCloseFocus = vi.fn((event: Event) => event.preventDefault());
+    await render(
+      touchMenu({ copyPath: vi.fn() }, { onCloseAutoFocus: preventCloseFocus }),
+    );
+    await open();
+    const suppressedTrigger = triggerEl();
+    await escapeSheet();
+    await vi.waitFor(() => {
+      expect(sheetEl()).toBeNull();
+      expect(preventCloseFocus).toHaveBeenCalledOnce();
+    });
+    expect(document.activeElement).not.toBe(suppressedTrigger);
+  });
+
+  it('R5-3: returns focus to the trigger after a non-dialog action (Copy path)', async () => {
+    await render(touchMenu({ copyPath: vi.fn() }));
+    await open();
+    const trigger = triggerEl();
+    const copyBtn = itemByText('Copy path');
+    expect(copyBtn).toBeDefined();
+    await clickItem(copyBtn!);
+    await vi.waitFor(() => {
+      expect(sheetEl()).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it('renders the Pull requests entry in desktop and touch menus and invokes openPullRequests', async () => {
+    const openPullRequests = vi.fn();
+    expect(hasWorkspaceMenuActions({ openPullRequests })).toBe(true);
+
+    await render(
+      <WorkspaceMenu workspace={workspace} actions={{ openPullRequests }} />,
+    );
+    const desktopItems = await open();
+    expect(labels(desktopItems)).toEqual(['Pull requests']);
+    await act(async () => {
+      click(desktopItems[0]!);
+      await Promise.resolve();
+    });
+    expect(openPullRequests).toHaveBeenCalledTimes(1);
+
+    await render(touchMenu({ openPullRequests }));
+    const touchItems = await open();
+    expect(labels(touchItems)).toEqual(['Pull requests']);
+    expect(touchItems[0]?.className).toContain('min-h-11');
+  });
+
+  it('renders the managed import entry in the touch sheet and disables it while importing', async () => {
+    const openInManaged = vi.fn();
+    await render(touchMenu({ openInManaged, openInManagedState: 'open' }));
+    const openItems = await open();
+    expect(labels(openItems)).toEqual(['Open in Managed']);
+    await clickItem(openItems[0]!);
+    expect(openInManaged).toHaveBeenCalledTimes(1);
+
+    await render(touchMenu({ openInManaged, openInManagedState: 'importing' }));
+    const importingItems = await open();
+    expect(labels(importingItems)).toEqual(['Importing to Managed…']);
+    expect(importingItems[0]?.hasAttribute('disabled')).toBe(true);
+    expect(importingItems[0]?.getAttribute('data-managed-import-state')).toBe(
+      'importing',
+    );
+  });
+
+  it('renders a disabled Remove workspace item with reason when removeDisabledReason is provided', async () => {
+    const primaryWs: DaemonWorkspaceCapability = {
+      ...workspace,
+      primary: true,
+      removable: false,
+    };
+    const actions: WorkspaceMenuActions = {
+      copyPath: vi.fn(),
+      removeDisabledReason: 'Primary workspace cannot be removed',
+    };
+    expect(hasWorkspaceMenuActions(actions)).toBe(true);
+    await render(<WorkspaceMenu workspace={primaryWs} actions={actions} />);
+    const items = await open();
+    const removeItem = items.find((item) =>
+      item.textContent?.includes('Remove workspace'),
+    );
+    expect(removeItem).toBeDefined();
+    expect(removeItem?.getAttribute('aria-disabled')).toBe('true');
+    expect(removeItem?.getAttribute('title')).toBe(
+      'Primary workspace cannot be removed',
+    );
+    expect(removeItem?.textContent).toContain(
+      'Primary workspace cannot be removed',
+    );
+
+    await render(
+      <WorkspaceMenu workspace={primaryWs} actions={actions} touchFriendly />,
+    );
+    await open();
+    const touchRemove = itemByText('Remove workspace');
+    expect(touchRemove?.hasAttribute('disabled')).toBe(true);
+    expect(touchRemove?.getAttribute('title')).toBe(
+      'Primary workspace cannot be removed',
+    );
+    expect(touchRemove?.textContent).toContain(
+      'Primary workspace cannot be removed',
+    );
+  });
+});
+
+describe('resolveWorkspaceManagementTargets', () => {
+  it('keeps every primary target, including skills and channels', () => {
+    expect(
+      resolveWorkspaceManagementTargets(true, {
+        splitSkillsEnabled: false,
+        channelManagementEnabled: false,
+      }),
+    ).toEqual(['mcp', 'skills', 'extensions', 'channels', 'settings']);
+  });
+
+  it('gates secondary skills and channels on their own capability flags', () => {
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: true,
+        channelManagementEnabled: true,
+      }),
+    ).toEqual(['mcp', 'skills', 'extensions', 'channels', 'settings']);
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: false,
+        channelManagementEnabled: true,
+      }),
+    ).toEqual(['mcp', 'extensions', 'channels', 'settings']);
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: true,
+        channelManagementEnabled: false,
+      }),
+    ).toEqual(['mcp', 'skills', 'extensions', 'settings']);
+    expect(
+      resolveWorkspaceManagementTargets(false, {
+        splitSkillsEnabled: false,
+        channelManagementEnabled: false,
+      }),
+    ).toEqual(['mcp', 'extensions', 'settings']);
   });
 });

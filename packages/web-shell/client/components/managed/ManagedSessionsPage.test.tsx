@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { getManagedClientId } from './managed-session-storage';
+import { modelShortcutKey } from '../model-shortcuts';
 import { webcrypto } from 'node:crypto';
 import { pendingQuestion } from './managed-question.test-fixtures';
 import {
@@ -31,7 +32,14 @@ import type { EditorHandle } from '../../hooks/useComposerCore';
 import { getComposerDraftStorageKey } from '../../hooks/useComposerCore';
 import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
 import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag';
+import * as replyQuote from '../../utils/reply-quote';
 import type { ComponentProps } from 'react';
+import {
+  clickManagedHeaderMenuItem,
+  managedHeaderWorkspaceLabel,
+  openManagedCapabilitiesDialog,
+  openManagedHeaderMenu,
+} from './managed-sessions-page.test-helpers';
 import {
   ToolDetailsContext,
   type ToolDetailsLoader,
@@ -187,6 +195,10 @@ vi.mock('../ChatEditor', async () => {
               update('');
             },
             getText: () => input.current?.value ?? '',
+            submit: () =>
+              input.current?.form?.dispatchEvent(
+                new Event('submit', { bubbles: true, cancelable: true }),
+              ),
             focus: () => input.current?.focus(),
           }) as EditorHandle,
       );
@@ -401,6 +413,9 @@ describe('ManagedSessionsPage', () => {
     });
   }
 
+  const clickHeaderItem = (label: string) =>
+    clickManagedHeaderMenuItem(container, label, flush);
+
   it.each([undefined, 's1'] as const)(
     'opens the static Managed capability inventory from session %s without new requests',
     async (sessionId) => {
@@ -408,11 +423,7 @@ describe('ManagedSessionsPage', () => {
       const calls = Object.values(mocks.client).map(
         (method) => method.mock.calls.length,
       );
-      const trigger = [...container.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Managed capabilities',
-      );
-      expect(trigger).toBeDefined();
-      await act(async () => trigger!.click());
+      await openManagedCapabilitiesDialog(container, Boolean(sessionId), flush);
       expect(document.querySelectorAll('[data-managed-surface]')).toHaveLength(
         35,
       );
@@ -432,11 +443,11 @@ describe('ManagedSessionsPage', () => {
         const calls = Object.values(mocks.client).map(
           (method) => method.mock.calls.length,
         );
-        const trigger = [...container.querySelectorAll('button')].find(
-          (button) => button.textContent === 'Managed capabilities',
+        await openManagedCapabilitiesDialog(
+          container,
+          Boolean(sessionId),
+          flush,
         );
-        expect(trigger).toBeDefined();
-        await act(async () => trigger!.click());
         expect(
           document.querySelectorAll('[data-managed-surface]'),
         ).toHaveLength(35);
@@ -456,11 +467,7 @@ describe('ManagedSessionsPage', () => {
     const calls = Object.values(mocks.client).map(
       (method) => method.mock.calls.length,
     );
-    const trigger = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Managed capabilities',
-    );
-    expect(trigger).toBeDefined();
-    await act(async () => trigger!.click());
+    await clickHeaderItem('Managed capabilities');
     expect(document.querySelectorAll('[data-managed-surface]')).toHaveLength(
       35,
     );
@@ -472,7 +479,7 @@ describe('ManagedSessionsPage', () => {
   });
 
   it('keeps all toolbar actions wrappable when narrow layouts use long translations', async () => {
-    await render('s1', 'ru');
+    await render(undefined, 'ru');
     const newButton = [...container.querySelectorAll('button')].find(
       (button) => button.textContent === 'Новая управляемая задача',
     );
@@ -481,7 +488,7 @@ describe('ManagedSessionsPage', () => {
     );
     expect(newButton).toBeDefined();
     expect(actions).not.toBeNull();
-    expect(actions!.textContent).toBe('Возможности Managed');
+    expect(actions!.getAttribute('aria-label')).toBe('Возможности Managed');
     expect(newButton!.parentElement!.className).toContain('flex-wrap');
     expect(actions!.parentElement!.className).toContain('flex-wrap');
   });
@@ -583,11 +590,7 @@ describe('ManagedSessionsPage', () => {
       const navigation = home ? null : undefined;
       await render('s1', language, provider, navigation, false);
       expect(getContextUsage).not.toHaveBeenCalled();
-      const button = [...container.querySelectorAll('button')].find(
-        (item) => item.textContent === title,
-      );
-      expect(button).toBeDefined();
-      await act(async () => button!.click());
+      await clickHeaderItem(title);
       expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
         'model-a',
       );
@@ -632,10 +635,10 @@ describe('ManagedSessionsPage', () => {
         }),
       );
       await render('s1');
-      const button = [...container.querySelectorAll('button')].find(
-        (item) => item.textContent === 'Terminal',
+      const button = container.querySelector<HTMLButtonElement>(
+        'button[data-testid="managed-terminal-trigger"]',
       );
-      expect(button !== undefined).toBe(shown);
+      expect(button !== null).toBe(shown);
     },
   );
 
@@ -704,7 +707,7 @@ describe('ManagedSessionsPage', () => {
     expect(container.textContent).toContain('Shell refused');
   });
 
-  it('keeps the terminal mounted across transient interactive and summary dips', async () => {
+  it('never releases the terminal across transient interactive and summary dips', async () => {
     vi.useFakeTimers();
     const sent: unknown[] = [];
     class FakeWs {
@@ -787,29 +790,30 @@ describe('ManagedSessionsPage', () => {
       }),
     );
     await render('s1');
-    const button = [...container.querySelectorAll('button')].find(
-      (item) => item.textContent === 'Terminal',
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[data-testid="managed-terminal-trigger"]',
     );
     await act(async () => {
       button!.click();
       await flush();
     });
     await act(async () => vi.dynamicImportSettled());
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    // A side panel opens: interactive dips false, but the live terminal must
-    // not unmount (that would send the release frame and SIGTERM the PTY).
+    expect(document.querySelector('[data-managed-terminal]')).not.toBeNull();
+    // A side panel opens: interactive dips false. In drawer mode the surface
+    // detaches, and in docked mode it stays mounted; either way the live PTY
+    // must never receive a release frame.
     await render('s1', 'en', provider, null, false);
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(sent).not.toContain('\x00{"type":"release"}');
     // A real summary refetch applies a capability dip (terminal absent). The
-    // panel must stay mounted: unmounting would send the release frame and
-    // SIGKILL the live PTY. Emitting context_changed drives refreshSummary so
-    // the dip is actually applied to currentSummary, not just mocked.
+    // panel must not release the live PTY. Emitting context_changed drives
+    // refreshSummary so the dip is actually applied to currentSummary, not
+    // just mocked.
     mocks.client.getSession.mockResolvedValue(summary('s1', {}));
     await act(async () => {
       emitContextChanged();
       await flush();
     });
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(sent).not.toContain('\x00{"type":"release"}');
     // Positive witness that the socket was constructed and opened: the onopen
     // handler sends a resize control frame. Without it the no-release assertion
     // below could pass simply because no socket ever existed.
@@ -843,7 +847,7 @@ describe('ManagedSessionsPage', () => {
       }),
     );
     await render('s1');
-    await click('Session diagnostics');
+    await clickHeaderItem('Session diagnostics');
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
       'model-a',
     );
@@ -852,7 +856,8 @@ describe('ManagedSessionsPage', () => {
     );
     await act(async () => vi.advanceTimersByTimeAsync(3_500));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(container.textContent).not.toContain('Session diagnostics');
+    await openManagedHeaderMenu(container, flush);
+    expect(document.body.textContent).not.toContain('Session diagnostics');
     expect(getContextUsage.mock.calls[0][1].signal.aborted).toBe(true);
   });
 
@@ -1146,6 +1151,10 @@ describe('ManagedSessionsPage', () => {
       expect(
         container.querySelector('[data-managed-task-panel="side"]'),
       ).not.toBeNull();
+      await click('Close tasks');
+      expect(document.activeElement).toBe(
+        container.querySelector('[data-web-shell-environment-toggle]'),
+      );
     } finally {
       width.mockRestore();
     }
@@ -1666,12 +1675,18 @@ describe('ManagedSessionsPage', () => {
     );
     await render('s1');
     expect(messageErrorTexts()).toEqual([
-      'The original command may have run. Checking its outcome will not run it again.',
+      'The command may have run. Do not submit it again. Check the result first.',
     ]);
     expect(container.querySelector('textarea')?.disabled).toBe(true);
   });
 
   it.each([
+    ['en', 'personal_worker_offline', 'Worker is offline', 'connection'],
+    ['zh-CN', 'workspace_busy', '工作区正被占用', '刷新会话'],
+    ['zh-TW', 'runtime_binding_changed', '繫結已變更', '重新連線'],
+    ['ja', 'runtime_broker_execution_unknown', '再送せず', '結果'],
+    ['ru', 'ssh_runtime_outcome_unknown', 'Не отправляйте', 'результат'],
+    ['ar', 'runtime_external_unavailable', 'السبب غير معروف', 'الجلسة'],
     ['en', 'model_payment_required', 'HTTP 402', 'billing'],
     ['zh-CN', 'model_payment_required', 'HTTP 402', '余额'],
     ['zh-TW', 'model_payment_required', 'HTTP 402', '餘額'],
@@ -1702,7 +1717,7 @@ describe('ManagedSessionsPage', () => {
     },
   );
 
-  it('preserves an unknown failure message rather than showing a translation key', async () => {
+  it('does not expose an unknown failure message or translation key', async () => {
     mocks.client.getSession.mockResolvedValue(
       summary('s1', {
         phase: 'failed',
@@ -1713,7 +1728,8 @@ describe('ManagedSessionsPage', () => {
       }),
     );
     await render('s1');
-    expect(container.textContent).toContain('A product-specific failure');
+    expect(container.textContent).not.toContain('A product-specific failure');
+    expect(container.textContent).toContain('The cause is unknown');
     expect(container.textContent).not.toContain(
       'managed.failure.custom_failure',
     );
@@ -1744,11 +1760,7 @@ describe('ManagedSessionsPage', () => {
       )
       .mockResolvedValue({ sessions: [canRename('Stored name')] });
     await render('s1');
-    await act(async () => {
-      [...container.querySelectorAll('button')]
-        .find((button) => button.textContent === 'Rename')!
-        .click();
-    });
+    await clickHeaderItem('Rename');
     const input = document.querySelector<HTMLInputElement>(
       'input[aria-label="Rename"]',
     )!;
@@ -1897,8 +1909,63 @@ describe('ManagedSessionsPage', () => {
     }
   });
 
+  it.each([false, true])(
+    'exposes Hooks only when the provider supports the selected row (supported=%s)',
+    async (supported) => {
+      const selected = summary('s1');
+      const other = summary('s2', { title: 'Background session' });
+      const list = vi.fn().mockImplementation(() => new Promise(() => {}));
+      provider = {
+        ...provider,
+        ...(supported ? {} : { exportSnapshot: vi.fn() }),
+        ...(supported ? { hooks: { list } } : {}),
+      };
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [selected, other],
+      });
+      mocks.client.getSession.mockResolvedValue(selected);
+      const slot = document.createElement('aside');
+      document.body.appendChild(slot);
+      try {
+        await render('s1', 'en', provider, slot);
+        await act(async () => {
+          slot
+            .querySelector<HTMLButtonElement>(
+              '[data-managed-session-id="s2"] button[aria-haspopup="menu"]',
+            )!
+            .dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+            );
+        });
+        const item = [
+          ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ].find((entry) => entry.textContent === 'Hooks');
+        expect(Boolean(item)).toBe(supported);
+        expect(list).not.toHaveBeenCalled();
+        if (item) {
+          await act(async () => item.click());
+          expect(list).toHaveBeenCalledWith(
+            's2',
+            expect.objectContaining({ signal: expect.any(AbortSignal) }),
+          );
+          expect(
+            document.querySelector('[role="dialog"]')?.textContent,
+          ).toContain('Hooks · Background session');
+          expect(onSelect).not.toHaveBeenCalled();
+          const signal = list.mock.calls[0]![1].signal as AbortSignal;
+          expect(signal.aborted).toBe(false);
+          await render('s2', 'en', provider, slot);
+          expect(signal.aborted).toBe(true);
+          expect(document.querySelector('[role="dialog"]')).toBeNull();
+        }
+      } finally {
+        slot.remove();
+      }
+    },
+  );
+
   it.each(['permission', 'provider', 'interactivity'] as const)(
-    'hides sidebar Rename without %s',
+    'gates sidebar Rename by %s',
     async (missing) => {
       const session = summary('s1', {
         capabilities: {
@@ -1932,7 +1999,7 @@ describe('ManagedSessionsPage', () => {
           [...document.querySelectorAll('[role="menuitem"]')].some(
             (item) => item.textContent === 'Rename',
           ),
-        ).toBe(false);
+        ).toBe(missing === 'interactivity');
       } finally {
         slot.remove();
       }
@@ -2085,6 +2152,7 @@ describe('ManagedSessionsPage', () => {
     expect(await first!('p1:item-1', abort.signal)).toEqual({
       args: { command: 'true' },
       rawOutput: '',
+      notes: [],
     });
     expect(get).toHaveBeenLastCalledWith('s1', 'item-1', {
       clientId: getManagedClientId(provider.storageKey),
@@ -2097,6 +2165,7 @@ describe('ManagedSessionsPage', () => {
     expect(await second!('p2:item-2', abort.signal)).toEqual({
       args: undefined,
       rawOutput: undefined,
+      notes: [],
     });
     expect(get).toHaveBeenLastCalledWith('s2', 'item-2', {
       clientId: getManagedClientId(provider.storageKey),
@@ -2897,35 +2966,39 @@ describe('ManagedSessionsPage', () => {
     expect(container.textContent).toContain('was not confirmed as submitted');
   });
 
-  it('opens the pending owner with its workspace through the shared navigation path', async () => {
-    const owner = summary('s2', {
-      workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
-    });
-    mocks.client.listSessions.mockResolvedValue({
-      sessions: [summary(), owner],
-    });
-    const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
-    sessionStorage.setItem(
-      key,
-      JSON.stringify({
-        idempotencyKey: 'pending-owner',
-        text: 'queued elsewhere',
-        sessionId: 's2',
-      }),
-    );
-    await render('s1');
-    const open = [...container.querySelectorAll('button')].find(
-      (item) => item.textContent === 'Open the original conversation',
-    );
-    expect(open).toBeTruthy();
-    await act(async () => {
-      open!.click();
-      await flush();
-    });
-    // Without the workspace id the host-side handler clears the managed
-    // workspace selection the owner session belongs to.
-    expect(onSelect).toHaveBeenCalledWith('s2', 'ws-2');
-  });
+  it.each([undefined, 'ws-2'])(
+    'opens the pending owner using its recorded workspace (%s) before the listed workspace',
+    async (workspaceId) => {
+      const owner = summary('s2', {
+        workspace: { workspaceId: 'ws-3', cwdRelative: '.' },
+      });
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [summary(), owner],
+      });
+      const key = `qwen-managed-pending:${provider.storageKey}:${getManagedClientId(provider.storageKey)}`;
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          idempotencyKey: 'pending-owner',
+          text: 'queued elsewhere',
+          sessionId: 's2',
+          workspaceId,
+        }),
+      );
+      await render('s1');
+      const open = [...container.querySelectorAll('button')].find(
+        (item) => item.textContent === 'Open the original conversation',
+      );
+      expect(open).toBeTruthy();
+      await act(async () => {
+        open!.click();
+        await flush();
+      });
+      // Without the workspace id the host-side handler clears the managed
+      // workspace selection the owner session belongs to.
+      expect(onSelect).toHaveBeenCalledWith('s2', workspaceId ?? 'ws-3');
+    },
+  );
 
   it('opens a pending owner that the served session page does not contain', async () => {
     // Filtered, paginated and host-only pages can all omit the owner, so the
@@ -3110,6 +3183,17 @@ describe('ManagedSessionsPage', () => {
       workspaceId: 'session-workspace',
     });
     expect(mocks.editorProps?.sessionId).toBeUndefined();
+    const key = modelShortcutKey({
+      providerKey: provider.storageKey,
+      workspaceId: 'session-workspace',
+    })!;
+    expect(mocks.editorProps?.modelShortcutsKey).toBe(key);
+    expect(localStorage.getItem(key)).toBeNull();
+    await act(async () => {
+      mocks.editorProps!.onSelectModel!('B');
+      await flush();
+    });
+    expect(JSON.parse(localStorage.getItem(key)!).recent).toHaveLength(1);
   });
 
   it('uses the selected managed draft workspace for model picker content', async () => {
@@ -3252,6 +3336,10 @@ describe('ManagedSessionsPage', () => {
     vi.mocked(provider.modelChange!.submit).mockRejectedValueOnce(
       new TypeError('rejected'),
     );
+    const key = modelShortcutKey({
+      providerKey: provider.storageKey,
+      workspaceId: 'ws',
+    })!;
     await render('s1');
     expect(mocks.editorProps?.currentModel).toBe('B');
     expect(mocks.editorProps?.contextUsageKnown).toBe(false);
@@ -3259,6 +3347,7 @@ describe('ManagedSessionsPage', () => {
       mocks.editorProps?.onSelectModel?.('A');
       await flush();
     });
+    expect(localStorage.getItem(key)).toBeNull();
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
       'Could not change the model. Check the current selection and try again.',
     );
@@ -3290,11 +3379,24 @@ describe('ManagedSessionsPage', () => {
     await render('s1', 'en', provider, undefined, false);
     expect(provider.modelChange!.queryOptions).not.toHaveBeenCalled();
     expect(mocks.editorProps?.visibleToolbarActions).toEqual([]);
+    expect(mocks.editorProps?.modelShortcutsKey).toBeUndefined();
     expect(mocks.editorProps?.modelControlsDisabled).toBe(true);
     await act(async () => {
       mocks.editorProps?.onSelectModel?.('B');
     });
     expect(provider.modelChange!.submit).not.toHaveBeenCalled();
+  });
+
+  it('hides shortcut scope when model options are unsupported', async () => {
+    const session = switchableSession();
+    modelApi(() => session);
+    vi.mocked(provider.modelChange!.queryOptions).mockResolvedValueOnce({
+      supported: false,
+      modelSelection: session.modelSelection ?? { revision: 0 },
+      models: [],
+    });
+    await render('s1');
+    expect(mocks.editorProps?.modelShortcutsKey).toBeUndefined();
   });
 
   it('keeps observed zero distinct from unknown and never carries an observation into another Session', async () => {
@@ -3486,7 +3588,11 @@ describe('ManagedSessionsPage', () => {
           sessions: [{ ...first, phase: 'admitted', updatedAt: 19 }, second],
           nextCursor: 'next',
         })
-        .mockResolvedValue({ sessions: [paged] });
+        .mockImplementation(async ({ cursor }) =>
+          cursor === 'next'
+            ? { sessions: [paged] }
+            : { sessions: [first, second], nextCursor: 'next' },
+        );
       provider.workspaceBinding = {
         agentId: 'agent',
         list: vi.fn().mockResolvedValue({
@@ -3538,7 +3644,11 @@ describe('ManagedSessionsPage', () => {
         ).toBeNull();
         expect(details().textContent).toContain(statusLabel);
         expect(row('s3')).not.toBeNull();
-        expect(mocks.client.listSessions).toHaveBeenCalledTimes(2);
+        expect(
+          mocks.client.listSessions.mock.calls.map(
+            ([options]) => options.cursor,
+          ),
+        ).toEqual([undefined, 'next', undefined]);
         const firstReads = mocks.client.getSession.mock.calls.filter(
           ([id]) => id === 's1',
         ).length;
@@ -3546,6 +3656,7 @@ describe('ManagedSessionsPage', () => {
           await vi.advanceTimersByTimeAsync(6000);
           await flush();
         });
+        expect(mocks.client.listSessions).toHaveBeenCalledTimes(3);
         expect(
           mocks.client.getSession.mock.calls.filter(([id]) => id === 's1'),
         ).toHaveLength(firstReads);
@@ -3943,6 +4054,10 @@ describe('ManagedSessionsPage', () => {
     await escape({}, document.body);
     expect(mocks.client.cancel).not.toHaveBeenCalled();
     await render('s1', 'en', provider, null);
+    // First Escape arms the confirmation window without cancelling yet.
+    await escape({}, document.body);
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
+    // Second Escape within the window confirms cancellation.
     await escape({}, document.body);
     expect(mocks.client.cancel).toHaveBeenCalledOnce();
   });
@@ -4026,7 +4141,14 @@ describe('ManagedSessionsPage', () => {
             .click();
           await flush();
         });
-      await click('Session tasks');
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-environment-toggle]',
+          )!
+          .click();
+        await flush();
+      });
       await click('Child Agent · 01234567');
       await click('View child Session');
       expect(mocks.client.getTranscript).toHaveBeenCalledWith(
@@ -4088,7 +4210,10 @@ describe('ManagedSessionsPage', () => {
           .find((button) => button.textContent === text)!
           .click();
       });
-    await click('Session tasks');
+    const tasksToggle = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-environment-toggle]',
+    )!;
+    await act(async () => tasksToggle.click());
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     await render('s1', 'en', provider, undefined, false);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -4115,7 +4240,9 @@ describe('ManagedSessionsPage', () => {
     expect(container.textContent).toContain(
       'Cancellation result is unconfirmed.',
     );
-    expect(document.activeElement?.textContent).toBe('Session tasks');
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-web-shell-environment-toggle]'),
+    );
   });
 
   it.each([false, true])(
@@ -4164,7 +4291,14 @@ describe('ManagedSessionsPage', () => {
             .click();
           await flush();
         });
-      await click('Session tasks');
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-environment-toggle]',
+          )!
+          .click();
+        await flush();
+      });
       if (detail) {
         await click('Child Agent · 01234567');
         expect(document.body.textContent).toContain('Back to tasks');
@@ -4203,8 +4337,9 @@ describe('ManagedSessionsPage', () => {
       tasks: { list: vi.fn(), get: vi.fn(), listEvents: vi.fn() },
     };
     await render('s1');
-    expect(container.textContent).not.toContain('Session tasks');
-    expect(container.textContent).not.toContain('Resume task cancellation');
+    expect(
+      container.querySelector('[data-web-shell-environment-toggle]'),
+    ).toBeNull();
     expect(provider.tasks!.list).not.toHaveBeenCalled();
   });
 
@@ -4320,7 +4455,7 @@ describe('ManagedSessionsPage', () => {
     );
     mocks.restoreEditorDraft.mockReturnValue('Keep this draft');
     await render('s1');
-    expect(container.textContent).toContain('services/api');
+    expect(managedHeaderWorkspaceLabel(container)).toContain('ws');
     expect(container.textContent).not.toContain('Change directory');
     expect(
       document.querySelector('[data-testid="managed-cwd-control"]'),
@@ -4596,9 +4731,20 @@ describe('ManagedSessionsPage', () => {
     const respond = vi
       .fn()
       .mockRejectedValueOnce(new Error('unconfirmed'))
-      .mockResolvedValue(undefined);
+      .mockImplementation(async (_action, _response, command) => {
+        command.onAccepted({ operationId: 'question-op', sessionId: 's1' });
+        await flush();
+        throw new Error('unconfirmed');
+      });
+    const confirmResponse = vi.fn(async (sessionId, operationId, command) => {
+      command.onAccepted({ sessionId, operationId });
+      command.onSettlement({ sessionId, operationId, status: 'completed' });
+    });
     const listPending = vi.fn().mockResolvedValue([question]);
-    provider = { ...provider, actions: { listPending, respond } };
+    provider = {
+      ...provider,
+      actions: { listPending, respond, confirmResponse },
+    };
     await render('s1');
     await act(async () => flush());
     const card = container.querySelector('[data-testid="managed-approval"]')!;
@@ -4682,6 +4828,16 @@ describe('ManagedSessionsPage', () => {
         { questionId: 'q2', text: 'Custom answer 1' },
       ],
     });
+    await act(async () => {
+      submitButton().click();
+      await flush();
+    });
+    expect(confirmResponse).toHaveBeenCalledWith(
+      's1',
+      'question-op',
+      expect.anything(),
+    );
+    expect(respond).toHaveBeenCalledTimes(2);
     expect(
       container.querySelector('[data-testid="managed-approval"]'),
     ).toBeNull();
@@ -5583,11 +5739,14 @@ describe('ManagedSessionsPage', () => {
       },
     };
     await render('s1');
-    expect(
-      [...container.querySelectorAll('button')].some(
-        (node) => node.textContent === 'Outputs',
-      ),
-    ).toBe(false);
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+      await flush();
+    });
     expect(listArtifacts).not.toHaveBeenCalled();
     mocks.client.getSession.mockResolvedValue(
       summary('s1', {
@@ -5596,8 +5755,8 @@ describe('ManagedSessionsPage', () => {
     );
     await render(undefined);
     await render('s1');
-    const button = [...container.querySelectorAll('button')].find(
-      (node) => node.textContent === 'Outputs',
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle right panel"]',
     );
     expect(button).toBeTruthy();
     await act(async () => {
@@ -6005,14 +6164,12 @@ describe('ManagedSessionsPage', () => {
     });
     await render('bound');
     expect(
-      container.querySelector('[data-managed-workspace-binding]')?.textContent,
-    ).toContain('ws-a');
-    expect(
-      container.querySelector('[data-managed-workspace-binding]')?.textContent,
-    ).toContain('services/api');
-    expect(
-      container.querySelector('[data-managed-workspace-binding]')?.textContent,
-    ).toContain('You cannot send messages in this Session');
+      container.querySelector('[data-managed-workspace-binding]'),
+    ).toBeNull();
+    expect(managedHeaderWorkspaceLabel(container)).toContain('ws-a');
+    expect(container.textContent).toContain(
+      'You cannot send messages in this Session',
+    );
     expect(container.querySelector('[data-managed-progress]')).toBeNull();
     expect(container.querySelector('textarea')).toBeNull();
     expect(container.textContent).not.toContain('Preparing environment');
@@ -6036,19 +6193,17 @@ describe('ManagedSessionsPage', () => {
     }
   });
 
-  it('keeps the labeled Workspace lines in the standalone layout', async () => {
+  it('folds workspace binding into the unified ChatContextHeader in standalone layout', async () => {
     mocks.client.getSession.mockResolvedValue(
       summary('bound', {
         workspace: { workspaceId: 'ws-a', cwdRelative: 'services/api' },
       }),
     );
     await render('bound');
-    const binding = container.querySelector('[data-managed-workspace-binding]');
-    expect(binding?.textContent).toContain('Bound Workspace');
-    expect(binding?.textContent).toContain('Relative directory');
-    expect(binding?.textContent).toContain('ws-a');
-    expect(binding?.textContent).toContain('services/api');
-    expect(binding?.querySelector('summary')).toBeNull();
+    expect(
+      container.querySelector('[data-managed-workspace-binding]'),
+    ).toBeNull();
+    expect(managedHeaderWorkspaceLabel(container)).toContain('ws-a');
   });
 
   it('lets the creator send a later Turn to a bound Session', async () => {
@@ -6065,12 +6220,10 @@ describe('ManagedSessionsPage', () => {
     });
     await render('bound');
 
-    expect(
-      container.querySelector('[data-managed-workspace-binding]')?.textContent,
-    ).toContain('ws-a');
-    expect(
-      container.querySelector('[data-managed-workspace-binding]')?.textContent,
-    ).not.toContain('You cannot send messages in this Session');
+    expect(managedHeaderWorkspaceLabel(container)).toContain('ws-a');
+    expect(container.textContent).not.toContain(
+      'You cannot send messages in this Session',
+    );
     expect(container.querySelector('textarea')).not.toBeNull();
     await input('Run it again');
     await click('Send');
@@ -6098,9 +6251,10 @@ describe('ManagedSessionsPage', () => {
       );
       await render('bound');
 
-      // Without workspaceTurns the composer stays hidden, but Cancel does not.
+      // Without workspaceTurns the composer stays hidden, but Cancel does not;
+      // with workspaceTurns the standard composer stop button owns cancellation.
       expect(container.querySelector('textarea') !== null).toBe(workspaceTurns);
-      await click('Cancel turn');
+      await click(workspaceTurns ? 'Stop managed task' : 'Cancel turn');
 
       expect(mocks.client.cancel).toHaveBeenCalledWith(
         'bound',
@@ -6121,6 +6275,11 @@ describe('ManagedSessionsPage', () => {
   function messageErrorTexts() {
     return messageErrors().map((message) => message.content);
   }
+
+  const unknownCause =
+    'The cause is unknown. Refresh the session and check its status before continuing.';
+  const sendError =
+    'Failed to send message\nThe previous message was not confirmed as submitted. Retrying reuses the same request and will not run twice.';
 
   async function retryMessage() {
     expect(mocks.messageListProps?.showRetryHint).toBe(true);
@@ -6632,7 +6791,7 @@ describe('ManagedSessionsPage', () => {
       }),
     );
     await render('s1');
-    expect(messageErrorTexts()).toEqual(['Runtime lost']);
+    expect(messageErrorTexts()).toEqual([unknownCause]);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.textContent).not.toContain('Welcome to');
   });
@@ -6781,7 +6940,7 @@ describe('ManagedSessionsPage', () => {
     const failureTarget = document.createElement('nav');
     document.body.appendChild(failureTarget);
     await render('s1', 'en', provider, failureTarget);
-    expect(container.textContent).toContain('Runtime lost');
+    expect(container.textContent).toContain(unknownCause);
     expect(
       container
         .querySelector('[data-managed-home]')
@@ -6789,7 +6948,7 @@ describe('ManagedSessionsPage', () => {
     ).toBeNull();
     // 失败已进入消息流，不再叠加欢迎内容。
     expect(container.querySelector('[data-welcome-header]')).toBeNull();
-    expect(messageErrorTexts()).toContain('Runtime lost');
+    expect(messageErrorTexts()).toContain(unknownCause);
     failureTarget.remove();
   });
 
@@ -6864,7 +7023,6 @@ describe('ManagedSessionsPage', () => {
       container.querySelector('textarea')?.getAttribute('aria-label'),
     ).toBe('向托管 Agent 发送消息');
     expect(container.textContent).toContain('新建托管任务');
-    expect(container.textContent).toContain('执行环境: 已就绪');
     expect(container.textContent).toContain('已完成');
     expect(container.textContent).not.toContain('Completed');
   });
@@ -6876,7 +7034,7 @@ describe('ManagedSessionsPage', () => {
     await render();
     await input('Do the work');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Network failed');
+    expect(messageErrorTexts()).toContain(sendError);
     // Retry lives in the message, not in a box beside the composer; Discard
     // stays reachable because a permanent failure cannot be retried away.
     expect(
@@ -6949,7 +7107,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     await input('For session A only');
     await click('Send');
-    expect(messageErrorTexts()).toEqual(['Network failed']);
+    expect(messageErrorTexts()).toEqual([sendError]);
 
     await click('Task s2Completed');
     await render('s2');
@@ -7001,7 +7159,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     await input('Retry me elsewhere');
     await click('Send');
-    expect(messageErrorTexts()).toEqual(['Lost response']);
+    expect(messageErrorTexts()).toEqual([sendError]);
     const original = mocks.client.submitPrompt.mock.calls[0];
 
     await render('s2');
@@ -7019,6 +7177,7 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
     expect(mocks.client.submitPrompt.mock.calls[1]).toEqual(original);
     expect(messageErrorTexts()).toEqual([]);
+    expect(container.querySelector('textarea')?.value).toBe('');
   });
 
   function seedPending(record: {
@@ -7053,7 +7212,7 @@ describe('ManagedSessionsPage', () => {
     await render();
     await input('Do the work');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Network failed');
+    expect(messageErrorTexts()).toContain(sendError);
     const textarea = () => container.querySelector('textarea');
     expect(textarea()?.disabled).toBe(true);
 
@@ -7519,7 +7678,7 @@ describe('ManagedSessionsPage', () => {
     };
     await render('s1');
     expect(messageErrorTexts()).toContain(
-      'The latest recovery state could not be confirmed. Existing restrictions remain in effect.',
+      'Could not read recovery status from the control plane. Existing restrictions remain in effect. Refresh the session later.',
     );
     // A recovery read failure is not a request the user can retry away.
     expect(messageErrors().some((message) => message.retryable)).toBe(false);
@@ -7890,7 +8049,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1', 'en', provider, undefined, true, host);
     await input('For session A');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Submit exploded');
+    expect(messageErrorTexts()).toContain(sendError);
     // The notice describes the conversation it came from; session B must not
     // inherit it.
     await render('s2', 'en', provider, undefined, true, host);
@@ -7973,7 +8132,7 @@ describe('ManagedSessionsPage', () => {
     );
     await render('s1');
     expect(container.querySelector('textarea')?.disabled).toBe(true);
-    await click('Cancel turn');
+    await click('Stop managed task');
     expect(mocks.client.cancel).toHaveBeenCalledWith(
       's1',
       'p1',
@@ -8037,6 +8196,32 @@ describe('ManagedSessionsPage', () => {
     expect(container.querySelector('textarea')?.disabled).toBe(true);
     expect(mocks.client.createSession).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['p1', 'workspace_wait', true],
+    ['p2', 'workspace_wait', false],
+    ['p1', 'workspace_wait_ended', false],
+    ['p1', 'failed', false],
+    ['p1', 'cancelling', false],
+  ] as const)(
+    'shows mount wait only for active %s with status %s',
+    async (activeTurnId, status, visible) => {
+      mocks.client.getSession.mockResolvedValue(
+        summary('s1', { phase: 'agent_running', activeTurnId }),
+      );
+      const wait = { ...event(1, ''), type: 'workspace_wait' as const };
+      mocks.client.getTranscript.mockResolvedValue({
+        events: [wait, { ...wait, id: 2, type: status }],
+        lastEventId: 2,
+      });
+      await render('s1', 'zh-CN');
+      expect(
+        container
+          .querySelector('[data-managed-progress]')
+          ?.textContent?.includes('工作区正忙'),
+      ).toBe(visible);
+    },
+  );
 
   it.each(['completed', 'failed', 'cancelled'] as const)(
     'keeps elapsed progress during silent intervals and removes it on %s',
@@ -8104,6 +8289,28 @@ describe('ManagedSessionsPage', () => {
     );
     expect(container.querySelector('textarea')?.value).toBe('Keep this prompt');
     expect(container.querySelector('textarea')?.disabled).toBe(false);
+  });
+
+  it('retries a rejected quoted prompt with the full expanded content', async () => {
+    const quote = replyQuote.createReplyQuote({ messageId: 'a', text: 'Q' })!;
+    const expanded = replyQuote.expandPromptWithReplyQuotes([quote], 'Why?');
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(413, 'a', 'b'),
+    );
+    await render('s1');
+    await input('Why?');
+    await act(async () => {
+      mocks.editorProps!.onSubmit!(expanded, undefined, undefined, vi.fn(), {
+        draftText: 'Why?',
+      });
+      await flush();
+    });
+    expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(1);
+    await retryMessage();
+    expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
+    expect(mocks.client.submitPrompt.mock.calls[1]![1]).toMatchObject({
+      text: expanded,
+    });
   });
 
   it('renders the unavailable fallback and no fetching when no provider is supplied', async () => {
@@ -8443,6 +8650,42 @@ describe('ManagedSessionsPage', () => {
     },
   );
 
+  it('keeps a new submit retry when an earlier turn failed with the same message', async () => {
+    const message = 'Failed to fetch';
+    mocks.client.getTranscript.mockResolvedValue({
+      events: [{ ...event(1, ''), type: 'failed', data: { message } }],
+      lastEventId: 1,
+    });
+    mocks.client.submitPrompt.mockRejectedValueOnce(new TypeError(message));
+    await render('s1', 'zh-CN');
+    await input('Try again');
+    await click('Send');
+
+    expect(messageErrorTexts()).toEqual([
+      message,
+      '发送消息失败\n上一条消息未确认是否提交成功。重试使用同一请求标识，不会重复执行。',
+    ]);
+    expect(messageErrors()[1].retryable).toBe(true);
+  });
+
+  it.each([
+    [402, 'model_payment_required', 'billing'],
+    [409, 'workspace_busy', 'workspace is in use'],
+    [403, 'session_operation_forbidden', 'permission'],
+  ] as const)(
+    'explains submit refusal %s without diagnostics',
+    async (status, code, guidance) => {
+      mocks.client.submitPrompt.mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(status, code, 'private-diagnostic'),
+      );
+      await render('s1');
+      await input('Check');
+      await click('Send');
+      expect(messageErrorTexts().join()).toContain(guidance);
+      expect(messageErrorTexts().join()).not.toContain('private-diagnostic');
+    },
+  );
+
   it('shows a fresh action error alongside a sticky terminal stop', async () => {
     vi.useFakeTimers();
     mocks.client.getSession
@@ -8458,7 +8701,7 @@ describe('ManagedSessionsPage', () => {
     });
     expect(messageErrorTexts()).toContain('Not found');
     mocks.client.submitPrompt.mockRejectedValueOnce(
-      new JavaManagedAgentHttpError(409, 'turn_active', 'Turn already active'),
+      new JavaManagedAgentHttpError(409, 'turn_active', 'Busy', 'req-409'),
     );
     await input('Is anything there?');
     await click('Send');
@@ -8466,17 +8709,23 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Not found', 'Turn already active']);
+    const actionError =
+      'Failed to send message\nA turn is still active. Wait for it to finish, then refresh the session.';
+    expect(alerts).toEqual(['Not found', actionError]);
     const actionId = messageErrors().find(
-      (message) => message.content === 'Turn already active',
+      (message) => message.content === actionError,
     )!.id;
     // 读取恢复后移除停止原因，但仍存在的操作错误保留稳定消息 ID。
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6_000);
       await flush();
     });
-    expect(messageErrorTexts()).toEqual(['Turn already active']);
+    expect(messageErrorTexts()).toEqual([actionError]);
     expect(messageErrors()[0].id).toBe(actionId);
+    await render('s1', 'en', provider, undefined, false);
+    expect(container.querySelector('nav [role="alert"]')?.textContent).toBe(
+      actionError,
+    );
   });
 
   it('shows a failed older-page fetch alongside a sticky terminal stop', async () => {
@@ -8530,7 +8779,9 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Not found']);
+    expect(alerts).toEqual([
+      'Failed to send message\nThis Session was not found or is no longer accessible.',
+    ]);
     // 后续读取恢复时，同一错误保留消息 ID，避免重复追加消息。
     const standingId = messageErrors()[0].id;
     await act(async () => {
@@ -8538,7 +8789,7 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
     const healed = messageErrorTexts();
-    expect(healed).toEqual(['Not found']);
+    expect(healed).toEqual(alerts);
     expect(messageErrors()[0].id).toBe(standingId);
   });
 
@@ -8591,7 +8842,7 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Bad gateway']);
+    expect(alerts).toEqual([`Failed to send message\n${unknownCause}`]);
   });
 
   it('merges a gapped stream with a durable snapshot and keeps paged history', async () => {
@@ -8714,7 +8965,8 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     const click = async (label: string) => {
       const button = [...document.body.querySelectorAll('button')].find(
-        (n) => n.textContent === label,
+        (n) =>
+          n.textContent === label || n.getAttribute('aria-label') === label,
       );
       expect(button).toBeTruthy();
       await act(async () => {
@@ -8722,7 +8974,7 @@ describe('ManagedSessionsPage', () => {
         await flush();
       });
     };
-    await click('Outputs');
+    await click('Toggle right panel');
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     let complete!: (value: ManagedAgentSessionSummary) => void;
     mocks.client.getSession.mockImplementationOnce(
@@ -8742,7 +8994,7 @@ describe('ManagedSessionsPage', () => {
     expect(readRange).toHaveBeenCalledTimes(1);
     mocks.client.getSession.mockResolvedValueOnce(summary('s1'));
     await click('Refresh');
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     mocks.client.getSession.mockImplementationOnce(
       () =>
         new Promise<ManagedAgentSessionSummary>((resolve) => {
@@ -8750,12 +9002,12 @@ describe('ManagedSessionsPage', () => {
         }),
     );
     await click('Refresh');
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
     await act(async () => {
       complete(ready);
       await flush();
     });
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
   });
   it('forwards a message tool-result selection to its exact item', async () => {
     mocks.client.getSession.mockResolvedValue(
@@ -8832,7 +9084,7 @@ describe('ManagedSessionsPage', () => {
     expect(usageBar).not.toBeNull();
     expect(usageBar?.textContent).toContain('110 tok');
     expect(usageBar?.textContent).toContain('20% cache hit');
-    expect(usageBar?.textContent).toContain('11 tok/s');
+    expect(usageBar?.textContent).toContain('10 tok/s');
     expect(usageBar?.textContent).not.toContain('turn');
     expect(mocks.editorProps?.onOpenContextUsage).toBeTypeOf('function');
 
@@ -8842,13 +9094,14 @@ describe('ManagedSessionsPage', () => {
     });
     const dialog = document.querySelector('[role="dialog"]');
     expect(dialog).not.toBeNull();
-    const statsTab = [
+    const usageTab = [
       ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((tab) => tab.textContent === 'Statistics');
-    expect(statsTab?.getAttribute('aria-selected')).toBe('true');
+    ].find((tab) => tab.textContent === 'Usage & Time');
+    expect(usageTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).not.toHaveBeenCalled();
 
-    // Close dialog via Escape, then open via onOpenContextUsage -> Context tab.
+    // Close dialog via Escape, then open via onOpenContextUsage -> the shared
+    // right panel's Context Usage tab (S5), not the diagnostics dialog.
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       await flush();
@@ -8859,9 +9112,15 @@ describe('ManagedSessionsPage', () => {
     });
     const contextTab = [
       ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ].find((tab) => tab.textContent === 'Context');
+    ].find((tab) => tab.textContent === 'Context Usage');
     expect(contextTab?.getAttribute('aria-selected')).toBe('true');
     expect(getContextUsage).toHaveBeenCalledTimes(1);
+    // The diagnostics dialog stays closed; the header button keeps its label.
+    expect(
+      [...document.querySelectorAll('[role="dialog"]')].some((dialog) =>
+        dialog.textContent?.includes('Session diagnostics'),
+      ),
+    ).toBe(false);
 
     // 3) Switching sessions aborts an in-flight getStatistics request and hides
     // the usage bar when the target session does not advertise diagnostics.
@@ -8888,5 +9147,32 @@ describe('ManagedSessionsPage', () => {
       container.querySelector('[data-web-shell-composer-usage]'),
     ).toBeNull();
     expect(mocks.editorProps?.onOpenContextUsage).toBeUndefined();
+  });
+
+  it('shows an optimistic bubble before createSession resolves and clears it on session switch', async () => {
+    let resolveCreate!: (v: { sessionId: string; turnId: string }) => void;
+    mocks.client.createSession.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolveCreate = r;
+        }),
+    );
+    await render(undefined);
+    await act(async () => {
+      mocks.editorProps?.onSubmit('managed welcome hello');
+    });
+    expect(
+      mocks.messageListProps?.messages.some(
+        (m) => m.role === 'user' && m.content === 'managed welcome hello',
+      ),
+    ).toBe(true);
+    await render('s1');
+    await render(undefined);
+    expect(
+      mocks.messageListProps?.messages.some(
+        (m) => m.role === 'user' && m.content === 'managed welcome hello',
+      ),
+    ).toBe(false);
+    resolveCreate({ sessionId: 'created', turnId: 't-late' });
   });
 });

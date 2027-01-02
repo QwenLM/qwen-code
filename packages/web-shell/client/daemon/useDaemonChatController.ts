@@ -5,6 +5,7 @@ import type {
   ChatStatusFacts,
   PendingApproval,
   PendingQuestion,
+  PlanApprovalSelection,
   SessionChatController,
 } from '../chat-core/contract.js';
 import type {
@@ -61,7 +62,8 @@ export interface DaemonChatControllerFromStateOptions {
     ReturnType<typeof useDaemonTranscriptHistory>,
     'hasMore' | 'loading' | 'capacityReached' | 'paginationError' | 'loadMore'
   >;
-  readonly messages: SessionChatController['messages'];
+  readonly messages?: SessionChatController['messages'];
+  readonly getMessages?: () => SessionChatController['messages'];
   readonly pendingApprovals: readonly PendingApproval[];
   readonly pendingQuestions: readonly PendingQuestion[];
   readonly pendingSignature: string;
@@ -71,6 +73,7 @@ export interface DaemonChatControllerFromStateOptions {
   readonly submitPermission?: (
     requestId: string,
     optionId: string,
+    planSelection?: PlanApprovalSelection,
   ) => Promise<Admission>;
 }
 
@@ -80,7 +83,8 @@ const DEFAULT_STATUS_FACTS: ChatStatusFacts = {
 };
 
 interface LiveFacts {
-  messages: SessionChatController['messages'];
+  messages?: SessionChatController['messages'];
+  getMessages?: () => SessionChatController['messages'];
   transcriptState: SessionChatController['transcriptState'];
   hasOlderHistory: boolean;
   loadingOlderHistory: boolean;
@@ -116,6 +120,7 @@ function useDaemonChatControllerCore({
   actions,
   transcriptHistory,
   messages,
+  getMessages,
   pendingApprovals,
   pendingQuestions,
   pendingSignature,
@@ -138,6 +143,7 @@ function useDaemonChatControllerCore({
 
   const factsRef = useRef<LiveFacts>({
     messages,
+    getMessages,
     transcriptState: 'loading',
     hasOlderHistory: false,
     loadingOlderHistory: false,
@@ -152,6 +158,7 @@ function useDaemonChatControllerCore({
   });
   factsRef.current = {
     messages,
+    getMessages,
     // Only a missing session makes the transcript unavailable; a plain
     // connection error keeps the transcript readable (the surfaces render a
     // banner over it), so it must not collapse the transcript to an error view.
@@ -218,7 +225,9 @@ function useDaemonChatControllerCore({
         storageKey:
           getComposerDraftStorageKey(sessionId, connection.workspaceCwd) ?? '',
         get messages() {
-          return factsRef.current.messages;
+          return factsRef.current.getMessages
+            ? factsRef.current.getMessages()
+            : (factsRef.current.messages ?? []);
         },
         get transcriptState() {
           return factsRef.current.transcriptState;
@@ -314,12 +323,16 @@ function useDaemonChatControllerCore({
             return 'unknown';
           }
         },
-        async submitPermission(requestId, optionId) {
+        async submitPermission(requestId, optionId, planSelection) {
           answeredRef.current.add(requestId);
           try {
             const override = submitPermissionOverrideRef.current;
             if (override) {
-              const admission = await override(requestId, optionId);
+              const admission = await override(
+                requestId,
+                optionId,
+                planSelection,
+              );
               if (admission !== 'accepted') {
                 answeredRef.current.delete(requestId);
               }
@@ -348,6 +361,21 @@ function useDaemonChatControllerCore({
               ? await actionsRef.current.respondToPermission(requestId, {
                   outcome: { outcome: 'selected', optionId },
                   expectedPlanExecutionMode: planMode,
+                  ...(planSelection?.planExecutionMode &&
+                  planSelection.planExecutionMode !== planMode
+                    ? { planExecutionMode: planSelection.planExecutionMode }
+                    : {}),
+                  ...(optionId === 'execute_in_sub_session' &&
+                  planSelection?.subSessionModel
+                    ? { subSessionModel: planSelection.subSessionModel }
+                    : {}),
+                  ...(optionId === 'execute_in_sub_session' &&
+                  planSelection?.subSessionReasoningEffort !== undefined
+                    ? {
+                        subSessionReasoningEffort:
+                          planSelection.subSessionReasoningEffort,
+                      }
+                    : {}),
                 })
               : await actionsRef.current.submitPermission(requestId, optionId);
             if (!applied) answeredRef.current.delete(requestId);

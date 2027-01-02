@@ -7,23 +7,34 @@
 import { constants as bufferConstants } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { constants as fsConstants, promises as fs } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   MAX_EMPTY_STDOUT_LINES,
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
   isRustSessionScanDisabled,
   recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
+import {
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+} from './session-scanner-worker.js';
+import {
+  createSessionScanNdjsonMachine,
+  type SessionScanFrame,
+} from './session-scan-ndjson.js';
 
 const MAX_STDOUT_LINE_BYTES = 64 * 1024 * 1024;
 /**
- * Longest prompt scanned for `/review` or `/verify-pr` commands (UTF-16 code
- * units). Consumed by `session-pr-backfill.ts` and mirrored by
- * `PR_COMMAND_MAX_UTF16_LEN` in `vendor/session-scan/src/pr_commands.rs`.
+ * Longest prompt scanned for `/review`, `/verify-pr`, or `/autofix-pr`
+ * commands (UTF-16 code units). Consumed by `session-pr-backfill.ts` and
+ * mirrored by `PR_COMMAND_MAX_UTF16_LEN` in
+ * `vendor/session-scan/src/pr_commands.rs`.
  */
 export const PR_COMMAND_MAX_LENGTH = 16 * 1024;
-const PR_COMMAND_PREFIX_RE = /^\s*\/(?:review|verify-pr)/;
+const PR_COMMAND_PREFIX_RE = /^\s*\/(?:review|verify-pr|autofix-pr)/;
 
 export const STREAM_CHUNK_BYTES = 256 * 1024;
 // Match V8's string ceiling (~512 MiB) per individual line so any single line
@@ -32,7 +43,12 @@ export const STREAM_CHUNK_BYTES = 256 * 1024;
 const MAX_JS_LINE_BYTES = bufferConstants.MAX_STRING_LENGTH;
 const REVIEW_MARKER = Buffer.from('/review', 'utf8');
 const VERIFY_MARKER = Buffer.from('/verify-pr', 'utf8');
-const TAIL_OVERLAP = VERIFY_MARKER.length;
+const AUTOFIX_MARKER = Buffer.from('/autofix-pr', 'utf8');
+const TAIL_OVERLAP = Math.max(
+  REVIEW_MARKER.length,
+  VERIFY_MARKER.length,
+  AUTOFIX_MARKER.length,
+);
 
 const PERMANENT_SPAWN_ERROR_CODES = new Set([
   'ENOENT',
@@ -94,9 +110,9 @@ export type RustPrCommandFileOutcome =
   | { readonly status: 'fallback' };
 
 /**
- * Batch-extracts candidate `/review` and `/verify-pr` command prompts from a
- * set of transcript `.jsonl` paths via the bundled Rust `qwen-session-scan`
- * helper (`scan-pr-commands --files-stdin`).
+ * Batch-extracts candidate `/review`, `/verify-pr`, and `/autofix-pr` command
+ * prompts from a set of transcript `.jsonl` paths via the bundled Rust
+ * `qwen-session-scan` helper (`scan-pr-commands --files-stdin`).
  *
  * Returns `null` when the helper is disabled, unavailable, times out, or
  * violates the NDJSON protocol so callers fall back to streaming JS.
@@ -126,14 +142,111 @@ export async function scanPrCommandsWithRust(
   }
   if (eligible.length === 0) return null;
 
+  const parsePrCommandFrame = (
+    line: string,
+  ): SessionScanFrame<RustPrCommandFileOutcome> | undefined => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return undefined;
+    }
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return undefined;
+    }
+    const obj = parsed as Record<string, unknown>;
+    const type = obj['type'];
+    if (type === 'header') {
+      return obj['version'] === 1 ? { kind: 'header' } : undefined;
+    }
+    if (type === 'done') return { kind: 'done' };
+    if (type !== 'file') return undefined;
+    const idx = obj['idx'];
+    if (
+      typeof idx !== 'number' ||
+      !Number.isInteger(idx) ||
+      idx < 0 ||
+      idx >= eligible.length
+    ) {
+      return undefined;
+    }
+    const filePath = eligible[idx]!;
+    const status = obj['status'];
+    if (status === 'skip' || status === 'fallback') {
+      return { kind: 'record', key: filePath, record: { status } };
+    }
+    if (status === 'ok') {
+      const prompts = obj['prompts'];
+      if (
+        !Array.isArray(prompts) ||
+        !prompts.every((item) => typeof item === 'string')
+      ) {
+        return undefined;
+      }
+      return {
+        kind: 'record',
+        key: filePath,
+        record: { status: 'ok', prompts },
+      };
+    }
+    return undefined;
+  };
+
+  if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
+    const workerResults = new Map<string, RustPrCommandFileOutcome>();
+    const abortController = new AbortController();
+    const stream = createSessionScanNdjsonMachine<RustPrCommandFileOutcome>({
+      parseFrame: parsePrCommandFrame,
+      onRecord: (key, record) => workerResults.set(key, record),
+      onViolation: () => abortController.abort(),
+      seenKeys: new Set<string>(),
+      maxLineBytes: MAX_STDOUT_LINE_BYTES,
+      emptyLinePolicy: 'cumulative',
+      maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+    });
+
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'scan-pr-commands',
+      args: ['--files-stdin'],
+      stdin: `${eligible.join('\n')}\n`,
+      stream: true,
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      signal: abortController.signal,
+      onChunk: (text) => stream.pushText(text),
+    });
+    stream.finish();
+    if (
+      workerResult.kind === 'ok' &&
+      !stream.invalid &&
+      stream.sawHeader &&
+      stream.sawDone
+    ) {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return workerResults;
+    }
+    if (workerResult.kind === 'error') {
+      if (workerResult.exitCode === 2) {
+        retirePrCommandBinary(binary, `exit code 2: ${workerResult.message}`);
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
+  }
+
   return new Promise<Map<string, RustPrCommandFileOutcome> | null>(
     (resolve) => {
       let settled = false;
       const results = new Map<string, RustPrCommandFileOutcome>();
-      let sawHeader = false;
-      let sawDone = false;
-      let emptyLineCount = 0;
-      let protocolError = false;
       let timedOut = false;
 
       const child = spawnImpl(binary, ['scan-pr-commands', '--files-stdin'], {
@@ -174,8 +287,7 @@ export async function scanPrCommandsWithRust(
       };
 
       const failProtocol = (reason: string): void => {
-        if (protocolError || settled) return;
-        protocolError = true;
+        if (settled) return;
         recordSessionScannerOutcome(binary, 'healthy');
         const stderrText = stderrChunks.join('').trim();
         debugLogger.debug(
@@ -190,154 +302,32 @@ export async function scanPrCommandsWithRust(
       });
       child.stdin?.end(`${eligible.join('\n')}\n`);
 
-      const handleLine = (rawLine: string): void => {
-        if (settled || protocolError) return;
-        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-        if (!line) {
-          emptyLineCount += 1;
-          if (emptyLineCount > MAX_EMPTY_STDOUT_LINES) {
-            failProtocol('empty-line flood');
-          }
-          return;
-        }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(line);
-        } catch {
-          failProtocol('malformed JSON frame');
-          return;
-        }
-        if (
-          typeof parsed !== 'object' ||
-          parsed === null ||
-          Array.isArray(parsed)
-        ) {
-          failProtocol('non-object frame');
-          return;
-        }
-        const obj = parsed as Record<string, unknown>;
-        const type = obj['type'];
-        if (type === 'header') {
-          if (sawHeader || sawDone || obj['version'] !== 1) {
-            failProtocol('invalid header frame');
-            return;
-          }
-          sawHeader = true;
-          watchdog.reset();
-          return;
-        }
-        if (type === 'done') {
-          if (!sawHeader || sawDone) {
-            failProtocol('unexpected done frame');
-            return;
-          }
-          sawDone = true;
-          watchdog.reset();
-          return;
-        }
-        if (type === 'file') {
-          if (!sawHeader || sawDone) {
-            failProtocol('file frame outside header..done');
-            return;
-          }
-          const idx = obj['idx'];
-          if (
-            typeof idx !== 'number' ||
-            !Number.isInteger(idx) ||
-            idx < 0 ||
-            idx >= eligible.length
-          ) {
-            failProtocol('out-of-range file idx');
-            return;
-          }
-          const filePath = eligible[idx]!;
-          if (results.has(filePath)) {
-            failProtocol('duplicate file idx');
-            return;
-          }
-          const status = obj['status'];
-          if (status === 'skip' || status === 'fallback') {
-            results.set(filePath, { status });
-            watchdog.reset();
-            return;
-          }
-          if (status === 'ok') {
-            const prompts = obj['prompts'];
-            if (
-              !Array.isArray(prompts) ||
-              !prompts.every((item) => typeof item === 'string')
-            ) {
-              failProtocol('invalid prompts array');
-              return;
-            }
-            results.set(filePath, { status: 'ok', prompts });
-            watchdog.reset();
-            return;
-          }
-          failProtocol('unknown file status');
-          return;
-        }
-        failProtocol('unknown frame type');
-      };
+      const decoder = new StringDecoder('utf8');
+      const stream = createSessionScanNdjsonMachine<RustPrCommandFileOutcome>({
+        parseFrame: parsePrCommandFrame,
+        onRecord: (key, record) => results.set(key, record),
+        onViolation: failProtocol,
+        seenKeys: new Set<string>(),
+        isStopped: () => settled,
+        onProgress: () => watchdog.reset(),
+        maxLineBytes: MAX_STDOUT_LINE_BYTES,
+        emptyLinePolicy: 'cumulative',
+        maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+      });
 
-      // Split raw UTF-8 Buffer chunks strictly on 0x0A (`\n`) rather than
-      // `readline.createInterface` so raw U+2028 / U+2029 cannot bisect a
-      // frame, multi-byte UTF-8 split across chunks decodes intact, frame
-      // assembly stays O(n), and `MAX_STDOUT_LINE_BYTES` enforces a true byte
-      // ceiling across ASCII and multi-byte text alike.
       let sawStdout = false;
-      let pendingLineChunks: Buffer[] = [];
-      let pendingLineBytes = 0;
       child.stdout?.on('data', (rawChunk: Buffer | string) => {
-        if (settled || protocolError) return;
+        if (settled || stream.invalid) return;
         if (rawChunk.length > 0) sawStdout = true;
-        const chunk = Buffer.isBuffer(rawChunk)
-          ? rawChunk
-          : Buffer.from(rawChunk, 'utf8');
-        let start = 0;
-        let nl = chunk.indexOf(0x0a, start);
-        while (nl !== -1) {
-          const seg = chunk.subarray(start, nl);
-          if (pendingLineChunks.length === 0) {
-            if (seg.length > MAX_STDOUT_LINE_BYTES) {
-              failProtocol('stdout frame exceeded byte cap');
-              return;
-            }
-            handleLine(seg.toString('utf8'));
-          } else {
-            const totalBytes = pendingLineBytes + seg.length;
-            if (totalBytes > MAX_STDOUT_LINE_BYTES) {
-              failProtocol('stdout frame exceeded byte cap');
-              return;
-            }
-            pendingLineChunks.push(Buffer.from(seg));
-            const full = Buffer.concat(pendingLineChunks, totalBytes);
-            pendingLineChunks = [];
-            pendingLineBytes = 0;
-            handleLine(full.toString('utf8'));
-          }
-          if (settled || protocolError) return;
-          start = nl + 1;
-          nl = chunk.indexOf(0x0a, start);
-        }
-        if (start < chunk.length) {
-          const rem = chunk.subarray(start);
-          if (pendingLineBytes + rem.length > MAX_STDOUT_LINE_BYTES) {
-            failProtocol('unterminated stdout frame exceeded byte cap');
-            return;
-          }
-          pendingLineChunks.push(Buffer.from(rem));
-          pendingLineBytes += rem.length;
-        }
+        const text =
+          typeof rawChunk === 'string' ? rawChunk : decoder.write(rawChunk);
+        stream.pushText(text);
       });
       child.stdout?.on('end', () => {
-        if (settled || protocolError) return;
-        if (pendingLineBytes > 0) {
-          const full = Buffer.concat(pendingLineChunks, pendingLineBytes);
-          pendingLineChunks = [];
-          pendingLineBytes = 0;
-          handleLine(full.toString('utf8'));
-        }
+        if (settled || stream.invalid) return;
+        const tail = decoder.end();
+        if (tail) stream.pushText(tail);
+        stream.finish();
       });
 
       child.on('error', (err: NodeJS.ErrnoException) => {
@@ -353,7 +343,7 @@ export async function scanPrCommandsWithRust(
       });
 
       child.on('close', (code, signal) => {
-        if (settled || timedOut || protocolError) {
+        if (settled || timedOut || stream.invalid) {
           finish(null);
           return;
         }
@@ -366,7 +356,12 @@ export async function scanPrCommandsWithRust(
           finish(null);
           return;
         }
-        if (code !== 0 || signal !== null || !sawHeader || !sawDone) {
+        if (
+          code !== 0 ||
+          signal !== null ||
+          !stream.sawHeader ||
+          !stream.sawDone
+        ) {
           if (signal === 'SIGKILL' && !sawStdout) {
             recordSessionScannerOutcome(
               binary,
@@ -377,7 +372,7 @@ export async function scanPrCommandsWithRust(
             recordSessionScannerOutcome(binary, 'healthy');
           }
           debugLogger.debug(
-            `Rust scan-pr-commands fallback (code=${code}, signal=${signal}, done=${sawDone})`,
+            `Rust scan-pr-commands fallback (code=${code}, signal=${signal}, done=${stream.sawDone})`,
           );
           finish(null);
           return;
@@ -394,7 +389,11 @@ export async function scanPrCommandsWithRust(
 export function extractPrCommandPromptFromLine(
   line: string,
 ): string | undefined {
-  if (!line.includes('/review') && !line.includes('/verify-pr')) {
+  if (
+    !line.includes('/review') &&
+    !line.includes('/verify-pr') &&
+    !line.includes('/autofix-pr')
+  ) {
     return undefined;
   }
   let record: {
@@ -436,7 +435,11 @@ export function extractPrCommandPromptFromLine(
 }
 
 function bufferHasPrMarker(buf: Buffer): boolean {
-  return buf.includes(REVIEW_MARKER) || buf.includes(VERIFY_MARKER);
+  return (
+    buf.includes(REVIEW_MARKER) ||
+    buf.includes(VERIFY_MARKER) ||
+    buf.includes(AUTOFIX_MARKER)
+  );
 }
 
 function boundaryHasPrMarker(prevTail: Buffer, next: Buffer): boolean {
@@ -462,8 +465,9 @@ function nextTailOverlap(prev: Buffer, seg: Buffer): Buffer {
 }
 
 /**
- * Streaming 256 KiB JS fallback for extracting candidate `/review` and
- * `/verify-pr` command prompts from a transcript `.jsonl` file.
+ * Streaming 256 KiB JS fallback for extracting candidate `/review`,
+ * `/verify-pr`, and `/autofix-pr` command prompts from a transcript `.jsonl`
+ * file.
  *
  * Avoids whole-file `fs.readFile(..., 'utf8')`, so transcripts larger than
  * V8's 512 MiB string ceiling succeed in bounded memory without blocking the

@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Config, StartupSummaryReportParams } from '@qwen-code/core';
+import type { Config } from '@qwen-code/core';
 import type { Settings } from '../config/settings.js';
 import { registerCleanup } from '../utils/cleanup.js';
 import {
@@ -67,9 +67,8 @@ export class StartupCoordinator {
 
   async flushStartupMetrics(
     config: Config,
-    summary?: Partial<StartupSummaryReportParams>,
   ): Promise<boolean> {
-    return flushStartupMetricsLifecycle(config, summary);
+    return flushStartupMetricsLifecycle(config);
   }
 }
 

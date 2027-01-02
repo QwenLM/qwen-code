@@ -67,6 +67,7 @@ export interface ThreadSessionDeclarations {
   readonly planMode?: boolean;
   readonly independentPlanModeControls?: boolean;
   readonly promptSuggestions?: boolean;
+  readonly promptSuggestionAppend?: unknown;
   // ── 装配开关与能力声明 ──
   readonly goalMaxTurns?: unknown;
   readonly modelPolicyProvider?: boolean;
@@ -88,6 +89,8 @@ export interface ThreadSessionDeclarations {
   readonly clearReasoningEffort?: boolean;
   readonly contextWindow?: unknown;
   readonly includePartialMessages?: unknown;
+  /** 外发子 Agent 的 text / thinking 块；缺席时保持只外发 tool_use。 */
+  readonly forwardSubagentText?: unknown;
   readonly includeShellProgress?: boolean;
   readonly modelRequestPatches?: unknown;
   readonly skills?: unknown;
@@ -221,10 +224,30 @@ export interface ThreadGoalResult {
   readonly goal: unknown | null;
 }
 
+export interface ThreadDirectoriesOptions {
+  /**
+   * Record the resulting directory list in the transcript now, so resume restores it.
+   * Defaults to false. false does not keep the change out of the transcript: the
+   * writer also snapshots the workspace directories when it starts, and a later
+   * persisted call records the full list.
+   */
+  readonly persist?: boolean;
+}
+
 export interface ThreadAddDirectoriesResult {
   readonly added: readonly string[];
   readonly failed: ReadonlyArray<{ path: string; error: string }>;
   readonly directories: readonly string[];
+  /** Set when the change applied but persisting or refreshing memory failed. */
+  readonly warnings?: readonly string[];
+}
+
+export interface ThreadRemoveDirectoriesResult {
+  readonly removed: readonly string[];
+  readonly failed: ReadonlyArray<{ path: string; error: string }>;
+  readonly directories: readonly string[];
+  /** Set when the change applied but persisting or refreshing memory failed. */
+  readonly warnings?: readonly string[];
 }
 
 export interface ThreadAppliedFlagSettings {
@@ -237,6 +260,14 @@ export interface ThreadAppliedFlagSettings {
 export interface ThreadProxyResult {
   readonly proxy: string | null;
 }
+
+export interface ThreadLanguageResult {
+  readonly language: string | null;
+}
+
+export type ThreadLanguageOutcome =
+  | { readonly sessionId: string; readonly ok: true }
+  | { readonly sessionId: string; readonly ok: false; readonly error: string };
 
 export interface ThreadSessionTitleResult {
   readonly title: string | null;
@@ -277,3 +308,52 @@ export type ThreadMcpReloadOutcome =
       readonly response?: Record<string, unknown>;
     }
   | { readonly sessionId: string; readonly ok: false; readonly error: string };
+
+/** Settings domains that can be reloaded live on a running session. */
+export type ThreadSettingsReloadScope =
+  | 'permissions'
+  | 'approvalMode'
+  | 'tools'
+  | 'providers'
+  | 'hooks'
+  | 'skills';
+
+/** Policy for busy sessions during a live settings reload. */
+export type ThreadSettingsReloadOnBusy = 'skip' | 'interrupt';
+
+/** Options for `ThreadManager.reloadSettingsForAllSessions`. */
+export interface ThreadSettingsReloadOptions {
+  readonly scopes: readonly ThreadSettingsReloadScope[];
+  /** Restrict reload to sessions whose working directory is under this root. */
+  readonly cwd?: string;
+  /** How to handle sessions currently running a turn. Defaults to `'skip'`. */
+  readonly onBusy?: ThreadSettingsReloadOnBusy;
+}
+
+/** Per-session result of `ThreadSession.reloadSettingsFromDisk`. */
+export type ThreadSettingsReloadResult =
+  | {
+      readonly ok: true;
+      readonly applied: readonly ThreadSettingsReloadScope[];
+      readonly skipped: readonly ThreadSettingsReloadScope[];
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly failedScopes: readonly ThreadSettingsReloadScope[];
+    };
+
+/** One session's outcome of `ThreadManager.reloadSettingsForAllSessions`. */
+export type ThreadSettingsReloadOutcome =
+  | {
+      readonly sessionId: string;
+      readonly ok: true;
+      readonly applied: readonly ThreadSettingsReloadScope[];
+      readonly skipped: readonly ThreadSettingsReloadScope[];
+    }
+  | {
+      readonly sessionId: string;
+      readonly ok: false;
+      readonly error: string;
+      readonly failedScopes: readonly ThreadSettingsReloadScope[];
+    };

@@ -1,10 +1,11 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
 
 for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
-  test(`accepted retry from ${retryFrom} clears the remounted owning composer and preserves a foreign draft @smoke`, async ({
+  test(`accepted retry from ${retryFrom} clears the remounted owning composer and preserves a foreign draft`, async ({
     page,
   }) => {
+    const gatewayError = retryFrom === 'owner';
     const sessions: JavaAgentSession[] = ['a', 'b'].map((id) => ({
       sessionId: `session-${id}`,
       title: `Conversation ${id.toUpperCase()}`,
@@ -51,12 +52,25 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
         });
       if (path.endsWith('/transcript/query'))
         return route.fulfill({
-          json: { items: [], events: [], lastSequence: 0, hasMore: false },
+          json: {
+            items: [],
+            events: [],
+            coveredSequence: 0,
+            lastSequence: 0,
+            hasMore: false,
+          },
         });
       if (path.endsWith('/events/stream'))
         return route.fulfill({ contentType: 'text/event-stream', body: '' });
       if (path.endsWith('/turns/submit')) {
         requests.push(body);
+        if (requests.length === 1 && gatewayError) {
+          return route.fulfill({
+            status: 500,
+            headers: { 'X-Request-Id': 'request-submit-500' },
+            body: 'Gateway error',
+          });
+        }
         return requests.length === 1
           ? route.fulfill({
               status: 503,
@@ -80,6 +94,10 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
               },
             });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       unexpected.push(path);
       return route.fulfill({
         status: 500,
@@ -89,7 +107,7 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
 
     const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
     const send = page.getByRole('button', {
-      name: 'Send message',
+      name: gatewayError ? '发送消息' : 'Send message',
       exact: true,
     });
     const choose = async (name: string) => {
@@ -98,7 +116,9 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
         .click();
       await expect(editor).toBeVisible();
     };
-    await page.goto('/e2e/fixtures/managed-usability.html');
+    await page.goto(
+      `/e2e/fixtures/managed-usability.html?language=${gatewayError ? 'zh-CN' : 'en'}`,
+    );
     await choose('B');
     await editor.fill('Unrelated B draft');
     await choose('A');
@@ -107,13 +127,20 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
     // The failed send is an ordinary conversation error carrying the retry
     // link; there is no separate unconfirmed-request box beside the input.
     const stream = page.locator('[data-web-shell-message-list]');
-    await expect(
-      stream.locator('pre').filter({ hasText: 'Unconfirmed admission' }),
-    ).toBeVisible();
+    if (gatewayError) {
+      await expect(stream.locator('pre')).toHaveText(
+        '发送消息失败\n原因尚不明确。请刷新会话，核对状态后再继续。',
+      );
+    } else {
+      await expect(
+        stream.locator('pre').filter({ hasText: 'The cause is unknown' }),
+      ).toBeVisible();
+    }
     const retry = stream.getByRole('button', { name: /Ctrl\+Y/ });
     await expect(retry).toBeVisible();
     await choose('B');
     await expect(editor).toContainText('Unrelated B draft');
+    await expect(stream).not.toContainText(/The cause is unknown|原因尚不明确/);
     if (retryFrom === 'restored-foreign') {
       await page.reload();
       await choose('B');
@@ -137,7 +164,10 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
     ).toHaveAttribute('aria-current', 'page');
     await expect(editor).toHaveAttribute('contenteditable', 'true');
     await expect(editor).not.toContainText('Accepted A input');
-    await expect(send).toBeDisabled();
+    await expect(send).toBeHidden();
+    await expect(
+      page.locator('[data-web-shell-composer-continue]'),
+    ).toHaveCount(0);
     expect(requests).toHaveLength(2);
     expect(requests[1]).toMatchObject({
       sessionId: 'session-a',
@@ -153,7 +183,7 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
   });
 }
 
-test('a foreign pending keeps its composer editable and resolves through its owner @smoke', async ({
+test('a foreign pending keeps its composer editable and resolves through its owner', async ({
   page,
 }) => {
   const sessions: JavaAgentSession[] = ['a', 'b'].map((id) => ({
@@ -202,6 +232,10 @@ test('a foreign pending keeps its composer editable and resolves through its own
       return route.fulfill({
         json: { items: [], events: [], lastSequence: 0, hasMore: false },
       });
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     if (path.endsWith('/events/stream'))
       return route.fulfill({ contentType: 'text/event-stream', body: '' });
     if (path.endsWith('/turns/submit')) {
@@ -244,7 +278,7 @@ test('a foreign pending keeps its composer editable and resolves through its own
   await expect(
     page
       .locator('[data-web-shell-message-list] pre')
-      .filter({ hasText: 'Unconfirmed admission' }),
+      .filter({ hasText: 'The cause is unknown' }),
   ).toBeVisible();
 
   await choose('B');

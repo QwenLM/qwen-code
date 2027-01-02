@@ -199,6 +199,7 @@ const ROWS: ExtensionRow[] = [
     scope: 'user',
     version: '1.0.0',
     components: '2 MCP',
+    modRows: [{ label: 'Mod:', text: 'running' }],
   },
   {
     key: 'ext-b',
@@ -349,6 +350,8 @@ describe('OpenTuiExtensionsDialog management keys (#44)', () => {
     await press('return');
     expect(screen.getByText('ext-a')).toBeTruthy();
     expect(screen.getByText('1.0.0')).toBeTruthy();
+    expect(screen.getByText('Mod:')).toBeTruthy();
+    expect(screen.getByText('running')).toBeTruthy();
     expect(screen.getByText('Disable')).toBeTruthy();
     // ext-a is a favorite already, so the action reads "Remove".
     expect(screen.getByText('Remove from Favorites')).toBeTruthy();

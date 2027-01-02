@@ -152,9 +152,7 @@ async function verifySecondarySessionCd(rootKind: 'ordinary' | 'symlinked') {
     expect(session.workspaceCwd).toBe(secondary);
 
     await daemon!.dispose();
-    const projectDir = Storage.runWithRuntimeBaseDir(runtime, secondary, () =>
-      new Storage(secondary).getProjectDir(),
-    );
+    const projectDir = new Storage(secondary, runtime).getProjectDir();
     const chats = path.join(projectDir, 'chats');
     await fs.mkdir(chats, { recursive: true });
     const userUuid = randomUUID();

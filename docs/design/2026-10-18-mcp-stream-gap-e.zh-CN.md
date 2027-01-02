@@ -75,7 +75,28 @@ FG12f 之后，#14447 状态表与 #12380 的 Stage F 表仍列着 e 的一个�
 
 ### 不覆盖
 
-- 经 Spring 的 Session 级 MCP 管理路由（#15119）发出的变更。该路由在 Turn 进行中会拒绝，不会落在被挂住的调用期间，本用例也不覆盖它。
-- 原始 `mcp_operation` 进行中时的替换。`mcpBusy` 置位期间该路由返回 `409 hosted_mcp_operation_active`。
-- retiring 连接未能排空、非 stdio 传输，以及替换之后的 Harness 或 Spring 重启。
-- 被取代配置在关闭时的释放。本用例让 Session 保持打开；FG12a 的 configure 替换用例（`HostedMcpReplyLossIT`）通过 Harness 关闭了一个替换过的 Session。
+- 未发生排空失败时被取代配置在关闭时的释放。FG12a 的 configure 替换用例（`HostedMcpReplyLossIT`）通过 Harness 关闭了一个替换过的 Session；retiring 连接排空失败时的关闭路径由下方跟进切片覆盖。
+
+## 跟进：FG12e 剩余替换边界（#15750，2026-12-26）
+
+在 `HostedMcpStreamGapIT` 中新增五条打包 Hosted 用例，补齐 #15750 中列出的全部 FG12e 剩余边界：
+
+1. **经 Spring 的 Session 级 MCP 管理路由（#15119）（`sessionMcpManagementRouteRefusesDuringActiveTurnAndReplacesWhenIdleOnMySql`）：** `EXT_HOLD` 挂起期间，公开管理路由 `POST /v1/agents/sessions/{id}/mcp-management/commands`（`edit` 到修订 2）在 Spring 空闲门禁处以 `409 turn_active` 被拒，Harness 私有路由 `POST /session/{id}/mcp/management` 以 `409 hosted_turn_active` 被拒；两者均不启动修订 2、不改写 catalog，`EXT_HOLD` 仍在修订 1 上仅结算一次。Turn 结束 Session 空闲后，同一公开管理路由将管理修订推进到 1、排空并退出修订 1、将 catalog 更新为修订 2，并由修订 2 执行 `EXT_REPLACED`。
+2. **原始 `mcp_operation` 在途时的替换（`replacementRefusedWhileRawMcpOperationIsInFlightOnMySql`）：** 通过 `POST /session/{id}/mcp/operations` 挂起原始 `resource_read`（`ext://hold`，置位 `session.mcpBusy = true`），验证 `POST /session/{id}/mcp/configurations` 返回 `409 hosted_mcp_operation_active` 且不启动修订 2；释放原始操作并确认其在修订 1 上结算一次后，重试替换成功并由修订 2 执行 `EXT_REPLACED`。
+3. **retiring 连接未能排空（`retiringConnectionFailingToDrainKeepsReplacementHealthyAndBlocksCloseOnMySql`）：** 在挂起的 `EXT_HOLD` 期间，修订 1 派生脱离进程组的 `stdout-holder` 子进程继承 stdout 超过 5 s 排空窗口，同时修订 2 替换落地。`EXT_HOLD` 结算且修订 1 server 进程在 stdin 关闭后退出后，修订 2 仍保持健康并仅执行一次 `EXT_REPLACED`，而生命周期关闭的 `settle_resources` 以 `503 workspace_lifecycle_resources_unsettled` 拒绝，保留修订 1 为 `releasing`、Runtime 会话 `READY` 与存储持有者占位；直到子进程物理关闭 stdout 后重试 `settle_resources`，两条配置均转入 `released` 且存储持有者清零。
+4. **非 stdio 传输（`streamableHttpReplacementDuringHeldCallKeepsBothStreamsOnMySql`）：** 在回环 `streamable-http` MCP 服务（`fixture-http` 修订 1 与 2）上运行挂起调用期间的替换与公开/WebShell 双流断流续传，零 stdio 进程启动，验证修订 1 的会话终止 `DELETE`（`terminateSession`）推迟到挂起调用排空之后才发送，且 `EXT_REPLACED` 落在修订 2 上。
+5. **替换后的 Harness 重启（`harnessRestartAfterReplacementReloadsReplacementRevisionOnMySql`）：** 在修订 2 结算且修订 1 退出后 SIGKILL 并冷重启 Harness，验证冷加载遵守已提交的替换（`configRevision 2 / serverRevision 2`），复用持久化 worker 上存活的修订 2 连接而不回退到准入时的修订 1，公开 catalog 维持修订 2，并由修订 2 执行 `EXT_REPLACED`。
+
+### 变异见证（M3–M7）
+
+每条单守卫变异均直接作用于打包 bundle 产物（`dist/chunks/`），在真实 MySQL 8.0.46 上验证对应门禁变红后逐字节还原（SHA-256 核对一致）：
+
+- **M3（`/session/:id/mcp/configurations` 的 `mcpBusy` 守卫）：** 去掉 `session.mcpBusy` 后，`replacementRefusedWhileRawMcpOperationIsInFlightOnMySql` 变红（`expected: 409 but was: 202`）。
+- **M4（`drainConnection` 中的 `closeDone` 等待）：** 去掉 `await connection.closeDone` 后，`retiringConnectionFailingToDrainKeepsReplacementHealthyAndBlocksCloseOnMySql` 变红（`[undrained retiring predecessor stays releasing] expected: "releasing" but was: "drained"`）。
+- **M5（`StreamableHTTPClientTransport` 的 `terminateSession()`）：** 跳过 `terminateSession()` 后，`streamableHttpReplacementDuringHeldCallKeepsBothStreamsOnMySql` 变红（`[revision 1 terminates its HTTP session after drain] Expecting actual: [] to contain exactly [1]`）。
+- **M6（`HostedMcpSession.initialize()` 取最新配置记录）：** 将 `at(-1)` 改为 `at(0)` 后，`harnessRestartAfterReplacementReloadsReplacementRevisionOnMySql` 变红（冷加载回退到修订 1，导致 `Turn expected: "COMPLETED" but was: "FAILED"`）。
+- **M7（`/session/:id/mcp/management` 的 `session.active` 守卫）：** 去掉 `session.active` 后，`sessionMcpManagementRouteRefusesDuringActiveTurnAndReplacesWhenIdleOnMySql` 变红（`expected: "hosted_turn_active" but was: "hosted_mcp_configuration_conflict"`）。
+
+### 跟进预算
+
+在 Linux x86_64、JDK 21、MySQL 8.0.46 上实测：五条新用例冷库运行耗时 `67.92 s`（9/9 整类运行 `171.38 s` 中类内热库合计 `45.33 s`）。按冷库耗时的 2 倍计预算（`+136 s`）：`hostedForkHealthySeconds` 由 `12531 s` 增至 `12667 s`，Hosted 共享 fork 由 `13431 s` 增至 `13567 s`，Verify 步由 `234 min` 增至 `237 min`（余 `53 s`），`hosted-harness-mysql` 作业上限由 `357 min` 增至 `360 min`（保持 33 分钟准备余量不变）。

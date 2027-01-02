@@ -45,26 +45,22 @@ it('shares user and project reads independently and refreshes after invalidation
   expect(project.local.read()).toBe('local-2');
 });
 
+it('distinguishes missing settings from an inaccessible path on strict reads', () => {
+  const root = mkdtempSync(join(tmpdir(), 'settings-sources-'));
+  roots.push(root);
+  const parent = join(root, 'config');
+  const user = new SettingsSourceStore().getUser(join(parent, 'settings.json'));
+  expect(user.read(true)).toBeUndefined();
+  writeFileSync(parent, 'not a directory');
+  expect(() => user.read(true)).toThrow();
+});
+
 it('rejects a second user root in one service', () => {
   const store = new SettingsSourceStore();
   store.getUser(join(tmpdir(), 'user-a', 'settings.json'));
   expect(() => store.getUser(join(tmpdir(), 'user-b', 'settings.json'))).toThrow(
     'User settings root is already fixed',
   );
-});
-
-it('keeps an absent source absent after a no-op transaction', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'settings-source-missing-'));
-  roots.push(root);
-  const store = new SettingsSourceStore();
-  try {
-    const source = store.getUser(join(root, 'settings.json'));
-    expect(source.read()).toBeUndefined();
-    expect(source.mutate(() => false).changed).toBe(false);
-    expect(source.read()).toBeUndefined();
-  } finally {
-    await store.dispose();
-  }
 });
 
 it('rejects new source and watcher access after disposal begins', async () => {

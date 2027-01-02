@@ -64,6 +64,7 @@ function setup(history: Content[], planMode = false) {
   });
   const chat = {
     getHistoryShallow: () => history,
+    peekHistory: () => history,
   } as unknown as LlmChat;
   const config = {
     getChatCompression: () => undefined,

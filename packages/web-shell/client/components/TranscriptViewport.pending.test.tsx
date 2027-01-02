@@ -9,6 +9,12 @@ import type {
 import type { Message } from '../adapters/types';
 import { I18nProvider } from '../i18n';
 import {
+  getReadAloudSnapshot,
+  readAloudPlaybackId,
+  resetReadAloudControllerForTest,
+  toggleReadAloud,
+} from '../read-aloud/read-aloud-controller';
+import {
   createDaemonTurnNavigationStore,
   type DaemonHistoryNavigationStore,
   type DaemonTurnNavigationClient,
@@ -32,7 +38,17 @@ vi.mock('../WebShellContexts', async () => {
   return { CompactModeContext: createContext(false) };
 });
 vi.mock('./MessageItem', () => ({
-  MessageItem: ({ message }: { message: Message }) => <div>{message.id}</div>,
+  MessageItem: ({
+    message,
+    sessionKey,
+  }: {
+    message: Message;
+    sessionKey?: string;
+  }) => (
+    <div data-message-id={message.id} data-session-key={sessionKey}>
+      {message.id}
+    </div>
+  ),
 }));
 vi.mock('./messages/ToolApproval', () => ({ ToolApproval: () => null }));
 vi.mock('./messages/AskUserQuestion', () => ({ AskUserQuestion: () => null }));
@@ -45,6 +61,17 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   container?.remove();
+  Object.defineProperty(window, 'speechSynthesis', {
+    configurable: true,
+    writable: true,
+    value: undefined,
+  });
+  Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+    configurable: true,
+    writable: true,
+    value: undefined,
+  });
+  resetReadAloudControllerForTest();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -636,4 +663,108 @@ it('returns cancelled when scrolling supersedes an in-flight search navigation',
   expect(mode()).toBe('live');
   expect(store.getSnapshot().selected?.status).not.toBe('loading');
   expect(container!.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('tears down playback started on a historical message when returning to live', async () => {
+  const cancel = vi.fn();
+  const speak = vi.fn(function (this: unknown) {
+    synth.speaking = true;
+  });
+  const synth = {
+    speaking: false,
+    pending: false,
+    paused: false,
+    getVoices: () => [
+      {
+        voiceURI: 'local-en',
+        name: 'Samantha',
+        lang: 'en-US',
+        localService: true,
+        default: true,
+      },
+    ],
+    speak,
+    cancel,
+    pause: vi.fn(),
+    resume: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  };
+  class MockUtterance {
+    text: string;
+    lang = '';
+    rate = 1;
+    voice: SpeechSynthesisVoice | null = null;
+    onend: (() => void) | null = null;
+    onerror: ((event: SpeechSynthesisErrorEvent) => void) | null = null;
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+  Object.defineProperty(window, 'speechSynthesis', {
+    configurable: true,
+    writable: true,
+    value: synth,
+  });
+  Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+    configurable: true,
+    writable: true,
+    value: MockUtterance,
+  });
+  resetReadAloudControllerForTest();
+  const { ref, client, mode, open, settle } = await setup();
+  client.materializeTranscriptEvents = (_events, nextBlockOrdinal) => ({
+    blocks: [
+      {
+        id: 'old',
+        kind: 'user',
+        text: 'historical question',
+        sourceRecordIds: ['old'],
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      },
+      {
+        id: 'old-reply',
+        kind: 'assistant',
+        text: 'historical answer',
+        sourceRecordIds: ['old-reply'],
+        createdAt: 2,
+        updatedAt: 2,
+        clientReceivedAt: 2,
+      },
+    ],
+    nextBlockOrdinal: nextBlockOrdinal + 2,
+    encounteredRecordIds: ['old', 'old-reply'],
+  });
+
+  await open();
+  settle();
+  expect(mode()).toBe('historical');
+  const historyRows = [
+    ...container!.querySelectorAll<HTMLElement>('[data-message-id]'),
+  ];
+  const historyRow = historyRows[historyRows.length - 1];
+  const historyId = historyRow?.dataset.messageId;
+  const historySessionKey = historyRow?.dataset.sessionKey;
+  expect(historyId).toBeTruthy();
+  expect(historySessionKey).toBeTruthy();
+  // The rendered historical id is page-prefixed and disjoint from the live
+  // messages passed to TranscriptViewport.
+  expect(historyId).not.toMatch(/^live-/);
+
+  const playbackId = readAloudPlaybackId(historySessionKey, historyId!);
+  await act(async () => {
+    await toggleReadAloud(playbackId, 'historical answer');
+  });
+  expect(speak).toHaveBeenCalledTimes(1);
+  expect(getReadAloudSnapshot().activeId).toBe(playbackId);
+
+  act(() => {
+    ref.current!.scrollToBottom('auto');
+  });
+  settle();
+  expect(mode()).toBe('live');
+  expect(cancel).toHaveBeenCalled();
+  expect(getReadAloudSnapshot().activeId).toBeNull();
 });

@@ -20,6 +20,7 @@ export function toMcpPluginOwner(plugin: LoadedPlugin): McpPluginOwner {
     path: plugin.path,
     mcpServers: plugin.mcpServers,
     id: getLoadedPluginId(plugin),
+    ...(plugin.projectDirectory && { projectDirectory: plugin.projectDirectory }),
     ...(plugin.manifest.version !== undefined && {
       version: plugin.manifest.version,
     }),

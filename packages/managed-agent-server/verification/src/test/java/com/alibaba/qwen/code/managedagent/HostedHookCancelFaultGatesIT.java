@@ -146,11 +146,12 @@ class HostedHookCancelFaultGatesIT {
 
     @Test
     @Timeout(300)
-    void fg13dCancelWithStoppedWorkerStaysUnknownAndKeepsTheHoldOnMySql() throws Exception {
+    void fg13dCancelWithStoppedWorkerKeepsTheHoldAndSettlesOnceItRunsOnMySql() throws Exception {
         // SIGSTOP freezes the worker, not the fixture's own hold timer, so
         // the command must hold indefinitely: a finite hold would end while
-        // the two 30 s owner lookups run and kill the child under the test.
-        boot("60000", "-1", "hook-ignore-term");
+        // the 30 s owner lookups run and kill the child under the test. Only
+        // the cancellation, never the command's own timeout, may settle it.
+        boot("180000", "-1", "hook-ignore-term");
         JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
         String session = createSession(definition.path("id").asText(), "initial");
         submit(session, "FG13_CANCEL_STOP");
@@ -170,22 +171,24 @@ class HostedHookCancelFaultGatesIT {
         try {
             JsonNode cancelled = cancelHook(session, executionId);
             assertThat(cancelled.path("cancelRequested").asBoolean()).isTrue();
-            // The stopped worker cannot answer the owner lookup, so the
-            // record reports the honest unknown and keeps the hold instead
-            // of inventing an end for a command that still runs.
-            waitFor(() -> {
-                JsonNode execution = hookExecution(session);
-                assertThat(execution.at("/run/state").asText()).isEqualTo("recovery_blocked");
-                assertThat(execution.at("/run/execution").asText()).isEqualTo("outcome_unknown");
+            // The stopped worker answers neither the cancel nor the status
+            // reads, and each gives up after 30 s. That proves nothing about
+            // a command that still runs, so the Turn asks again instead of
+            // inventing an end or giving up.
+            await().during(Duration.ofSeconds(35)).atMost(Duration.ofSeconds(45)).untilAsserted(() -> {
+                assertThat(hookExecution(session).at("/run/state").asText())
+                        .isNotIn("recovery_blocked", "cancelled", "settled");
+                assertThat(running(hook)).isTrue();
+                assertThat(running(child)).isTrue();
             });
-            assertThat(running(hook)).isTrue();
-            assertThat(running(child)).isTrue();
             assertThat(Files.readString(cgroup(hook).resolve("cgroup.events"))).contains("populated 1");
         } finally {
             signal(worker, "CONT");
         }
+        awaitTerminalDrained(session, "cancelled", child);
         assertThat(events("hook.call")).hasSize(1);
         assertThat(events("hook.allow")).isEmpty();
+        assertThat(hookResult(session).path("outcome").asText()).isEqualTo("cancelled");
         assertThat(modelFailure.get()).isNull();
     }
 
@@ -608,17 +611,7 @@ class HostedHookCancelFaultGatesIT {
     }
 
     private List<JsonNode> events(String kind) throws Exception {
-        if (!Files.exists(evidence)) {
-            return List.of();
-        }
-        List<JsonNode> result = new ArrayList<>();
-        for (String line : Files.readAllLines(evidence)) {
-            JsonNode event = json.readTree(line);
-            if (kind.equals(event.path("event").asText())) {
-                result.add(event);
-            }
-        }
-        return result;
+        return HostedGateTestSupport.evidenceEvents(evidence, kind);
     }
 
     private JsonNode api(String method, String path, Object body, String key, int... expected) throws Exception {

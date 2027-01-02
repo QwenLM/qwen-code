@@ -33,6 +33,7 @@ import {
   scanAllAutoMemoryTopicDocuments,
   scanAllUserAutoMemoryTopicDocuments,
   type ScannedAutoMemoryDocument,
+  validateStructuredAutoMemoryDocument,
 } from './scan.js';
 import { ensureAutoMemoryScaffold } from './store.js';
 import type { AutoMemoryType } from './types.js';
@@ -600,10 +601,24 @@ export async function forgetManagedAutoMemoryMatches(
             await rebuildProjectMemoryIndexLocked(ownerRoot, owner);
         };
         options.abortSignal?.throwIfAborted();
-        const fmMatch = rawContent.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+        const lineEnding = rawContent.match(/^---(\r?\n)/)?.[1] ?? '\n';
+        const normalizedContent = rawContent.replace(/\r\n/g, '\n');
+        const fmMatch = normalizedContent.match(
+          /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/,
+        );
 
         if (!fmMatch) {
-          // No frontmatter — delete the whole file.
+          const validation = validateStructuredAutoMemoryDocument(rawContent);
+          if (
+            !validation.missingOrInvalidFields.includes('frontmatter-missing')
+          ) {
+            debugLogger.warn(
+              'Managed auto-memory forget skipped file with malformed frontmatter:',
+              { filePath },
+            );
+            return;
+          }
+          // Genuinely no frontmatter — delete the whole file.
           await prepareCommit();
           await fs.unlink(trusted);
           removedEntries.push(...fileMatches);
@@ -665,9 +680,12 @@ export async function forgetManagedAutoMemoryMatches(
           const heading = getAutoMemoryBodyHeading(rawBody);
           const newBody = renderAutoMemoryBody(heading, kept);
           options.abortSignal?.throwIfAborted();
+          const rewritten = `---\n${frontmatter}\n---\n\n${newBody}\n`;
           await atomicWriteFile(
             trusted,
-            `---\n${frontmatter}\n---\n\n${newBody}\n`,
+            lineEnding === '\r\n'
+              ? rewritten.replace(/\n/g, '\r\n')
+              : rewritten,
             {
               encoding: 'utf-8',
               noFollow: scope === 'project',

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import type {
   DaemonEvent,
   HookExecutionEntry,
@@ -120,8 +120,17 @@ function hookLifecycleEvent(
 async function openFixture(
   page: Page,
   baseURL: string,
-  failNextPage = false,
-  reply: 'final' | 'prompt-only' | 'intermediate' = 'final',
+  {
+    failNextPage = false,
+    reply = 'final',
+    language = 'en',
+    hostManageButton,
+  }: {
+    failNextPage?: boolean;
+    reply?: 'final' | 'prompt-only' | 'intermediate';
+    language?: string;
+    hostManageButton?: boolean;
+  } = {},
 ) {
   const user = {
     ...userTextEvent('Inspect these hook executions.', { id: 1 }),
@@ -156,7 +165,8 @@ async function openFixture(
   });
   scenario.capabilities.features.push('session_attachments');
   const daemon = await installMockDaemon(page, scenario, { baseURL });
-  let total = 55;
+  const embedded = hostManageButton !== undefined;
+  let total = embedded ? 6 : 55;
   let failed = false;
   const reads: URL[] = [];
   await page.route('**/session/*/turns/*/hooks*', async (route) => {
@@ -194,7 +204,16 @@ async function openFixture(
       },
     });
   });
-  await page.goto(`/session/${sessionId}?language=en`);
+  await page.goto(
+    embedded
+      ? `/e2e/message-navigation-harness.html?${new URLSearchParams({
+          sessionId,
+          workspaceCwd: scenario.workspaceCwd,
+          language,
+          showHookStatisticsManageButton: String(hostManageButton),
+        })}`
+      : `/session/${sessionId}?language=${language}`,
+  );
   await daemon.sse.waitForConnection(sessionId);
   await daemon.sendEvent(
     replayCompleteEvent({ sessionId, replayedCount: events.length }),
@@ -213,6 +232,78 @@ async function openFixture(
   };
 }
 
+test('Chinese hook counts stay closer to their own labels', async ({
+  page,
+}, testInfo) => {
+  await openFixture(page, String(testInfo.project.use.baseURL), {
+    language: 'zh-CN',
+  });
+  const trigger = page.getByRole('button', { name: '钩子统计', exact: true });
+  await trigger.hover();
+  await expect(page.getByRole('tooltip')).toContainText(
+    '执行 55 次 · 拦截 1 次 · 失败 1 次 · 总耗时 530 ms',
+  );
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '钩子统计' });
+  await expect(dialog.locator('dt')).toHaveText([
+    '执行',
+    '拦截',
+    '失败',
+    '总耗时',
+  ]);
+  await expect(dialog.locator('dd')).toHaveText([
+    '55 次',
+    '1 次',
+    '1 次',
+    '530 ms',
+  ]);
+  await expect(dialog.getByText('已拦截')).toBeVisible();
+  const gaps = await dialog.locator('dt, dd').evaluateAll((nodes) => {
+    const [runs, count, blocked] = nodes.map((node) =>
+      node.getBoundingClientRect(),
+    );
+    return { own: count.left - runs.right, next: blocked.left - count.right };
+  });
+  expect(gaps.own).toBeLessThan(gaps.next);
+});
+
+for (const show of [true, false]) {
+  test(`host can ${show ? 'show' : 'hide'} Manage hooks in the statistics footer`, async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, String(testInfo.project.use.baseURL), {
+      language: 'zh-CN',
+      hostManageButton: show,
+    });
+    await page
+      .getByRole('button', { name: '钩子统计', exact: true })
+      .press('Enter');
+    const dialog = page.getByRole('dialog', { name: '钩子统计' });
+    await expect(
+      dialog.getByText('Named hook 06', { exact: true }),
+    ).toBeVisible();
+    const manageButton = dialog.getByRole('button', {
+      name: '管理 Hooks',
+      exact: true,
+    });
+    if (show) {
+      await expect(manageButton).toBeInViewport();
+    } else {
+      await expect(manageButton).toHaveCount(0);
+    }
+    await dialog.screenshot({
+      animations: 'disabled',
+      path: testInfo.outputPath(
+        show ? 'manage-hooks-shown.png' : 'manage-hooks-hidden.png',
+      ),
+    });
+    await dialog.getByRole('button', { name: /Named hook 03/ }).click();
+    await expect(
+      dialog.getByRole('button', { name: '禁用此 Hook' }),
+    ).toBeVisible();
+  });
+}
+
 for (const theme of ['light', 'dark']) {
   test(`hook statistics compact hover, focus, frozen pages and retry (${theme})`, async ({
     page,
@@ -225,7 +316,9 @@ for (const theme of ['light', 'dark']) {
     const fixture = await openFixture(
       page,
       String(testInfo.project.use.baseURL),
-      true,
+      {
+        failNextPage: true,
+      },
     );
     const trigger = page.getByRole('button', {
       name: 'Hook statistics',
@@ -476,7 +569,7 @@ test('keeps completed hook statistics available during a later attachment upload
     await composer.locator('[data-web-shell-composer-submit]').click();
     await upload;
     await expect(list.getByText(/^Processing/)).toBeVisible();
-    await expect(list.getByText(prompt, { exact: true })).toHaveCount(0);
+    await expect(list.getByText(prompt, { exact: true })).toBeVisible();
     await reply.hover();
     await expect(hook).toBeVisible();
   } finally {
@@ -488,12 +581,9 @@ test('prompt hook statistics stays clickable above message actions', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await openFixture(
-    page,
-    String(testInfo.project.use.baseURL),
-    false,
-    'prompt-only',
-  );
+  await openFixture(page, String(testInfo.project.use.baseURL), {
+    reply: 'prompt-only',
+  });
   await page
     .getByText('Inspect these hook executions.', { exact: true })
     .hover();
@@ -517,12 +607,9 @@ test('intermediate Hook statistics leaves the next tool row clickable @smoke', a
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await openFixture(
-    page,
-    String(testInfo.project.use.baseURL),
-    false,
-    'intermediate',
-  );
+  await openFixture(page, String(testInfo.project.use.baseURL), {
+    reply: 'intermediate',
+  });
   const reply = page.getByText(intermediateReply, { exact: true });
   const hook = page.getByRole('button', {
     name: 'Hook statistics',
