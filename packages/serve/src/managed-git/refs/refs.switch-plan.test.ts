@@ -906,20 +906,25 @@ it('refuses legacy crlf and ident blobs that check out dirty', async () => {
   expect(git('branch', '--show-current')).toBe('main');
 });
 
-it('keeps windows-only rule aliases as ordinary files off Windows', async () => {
-  if (process.platform === 'win32') return;
-  git('config', 'core.ignorecase', 'true');
+it('folds rule-name alias spellings when the volume may normalise them', async () => {
+  // `yes` is a valid boolean spelling Git honours; the engine must too.
+  git('config', 'core.ignorecase', 'yes');
   git('switch', '-qc', 'dot-attributes');
   writeFileSync(join(root, '.gitattributes.'), '*.txt text\n');
   git('add', '.gitattributes.');
   git('commit', '-qm', 'dot attributes');
   git('switch', '-q', 'main');
 
-  await prepareAndSwitch('dot-attributes');
-  expect(readFileSync(join(root, '.gitattributes.'), 'utf8')).toBe(
-    '*.txt text\n',
-  );
-  expect(git('branch', '--show-current')).toBe('dot-attributes');
+  const input: Input = {
+    operation: 'switchBranch',
+    name: 'dot-attributes',
+    ...(await guard()),
+  };
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
 });
 
 it('screens blobs under a bare eol attribute that implies text', async () => {
@@ -946,6 +951,26 @@ it('screens blobs under a bare eol attribute that implies text', async () => {
     plan(ctx(), { phase: 'prepare', input: crlf }),
   ).rejects.toMatchObject({ status: 409 });
   await expect(run(ctx(), crlf)).rejects.toMatchObject({ status: 409 });
+
+  // An explicit eol normalises even a blob Git would otherwise call binary.
+  git('switch', '-qc', 'eol-nul');
+  git(
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    `100644,${rawBlob('\0#!/bin/sh\r\necho hi\r\n')},nul.sh`,
+  );
+  git('commit', '-qm', 'nul shell');
+  git('switch', '-q', 'main');
+  const nul: Input = {
+    operation: 'switchBranch',
+    name: 'eol-nul',
+    ...(await guard()),
+  };
+  await expect(
+    plan(ctx(), { phase: 'prepare', input: nul }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(run(ctx(), nul)).rejects.toMatchObject({ status: 409 });
   expect(git('branch', '--show-current')).toBe('main');
 
   git('switch', '-qc', 'eol-lf');
@@ -959,36 +984,31 @@ it('screens blobs under a bare eol attribute that implies text', async () => {
   );
 });
 
-it('treats windows alias spellings as private path segments', () => {
+it('treats alias spellings of runtime names as private path segments', () => {
   for (const name of [
     '.git',
     '.GIT',
+    '.git.',
+    '.git ',
+    '.git:stream',
     '.qwen-child-workspaces',
+    '.qwen-child-workspaces.',
     '.qwen-managed-worktrees',
     '.qwen-managed-notes.txt',
   ])
     expect(isPrivatePathSegment(name)).toBe(true);
+  // 8.3 short names are a Windows filesystem spelling only.
+  for (const name of ['GIT~1', 'git~7'])
+    expect(isPrivatePathSegment(name)).toBe(false);
+  for (const name of ['GIT~1', 'git~7'])
+    expect(isPrivatePathSegment(name, 'win32')).toBe(true);
   for (const name of [
-    '.git.',
-    '.git:stream',
-    'GIT~1',
-    'git~7',
-    '.qwen-child-workspaces.',
     '.gitattributes',
     '.gitignore',
     'notes.txt',
     '.qwen-managed',
   ])
     expect(isPrivatePathSegment(name)).toBe(false);
-  for (const name of [
-    '.git.',
-    '.git ',
-    '.git:stream',
-    'GIT~1',
-    'git~7',
-    '.qwen-child-workspaces.',
-  ])
-    expect(isPrivatePathSegment(name, 'win32')).toBe(true);
   for (const name of ['.gitattributes.', '.gitignore ', 'notes.txt'])
     expect(isPrivatePathSegment(name, 'win32')).toBe(false);
 });
@@ -1022,4 +1042,30 @@ it('does not count binary blobs against the conversion budget', async () => {
   await prepareAndSwitch('binaries');
   expect(readFileSync(join(root, 'b69.bin')).length).toBeGreaterThan(0);
   expect(git('status', '--porcelain=v1')).toBe('');
+});
+
+it('honours every boolean spelling of core.autocrlf', async () => {
+  // `yes` must be read as true, or a CRLF blob without attributes slips past
+  // the screen and the checkout lands dirty.
+  git('config', 'core.autocrlf', 'yes');
+  git('switch', '-qc', 'autocrlf-yes');
+  git(
+    'update-index',
+    '--add',
+    '--cacheinfo',
+    `100644,${rawBlob('a\r\nb\r\n')},plain.txt`,
+  );
+  git('commit', '-qm', 'crlf blob');
+  git('switch', '-q', 'main');
+
+  const input: Input = {
+    operation: 'switchBranch',
+    name: 'autocrlf-yes',
+    ...(await guard()),
+  };
+  await expect(plan(ctx(), { phase: 'prepare', input })).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
+  expect(git('branch', '--show-current')).toBe('main');
 });

@@ -38,7 +38,9 @@ export function isPrivatePathSegment(
     name.startsWith('.qwen-managed-');
   const lower = segment.toLowerCase();
   if (own(lower)) return true;
-  if (platform !== 'win32') return false;
+  // A volume or server may normalise these spellings onto the real name, so
+  // runtime-owned names are refused in every alias form, on every platform.
   const base = lower.split(':', 1)[0]!.replace(/[. ]+$/, '');
-  return own(base) || /^git~\d+$/.test(base);
+  if (own(base)) return true;
+  return platform === 'win32' && /^git~\d+$/.test(base);
 }

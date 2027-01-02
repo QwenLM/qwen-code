@@ -70,6 +70,11 @@ const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const treeEntry =
   /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/;
 const foldPath = (value: string) => value.normalize('NFD').toLowerCase();
+// Git accepts several spellings for a boolean config value.
+const truthy = (value: string | undefined) => {
+  const lower = (value ?? '').toLowerCase();
+  return lower === 'true' || lower === 'yes' || lower === 'on' || lower === '1';
+};
 // Bounds the per-path round-trip probe; a switch touching more genuinely
 // converting blobs than this is refused rather than admitted unverified.
 const MAX_CONVERTED_BLOBS = 64;
@@ -470,19 +475,20 @@ async function worker(
   }
 
   /**
-   * One-pass scan of the target blobs for a CR byte. A text-normalised blob
-   * holding CR is the only case where checkout and the clean filter disagree,
-   * so this keeps the expensive round trip off ordinary LF blobs.
+   * One-pass scan of target blobs recording, per path, whether it holds a CR
+   * byte and whether it looks binary (NUL in the first 8 KiB, like Git). The
+   * caller decides which combination is dangerous for that path's attributes.
    */
-  async function blobsWithCr(targetOid: string, paths: string[]) {
-    const risky = new Set<string>();
+  async function scanBlobs(targetOid: string, paths: string[]) {
+    const flags = new Map<string, { cr: boolean; nul: boolean }>();
     const child = spawn('git', [...gitArgs, 'cat-file', '--batch'], {
       ...gitOptions,
       stdio: ['pipe', 'pipe', 'ignore'],
     });
     const stdout = child.stdout;
     const stdin = child.stdin;
-    if (!stdout || !stdin) return new Set(paths);
+    if (!stdout || !stdin)
+      return new Map(paths.map((path) => [path, { cr: true, nul: false }]));
     let pending: Buffer = Buffer.alloc(0);
     let body = -1;
     let left = 0;
@@ -493,10 +499,14 @@ async function worker(
     let scanned = 0;
     let overflow = false;
     let valid = true;
-    // Git treats a blob as binary when the first 8 KiB hold a NUL byte.
-    const finish = (riskyNow: boolean) => {
-      if (index < paths.length && (riskyNow || overflow))
-        risky.add(paths[index]!);
+    const finish = (failed = false) => {
+      const path = paths[index];
+      if (path !== undefined)
+        flags.set(path, {
+          // A failed or oversized read is treated as dangerous in both modes.
+          cr: failed || overflow || cr,
+          nul: failed || overflow ? false : nul,
+        });
       index++;
       body = -1;
       left = 0;
@@ -544,8 +554,7 @@ async function worker(
           left -= take;
         }
         if (left > 0) return;
-        // A CR in a binary blob is ordinary content, not a line ending.
-        finish(cr && !nul);
+        finish();
       }
     });
     child.on('error', () => {
@@ -555,14 +564,13 @@ async function worker(
     stdin.end();
     const [code] = await once(child, 'close');
     requireState(code === 0 && valid && index === paths.length);
-    return risky;
+    return flags;
   }
 
   async function checkConvertedBlobs(
     targetOid: string,
     paths: string[],
     autocrlf: string,
-    eol: string,
   ) {
     if (!paths.length) return;
     const listing = await rawGit(
@@ -570,10 +578,10 @@ async function worker(
       Buffer.from(paths.map((path) => `${path}\0`).join('')),
     );
     const fields = listing.toString('utf8').split('\0');
-    // `eol` alone still enables end-of-line conversion, and the literal
-    // `text=false` falls back to core.autocrlf; only an unset `text` means
-    // binary and disables conversion for good.
-    const textish = new Set<string>();
+    // `text` set or a bare `eol` normalise every time (no content check), which
+    // is different from `text=auto`/core.autocrlf, where Git skips binaries.
+    const explicit = new Set<string>();
+    const autoText = new Set<string>();
     const binary = new Set<string>();
     const risky = new Set<string>();
     for (let i = 0; i + 2 < fields.length && fields[i]; i += 3) {
@@ -582,9 +590,13 @@ async function worker(
       const value = fields[i + 2]!;
       if (name === 'text') {
         if (value === 'unset') binary.add(path);
-        else if (value !== 'unspecified') textish.add(path);
+        else if (value === 'set' || value === 'true') explicit.add(path);
+        else if (value === 'auto') autoText.add(path);
+        else if (value !== 'unspecified') autoText.add(path);
       } else if (name === 'eol') {
-        if (value === 'lf' || value === 'crlf') textish.add(path);
+        if (value === 'lf' || value === 'crlf') {
+          if (!autoText.has(path)) explicit.add(path);
+        }
       } else if (
         (name === 'filter' ||
           name === 'working-tree-encoding' ||
@@ -595,21 +607,37 @@ async function worker(
       )
         risky.add(path);
     }
-    // Conversions only flip bytes for text-ish blobs; when core.autocrlf could
-    // apply to anything, every changed blob is screened and the batch scan
-    // itself sorts out the binary ones.
-    const forced =
-      autocrlf === 'true' || autocrlf === 'input' || eol === 'crlf';
+    // core.autocrlf only decides the default action for paths with no text-ish
+    // attribute, and that action is the auto one.
+    const forced = autocrlf === 'true' || autocrlf === 'input';
     const scanned: string[] = [];
+    const modes = new Map<string, 'explicit' | 'auto'>();
     for (const path of paths) {
-      if (!forced && (binary.has(path) || !textish.has(path))) continue;
+      if (binary.has(path)) continue;
+      const mode = explicit.has(path)
+        ? 'explicit'
+        : autoText.has(path) || forced
+          ? 'auto'
+          : undefined;
+      if (!mode) continue;
       // `cat-file --batch` is line oriented, so an embedded newline has to be
       // probed through argv instead of the batch scan.
       if (path.includes('\n')) risky.add(path);
-      else scanned.push(path);
+      else {
+        scanned.push(path);
+        modes.set(path, mode);
+      }
     }
-    if (scanned.length)
-      for (const path of await blobsWithCr(targetOid, scanned)) risky.add(path);
+    if (scanned.length) {
+      const flags = await scanBlobs(targetOid, scanned);
+      for (const path of scanned) {
+        const flag = flags.get(path);
+        if (!flag?.cr) continue;
+        // Only the auto action consults Git's binary heuristic; explicit text
+        // normalises a NUL-bearing blob just the same.
+        if (modes.get(path) === 'explicit' || !flag.nul) risky.add(path);
+      }
+    }
     requireState(risky.size <= MAX_CONVERTED_BLOBS);
     for (const path of risky) {
       deadline.throwIfAborted();
@@ -634,7 +662,7 @@ async function worker(
     fromOid: string,
     toOid: string,
     ignoreCase: boolean,
-    conversion: { autocrlf: string; eol: string },
+    autocrlf: string,
   ) {
     if (fromOid === toOid) return;
     const diff = await git(
@@ -666,15 +694,13 @@ async function worker(
           filePath.length > 0,
       );
       const base = filePath.slice(filePath.lastIndexOf('/') + 1);
-      // Windows resolves `.gitignore.`, `.gitignore ` and `x:.gitignore` to the
-      // same file; other platforms keep those as distinct names.
+      // A case-insensitive volume (or a server that normalises names) can map
+      // `.gitignore.`, `.gitignore ` and `x:.gitignore` onto the real rule file,
+      // so those spellings are folded whenever the repository is insensitive.
       const folded = base.toLowerCase();
-      const rule =
-        ignoreCase && process.platform === 'win32'
-          ? folded.split(':', 1)[0]!.replace(/[. ]+$/, '')
-          : ignoreCase
-            ? folded
-            : base;
+      const rule = ignoreCase
+        ? folded.split(':', 1)[0]!.replace(/[. ]+$/, '')
+        : base;
       if (rule === '.gitignore') ignoreRules = true;
       else if (rule === '.gitattributes') attributes = true;
       if (status === 'A') added.push(filePath);
@@ -686,12 +712,7 @@ async function worker(
     // hazards are decided here so prepare never predicts a clean worktree.
     requireState(!attributes);
     if (ignoreRules) requireState(await noIgnoredFiles());
-    await checkConvertedBlobs(
-      toOid,
-      changed,
-      conversion.autocrlf,
-      conversion.eol,
-    );
+    await checkConvertedBlobs(toOid, changed, autocrlf);
     if (!added.length) return;
     const deletedByFold = new Map<string, string[]>();
     if (ignoreCase) {
@@ -1110,7 +1131,7 @@ async function worker(
         );
         requireState(target.oid === targetOid);
         const ignoreCase =
-          settings.get('core.ignorecase')?.toLowerCase() === 'true' ||
+          truthy(settings.get('core.ignorecase')) ||
           process.platform === 'darwin' ||
           process.platform === 'win32';
         // Symlink and runtime-private entries are refused on both sides: the
@@ -1140,10 +1161,19 @@ async function worker(
         requireState(
           status.clean && (!before || before.files === status.digest),
         );
-        await checkSwitchGuards(head, targetOid, ignoreCase, {
-          autocrlf: (settings.get('core.autocrlf') ?? '').toLowerCase(),
-          eol: (settings.get('core.eol') ?? '').toLowerCase(),
-        });
+        const autocrlfValue = (
+          settings.get('core.autocrlf') ?? ''
+        ).toLowerCase();
+        await checkSwitchGuards(
+          head,
+          targetOid,
+          ignoreCase,
+          autocrlfValue === 'input'
+            ? 'input'
+            : truthy(autocrlfValue)
+              ? 'true'
+              : '',
+        );
         await recheck();
         await checkBranchPaths();
         requireState(
