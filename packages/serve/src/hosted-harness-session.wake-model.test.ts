@@ -306,14 +306,20 @@ describe('the model of a Turn the Harness starts itself', () => {
     const { session } = wakeDeps.last as { session: HostedSession };
     const prompt = [{ type: 'text', text: 'hello' }];
     const promptId = randomUUID();
-    await headers(supertest(server!).post(`/session/${SESSION_ID}/prompt`))
-      .set('X-Qwen-Client-Id', clientId)
-      .send({
-        prompt,
-        promptId,
-        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
-      })
-      .expect(202);
+    // The journal shows the first Turn as settled shortly before the Session
+    // takes a prompt again.
+    await vi.waitFor(
+      () =>
+        headers(supertest(server!).post(`/session/${SESSION_ID}/prompt`))
+          .set('X-Qwen-Client-Id', clientId)
+          .send({
+            prompt,
+            promptId,
+            payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+          })
+          .expect(202),
+      { timeout: settleTimeoutMs(), interval: 50 },
+    );
     expect(await resultOf(promptId)).toMatchObject({ outcome: 'completed' });
     const replies = (await session.managed.sink.project()).filter(
       (record) => record.type === 'assistant',
