@@ -50,6 +50,7 @@ export function useManagedCreationModel(
       }
     | undefined
   >(undefined);
+  const presetsKey = presets.map(managedModelKey).sort().join('|');
   useEffect(() => {
     if (!preferences) {
       setState(undefined);
@@ -112,7 +113,7 @@ export function useManagedCreationModel(
       unsubscribe?.();
       request?.abort();
     };
-  }, [preferences, workspaceId, retryCount]);
+  }, [preferences, workspaceId, retryCount, presetsKey]);
 
   const current =
     state &&

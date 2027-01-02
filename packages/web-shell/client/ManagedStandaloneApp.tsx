@@ -589,6 +589,16 @@ function ManagedGatewaySurface({
     [options],
   );
   const browser = useBrowserAppearance();
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const before = url.search;
+    url.searchParams.delete('theme');
+    url.searchParams.delete('language');
+    url.searchParams.delete('lang');
+    if (url.search !== before) {
+      window.history.replaceState(window.history.state, '', url);
+    }
+  }, []);
   const { enabled: careMode } = useCareMode();
   const [chosenLanguage, setChosenLanguage] = useState<WebShellLanguage>();
   const activeLanguage = chosenLanguage ?? language;

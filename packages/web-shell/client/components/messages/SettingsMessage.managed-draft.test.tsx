@@ -66,6 +66,7 @@ type RenderOptions = {
     scope?: 'user' | 'workspace';
   }) => void;
   workspaceControl?: ReactNode;
+  workspaceDirectoriesSection?: ReactNode;
   registerCloseGuard?: (
     guard: ((action: () => void, onCancel?: () => void) => void) | null,
   ) => void;
@@ -122,6 +123,7 @@ async function renderManagedSettings(options: RenderOptions = {}) {
           focusRequest={merged.focusRequest}
           onNavigationChange={merged.onNavigationChange}
           workspaceControl={merged.workspaceControl}
+          workspaceDirectoriesSection={merged.workspaceDirectoriesSection}
           registerCloseGuard={merged.registerCloseGuard}
           onLanguageChange={noop}
           onOutputLanguageChange={noop}
@@ -472,6 +474,29 @@ describe('SettingsMessage managed model default draft guard', () => {
     });
     expect(indicator(container)).not.toBeNull();
     expect(modelSelect(container)?.textContent).toContain('Beta');
+  });
+  it('restores the previous scope when a deferred guard targets a workspace-only category', async () => {
+    const onNavigationChange = vi.fn();
+    const { container, rerender } = await renderManagedSettings({
+      initialCategory: 'Model',
+      initialScope: 'user',
+      onNavigationChange,
+    });
+    await chooseModel(container, 'Beta');
+    await rerender({
+      initialCategory: 'Workspace',
+      initialScope: 'workspace',
+      workspaceDirectoriesSection: <div />,
+      onNavigationChange,
+    });
+    const dialog = alertDialog();
+    expect(dialog).not.toBeNull();
+    act(() => buttonIn(dialog!, 'Continue editing').click());
+    expect(alertDialog()).toBeNull();
+    expect(onNavigationChange).toHaveBeenCalledWith({
+      category: 'Model',
+      scope: 'user',
+    });
   });
   it('clears the close guard when SettingsMessage unmounts', async () => {
     const registerCloseGuard =

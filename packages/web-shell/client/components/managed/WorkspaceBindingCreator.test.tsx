@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +22,6 @@ import { managedModelKey } from './use-managed-creation-model';
 import * as pendingStorage from './managed-pending-storage';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
-
 const editorMocks = vi.hoisted(() => ({
   props: undefined as
     | ComponentProps<(typeof import('../ChatEditor'))['ChatEditor']>
@@ -32,7 +30,6 @@ const editorMocks = vi.hoisted(() => ({
   setText: vi.fn(),
   getText: vi.fn(() => ''),
 }));
-
 vi.mock('../ChatEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   const { WorkspaceSelector } = await import('../WorkspaceSelector');
@@ -74,14 +71,12 @@ vi.mock('../ChatEditor', async () => {
     }),
   };
 });
-
 const workspace = {
   workspaceId: 'ws-a',
   displayName: 'A',
   state: 'active',
   canCreateSession: true,
 };
-
 describe('WorkspaceBindingCreator', () => {
   let container: HTMLDivElement;
   const modelKey = (agentId: string, modelId: string) =>
@@ -96,11 +91,9 @@ describe('WorkspaceBindingCreator', () => {
   let onWorkspaceCreated: ReturnType<typeof vi.fn>;
   let provider: ManagedAgentProvider;
   let creationSkills: ManagedCreationSkillsSource | undefined;
-
   async function flush() {
     for (let index = 0; index < 8; index++) await Promise.resolve();
   }
-
   async function render(
     interactive = true,
     strict = false,
@@ -132,7 +125,6 @@ describe('WorkspaceBindingCreator', () => {
     });
     await act(flush);
   }
-
   async function click(label: string) {
     const button = [...document.querySelectorAll('button')].find(
       (item) => item.textContent === label,
@@ -143,7 +135,6 @@ describe('WorkspaceBindingCreator', () => {
       await flush();
     });
   }
-
   async function chooseWorkspace(label: string) {
     await act(async () => {
       container
@@ -156,7 +147,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(option).toBeDefined();
     await act(async () => option!.click());
   }
-
   async function workspaceAction(label: string) {
     await act(async () => {
       container
@@ -174,7 +164,6 @@ describe('WorkspaceBindingCreator', () => {
       await flush();
     });
   }
-
   async function expectWorkingDirectory(value: string) {
     await workspaceAction('Working directory');
     expect(
@@ -182,7 +171,6 @@ describe('WorkspaceBindingCreator', () => {
     ).toBe(value);
     await click('cancel');
   }
-
   beforeEach(() => {
     creationSkills = undefined;
     vi.clearAllMocks();
@@ -223,19 +211,16 @@ describe('WorkspaceBindingCreator', () => {
     document.body.appendChild(container);
     root = createRoot(container);
   });
-
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
     vi.useRealTimers();
   });
-
   const remoteWorkspace = {
     ...workspace,
     workspaceId: 'ws-remote',
     displayName: 'Remote project',
   };
-
   it.each([
     { handoffAgent: 'agent-b', presetAgents: ['agent-a', 'agent-b'] },
     { handoffAgent: 'agent-a', presetAgents: ['agent-b'] },
@@ -275,7 +260,6 @@ describe('WorkspaceBindingCreator', () => {
       expect(onCreated).not.toHaveBeenCalled();
     },
   );
-
   it('keeps a lost Workspace grant behind the existing admission controls for handoff drafts', async () => {
     const createSession = directCreation();
     vi.mocked(provider.workspaceBinding!.get).mockRejectedValue(
@@ -303,7 +287,6 @@ describe('WorkspaceBindingCreator', () => {
     expect(createSession).not.toHaveBeenCalled();
     expect(createEmpty).not.toHaveBeenCalled();
   });
-
   function enableRegistration() {
     const registration = {
       listNodes: vi.fn().mockResolvedValue({
@@ -337,7 +320,6 @@ describe('WorkspaceBindingCreator', () => {
     vi.mocked(provider.workspaceBinding.get).mockResolvedValue(remoteWorkspace);
     return registration;
   }
-
   async function typeInput(id: string, value: string) {
     await act(async () => {
       const input = document.getElementById(id) as HTMLInputElement;
@@ -348,7 +330,6 @@ describe('WorkspaceBindingCreator', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
-
   async function openRegistration(direct = false) {
     if (direct)
       await act(async () => editorMocks.props!.onOpenExistingWorkspace!());

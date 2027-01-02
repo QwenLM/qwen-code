@@ -556,9 +556,7 @@ export function SettingsMessage({
         pendingCategoryGuardRef.current = {
           action: apply,
           target: initialCategory,
-          scopeToRestore:
-            carriedScope ??
-            (changesScope ? scopeBeforeNavigationRef.current : undefined),
+          scopeToRestore: carriedScope ?? scopeBeforeNavigationRef.current,
         };
         scopeBeforeNavigationRef.current = undefined;
         guardNavigation(apply, cancelPrompt);

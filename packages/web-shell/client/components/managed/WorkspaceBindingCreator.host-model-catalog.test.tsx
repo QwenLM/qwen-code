@@ -12,7 +12,6 @@ import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { managedModelKey } from './use-managed-creation-model';
 const k = (agentId: string, modelId?: string) =>
   managedModelKey({ agentId, modelId });
-
 const editorMocks = vi.hoisted(() => ({
   props: undefined as
     | ComponentProps<(typeof import('../ChatEditor'))['ChatEditor']>
@@ -21,7 +20,6 @@ const editorMocks = vi.hoisted(() => ({
   setText: vi.fn(),
   getText: vi.fn(() => ''),
 }));
-
 vi.mock('../ChatEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
@@ -43,14 +41,12 @@ vi.mock('../ChatEditor', async () => {
     }),
   };
 });
-
 const workspace = {
   workspaceId: 'ws-a',
   displayName: 'A',
   state: 'active',
   canCreateSession: true,
 };
-
 function makeProvider(overrides?: {
   modelPresets?: NonNullable<
     ManagedAgentProvider['workspaceBinding']
@@ -62,8 +58,12 @@ function makeProvider(overrides?: {
     ManagedAgentProvider['workspaceBinding']
   >['createSession'];
   getSession?: ManagedAgentProvider['getSession'];
+  modelPreferences?: ManagedAgentProvider['modelPreferences'];
 }): ManagedAgentProvider {
   return {
+    ...(overrides?.modelPreferences
+      ? { modelPreferences: overrides.modelPreferences }
+      : {}),
     storageKey: 'host:scope:qwen-code:workspace-v1',
     canCancel: false,
     workspaceBinding: {
@@ -121,11 +121,9 @@ function makeProvider(overrides?: {
     },
   };
 }
-
 describe('WorkspaceBindingCreator dynamic host model catalog', () => {
   let container: HTMLDivElement;
   let root: Root;
-
   beforeEach(() => {
     vi.clearAllMocks();
     editorMocks.props = undefined;
@@ -134,16 +132,13 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
     document.body.appendChild(container);
     root = createRoot(container);
   });
-
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
   });
-
   async function flush() {
     for (let i = 0; i < 10; i++) await Promise.resolve();
   }
-
   async function renderCreator(
     provider: ManagedAgentProvider,
     onCreated = vi.fn(),
@@ -165,12 +160,10 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
     await act(flush);
     return onCreated;
   }
-
   it('populates availableModels from session-options/query catalog when boot modelPresets is empty', async () => {
     const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-1' });
     const provider = makeProvider({ createSession });
     const onCreated = await renderCreator(provider);
-
     const ma = k('qwen-code', 'model-a-128k');
     const mb = k('qwen-code', 'model-b-32k');
     expect(editorMocks.props?.availableModels).toEqual([
@@ -178,7 +171,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       { id: ma, hostModelId: 'model-a-128k', label: 'Model A (128K)' },
       { id: mb, hostModelId: 'model-b-32k', label: 'Model B (32K)' },
     ]);
-
     await act(async () => {
       editorMocks.props!.onSelectModel!(mb);
       await flush();
@@ -188,7 +180,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       await flush();
     });
     await act(flush);
-
     expect(createSession).toHaveBeenCalledWith(
       expect.objectContaining({
         agentId: 'qwen-code',
@@ -199,7 +190,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
     );
     expect(onCreated).toHaveBeenCalledWith('session-1', 'ws-a');
   });
-
   it('reconciles selectedModel when live catalog replaces a withdrawn boot modelPreset', async () => {
     const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-1' });
     const getSession = vi.fn().mockResolvedValue({
@@ -218,7 +208,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       getSession,
     });
     const onCreated = await renderCreator(provider);
-
     expect(editorMocks.props?.currentModel).toBe(
       k('qwen-code', 'model-a-128k'),
     );
@@ -227,7 +216,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       await flush();
     });
     await act(flush);
-
     expect(createSession).toHaveBeenCalledWith(
       expect.objectContaining({
         agentId: 'qwen-code',
@@ -237,7 +225,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
     );
     expect(onCreated).toHaveBeenCalledWith('session-1', 'ws-a');
   });
-
   it('keeps namespaced catalog models that reuse default or other-agent ids', async () => {
     const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-2' });
     const getSession = vi.fn().mockResolvedValue({
@@ -267,7 +254,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       getSession,
     });
     await renderCreator(provider);
-
     const ids = editorMocks.props!.availableModels!.map((m) => m.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual([
@@ -277,7 +263,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       k('qwen-code', 'model-c'),
       k('other-agent', 'shared-id'),
     ]);
-
     await act(async () => {
       editorMocks.props!.onSelectModel!(k('other-agent', 'shared-id'));
       await flush();
@@ -287,7 +272,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       await flush();
     });
     await act(flush);
-
     expect(createSession).toHaveBeenCalledWith(
       expect.objectContaining({
         agentId: 'other-agent',
@@ -296,7 +280,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       expect.any(Object),
     );
   });
-
   it('refreshes options when creation fails with 400 unsupported_model and discovers catalog when starting on another agent', async () => {
     const getSessionOptions = vi
       .fn()
@@ -324,9 +307,25 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
           'Model removed',
         ),
       );
-    const provider = makeProvider({ getSessionOptions, createSession });
+    const queryPreferences = vi
+      .fn<NonNullable<ManagedAgentProvider['modelPreferences']>['query']>()
+      .mockResolvedValueOnce({
+        models: [
+          { modelId: 'model-a', label: 'Model A' },
+          { modelId: 'model-stale', label: 'Model Stale' },
+        ],
+        user: { modelId: 'model-a' },
+      })
+      .mockResolvedValueOnce({
+        models: [{ modelId: 'model-a', label: 'Model A' }],
+        user: { modelId: 'model-a' },
+      });
+    const provider = makeProvider({
+      getSessionOptions,
+      createSession,
+      modelPreferences: { query: queryPreferences, update: vi.fn() },
+    });
     await renderCreator(provider);
-
     await act(async () => {
       editorMocks.props!.onSelectModel!(k('qwen-code', 'model-stale'));
       await flush();
@@ -336,13 +335,12 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       await flush();
     });
     await act(flush);
-
     expect(getSessionOptions).toHaveBeenCalledTimes(2);
+    expect(queryPreferences).toHaveBeenCalledTimes(2);
     expect(editorMocks.props?.availableModels?.map((m) => m.id)).toEqual([
       k('qwen-code'),
       k('qwen-code', 'model-a'),
     ]);
-
     // Clean unmount + render with initial preset on another agent.
     await act(async () => root.unmount());
     root = createRoot(container);
@@ -371,7 +369,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       k('qwen-code', 'model-live'),
     );
   });
-
   it('rejects malformed options.models with duplicate modelIds or blank labels', async () => {
     const provider = makeProvider({
       getSessionOptions: vi.fn().mockResolvedValue({
@@ -386,7 +383,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
     });
     await renderCreator(provider);
     expect(container.textContent).toContain('unsupported approval modes');
-
     await act(async () => root.unmount());
     root = createRoot(container);
     const blankLabelProvider = makeProvider({
@@ -400,7 +396,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
     await renderCreator(blankLabelProvider);
     expect(container.textContent).toContain('unsupported approval modes');
   });
-
   it('suppresses revoked boot modelPresets when live session-options reports an authoritative empty catalog', async () => {
     const createSession = vi.fn().mockResolvedValue({ sessionId: 'session-3' });
     const getSession = vi.fn().mockResolvedValue({
@@ -424,7 +419,6 @@ describe('WorkspaceBindingCreator dynamic host model catalog', () => {
       getSession,
     });
     await renderCreator(provider);
-
     expect(editorMocks.props?.availableModels?.map((m) => m.id)).toEqual([
       k('qwen-code'),
     ]);
