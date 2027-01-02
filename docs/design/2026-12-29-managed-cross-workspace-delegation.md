@@ -689,6 +689,6 @@ These extensions wait for a concrete need:
 - **Narrowing a single Turn.** Slice 2 refuses instead (§4.10).
 - **Telling A about a failed `sent` delegation.** The daemon does this. Here a failure
   has no result to accept, so it would need its own notification record.
-- **Showing A's reply to a `sent` result.** Turns that a wake starts are not part of the
-  public event stream, for loops and background agents as well, so the Web Shell does
-  not show the reply. It shows the finished Task and the target Session.
+- **Showing A's reply to a `sent` result.** Done for the public event stream, for loops
+  and background agents as well:
+  [Replies of Turns that the Hosted Harness starts itself](2027-01-01-managed-wake-turn-replies.md).

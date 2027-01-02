@@ -219,6 +219,7 @@ export interface ComputeNodesMessages {
   errActorRequired: string;
   errNetwork: string;
   errGatewayRequestFailed: string;
+  errGatewayUnavailable: string;
   errTimeout: string;
 }
 
@@ -520,6 +521,8 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   errNetwork: 'Could not reach the worker gateway.',
   errGatewayRequestFailed:
     'The worker gateway could not complete the request. Please try again.',
+  errGatewayUnavailable:
+    'The worker gateway is not running. Start it and try again.',
   errTimeout: 'The worker gateway request timed out. Please try again.',
 };
 
@@ -803,6 +806,7 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   errActorRequired: '缺少租户或操作者身份请求头。',
   errNetwork: '无法连接到 Worker 网关。',
   errGatewayRequestFailed: 'Worker 网关未能完成请求，请重试。',
+  errGatewayUnavailable: 'Worker 网关未在运行，请启动后重试。',
   errTimeout: 'Worker 网关请求超时，请重试。',
 };
 
@@ -1087,6 +1091,7 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
   errActorRequired: '缺少租戶或操作者身份標頭。',
   errNetwork: '無法連線到 Worker 閘道。',
   errGatewayRequestFailed: 'Worker 閘道未能完成請求，請重試。',
+  errGatewayUnavailable: 'Worker 閘道未在執行，請啟動後重試。',
   errTimeout: 'Worker 閘道請求超時，請重試。',
 };
 
@@ -1162,6 +1167,8 @@ export function formatWorkerGatewayError(
         return copy.errTimeout;
       case 'worker_gateway_request_failed':
         return copy.errGatewayRequestFailed;
+      case 'worker_gateway_unavailable':
+        return copy.errGatewayUnavailable;
       default:
         return error.message || fallback || copy.loadFailed;
     }

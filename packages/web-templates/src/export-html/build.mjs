@@ -1057,7 +1057,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
 // 2,082,381 component CSS bytes. The forbidden-input guard passes and the
 // top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
-// Merging current main 60818e9acc366 + AUTO approval lifecycle/UI layers
+// The Managed Local worker-gateway unavailable copy adds four localized keys
+// (EN/ZH-CN/ZH-TW plus the mapping) to the transcript-inlined catalogs:
+// 2,205,817 injected JS bytes on this tree against 2,203,617 above (+2,200),
+// with the forbidden-input guard passing and third-party inputs unchanged.
+// Keep the 713 / 1,713 byte margins.
+// Merging current main aa83b40b8c68e + AUTO approval lifecycle/UI layers
 // measures 2,205,880 injected JS bytes on Linux Node 26.12.1 (component CSS
 // 2,087,050), with the forbidden-input guard passing and third-party top
 // inputs unchanged. Re-track with the same 713 / 1,713 margins.

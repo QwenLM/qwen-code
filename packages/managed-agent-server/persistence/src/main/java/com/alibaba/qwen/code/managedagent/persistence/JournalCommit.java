@@ -41,6 +41,7 @@ final class JournalCommit {
     private final JdbcManagedExtensionRecordStore extensionRecords;
     private final JdbcManagedActionStore actions;
     private final JournalCheckpointValidation checkpoints;
+    private final WakeReplyProjection wakeReplies;
 
     JournalCommit(JournalFencing fencing,
             JournalLifecycleAuthorization lifecycleAuthorization,
@@ -61,6 +62,7 @@ final class JournalCommit {
         this.extensionRecords = extensionRecords;
         this.actions = actions;
         this.checkpoints = new JournalCheckpointValidation(jdbc);
+        this.wakeReplies = new WakeReplyProjection(jdbc, extensionRecords.sessions());
     }
 
     CommitReceipt commit(String tenantId, String sessionId, String writerToken,
@@ -473,6 +475,7 @@ final class JournalCommit {
             toolResults.captureEvents(tenantId, request.workspaceId(), sessionId, revision, receiptEvents);
         }
         JdbcManagedUserMessageStore.capture(jdbc, tenantId, sessionId, applied.records());
+        wakeReplies.apply(tenantId, sessionId, records, reader);
         publishJournalAfterCommit(validated.recordBytes());
         var next = new JournalStoreRows.HeadRow(head.tenantId(), head.workspaceId(), head.sessionId(), head.state(),
                 head.activityDiagnostics() || activityDiagnostics, head.writerGeneration(), head.writerId(),
