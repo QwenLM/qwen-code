@@ -5,6 +5,7 @@ import {
   EXPANDED_TOOL_PAYLOAD_LENGTH,
   extractRawOutputText,
   formatJsonPayload,
+  formatTokenCount,
   formatToolDisplayName,
   getAgentCurrentToolHint,
   getExecSource,
@@ -1043,4 +1044,12 @@ it('truncates text without splitting surrogate pairs', () => {
   expect(truncateText(`${'a'.repeat(118)}😀tail`, 120)).toBe(
     `${'a'.repeat(118)}😀t...`,
   );
+});
+
+describe('formatTokenCount', () => {
+  it('moves to M when rounding reaches a million', () => {
+    expect(formatTokenCount(999_949)).toBe('999.9k tokens');
+    expect(formatTokenCount(999_950)).toBe('1.0M tokens');
+    expect(formatTokenCount(2_000_000)).toBe('2.0M tokens');
+  });
 });
