@@ -12866,8 +12866,8 @@ export function App({
     withdrawRouteGuardRef.current = runPanelChange(
       nextPanel,
       () => {
+        pendingNavigationSplitRearmRef.current = null;
         apply();
-        resolvePendingSplitRearm();
       },
       () => {
         navigationRef.current?.openPage(
@@ -21673,64 +21673,86 @@ export function App({
           }
         : undefined;
       let ran = false;
+      let opened = false;
+      let resolveDeferred = () => {};
+      const deferred = new Promise<void>((resolve) => {
+        resolveDeferred = resolve;
+      });
+      const settleDeferred = () => {
+        if (opened) return;
+        opened = true;
+        resolveDeferred();
+      };
+      const cancelOrDispose = () => {
+        if (!options?.onRestoreAccepted) detachRestoredSession?.();
+        settleDeferred();
+      };
       let opening: Promise<void> | undefined;
       guardLeave(
         () => {
           ran = true;
-          setManagedHome(false);
-          splitClassificationGenerationRef.current += 1;
-          // Explicit navigation cancels any pending shrink-fold split restore.
-          if (mainView === 'split' || splitFoldedByShrinkRef.current) {
-            notifyControlledSplitClose();
-            clearSplitSessions();
-          }
-          splitFoldedByShrinkRef.current = false;
-          showChat();
-          const current = connectionRef.current;
-          if (
-            explicitContext &&
-            !restoredSession &&
-            !pendingSessionContextRef.current &&
-            current.status === 'connected' &&
-            !current.loadingTranscript &&
-            !current.missingSession &&
-            !current.standaloneSession?.creationRecovery &&
-            current.sessionId === sessionId &&
-            current.sessionContext?.kind === explicitContext.kind &&
-            (explicitContext.kind !== 'workspace' ||
-              current.workspaceCwd === explicitContext.cwd)
-          ) {
-            if (mainView === 'split')
-              focusComposerAfterSplitCloseRef.current = true;
-            closePanel();
-            closeMobileDrawer();
-            resumeChatBottomFollow('auto');
-            return;
-          }
-          const currentContext =
-            pendingSessionContextRef.current ??
-            connectionRef.current.sessionContext;
-          const inheritedContext =
-            workspaceCwd === undefined && currentContext?.kind !== 'workspace'
-              ? currentContext
-              : undefined;
-          opening = finishOverview(
-            loadSidebarSession(
-              sessionId,
-              workspaceCwd,
-              explicitContext ?? inheritedContext,
-              undefined,
-              restoredSession,
-              options?.historyMode,
+          try {
+            setManagedHome(false);
+            splitClassificationGenerationRef.current += 1;
+            // Explicit navigation cancels any pending shrink-fold split restore.
+            if (mainView === 'split' || splitFoldedByShrinkRef.current) {
+              notifyControlledSplitClose();
+              clearSplitSessions();
+            }
+            splitFoldedByShrinkRef.current = false;
+            showChat();
+            const current = connectionRef.current;
+            if (
+              explicitContext &&
+              !restoredSession &&
+              !pendingSessionContextRef.current &&
+              current.status === 'connected' &&
+              !current.loadingTranscript &&
+              !current.missingSession &&
+              !current.standaloneSession?.creationRecovery &&
+              current.sessionId === sessionId &&
+              current.sessionContext?.kind === explicitContext.kind &&
+              (explicitContext.kind !== 'workspace' ||
+                current.workspaceCwd === explicitContext.cwd)
+            ) {
+              if (mainView === 'split')
+                focusComposerAfterSplitCloseRef.current = true;
+              closePanel();
+              closeMobileDrawer();
+              resumeChatBottomFollow('auto');
+              return;
+            }
+            const currentContext =
+              pendingSessionContextRef.current ??
+              connectionRef.current.sessionContext;
+            const inheritedContext =
+              workspaceCwd === undefined && currentContext?.kind !== 'workspace'
+                ? currentContext
+                : undefined;
+            opening = finishOverview(
+              loadSidebarSession(
+                sessionId,
+                workspaceCwd,
+                explicitContext ?? inheritedContext,
+                undefined,
+                restoredSession,
+                options?.historyMode,
+                options?.onRestoreAccepted,
+              ).then(() => undefined),
               options?.onRestoreAccepted,
-            ).then(() => undefined),
-            options?.onRestoreAccepted,
-          );
+            );
+          } finally {
+            if (opening) {
+              void opening.then(settleDeferred, settleDeferred);
+            } else {
+              settleDeferred();
+            }
+          }
         },
-        detachRestoredSession,
-        detachRestoredSession,
+        cancelOrDispose,
+        cancelOrDispose,
       );
-      return ran ? opening : undefined;
+      return ran ? opening : deferred;
     },
     [
       closeMobileDrawer,

@@ -277,6 +277,42 @@ describe('App settings leave-guard regressions', () => {
     rerender({ splitSessionIds: [] });
     expect(guard.withdraw).toHaveBeenCalledWith(guard.mock.calls[0][0]);
   });
+  it('applies the confirmed route instead of rearming a deferred controlled split', async () => {
+    mockConnection.sessionId = 'session-1';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    setFeatures(['workspace_artifact_library'], [PRIMARY]);
+    const onChange = vi.fn();
+    window.history.replaceState(null, '', '/settings?category=Model');
+    try {
+      const { container, rerender } = renderApp(
+        { splitSessionIds: [], onSplitSessionIdsChange: onChange },
+        undefined,
+        false,
+        true,
+      );
+      await flush();
+      const guard = captureGuard();
+      rerender({
+        splitSessionIds: ['s1', 's2'],
+        onSplitSessionIdsChange: onChange,
+      });
+      await flush();
+      expect(guard.action).toBeDefined();
+      window.history.pushState(null, '', '/artifacts');
+      act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+      await flush();
+      await act(async () => guard.action?.());
+      await flush();
+      expect(window.location.pathname).toBe('/artifacts');
+      expect(
+        container.querySelector('[data-testid="split-view-mock"]'),
+      ).toBeNull();
+      expect(onChange).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
   it('keeps restored pane usage tabs while a controlled split waits on Settings guard', async () => {
     mockConnection.sessionId = 'session-1';
     mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };

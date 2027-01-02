@@ -50,7 +50,7 @@ describe('App — overview restore handoff', () => {
     const onRestoreAccepted = vi.fn();
     const restore = () =>
       open('other', '/tmp/project', undefined, restored, { onRestoreAccepted });
-    return { open, restore, onToast, restored, onRestoreAccepted };
+    return { open, restore, onToast, restored, onRestoreAccepted, container };
   }
 
   it('leaves cleanup with the overview when navigation is refused', async () => {
@@ -104,6 +104,76 @@ describe('App — overview restore handoff', () => {
     });
     await flush();
     expect(onToast.mock.calls).toEqual([['error', 'ordinary failure']]);
+  });
+
+  async function deferOverviewOpen() {
+    const { open, container } = await overview();
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sidebar-settings"]',
+        )
+        ?.click(),
+    );
+    await flush();
+    const restored = {
+      detach: vi.fn(async () => undefined),
+    } as unknown as DaemonSessionClient;
+    let action: (() => void) | undefined;
+    let cancel: (() => void) | undefined;
+    act(() =>
+      testState.latestSettingsRegisterCloseGuard?.((nextAction, nextCancel) => {
+        action = nextAction;
+        cancel = nextCancel;
+      }),
+    );
+    let handedOff = false;
+    const onRestoreAccepted = vi.fn(() => {
+      handedOff = true;
+    });
+    const caller = (async () => {
+      try {
+        await open('other', '/tmp/project', undefined, restored, {
+          onRestoreAccepted,
+        });
+      } finally {
+        if (!handedOff) await restored.detach();
+      }
+    })();
+    await flush();
+    return { restored, onRestoreAccepted, action, cancel, caller };
+  }
+
+  it('keeps the restored client attached while the settings guard defers opening', async () => {
+    const { restored, onRestoreAccepted, action, cancel, caller } =
+      await deferOverviewOpen();
+    expect(action).toBeDefined();
+    expect(restored.detach).not.toHaveBeenCalled();
+    expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
+    await act(async () => {
+      cancel?.();
+      await caller;
+    });
+    expect(restored.detach).toHaveBeenCalledOnce();
+    expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
+    expect(onRestoreAccepted).not.toHaveBeenCalled();
+  });
+
+  it('opens the restored client after confirming the settings guard', async () => {
+    const { restored, onRestoreAccepted, action, caller } =
+      await deferOverviewOpen();
+    expect(action).toBeDefined();
+    expect(restored.detach).not.toHaveBeenCalled();
+    await act(async () => {
+      action?.();
+      await caller;
+    });
+    expect(mockSessionActions.loadSession).toHaveBeenCalledExactlyOnceWith(
+      'other',
+      expect.objectContaining({ restoredSession: restored }),
+    );
+    expect(onRestoreAccepted).toHaveBeenCalledOnce();
+    expect(restored.detach).not.toHaveBeenCalled();
   });
 });
 
