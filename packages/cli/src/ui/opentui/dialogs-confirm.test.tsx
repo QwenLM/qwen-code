@@ -100,20 +100,21 @@ vi.mock('@opentui/react', async () => {
 vi.mock('@opentui/react/jsx-runtime', () => mocks.buildJsxRuntime());
 vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
 
-import {
-  ToolConfirmationOutcome,
-  type Config,
-  type ToolCallConfirmationDetails,
-  type ToolConfirmationPayload,
-  type ToolExecuteConfirmationDetails,
-  type ToolPlanConfirmationDetails,
+import type {
+  Config,
+  ToolCallConfirmationDetails,
+  ToolConfirmationPayload,
+  ToolExecuteConfirmationDetails,
+  ToolPlanConfirmationDetails,
 } from '@qwen-code/qwen-code-core';
+import { formatAutoModeMessage } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   buildConfirmationPrompt,
   OpenTuiProjectHooksApprovalDialog,
   OpenTuiToolConfirmation,
 } from './dialogs-confirm.js';
-import { setLanguageAsync } from '../../i18n/index.js';
+import { getCurrentLanguage, setLanguageAsync } from '../../i18n/index.js';
 import {
   layoutProjectHooksLines,
   PROJECT_HOOKS_DIALOG_DESCRIPTION,
@@ -294,6 +295,27 @@ describe('buildConfirmationPrompt', () => {
     ]);
   });
 
+  it.each(['classifier_unavailable', 'consecutive_unavailable'] as const)(
+    'keeps Plan active for %s',
+    (reason) => {
+      const prompt = buildConfirmationPrompt(
+        {
+          ...execDetails(true),
+          autoModeFallback: {
+            reason,
+            message: 'Classifier unavailable.',
+            inPlan: true,
+          },
+        },
+        true,
+      );
+      expect(prompt.options.map((option) => option.value)).toEqual([
+        ToolConfirmationOutcome.ProceedOnce,
+        ToolConfirmationOutcome.Cancel,
+      ]);
+    },
+  );
+
   it('does not offer the AUTO-mode switch for an unrelated fallback reason', () => {
     const values = buildConfirmationPrompt(
       {
@@ -321,6 +343,36 @@ describe('OpenTuiToolConfirmation', () => {
     mocks.state.dimensions = { width: 110, height: 40 };
   });
 
+  it('localizes the AUTO warning and keeps the diagnostic', async ({
+    onTestFinished,
+  }) => {
+    const previous = getCurrentLanguage();
+    onTestFinished(() => setLanguageAsync(previous));
+    await setLanguageAsync('zh');
+    const reason = 'classifier_unavailable';
+    const { container } = render(
+      <OpenTuiToolConfirmation
+        call={{
+          callId: 'call-1',
+          name: 'run_shell_command',
+          confirmationDetails: {
+            ...execDetails(),
+            autoModeFallback: {
+              reason,
+              detail: 'timeout',
+              message: formatAutoModeMessage(reason, 'timeout'),
+            },
+          },
+        }}
+        config={trustedConfig}
+        onSettled={vi.fn()}
+      />,
+    );
+    expect(container.textContent).toContain(
+      '⚠ 自动模式无法判断此操作是否安全 (timeout)',
+    );
+  });
+
   it('settles Cancel on Esc exactly once, whatever arrives afterwards', () => {
     const onConfirm = vi.fn(async () => {});
     const onSettled = vi.fn();
@@ -344,6 +396,22 @@ describe('OpenTuiToolConfirmation', () => {
       undefined,
     );
     expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the agent that made the call', () => {
+    const { container } = render(
+      <OpenTuiToolConfirmation
+        call={{
+          callId: 'call-1',
+          name: 'run_shell_command',
+          confirmationDetails: { ...execDetails(), onConfirm: vi.fn() },
+          requestedBy: 'helper',
+        }}
+        config={trustedConfig}
+        onSettled={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain('Requested by helper');
   });
 
   it('commits the highlighted outcome on Enter', () => {

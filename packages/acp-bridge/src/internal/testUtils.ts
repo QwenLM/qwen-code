@@ -68,7 +68,7 @@ import { createAcpSessionBridge } from '../bridge.js';
 import { isNotCurrentlyGeneratingCancelError } from '../bridgeErrors.js';
 import type { BridgeOptions } from '../bridgeOptions.js';
 import { PROMPT_CANCEL_METHOD, type AcpSessionBridge } from '../bridgeTypes.js';
-import type { AcpChannel } from '../channel.js';
+import type { AcpChannel } from '../channel/channel.js';
 
 // Workspace fixtures must round-trip through `path.resolve` so the
 // expected values match what the bridge canonicalizes internally on
@@ -87,7 +87,7 @@ export const SESS_A = `sess:${WS_A}`;
  * explicitly so a shape-resembling but non-forwarding fake fails the
  * bridge's mandatory-lease attestation.
  */
-export { markChannelFactoryForwardsChildEnv as attestChannelFactoryForwardsChildEnv } from '../child-env-forwarding.js';
+export { markChannelFactoryForwardsChildEnv as attestChannelFactoryForwardsChildEnv } from '../channel/child-env-forwarding.js';
 
 /**
  * Convenience wrapper: `createAcpSessionBridge` requires the workspace owned
@@ -209,9 +209,7 @@ export class FakeAgent implements Agent {
     }
     return {};
   }
-  async unstable_resumeSession(
-    p: ResumeSessionRequest,
-  ): Promise<ResumeSessionResponse> {
+  async resumeSession(p: ResumeSessionRequest): Promise<ResumeSessionResponse> {
     this.resumeSessionCalls.push(p);
     if (this.opts.resumeSessionImpl) {
       return this.opts.resumeSessionImpl(p, this);

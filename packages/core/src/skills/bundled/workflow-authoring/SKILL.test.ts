@@ -35,6 +35,7 @@ import {
   MAX_WORKFLOW_STALL_MS_ENV,
 } from '../../../agents/runtime/workflow-stall.js';
 import { WorkflowAgentFailedError } from '../../../agents/runtime/workflow-agent-failure.js';
+import { prepareWorkflowSchema } from '../../../agents/runtime/workflow-schema.js';
 import {
   DEFAULT_WORKFLOW_SIZE_GUIDELINE,
   DEFAULT_WORKFLOW_SIZE_WARNING_AGENTS,
@@ -92,12 +93,121 @@ describe('bundled workflow-authoring skill', () => {
     expect(skillProse()).toContain('does not authorize a run');
   });
 
+  it('keeps task fit subordinate to opt-in in the tool description', () => {
+    const description = pointerDescription();
+    expect(description).toContain('Otherwise do not call it');
+    expect(description.indexOf('multi-stage fan-out')).toBeGreaterThan(
+      description.indexOf('Otherwise do not call it'),
+    );
+    expect(description).toContain('ordinary tools for a few independent tasks');
+  });
+
+  it('ties the schema refusal prose to the runtime pre-flight checks', () => {
+    // A schema JSON cannot express exactly — a circular object, a `BigInt`
+    // value — fails the pre-compile copy, not any schema check.
+    const circular: Record<string, unknown> = { type: 'object' };
+    circular['self'] = circular;
+    const refused = [
+      null,
+      { propertees: true },
+      { $async: true },
+      { type: 'string' },
+      { type: 'object', required: ['a'], properties: { a: false } },
+      { type: 'object', required: ['a', 'b'], maxProperties: 1 },
+      { unevaluatedProperties: {} },
+      { dependentRequired: {} },
+      { dependentSchemas: {} },
+      { $dynamicRef: '#' },
+      { $recursiveRef: '#' },
+      {
+        $schema: 'https://json-schema.org/draft/2019-09/schema',
+        type: 'object',
+        dependentRequired: { a: ['b'] },
+      },
+      // The `https` spelling of the draft-07 URI is not a dialect Ajv knows:
+      // it is an unknown `$schema` and is refused.
+      { $schema: 'https://json-schema.org/draft-07/schema#', type: 'object' },
+      circular,
+      { type: 'object', maxItems: 10n },
+    ];
+    for (const schema of refused) {
+      expect(prepareWorkflowSchema(schema).ok).toBe(false);
+    }
+    expect(
+      prepareWorkflowSchema({
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+      }).ok,
+    ).toBe(true);
+    // The trailing `#` still selects the 2020-12 compiler: under draft-07
+    // `dependentRequired` would be refused as an unknown keyword.
+    expect(
+      prepareWorkflowSchema({
+        $schema: 'https://json-schema.org/draft/2020-12/schema#',
+        type: 'object',
+        dependentRequired: { a: ['b'] },
+      }).ok,
+    ).toBe(true);
+
+    const contradictory = {
+      type: 'object',
+      required: ['a'],
+      properties: { a: false },
+    };
+    for (const schema of [
+      { ...contradictory, $ref: '#' },
+      { ...contradictory, allOf: [{}] },
+      { ...contradictory, anyOf: [{}] },
+      { ...contradictory, oneOf: [{}] },
+      { ...contradictory, not: {} },
+      { ...contradictory, if: {}, then: {}, else: {} },
+      { ...contradictory, dependencies: {} },
+      { ...contradictory, propertyNames: {} },
+      ...[
+        'unevaluatedProperties',
+        'dependentRequired',
+        'dependentSchemas',
+        '$dynamicRef',
+        '$recursiveRef',
+      ].map((keyword) => ({
+        ...contradictory,
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        [keyword]: keyword.endsWith('Ref') ? '#' : {},
+      })),
+    ]) {
+      expect(prepareWorkflowSchema(schema).ok).toBe(true);
+    }
+
+    const prose = skillProse();
+    for (const anchor of [
+      'not an object',
+      'is not JSON (a circular object or a `BigInt` value)',
+      'fails strict compilation',
+      'uses `$async`',
+      'root `type`/`const`/`enum`',
+      'required property its own object forbids',
+      'required list longer than `maxProperties` allows',
+      'skips a node carrying',
+      'property-name keywords',
+      'newer-dialect spellings need',
+      'https://json-schema.org/draft/2020-12/schema',
+      'a trailing `#` is accepted',
+      'A schema with no `$schema`, or with `http://json-schema.org/draft-07/schema#` as its `$schema`, is compiled as draft-07',
+      'every other `$schema` URI — including the `https` spelling of the draft-07 URI — is refused outright',
+    ]) {
+      expect(prose).toContain(anchor);
+    }
+  });
+
   // Guidance that left the tool description for this skill. Each anchor is
   // asserted in BOTH directions here, in one table: present in the skill, and
   // absent from the description a normal session sends. Either half alone
   // would let the guidance vanish, or be pasted back, with every test green.
   describe.each([
     ['only before the orchestration step'],
+    ['Pass only relevant paths and findings'],
+    ['Serialize edits to shared files'],
+    ['Give parallel writers disjoint files'],
     ['Common single-phase shapes'],
     ['Default to `pipeline()`'],
     ['A barrier is right only when'],
@@ -274,6 +384,8 @@ describe('bundled workflow-authoring skill', () => {
     // does not stop, and the two ways to size work to it.
     ['a `+500k`-style directive'],
     ['`spent()` then counts every output token this turn'],
+    ["from this run's budget or an operator's env cap"],
+    ['`remaining()` can reach `0` before `spent()` reaches `total`'],
     ['agents already running are not stopped by it'],
     ['guard on `budget.total`'],
     ['budget.remaining() > 50_000'],

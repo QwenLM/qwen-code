@@ -5,7 +5,10 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   CHANGED_PCT_THRESHOLD,
@@ -48,6 +51,43 @@ test('parseShot rejects non-screenshot names (gifs, manifest, themeless)', () =>
   assert.equal(parseShot('manifest.json'), null);
   assert.equal(parseShot('mermaid-diagram.png'), null); // no -light/-dark
   assert.equal(parseShot('random.png'), null);
+});
+
+// A capture whose name parseShot rejects is not merely uncomposited: compose
+// exits 0, the workflow deletes the raw after-shots, and that view's evidence
+// never publishes — with nothing going red. Pin the naming contract at the
+// source literals so a new spec cannot silently opt out of the preview.
+test('every visuals capture name is parseable by parseShot', () => {
+  const dir = fileURLToPath(
+    new URL('../../packages/web-shell/client/e2e/visuals/', import.meta.url),
+  );
+  // Pre-existing violations in git-branch-picker.spec.ts. Renaming them here
+  // would move another feature's baselines, so they are grandfathered; a new
+  // unparsable name anywhere fails, and fixing these fails until removed.
+  const grandfathered = new Set([
+    '01-branch-picker',
+    '02-commit-dialog',
+    '03-create-pr-form',
+  ]);
+  const unparsable = new Set();
+  let captures = 0;
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('.spec.ts'))) {
+    const source = readFileSync(join(dir, file), 'utf8');
+    for (const m of source.matchAll(
+      /captureScreenshot\(\s*\w+\s*,\s*(['`])([^'`]+)\1/g,
+    )) {
+      captures += 1;
+      // Specs that capture both themes interpolate the theme as the last
+      // segment; resolve it the way the harness does before parsing.
+      const name = m[2].replaceAll('${theme}', 'dark');
+      if (parseShot(`${name}.png`) === null) unparsable.add(m[2]);
+    }
+  }
+  assert.ok(
+    captures > 50,
+    `expected the visuals specs to be scanned, saw ${captures}`,
+  );
+  assert.deepEqual([...unparsable].sort(), [...grandfathered].sort());
 });
 
 test('isChanged: a view with no baseline (PR-added) always counts as changed', () => {

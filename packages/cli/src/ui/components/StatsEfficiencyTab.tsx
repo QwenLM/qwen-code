@@ -53,7 +53,7 @@ export const EfficiencyTab: React.FC<{
         <Box
           width={cardWidth}
           flexDirection="column"
-          borderStyle="single"
+          borderStyle="round"
           borderColor={theme.border.default}
           paddingX={1}
         >
@@ -77,7 +77,7 @@ export const EfficiencyTab: React.FC<{
         <Box
           width={cardWidth}
           flexDirection="column"
-          borderStyle="single"
+          borderStyle="round"
           borderColor={theme.border.default}
           paddingX={1}
           marginLeft={1}
@@ -102,7 +102,7 @@ export const EfficiencyTab: React.FC<{
         <Box
           width={cardWidth}
           flexDirection="column"
-          borderStyle="single"
+          borderStyle="round"
           borderColor={theme.border.default}
           paddingX={1}
           marginLeft={1}

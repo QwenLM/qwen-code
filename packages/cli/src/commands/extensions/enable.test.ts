@@ -25,9 +25,11 @@ vi.mock('./utils.js', async (importOriginal) => {
   };
 });
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
+vi.mock('@qwen-code/qwen-code-core/utils/errors.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
+    await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/errors.js')
+    >();
   return {
     ...actual,
     FatalConfigError: class FatalConfigError extends Error {
@@ -40,7 +42,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   };
 });
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
   clearScreen: vi.fn(),

@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
+import { ExecutionLifecycleService } from '../services/executionLifecycleService.js';
 import {
   deleteAgentTaskRecord,
   loadAgentTaskRecords,
@@ -147,11 +148,98 @@ describe('agent task persistence access failures', () => {
     ).resolves.toEqual([]);
   });
 
+  afterEach(async () => {
+    await ExecutionLifecycleService.terminateAll('test_cleanup');
+    ExecutionLifecycleService.resetForTest();
+  });
+
   it('tolerates a denied cleanup', async () => {
     vi.mocked(fs.rm).mockRejectedValueOnce(errnoError('EPERM'));
 
     await expect(
       deleteAgentTaskRecord(PROJECT_ROOT, SESSION_ID, TASK_ID),
     ).resolves.toBeUndefined();
+  });
+
+  it('reconciles a stale running task when another session reused the same synthetic executionId', async () => {
+    const otherHandle = ExecutionLifecycleService.createExecution(
+      '',
+      undefined,
+      'none',
+      undefined,
+      'other-session-agent',
+      'notify',
+      { sessionId: 'session-other', taskId: 'task-other' },
+    );
+    const collidingId = otherHandle.pid!;
+    vi.mocked(fs.readdir).mockResolvedValueOnce([
+      `task-${TASK_ID}.json`,
+    ] as never);
+    vi.mocked(fs.readFile).mockResolvedValue(
+      JSON.stringify({
+        ...existingRecord(),
+        executionId: collidingId,
+      }),
+    );
+
+    const [reconciled] = await reconcileAgentTaskRecords(
+      PROJECT_ROOT,
+      SESSION_ID,
+    );
+
+    expect(reconciled).toMatchObject({
+      taskId: TASK_ID,
+      status: 'interrupted',
+    });
+    expect(fs.writeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a running task untouched when the exact session and task are active in this process', async () => {
+    const liveHandle = ExecutionLifecycleService.createExecution(
+      '',
+      undefined,
+      'none',
+      undefined,
+      'live-agent',
+      'notify',
+      { sessionId: SESSION_ID, taskId: TASK_ID },
+    );
+    vi.mocked(fs.readdir).mockResolvedValueOnce([
+      `task-${TASK_ID}.json`,
+    ] as never);
+    vi.mocked(fs.readFile).mockResolvedValue(
+      JSON.stringify({
+        ...existingRecord(),
+        executionId: liveHandle.pid!,
+      }),
+    );
+
+    const [reconciled] = await reconcileAgentTaskRecords(
+      PROJECT_ROOT,
+      SESSION_ID,
+    );
+
+    expect(reconciled).toMatchObject({
+      taskId: TASK_ID,
+      status: 'running',
+    });
+    expect(fs.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a stale running task even when executionId is missing', async () => {
+    vi.mocked(fs.readdir).mockResolvedValueOnce([
+      `task-${TASK_ID}.json`,
+    ] as never);
+    vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(existingRecord()));
+
+    const [reconciled] = await reconcileAgentTaskRecords(
+      PROJECT_ROOT,
+      SESSION_ID,
+    );
+
+    expect(reconciled).toMatchObject({
+      taskId: TASK_ID,
+      status: 'interrupted',
+    });
   });
 });

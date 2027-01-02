@@ -108,7 +108,7 @@ it('hands qwen serve only Broker variables that serve removes from its environme
   // Anything left in the serve process environment reaches every process it starts.
   const removed = [
     ...readFileSync(
-      path.join(root, 'packages/cli/src/commands/serve.ts'),
+      path.join(root, 'packages/serve/src/support/commands/serve.ts'),
       'utf8',
     ).matchAll(/delete process\.env\['([A-Z0-9_]+)'\]/g),
   ].map((match) => match[1]);

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from './utils/test';
 
 const firstModel =
   'qwen3.5-max-preview-thinking-2026-05-01-1630-extended-context';
@@ -31,7 +31,11 @@ test('compact model rows wrap instead of ellipsizing to the shared prefix', asyn
   await expect(labels.nth(0)).toHaveText(firstModel);
   await expect(labels.nth(1)).toHaveText(secondModel);
 
-  const metrics = await labels.nth(0).evaluate((label) => {
+  await expectWrapped(labels.nth(0));
+});
+
+async function expectWrapped(label: Locator) {
+  const metrics = await label.evaluate((label) => {
     const style = getComputedStyle(label);
     return {
       clientWidth: label.clientWidth,
@@ -45,11 +49,11 @@ test('compact model rows wrap instead of ellipsizing to the shared prefix', asyn
   expect(metrics.whiteSpace).toBe('normal');
   // No horizontal clipping: nothing is cut off with an ellipsis.
   expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
-  // A shared long prefix cannot fit on one 22px line at the 360px cap.
+  // A shared long prefix cannot fit on one line in the compact picker.
   expect(metrics.height).toBeGreaterThan(metrics.lineHeight);
-});
+}
 
-test('reasoning submenu rows and the trigger model name wrap instead of ellipsizing', async ({
+test('a selected long model name wraps alongside the reasoning hover card', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 900, height: 720 });
@@ -67,50 +71,21 @@ test('reasoning submenu rows and the trigger model name wrap instead of ellipsiz
   await expect(popover).toBeVisible();
   await expect(page.locator('[data-web-shell-model-sheet]')).toHaveCount(0);
 
-  // With reasoning controls the rows live in a nested `data-web-shell-model-
-  // submenu` popover, which has no compact flag and is portaled away from the
-  // capped overlay, so it needs its own wrap rule.
-  await popover.locator('[data-web-shell-model-submenu-trigger]').click();
-  const submenu = page.locator('[data-web-shell-model-submenu]');
-  await expect(submenu).toBeVisible();
+  await popover.locator(`[data-model-id="${firstModel}(openai)"]`).click();
+  await expect(popover).toHaveCount(0);
 
-  const submenuLabel = submenu.locator(
-    `[data-model-id="${firstModel}(openai)"] [class*="dropdownItemLabel"]`,
-  );
-  await expect(submenuLabel).toHaveText(firstModel);
-  const labelMetrics = await submenuLabel.evaluate((label) => {
-    const style = getComputedStyle(label);
-    return {
-      clientWidth: label.clientWidth,
-      scrollWidth: label.scrollWidth,
-      whiteSpace: style.whiteSpace,
-    };
-  });
-  expect(labelMetrics.whiteSpace).toBe('normal');
-  expect(labelMetrics.scrollWidth).toBeLessThanOrEqual(
-    labelMetrics.clientWidth + 1,
-  );
-
-  // Pick the long model so the submenu trigger's current-model name is long,
-  // then reopen the picker.
-  await submenu.locator(`[data-model-id="${firstModel}(openai)"]`).click();
-  await expect(popover).toBeHidden();
   await composer.locator('[data-web-shell-model-button]').click();
+  await expect(popover).toBeVisible();
+  const row = popover.locator(`[data-model-id="${firstModel}(openai)"]`);
+  await expect(row).toHaveAttribute('aria-pressed', 'true');
+  await row.hover();
+  await expect(
+    page.locator(
+      '[data-web-shell-model-hover-card] [data-web-shell-model-reasoning]',
+    ),
+  ).toBeVisible();
 
-  const triggerSpan = page
-    .locator(
-      '[data-web-shell-toolbar-popover][data-web-shell-compact-overlay][data-state="open"] [data-web-shell-model-submenu-trigger] > span',
-    )
-    .first();
-  await expect(triggerSpan).toHaveText(firstModel);
-  const triggerMetrics = await triggerSpan.evaluate((span) => {
-    const style = getComputedStyle(span);
-    return {
-      height: span.getBoundingClientRect().height,
-      lineHeight: Number.parseFloat(style.lineHeight),
-      whiteSpace: style.whiteSpace,
-    };
-  });
-  expect(triggerMetrics.whiteSpace).toBe('normal');
-  expect(triggerMetrics.height).toBeGreaterThan(triggerMetrics.lineHeight);
+  const selectedLabel = row.locator('[class*="dropdownItemLabel"]');
+  await expect(selectedLabel).toHaveText(firstModel);
+  await expectWrapped(selectedLabel);
 });

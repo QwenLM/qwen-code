@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { MCPServerConfig } from '../../config/config.js';
+import type { AgentPluginVersion } from './manifest.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import {
   isPathWithin,
@@ -41,7 +42,7 @@ const CLIENT_OWNED_HEADERS = new Set([
 export async function loadAgentPluginMcpServers(
   pluginRoot: string,
   pluginDataRoot: string,
-  options: { createDataDir?: boolean } = {},
+  options: { createDataDir?: boolean; schemaVersion?: AgentPluginVersion } = {},
 ): Promise<Record<string, MCPServerConfig>> {
   const mcpPath = path.join(pluginRoot, 'mcp.json');
   let contents: string;
@@ -65,7 +66,7 @@ export async function loadAgentPluginMcpServers(
   let value: unknown;
   try {
     value = JSON.parse(contents) as unknown;
-    validateMcpFile(value);
+    validateMcpFile(value, options.schemaVersion ?? '1.0.0');
   } catch (error) {
     debugLogger.warn(
       `Disabling Agent Plugins MCP: ${error instanceof Error ? error.message : String(error)}`,
@@ -77,7 +78,12 @@ export async function loadAgentPluginMcpServers(
   for (const [name, entry] of Object.entries(value['mcpServers'])) {
     try {
       Object.defineProperty(servers, name, {
-        value: normalizeServer(entry, pluginRoot, pluginDataRoot),
+        value: normalizeServer(
+          entry,
+          pluginRoot,
+          pluginDataRoot,
+          options.schemaVersion,
+        ),
         enumerable: true,
         configurable: true,
         writable: true,
@@ -147,10 +153,10 @@ export function validateAgentPluginStdioRuntimePaths(
   }
 }
 
-function validateMcpFile(value: unknown): asserts value is Record<
-  string,
-  unknown
-> & {
+function validateMcpFile(
+  value: unknown,
+  version: AgentPluginVersion,
+): asserts value is Record<string, unknown> & {
   mcpServers: Record<string, unknown>;
 } {
   if (!isRecord(value)) {
@@ -162,7 +168,11 @@ function validateMcpFile(value: unknown): asserts value is Record<
   if (unknown.length > 0) {
     throw new Error(`Unknown Agent Plugins MCP field "${unknown[0]}".`);
   }
-  if (value['$schema'] !== AGENT_PLUGIN_MCP_SCHEMA) {
+  const schema =
+    version === '1.0.0'
+      ? AGENT_PLUGIN_MCP_SCHEMA
+      : 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json';
+  if (value['$schema'] !== schema) {
     throw new Error(
       `Unsupported Agent Plugins MCP schema "${String(value['$schema'])}".`,
     );
@@ -176,15 +186,24 @@ function normalizeServer(
   value: unknown,
   pluginRoot: string,
   pluginDataRoot: string,
+  version: AgentPluginVersion = '1.0.0',
 ): MCPServerConfig {
   if (!isRecord(value) || typeof value['type'] !== 'string') {
     throw new Error('MCP server must be an object with a string type.');
   }
+  let server = value;
+  if (version === '1.1.0' && 'extensions' in value) {
+    const { extensions, ...portable } = value;
+    if (!isRecord(extensions) || !Object.values(extensions).every(isRecord)) {
+      throw new Error('Invalid MCP server extensions.');
+    }
+    server = portable;
+  }
   switch (value['type']) {
     case 'stdio':
-      return normalizeStdioServer(value, pluginRoot, pluginDataRoot);
+      return normalizeStdioServer(server, pluginRoot, pluginDataRoot);
     case 'streamable-http':
-      return normalizeHttpServer(value);
+      return normalizeHttpServer(server);
     case 'sse':
       throw new Error('Legacy SSE transport is not supported.');
     default:
@@ -256,7 +275,7 @@ function normalizeStdioServer(
   };
 }
 
-function normalizeCommand(command: string, pluginRoot: string): string {
+export function normalizeCommand(command: string, pluginRoot: string): string {
   const bare =
     !command.includes('/') &&
     !command.includes('\\') &&
@@ -421,7 +440,7 @@ function reservedEnvironmentName(name: string): boolean {
     : name === 'PLUGIN_ROOT' || name === 'PLUGIN_DATA';
 }
 
-function expandPluginVariables(
+export function expandPluginVariables(
   value: string,
   pluginRoot: string,
   pluginData: string,

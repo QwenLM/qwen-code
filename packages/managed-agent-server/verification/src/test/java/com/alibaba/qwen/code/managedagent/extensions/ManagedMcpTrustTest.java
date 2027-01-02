@@ -21,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecord
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -257,7 +258,8 @@ class ManagedMcpTrustTest {
         when(oldHarness.supportsSessionExtensions()).thenReturn(true);
         when(oldHarness.supportsMcpTrust()).thenReturn(false);
         var management = new ManagedExtensionManagementService(
-                sessionStore, sessions, recordStore, packageService, json, oldHarness);
+                sessionStore, sessions, recordStore, packageService, json, oldHarness,
+                mock(ManagedSessionSkills.class, call -> null));
         var applyCommand = json.createObjectNode().put("expectedConfigRevision", 0);
         applyCommand.putArray("extensions").addObject()
                 .put("extensionId", pin.extensionId())

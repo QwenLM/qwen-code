@@ -89,6 +89,7 @@ vi.mock('./theme.js', () => ({
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { HooksListingRow } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
+import { computeHookKey } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
 import {
   HookEventName,
   HookType,
@@ -116,8 +117,10 @@ function row(
     type: HookType.Command,
     command: './lint.sh',
   };
+  const eventName = overrides.eventName ?? HookEventName.PreToolUse;
   return {
-    eventName: HookEventName.PreToolUse,
+    eventName,
+    hookKey: computeHookKey(config, eventName, overrides.matcher),
     source: HooksConfigSource.User,
     origin: 'registry',
     enabled: true,
@@ -130,7 +133,11 @@ function row(
 }
 
 const settingsWith = (merged: Record<string, unknown> = {}): LoadedSettings =>
-  ({ merged }) as unknown as LoadedSettings;
+  ({
+    merged,
+    // The dialog reads every scope's hooks.disabled; these fixtures have none.
+    forScope: () => ({ settings: {} }),
+  }) as unknown as LoadedSettings;
 
 describe('hooks dialog helpers', () => {
   it('summarizes every displayed event with its hook count', () => {
@@ -301,7 +308,9 @@ describe('hooks dialog helpers', () => {
       'untrusted',
       'pendingApproval',
       'rejected',
+      'settingsDisabled',
       'registryDisabled',
+      'autoMuted',
     ] as const;
     const texts = reasons.map((disabledReason) =>
       new Map(hookDetailFields(row({ enabled: false, disabledReason }))).get(
@@ -316,9 +325,40 @@ describe('hooks dialog helpers', () => {
       'disabled (folder not trusted)',
       'disabled (not approved)',
       'disabled (rejected)',
+      'disabled (persistently disabled in settings)',
       'disabled (turned off for this session)',
+      'disabled (auto-muted after repeated failures)',
     ]);
     expect(new Set(texts).size).toBe(reasons.length);
+  });
+
+  it('includes the stable hookKey, plus mute and non-ok health diagnostics in detail fields', () => {
+    const baseRow = row({
+      hookKey: 'v1:PreToolUse:Bash:0ae4d415c175df71',
+      health: { status: 'ok' },
+    });
+    const baseFields = new Map(hookDetailFields(baseRow));
+    expect(baseFields.get('Key:')).toBe('v1:PreToolUse:Bash:0ae4d415c175df71');
+    expect(baseFields.has('Mute:')).toBe(false);
+    expect(baseFields.has('Health:')).toBe(false);
+
+    const brokenRow = row({
+      hookKey: 'v1:PreToolUse:Bash:0ae4d415c175df71',
+      enabled: false,
+      disabledReason: 'autoMuted',
+      muteMessage: 'Hook auto-muted for this session.',
+      health: {
+        status: 'broken',
+        code: 'missing_script',
+        message: 'Script not found: /missing.sh',
+      },
+    });
+    const brokenFields = new Map(hookDetailFields(brokenRow));
+    expect(brokenFields.get('Key:')).toBe(
+      'v1:PreToolUse:Bash:0ae4d415c175df71',
+    );
+    expect(brokenFields.get('Mute:')).toBe('Hook auto-muted for this session.');
+    expect(brokenFields.get('Health:')).toBe('Script not found: /missing.sh');
   });
 });
 
@@ -386,10 +426,10 @@ describe('OpenTuiHooksDialog', () => {
   });
 
   it('charges the footer hint the rows it wraps into at a narrow width', () => {
-    // At a 38-column terminal the 31-column events footer wraps to two rows:
-    // the measured chrome pays it, so a fifteen-row region leaves the events
-    // list one row, where the flat count left two — and the unshrinkable
-    // frame grew a row past the region.
+    // At a 38-column terminal the 31-column events footer wraps to two rows
+    // and the settings note to two more: the measured chrome pays them, so a
+    // fifteen-row region leaves the events list two rows, where a flat count
+    // would have painted more and grown the frame past the region.
     mocks.state.width = 38;
     render(
       <OpenTuiHooksDialog
@@ -401,7 +441,8 @@ describe('OpenTuiHooksDialog', () => {
     );
 
     expect(screen.getByText(DISPLAY_HOOK_EVENTS[0]!)).toBeTruthy();
-    expect(screen.queryByText(DISPLAY_HOOK_EVENTS[1]!)).toBeNull();
+    expect(screen.getByText(DISPLAY_HOOK_EVENTS[1]!)).toBeTruthy();
+    expect(screen.queryByText(DISPLAY_HOOK_EVENTS[2]!)).toBeNull();
   });
 
   it('drills from an event through its matcher to a hook and back out', async () => {
@@ -478,9 +519,9 @@ describe('OpenTuiHooksDialog', () => {
   it('windows the event list to the region, so Enter only opens a painted row', async () => {
     // The constant twelve-row window overran a short region: the clip took
     // the tail while the cursor kept walking it. At a fifteen-row region the
-    // chrome (frame, title, the two-row read-only note, margins, footer)
-    // leaves the list four rows, two of them spent on the scroll arrows — so
-    // exactly two events paint.
+    // chrome (frame, title, the one-row settings note, margins, footer)
+    // leaves the list five rows, two of them spent on the scroll arrows — so
+    // exactly three events paint.
     render(
       <OpenTuiHooksDialog
         config={configWith({})}
@@ -492,23 +533,29 @@ describe('OpenTuiHooksDialog', () => {
 
     expect(screen.getByText(DISPLAY_HOOK_EVENTS[0]!)).toBeTruthy();
     expect(screen.getByText(DISPLAY_HOOK_EVENTS[1]!)).toBeTruthy();
-    expect(screen.queryByText(DISPLAY_HOOK_EVENTS[2]!)).toBeNull();
+    expect(screen.getByText(DISPLAY_HOOK_EVENTS[2]!)).toBeTruthy();
+    expect(screen.queryByText(DISPLAY_HOOK_EVENTS[3]!)).toBeNull();
 
-    // The window follows the cursor: two downs bring the third event into
+    // The window follows the cursor: three downs bring the fourth event into
     // the window, and Enter opens exactly that event's step.
     await press('down');
     await press('down');
-    expect(screen.getByText(DISPLAY_HOOK_EVENTS[2]!)).toBeTruthy();
+    await press('down');
+    expect(screen.getByText(DISPLAY_HOOK_EVENTS[3]!)).toBeTruthy();
     await press('return');
-    // The read-only note only renders on the events step; its absence is the
+    // The settings note only renders on the events step; its absence is the
     // navigation tell.
-    expect(screen.queryByText(/This menu is read-only/)).toBeNull();
-    // And the opened step is the painted row's: the matchers header carries
-    // the third event's name, so an Enter that committed the wrong row (say
-    // items[0] instead of the cursor's) shows up here.
     expect(
-      screen.getByText(new RegExp(`${DISPLAY_HOOK_EVENTS[2]!} - `)),
-    ).toBeTruthy();
+      screen.queryByText(/To add or modify hooks, edit settings\.json/),
+    ).toBeNull();
+    // And the opened step is the painted row's: the fourth event has no
+    // matchers, so its handlers header is the bare event name. An Enter that
+    // committed the wrong row (say items[0]) would show the first event's
+    // matchers header instead.
+    expect(screen.getByText(DISPLAY_HOOK_EVENTS[3]!)).toBeTruthy();
+    expect(
+      screen.queryByText(new RegExp(`${DISPLAY_HOOK_EVENTS[0]!} - `)),
+    ).toBeNull();
   });
 
   it('clips a wrapping handler label to the one row the window charges for it', async () => {

@@ -32,6 +32,7 @@ final class AutomationLedgerRows {
                     result.getBoolean("is_enabled"), result.getString("state"),
                     result.getString("blocked_reason"),
                     result.getLong("armed_at"),
+                    result.getObject("next_fire_at", Long.class),
                     result.getObject("watermark_slot", Long.class),
                     result.getString("lease_owner"),
                     result.getObject("lease_until", Long.class),

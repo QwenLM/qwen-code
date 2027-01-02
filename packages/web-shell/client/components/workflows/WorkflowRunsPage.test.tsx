@@ -8,6 +8,10 @@ import type {
   DaemonSessionWorkflowTaskStatus,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import {
+  createActionsHarness,
+  createMockSession,
+} from '../../test/daemon-session-actions';
 
 type DaemonSessionTasksStatus = DaemonSessionWorkflowTasksStatus;
 
@@ -36,6 +40,7 @@ const {
     runSavedWorkflowMock: runSavedWorkflow,
     readSavedWorkflowMock: readSavedWorkflow,
     actionsMock: {
+      saveWorkflowCopy: vi.fn(),
       getTasks,
       getWorkflowTasks,
       refreshCommands,
@@ -45,12 +50,14 @@ const {
       controlWorkflowTask: vi.fn(),
     },
     connectionMock: {
+      status: 'connected',
       sessionId: 'session-1' as string | undefined,
       supportedCommands: {
         v: 1 as const,
         sessionId: 'session-1',
         availableCommands: [],
         availableSkills: [],
+        workflowToolFeatures: { saveCopy: true },
         savedWorkflows: [] as Array<{
           name: string;
           source: 'project' | 'user' | 'extension';
@@ -66,6 +73,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 }));
 
 const { WorkflowRunsPage } = await import('./WorkflowRunsPage');
+const { clearWorkflowDrafts } = await import('./WorkflowScriptEditor');
 const createViaChatMock = vi.fn();
 const workflowRunStartedMock = vi.fn();
 
@@ -82,9 +90,15 @@ afterEach(() => {
   }
   mounted.length = 0;
   connectionMock.sessionId = 'session-1';
+  connectionMock.supportedCommands.sessionId = 'session-1';
+  connectionMock.supportedCommands.workflowToolFeatures.saveCopy = true;
   connectionMock.supportedCommands.savedWorkflows = [];
   getTasksMock.mockReset();
   getWorkflowTasksMock.mockReset();
+  actionsMock.controlWorkflowTask.mockReset();
+  actionsMock.cancelTask.mockReset();
+  actionsMock.saveWorkflowCopy.mockReset();
+  clearWorkflowDrafts();
   refreshCommandsMock.mockReset();
   runSavedWorkflowMock.mockReset();
   readSavedWorkflowMock.mockReset();
@@ -169,6 +183,19 @@ async function renderPage(snapshot: DaemonSessionWorkflowTasksStatus) {
   refreshCommandsMock.mockResolvedValue(undefined);
   runSavedWorkflowMock.mockResolvedValue({ started: true });
   return mountPage();
+}
+
+async function fill(
+  element: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(element),
+      'value',
+    )!.set!.call(element, value);
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
 }
 
 async function selectTab(container: HTMLElement, label: string) {
@@ -274,6 +301,26 @@ describe('WorkflowRunsPage', () => {
     expect(container.textContent).not.toContain('Failed to load workflow runs');
   });
 
+  it('marks a reload superseded by a refresh as no longer current', async () => {
+    const container = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: [],
+    });
+    const options = getWorkflowTasksMock.mock.calls[0]?.[0] as {
+      isCurrent?: () => boolean;
+    };
+    expect(options.isCurrent?.()).toBe(true);
+    getWorkflowTasksMock.mockReturnValue(new Promise(() => {}));
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+        .click();
+    });
+    expect(options.isCurrent?.()).toBe(false);
+  });
+
   it('separates active runs from saved and terminal history', async () => {
     const container = await renderPage({
       v: 1,
@@ -285,7 +332,9 @@ describe('WorkflowRunsPage', () => {
           status: 'failed',
           endTime: 8_000,
           isHistorical: true,
+          parentSessionId: 'session-1',
         }),
+        workflowTask('second', 'second-review', { status: 'completed' }),
         agentTask(),
       ],
     });
@@ -312,11 +361,55 @@ describe('WorkflowRunsPage', () => {
     expect(visibleText()).not.toContain('saved-review');
     expect(visibleText()).not.toContain('ordinary-agent');
 
+    expect(visibleText()).not.toContain('Compare runs');
     await selectTab(container, 'History');
 
+    expect(visibleText()).toContain('Compare runs');
     expect(visibleText()).toContain('saved-review');
     expect(visibleText()).not.toContain('live-review');
     expect(visibleText()).not.toContain('ordinary-agent');
+  });
+
+  it('clears comparison across sessions even when run IDs repeat', async () => {
+    const snapshot = {
+      v: 1 as const,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: ['first', 'second'].map((id) =>
+        workflowTask(id, id, { status: 'completed' }),
+      ),
+    };
+    const container = await renderPage(snapshot);
+    await selectTab(container, 'History');
+    const pickers = () =>
+      Array.from(
+        container.querySelectorAll<HTMLSelectElement>(
+          'select[aria-label^="Run "]',
+        ),
+      );
+    for (const [i, picker] of pickers().entries()) {
+      act(() => {
+        picker.value = snapshot.tasks[i].id;
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
+    const table = () =>
+      container.querySelector('table[aria-label="Compare runs"]');
+    expect(table()).not.toBeNull();
+    connectionMock.sessionId = 'session-2';
+    getWorkflowTasksMock.mockResolvedValue({
+      ...snapshot,
+      sessionId: 'session-2',
+    });
+    await act(async () => {
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          <WorkflowRunsPage onCreateViaChat={createViaChatMock} />
+        </I18nProvider>,
+      );
+    });
+    expect(pickers().map((picker) => picker.value)).toEqual(['', '']);
+    expect(table()).toBeNull();
   });
 
   it('lists reusable project and user workflows and starts a new run', async () => {
@@ -359,7 +452,12 @@ describe('WorkflowRunsPage', () => {
     expect(runButton).not.toBeNull();
     await act(async () => runButton!.click());
 
-    expect(runSavedWorkflowMock).toHaveBeenCalledWith('deep-review');
+    expect(runSavedWorkflowMock).toHaveBeenCalledWith(
+      'deep-review',
+      undefined,
+      undefined,
+      'session-1',
+    );
     expect(workflowRunStartedMock).toHaveBeenCalledOnce();
     const runningTab = Array.from(
       container.querySelectorAll<HTMLButtonElement>('button'),
@@ -450,10 +548,412 @@ describe('WorkflowRunsPage', () => {
     expect(
       container.querySelector('[data-workflow-source]')?.textContent,
     ).toContain("return await agent('go')");
+    const edit = Array.from(detail!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Edit a copy',
+    );
+    await act(async () => edit!.click());
+    const draft = detail!.querySelector('textarea')!;
+    expect(draft.value).toBe(script);
+    await fill(draft, 'return 42');
+    await fill(detail!.querySelector('input')!, 'copy');
+    const save = Array.from(detail!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Save a copy',
+    );
+    expect(save?.disabled).toBe(false);
+    await selectTab(container, 'History');
+    await selectTab(container, 'Saved');
+    expect(container.querySelector('[data-workflow-detail] textarea')).toBe(
+      draft,
+    );
 
     await act(async () => toggle!.click());
     expect(container.querySelector('[data-workflow-detail]')).toBeNull();
     expect(toggle!.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => toggle!.click());
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-workflow-detail] textarea',
+      )?.value,
+    ).toBe('return 42');
+  });
+
+  async function editSavedWorkflow() {
+    connectionMock.supportedCommands.savedWorkflows = [
+      { name: 'deep-review', source: 'project' },
+    ];
+    const detail = {
+      v: 1 as const,
+      sessionId: 'session-1',
+      name: 'deep-review',
+      source: 'project' as const,
+      scriptPath: '/repo/.qwen/workflows/deep-review.js',
+      script: 'return 1',
+      meta: null,
+    };
+    readSavedWorkflowMock.mockResolvedValue(detail);
+    const container = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: [],
+    });
+    const toggle = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show details for deep-review"]',
+      )!;
+    const button = (label: string) =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === label,
+      );
+    await act(async () => toggle().click());
+    await act(async () => button('Edit a copy')!.click());
+    await fill(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-workflow-detail] textarea',
+      )!,
+      'return 42',
+    );
+    return { container, detail, toggle, button };
+  }
+
+  it('checks the original path after collapse and retires a saved draft', async () => {
+    const { container, detail, toggle, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    await act(async () => toggle().click());
+    readSavedWorkflowMock.mockResolvedValue({
+      ...detail,
+      scriptPath: '/other/.qwen/workflows/deep-review.js',
+    });
+    await act(async () => toggle().click());
+    await act(async () => button('Save a copy')!.click());
+    expect(actionsMock.saveWorkflowCopy).not.toHaveBeenCalled();
+    actionsMock.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
+    await act(async () => button('Create copy anyway')!.click());
+    expect(actionsMock.saveWorkflowCopy).toHaveBeenCalledExactlyOnceWith(
+      'copy',
+      'return 42',
+      'session-1',
+    );
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    expect(button('Edit a copy')).toBeDefined();
+    expect(
+      container.querySelector('[data-workflow-detail] textarea'),
+    ).toBeNull();
+  });
+
+  it('keeps drafts isolated per session and restores them on return', async () => {
+    const { container, detail, toggle, button } = await editSavedWorkflow();
+    const rerender = () =>
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          <WorkflowRunsPage
+            onCreateViaChat={createViaChatMock}
+            onWorkflowRunStarted={workflowRunStartedMock}
+          />
+        </I18nProvider>,
+      );
+    connectionMock.sessionId = 'session-2';
+    connectionMock.supportedCommands.sessionId = 'session-2';
+    getWorkflowTasksMock.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-2',
+      now: 20_000,
+      tasks: [],
+    });
+    readSavedWorkflowMock.mockResolvedValue({
+      ...detail,
+      sessionId: 'session-2',
+    });
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    await act(async () => toggle().click());
+    expect(
+      container.querySelector('[data-workflow-detail] textarea'),
+    ).toBeNull();
+    expect(button('Edit a copy')).toBeDefined();
+
+    connectionMock.sessionId = 'session-1';
+    connectionMock.supportedCommands.sessionId = 'session-1';
+    getWorkflowTasksMock.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 30_000,
+      tasks: [],
+    });
+    readSavedWorkflowMock.mockResolvedValue(detail);
+    await act(async () => {
+      rerender();
+      await Promise.resolve();
+    });
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+  });
+
+  it('keeps a draft after leaving and remounting the page', async () => {
+    const { container } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'kept',
+    );
+    const index = mounted.findIndex((entry) => entry.container === container);
+    const [entry] = mounted.splice(index, 1);
+    act(() => entry.root.unmount());
+    entry.container.remove();
+
+    const remounted = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 20_000,
+      tasks: [],
+    });
+    const toggle = () =>
+      remounted.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show details for deep-review"]',
+      )!;
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        remounted.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+    expect(
+      remounted.querySelector<HTMLInputElement>('[data-workflow-detail] input')
+        ?.value,
+    ).toBe('kept');
+    expect(
+      Array.from(remounted.querySelectorAll('button')).some(
+        (item) => item.textContent === 'Close and discard draft',
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps a newer draft when an older save resolves after collapse', async () => {
+    const { container, toggle, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    const save = Promise.withResolvers<{ changed: boolean }>();
+    actionsMock.saveWorkflowCopy.mockReturnValueOnce(save.promise);
+    await act(async () => button('Save a copy')!.click());
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+    await fill(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-workflow-detail] textarea',
+      )!,
+      'return 66',
+    );
+    await act(async () => {
+      save.resolve({ changed: true });
+      await Promise.resolve();
+    });
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 66'),
+    );
+  });
+
+  it('closes a remounted draft when an older save completes', async () => {
+    const { container, toggle, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    const save = Promise.withResolvers<{ changed: boolean }>();
+    actionsMock.saveWorkflowCopy.mockReturnValueOnce(save.promise);
+    await act(async () => button('Save a copy')!.click());
+    await act(async () => toggle().click());
+    await act(async () => toggle().click());
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-workflow-detail] textarea',
+        )?.value,
+      ).toBe('return 42'),
+    );
+    await act(async () => {
+      save.resolve({ changed: true });
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('[data-workflow-detail] textarea'),
+      ).toBeNull(),
+    );
+    expect(button('Edit a copy')).toBeDefined();
+  });
+
+  it('retires a discarded persisted draft across remount', async () => {
+    const { container } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'kept',
+    );
+    const detach = (target: HTMLElement) => {
+      const index = mounted.findIndex((entry) => entry.container === target);
+      const [entry] = mounted.splice(index, 1);
+      act(() => entry.root.unmount());
+      entry.container.remove();
+    };
+    detach(container);
+    const remounted = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 20_000,
+      tasks: [],
+    });
+    const openDetail = async (target: HTMLElement) => {
+      await act(async () =>
+        target
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="Show details for deep-review"]',
+          )!
+          .click(),
+      );
+    };
+    await openDetail(remounted);
+    await vi.waitFor(() =>
+      expect(
+        remounted.querySelector('[data-workflow-detail] textarea'),
+      ).not.toBeNull(),
+    );
+    await act(async () =>
+      Array.from(remounted.querySelectorAll('button'))
+        .find((item) => item.textContent === 'Close and discard draft')!
+        .click(),
+    );
+    detach(remounted);
+    const third = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 30_000,
+      tasks: [],
+    });
+    await openDetail(third);
+    await vi.waitFor(() =>
+      expect(
+        Array.from(third.querySelectorAll('button')).some(
+          (item) => item.textContent === 'Edit a copy',
+        ),
+      ).toBe(true),
+    );
+    expect(third.querySelector('[data-workflow-detail] textarea')).toBeNull();
+  });
+
+  it('focuses the copy confirmation and retires the draft across remount', async () => {
+    const { container, button } = await editSavedWorkflow();
+    await fill(
+      container.querySelector<HTMLInputElement>(
+        '[data-workflow-detail] input',
+      )!,
+      'copy',
+    );
+    actionsMock.saveWorkflowCopy.mockResolvedValueOnce({ changed: true });
+    await act(async () => button('Save a copy')!.click());
+    const confirmation = container.querySelector(
+      '[data-workflow-detail] [role="status"]',
+    );
+    expect(confirmation?.textContent).toBe('Created .qwen/workflows/copy.js');
+    expect(document.activeElement).toBe(confirmation);
+
+    const index = mounted.findIndex((entry) => entry.container === container);
+    const [entry] = mounted.splice(index, 1);
+    act(() => entry.root.unmount());
+    entry.container.remove();
+    const remounted = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 20_000,
+      tasks: [],
+    });
+    await act(async () =>
+      remounted
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Show details for deep-review"]',
+        )!
+        .click(),
+    );
+    await vi.waitFor(() =>
+      expect(
+        Array.from(remounted.querySelectorAll('button')).some(
+          (item) => item.textContent === 'Edit a copy',
+        ),
+      ).toBe(true),
+    );
+    expect(
+      remounted.querySelector('[data-workflow-detail] textarea'),
+    ).toBeNull();
+  });
+
+  it('hides the copy editor when the session cannot save copies', async () => {
+    connectionMock.supportedCommands.workflowToolFeatures.saveCopy = false;
+    connectionMock.supportedCommands.savedWorkflows = [
+      { name: 'deep-review', source: 'project' },
+    ];
+    readSavedWorkflowMock.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      name: 'deep-review',
+      source: 'project',
+      scriptPath: '/repo/.qwen/workflows/deep-review.js',
+      script: 'return 1',
+      meta: null,
+    });
+    const container = await renderPage({
+      v: 1,
+      sessionId: 'session-1',
+      now: 10_000,
+      tasks: [],
+    });
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Show details for deep-review"]',
+        )!
+        .click(),
+    );
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent === 'Edit a copy',
+      ),
+    ).toBe(false);
   });
 
   it('reports a definition that the daemon can no longer read', async () => {
@@ -582,12 +1082,7 @@ describe('WorkflowRunsPage', () => {
       container.querySelectorAll<HTMLButtonElement>('button'),
     ).find((button) => button.textContent?.includes('Saved'));
     expect(savedTab?.getAttribute('aria-selected')).toBe('true');
-    // The rendered copy is 'The saved workflow could not be started.' —
-    // toContain is case-sensitive, and the capitalised form this used to
-    // check appears nowhere, so it passed even with the banner up.
-    expect(container.textContent).not.toContain(
-      'The saved workflow could not be started',
-    );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('asks for a session instead of reporting a load failure on the welcome page', async () => {
@@ -605,6 +1100,318 @@ describe('WorkflowRunsPage', () => {
     expect(container.textContent).not.toContain('Failed to load');
     expect(getWorkflowTasksMock).not.toHaveBeenCalled();
     expect(getTasksMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes after a timeout without reusing or applying a pre-start poll', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = createMockSession('session-1');
+      const { actions } = createActionsHarness({ session });
+      const old = Promise.withResolvers<DaemonSessionWorkflowTasksStatus>();
+      const fresh = Promise.withResolvers<DaemonSessionWorkflowTasksStatus>();
+      const empty: DaemonSessionWorkflowTasksStatus = {
+        v: 1,
+        sessionId: 'session-1',
+        now: 1000,
+        tasks: [],
+      };
+      const get = vi
+        .fn<() => Promise<DaemonSessionWorkflowTasksStatus>>()
+        .mockResolvedValueOnce(empty)
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(fresh.promise);
+      Object.assign(session, { workflowTasks: get });
+      getWorkflowTasksMock.mockImplementation(actions.getWorkflowTasks);
+      refreshCommandsMock.mockResolvedValue(undefined);
+      connectionMock.supportedCommands.savedWorkflows = [
+        { name: 'audit', source: 'project' },
+      ];
+      const container = await mountPage();
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(getWorkflowTasksMock).toHaveBeenCalledTimes(3);
+      expect(get).toHaveBeenCalledTimes(2);
+      runSavedWorkflowMock.mockRejectedValueOnce(
+        new DOMException('timeout', 'TimeoutError'),
+      );
+      const click = (name: string) =>
+        act(async () =>
+          container
+            .querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!
+            .click(),
+        );
+      await click('Run audit');
+      expect(container.textContent).toContain('timed out');
+      await click('Refresh');
+      expect(get).toHaveBeenCalledTimes(3);
+      await act(async () =>
+        fresh.resolve({ ...empty, tasks: [workflowTask('new', 'new-review')] }),
+      );
+      await selectTab(container, 'Running');
+      expect(container.textContent).toContain('new-review');
+      await act(async () => old.resolve(empty));
+      expect(container.textContent).toContain('Running1');
+      expect(
+        container.querySelector(
+          '[data-slot="tabs-content"][data-state="active"]',
+        )?.textContent,
+      ).toContain('new-review');
+      expect(runSavedWorkflowMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['retry', 'failed', 'Retry failed path'],
+    ['rerun', 'completed', 'Rerun all'],
+    ['pause', 'running', 'Pause'],
+    ['resume', 'paused', 'Resume'],
+    ['cancel', 'running', 'Stop'],
+    ['delete-history', 'completed', 'Delete saved run'],
+  ] as const)(
+    'ignores the pre-refresh poll shared by %s',
+    async (action, status, label) => {
+      vi.useFakeTimers();
+      try {
+        const session = createMockSession('session-1');
+        const addNotice = vi.fn((notice) => notice);
+        const { actions } = createActionsHarness({ session, addNotice });
+        const old = Promise.withResolvers<DaemonSessionWorkflowTasksStatus>();
+        const fresh = Promise.withResolvers<DaemonSessionWorkflowTasksStatus>();
+        const empty: DaemonSessionWorkflowTasksStatus = {
+          v: 1,
+          sessionId: 'session-1',
+          now: 1000,
+          tasks: [],
+        };
+        const task = workflowTask('original', 'old-review', {
+          status,
+          isHistorical: action === 'delete-history',
+        });
+        const get = vi
+          .fn<() => Promise<DaemonSessionWorkflowTasksStatus>>()
+          .mockResolvedValueOnce({ ...empty, tasks: [task] })
+          .mockReturnValueOnce(old.promise)
+          .mockReturnValueOnce(fresh.promise);
+        const cancel = vi.fn().mockResolvedValue({ cancelled: true });
+        Object.assign(session, { workflowTasks: get, cancelTask: cancel });
+        session.controlWorkflowTask.mockResolvedValue({
+          changed: true,
+          taskId: 'new',
+        });
+        actionsMock.controlWorkflowTask.mockImplementation(
+          actions.controlWorkflowTask,
+        );
+        actionsMock.cancelTask.mockImplementation(actions.cancelTask);
+        getWorkflowTasksMock.mockImplementation(actions.getWorkflowTasks);
+        refreshCommandsMock.mockResolvedValue(undefined);
+        const container = await mountPage();
+        const active = () =>
+          container.querySelector<HTMLElement>(
+            '[data-slot="tabs-content"][data-state="active"]',
+          )!;
+        const button = (text: string) =>
+          Array.from(active().querySelectorAll('button')).find(
+            (b) => b.textContent === text,
+          )!;
+        const running = status === 'running' || status === 'paused';
+        await selectTab(container, running ? 'Running' : 'History');
+        await act(async () =>
+          active()
+            .querySelector<HTMLElement>('[role="button"][aria-expanded]')!
+            .click(),
+        );
+        await act(async () => {
+          vi.advanceTimersByTime(3000);
+        });
+        expect(get).toHaveBeenCalledTimes(2);
+        await act(async () => button(label).click());
+        if (action === 'retry' || action === 'rerun' || action === 'resume') {
+          expect(session.controlWorkflowTask).not.toHaveBeenCalled();
+          await act(async () =>
+            document
+              .querySelector<HTMLButtonElement>(
+                '[data-slot="alert-dialog-action"]',
+              )!
+              .click(),
+          );
+          expect(session.controlWorkflowTask).toHaveBeenCalledExactlyOnceWith(
+            'original',
+            action,
+          );
+        }
+        if (action === 'delete-history')
+          await act(async () => button('Confirm delete').click());
+        expect(getWorkflowTasksMock).toHaveBeenCalledTimes(4);
+        expect(get).toHaveBeenCalledTimes(2);
+        const started = action === 'retry' || action === 'rerun';
+        expect(workflowRunStartedMock).toHaveBeenCalledTimes(started ? 1 : 0);
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+            .click(),
+        );
+        expect(get).toHaveBeenCalledTimes(3);
+        await act(async () =>
+          fresh.resolve({
+            ...empty,
+            tasks: [workflowTask('new', 'new-review')],
+          }),
+        );
+        if (action === 'delete-history') await selectTab(container, 'Running');
+        expect(active().textContent).toContain('new-review');
+        await act(async () => {
+          if (action === 'pause') old.reject(new Error('stale read'));
+          else old.resolve(empty);
+        });
+        expect(container.textContent).toContain('Running1');
+        expect(active().textContent).toContain('new-review');
+        expect(container.textContent).not.toContain(
+          'Could not update the workflow',
+        );
+        expect(addNotice).not.toHaveBeenCalled();
+        if (action === 'cancel') {
+          expect(cancel).toHaveBeenCalledExactlyOnceWith(
+            'original',
+            'workflow',
+            undefined,
+          );
+        } else {
+          expect(session.controlWorkflowTask).toHaveBeenCalledExactlyOnceWith(
+            'original',
+            action,
+          );
+        }
+        if (running) {
+          await act(async () =>
+            active()
+              .querySelector<HTMLElement>(
+                '[aria-expanded="false"][role="button"]',
+              )!
+              .click(),
+          );
+          expect(button('Pause').disabled).toBe(false);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('drops an open recovery preview when the same run appears in another session', async () => {
+    const snapshot: DaemonSessionWorkflowTasksStatus = {
+      v: 1,
+      sessionId: 'session-1',
+      now: 1000,
+      tasks: [workflowTask('same', 'original', { status: 'failed' })],
+    };
+    const container = await renderPage(snapshot);
+    await selectTab(container, 'History');
+    await act(async () =>
+      container
+        .querySelector<HTMLElement>('[role="button"][aria-expanded]')!
+        .click(),
+    );
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Retry failed path')!
+        .click(),
+    );
+    const confirm = document.querySelector<HTMLButtonElement>(
+      '[data-slot="alert-dialog-action"]',
+    )!;
+    expect(confirm).not.toBeNull();
+    connectionMock.sessionId = 'session-b';
+    getWorkflowTasksMock.mockResolvedValue({
+      ...snapshot,
+      sessionId: 'session-b',
+    });
+    await act(async () =>
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          <WorkflowRunsPage
+            onCreateViaChat={createViaChatMock}
+            onWorkflowRunStarted={workflowRunStartedMock}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(actionsMock.controlWorkflowTask).not.toHaveBeenCalled();
+
+    // Confirming after the session switch requires reopening on the new
+    // session and dispatches only for session-b.
+    actionsMock.controlWorkflowTask.mockResolvedValueOnce({ changed: true });
+    await act(async () =>
+      container
+        .querySelector<HTMLElement>('[role="button"][aria-expanded]')!
+        .click(),
+    );
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Retry failed path')!
+        .click(),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')!
+        .click(),
+    );
+    expect(actionsMock.controlWorkflowTask).toHaveBeenCalledExactlyOnceWith(
+      'same',
+      'retry',
+      'session-b',
+    );
+  });
+
+  it('uses the generation at read time when Retry itself finishes after refresh', async () => {
+    const retry = Promise.withResolvers<{ changed: boolean }>();
+    actionsMock.controlWorkflowTask.mockReturnValueOnce(retry.promise);
+    const snapshot: DaemonSessionWorkflowTasksStatus = {
+      v: 1,
+      sessionId: 'session-1',
+      now: 1000,
+      tasks: [workflowTask('original', 'original', { status: 'failed' })],
+    };
+    const container = await renderPage(snapshot);
+    await selectTab(container, 'History');
+    await act(async () =>
+      container
+        .querySelector<HTMLElement>('[role="button"][aria-expanded]')!
+        .click(),
+    );
+    const button = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Retry failed path',
+    )!;
+    await act(async () => button.click());
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')!
+        .click(),
+    );
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => button.click());
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(actionsMock.controlWorkflowTask).toHaveBeenCalledOnce();
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+        .click(),
+    );
+    expect(workflowRunStartedMock).not.toHaveBeenCalled();
+    getWorkflowTasksMock.mockResolvedValueOnce({
+      ...snapshot,
+      tasks: [workflowTask('new', 'after-retry')],
+    });
+    await act(async () => retry.resolve({ changed: true }));
+    expect(workflowRunStartedMock).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('Running1');
+    expect(
+      container.querySelector('[data-slot="tabs-content"][data-state="active"]')
+        ?.textContent,
+    ).toContain('after-retry');
   });
 
   it('replaces the visible run list after a manual refresh', async () => {

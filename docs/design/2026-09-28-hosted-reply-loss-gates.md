@@ -24,20 +24,24 @@ The existing happy-path driver remains a regression gate.
 
 The proxy forwards a request and consumes the real Broker reply before closing
 the downstream socket. It records request identities and upstream responses;
-each case must prove its fault fired. Prepare retries once only on a transport
-failure, reusing the original reservation fields. Definite Broker refusals and
-invalid replies are not retried. Repeated prepare loss remains blocked.
+each case must prove its fault fired. Prepare is repeated only on a transport
+failure, within one limit of 180 seconds, reusing the original reservation
+fields. A status read or a cancellation without an answer is asked again within
+the same limit. Definite Broker refusals and invalid replies are not retried and
+leave the Session blocked. The gate does not wait out the limit; the client's
+unit tests do.
 
-| Reply                  | Expected evidence                                                                                       |
-| ---------------------- | ------------------------------------------------------------------------------------------------------- |
-| acquire                | No reservation or start; blocked Session; storage owner retained                                        |
-| prepare                | Two requests, identical reservation identity, one execution and one start                               |
-| prepare twice          | One reservation, no start; blocked Session; owner retained                                              |
-| start                  | One start, status reads only the original execution; one effect                                         |
-| status                 | No new start or identity; blocked Session; no model continuation                                        |
-| cancel                 | Cancel after reservation but before start; lost reply blocks even if cancellation applied; zero effects |
-| release                | Result persisted, no terminal Turn; live and cold Session admission blocked                             |
-| release-before-forward | Settled turn; the detach terminal drain pays the owed release; session RELEASED, no owner retained      |
+| Reply                  | Expected evidence                                                                                  |
+| ---------------------- | -------------------------------------------------------------------------------------------------- |
+| acquire                | No reservation or start; blocked Session; storage owner retained                                   |
+| prepare                | Two requests, identical reservation identity, one execution and one start                          |
+| prepare twice          | Three requests, identical reservation identity, one execution and one start                        |
+| prepare refused        | Reply lost, then a definite refusal: one reservation, no start; blocked Session; owner retained    |
+| start                  | One start, status reads only the original execution; one effect                                    |
+| status                 | Read again; no new start or identity; one result, then the model continues                         |
+| cancel                 | Cancel after reservation but before start; sent again, one cancelled result and Turn; zero effects |
+| release                | Result persisted, no terminal Turn; live and cold Session admission blocked                        |
+| release-before-forward | Settled turn; the detach terminal drain pays the owed release; session RELEASED, no owner retained |
 
 A release reply can be lost **after release applied**: the Broker has already
 closed admission and cleared the Workspace storage owner. The Harness cannot
@@ -80,11 +84,12 @@ the gate to fail; restore the source and bundle between mutations. Audit the
 complete diff and challenge the passing evidence until two consecutive clean
 passes. After audit round five, accept only Critical fixes.
 
-Verified on macOS, Node 22.22.2, Java 21 and MariaDB 10.11.19: all eight
-fault cases and the original Workspace regression passed, together with 137
-Java unit tests and 53 focused CLI tests. The restored Maven run took 26.7
-seconds; the CI time limit is unchanged. Build, typecheck, formatting, ESLint
-and Checkstyle passed.
+The first version, in which prepare was repeated once and a lost status or
+cancel reply blocked the Session, was verified on macOS, Node 22.22.2, Java 21
+and MariaDB 10.11.19: all eight fault cases of that version and the original
+Workspace regression passed, together with 137 Java unit tests and 53 focused
+CLI tests. The restored Maven run took 26.7 seconds; the CI time limit is
+unchanged. Build, typecheck, formatting, ESLint and Checkstyle passed.
 
 Nine temporary production mutations were rejected: treating uncertain acquire
 as an ordinary error, removing prepare retry, changing its reservation identity,

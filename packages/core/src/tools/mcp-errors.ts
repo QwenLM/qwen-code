@@ -47,6 +47,14 @@ export class McpServerSpawnFailedError extends Error {
   }
 }
 
+/** Connecting needs a login first: there are no credentials to send. */
+export class McpLoginRequiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'McpLoginRequiredError';
+  }
+}
+
 /**
  * T2.8: thrown by `McpClientManager.addRuntimeMcpServer` when the
  * provided server config is structurally invalid (e.g. missing both

@@ -14,15 +14,16 @@ export interface DaemonNativeScannerRuntime {
    * Native session-scan helper health. Additive — older daemons omit this
    * field. `available: false` with `sessionScanShipped: true` marks a degraded
    * install that silently fell back to the JS scanners.
-   * `sessionScanShipped: false` also covers ripgrep-only targets (darwin-x64,
-   * win32-x64) that are fully supported installs, so it does not mean the
-   * OS/arch is unsupported. Path-free by contract.
+   * `sessionScanShipped: false` means the OS/arch is outside the native
+   * platform matrix (e.g. freebsd), not a degraded install of a supported
+   * target. Path-free by contract.
    */
   nativeScanner?: {
     available: boolean;
     disabled: boolean;
     sessionScanShipped: boolean;
     expectedPackage?: string;
+    unavailableReason?: 'missing_package' | 'env_override' | 'retired';
     retired?: true;
     retiredReason?: string;
   };

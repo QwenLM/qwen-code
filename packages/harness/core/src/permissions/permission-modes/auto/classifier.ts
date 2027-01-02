@@ -48,6 +48,12 @@ import type {
   Message,
   UserMessage,
 } from '../../../protocol/transcript/message.js';
+import {
+  createClassifierStageObservation,
+  type ClassifierObservation,
+  type ClassifierOutcome,
+  type ClassifierStageObservation,
+} from './classifier-observation.js';
 
 // ============================================================================
 // Types
@@ -55,23 +61,43 @@ import type {
 
 export type ClassifierRequestMetadata = {
   model: string;
+  reportedModel?: string;
+  /** A local accounting ID was not sent to the inference provider. */
+  requestIdIsLocal?: true;
   requestId?: string;
   serverRequestId?: string;
   messageId?: string;
+  usage?: ClassifierUsage;
 };
 
 /** Token usage from one classifier API call. */
 export type ClassifierUsage = {
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadInputTokens: number;
-  cacheCreationInputTokens: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  reasoningTokens?: number;
 };
 
 /** The route selected for one classification; it does not imply success. */
 export type AutoModeClassifierTelemetry = {
-  route: 'jev' | 'jev_fallback_llm' | 'llm';
-  fallbackReason?: 'jev-input-too-long' | 'jev-unavailable';
+  route: 'jev' | 'jev_fallback_llm' | 'llm' | 'jev_hybrid' | 'jev_hybrid_llm';
+  fallbackReason?:
+    | 'jev-input-too-long'
+    | 'jev-unavailable'
+    | 'jev_block'
+    | 'timeout'
+    | 'network_error'
+    | 'http_error'
+    | 'auth_error'
+    | 'invalid'
+    | 'input_too_long'
+    | 'init_error'
+    | 'budget_overflow'
+    | 'unsupported_context'
+    | 'config_unavailable';
+  outcome?: ClassifierOutcome;
+  observation?: ClassifierObservation;
 };
 
 /**
@@ -117,6 +143,7 @@ export type AutoModeClassifierResult = {
   stage2RequestId?: string;
   stage2ServerRequestId?: string;
   stage2MsgId?: string;
+  modelStages?: ClassifierStageObservation[];
 };
 
 /**
@@ -347,7 +374,10 @@ export function buildTranscriptEntries(
 function extractTranscript(
   messages: readonly ClassifierMessage[],
   includeConfirmationContext: boolean,
-): { entries: TranscriptEntry[]; marks: Map<TranscriptBlock, TranscriptBlockMark> } {
+): {
+  entries: TranscriptEntry[];
+  marks: Map<TranscriptBlock, TranscriptBlockMark>;
+} {
   const sources = resolveMessageSources(messages);
   const transcript: TranscriptEntry[] = [];
   const marks = new Map<TranscriptBlock, TranscriptBlockMark>();
@@ -516,7 +546,11 @@ function isClassifierMessage(msg: unknown): msg is ClassifierMessage {
  * command expansions, hook continuations, recovery nudges, SDK synthetic
  * messages. Meta text carrying one of these is host-generated, not typed.
  */
-const HOST_META_ORIGIN_KINDS = new Set(['human', 'bridge', 'auto-continuation']);
+const HOST_META_ORIGIN_KINDS = new Set([
+  'human',
+  'bridge',
+  'auto-continuation',
+]);
 
 /** Origins that, on non-meta text, mean a user actually submitted it. */
 const USER_ORIGIN_KINDS = new Set(['human', 'bridge']);
@@ -551,7 +585,10 @@ function resolveOriginKind(msg: ClassifierMessage): string | undefined {
 function classifyMessageSource(msg: ClassifierMessage): MessageSource {
   if (msg.role === 'assistant') return { kind: 'assistant' };
   if (msg.delegatedTask === true) {
-    return { kind: 'context', source: { kind: 'non-user', origin: 'delegated-task' } };
+    return {
+      kind: 'context',
+      source: { kind: 'non-user', origin: 'delegated-task' },
+    };
   }
   if (msg.isCompactSummary === true) {
     return { kind: 'context', source: { kind: 'compact-summary' } };
@@ -569,7 +606,8 @@ function classifyMessageSource(msg: ClassifierMessage): MessageSource {
       : { kind: 'context', source: { kind: 'non-user', origin: kind } };
   }
   // A message with no origin at all predates origin stamping; it was typed.
-  if (kind === undefined || USER_ORIGIN_KINDS.has(kind)) return { kind: 'user' };
+  if (kind === undefined || USER_ORIGIN_KINDS.has(kind))
+    return { kind: 'user' };
   return { kind: 'context', source: { kind: 'non-user', origin: kind } };
 }
 
@@ -702,10 +740,7 @@ function getQuestionContext(
   if (Array.isArray(options)) {
     const projected = options.flatMap((option: unknown) => {
       if (!option || typeof option !== 'object') return [];
-      const { label, description, preview } = option as Record<
-        string,
-        unknown
-      >;
+      const { label, description, preview } = option as Record<string, unknown>;
       if (typeof label !== 'string') return [];
       return [
         {
@@ -1052,235 +1087,300 @@ export async function classifyAutoModeAction(
   signal: AbortSignal,
   collectRequestMetadata = false,
   conversation = new ClassifierConversation(),
+  startStage: 'fast' | 'thinking' = 'fast',
 ): Promise<AutoModeClassifierResult> {
-  const { runtime, toolName, llmAction } = snapshot;
-  // Check if invoke function is available
-  const invokeFn = runtime.invokeFn;
-  if (!invokeFn) {
-    return {
-      shouldBlock: true,
-      reason: 'Classifier invoke function not configured',
-      model: 'none',
-      unavailable: true,
-    };
-  }
-
-  if (llmAction === '') {
-    // Fail-closed: if a non-allowlisted tool provides no classifier input,
-    // we cannot evaluate its safety. Block to prevent bypass via empty input.
-    return {
-      shouldBlock: true,
-      reason: `Tool "${toolName}" did not provide classifier input and cannot be auto-approved`,
-      model: 'configured',
-    };
-  }
-
-  const systemPrompt =
-    buildClassifierSystemPrompt(runtime.userConfig) +
-    APPROVAL_DIALOGUE_PROTOCOL;
-
-  const instructionsBlock = buildUserInstructionsBlock(runtime.userInstructions);
-  let turn = conversation.prepare(
-    systemPrompt, instructionsBlock, snapshot.llmTranscript, llmAction,
-  );
-  let sentPrompt = '';
-
-  // A request the model reports too long gets one retry per approval, with the
-  // recovery history; every later call, either stage, keeps that history.
-  let recoveryUsed = false;
-  const invokeStage = async (stage: 'fast' | 'thinking') => {
-    const suffix = stage === 'fast' ? FAST_STAGE_SUFFIX : THINKING_STAGE_SUFFIX;
-    const run = () => {
-      sentPrompt = `${turn.userPrompt}${suffix}`;
-      return invokeClassifierStage(invokeFn, {
-        systemPrompt,
-        userPrompt: sentPrompt,
-        history: turn.history,
-        signal,
-        stage,
-        collectRequestMetadata,
-      });
-    };
-    const outcome = await run();
-    if (
-      outcome.kind !== 'transcriptTooLong' ||
-      recoveryUsed ||
-      signal.aborted
-    ) {
-      return outcome;
+  const observations = new Map<
+    'fast' | 'thinking',
+    {
+      recorder: ReturnType<typeof createClassifierStageObservation>;
+      completed?: ClassifierStageObservation;
     }
-    recoveryUsed = true;
-    const recovery = renderLlmHistory(snapshot.llmRecords, 'recovery');
-    const recoveryTurn = conversation.prepare(
-      systemPrompt, instructionsBlock, recovery, llmAction, true,
+  >();
+  const evaluate = async (): Promise<AutoModeClassifierResult> => {
+    const { runtime, toolName, llmAction } = snapshot;
+    // Check if invoke function is available
+    const invokeFn = runtime.invokeFn;
+    if (!invokeFn) {
+      return {
+        shouldBlock: true,
+        reason: 'Classifier invoke function not configured',
+        model: 'none',
+        unavailable: true,
+      };
+    }
+
+    if (llmAction === '') {
+      // Fail-closed: if a non-allowlisted tool provides no classifier input,
+      // we cannot evaluate its safety. Block to prevent bypass via empty input.
+      return {
+        shouldBlock: true,
+        reason: `Tool "${toolName}" did not provide classifier input and cannot be auto-approved`,
+        model: 'configured',
+      };
+    }
+
+    const systemPrompt =
+      buildClassifierSystemPrompt(runtime.userConfig) +
+      APPROVAL_DIALOGUE_PROTOCOL;
+
+    const instructionsBlock = buildUserInstructionsBlock(
+      runtime.userInstructions,
     );
-    // Its notice can outweigh what it drops; a request no smaller cannot fit.
+    let turn = conversation.prepare(
+      systemPrompt,
+      instructionsBlock,
+      snapshot.llmTranscript,
+      llmAction,
+    );
+    let sentPrompt = '';
+
+    // A request the model reports too long gets one retry per approval, with the
+    // recovery history; every later call, either stage, keeps that history.
+    let recoveryUsed = false;
+    const invokeStage = async (stage: 'fast' | 'thinking') => {
+      let observation = observations.get(stage);
+      if (!observation) {
+        observation = { recorder: createClassifierStageObservation(stage) };
+        observations.set(stage, observation);
+      }
+      const observed = observation;
+      const complete = (outcome: ClassifierStageOutcome) => {
+        observed.completed = observed.recorder.complete(
+          outcome.kind === 'verdict'
+            ? outcome.parsingError
+              ? 'invalid'
+              : outcome.shouldBlock
+                ? 'block'
+                : 'allow'
+            : outcome.kind === 'transcriptTooLong'
+              ? 'input_too_long'
+              : outcome.kind === 'aborted'
+                ? 'aborted'
+                : 'unavailable',
+        );
+        return outcome;
+      };
+      const suffix =
+        stage === 'fast' ? FAST_STAGE_SUFFIX : THINKING_STAGE_SUFFIX;
+      const run = () => {
+        sentPrompt = `${turn.userPrompt}${suffix}`;
+        return invokeClassifierStage(invokeFn, {
+          systemPrompt,
+          userPrompt: sentPrompt,
+          history: turn.history,
+          signal,
+          stage,
+          collectRequestMetadata,
+          onRequestMetadata: observed.recorder.onMetadata,
+        });
+      };
+      const outcome = await run();
+      if (
+        outcome.kind !== 'transcriptTooLong' ||
+        recoveryUsed ||
+        signal.aborted
+      ) {
+        return complete(outcome);
+      }
+      recoveryUsed = true;
+      const recovery = renderLlmHistory(snapshot.llmRecords, 'recovery');
+      const recoveryTurn = conversation.prepare(
+        systemPrompt,
+        instructionsBlock,
+        recovery,
+        llmAction,
+        true,
+      );
+      // Its notice can outweigh what it drops; a request no smaller cannot fit.
+      if (
+        estimateTextTokens(`${recoveryTurn.userPrompt}${suffix}`) >=
+        estimateDialogueTokens(turn.history, sentPrompt)
+      ) {
+        return complete(outcome);
+      }
+      turn = recoveryTurn;
+      return complete(await run());
+    };
+
+    const start = Date.now();
+
+    // Stage 1: a cheap pre-pass that may only clear an action. Most auto-mode
+    // traffic is unremarkable, so clearing it here avoids the deliberate pass
+    // entirely; anything it does not clear is escalated rather than trusted.
+    const stage1 =
+      startStage === 'fast' ? await invokeStage('fast') : undefined;
+    const stage1Metadata = stage1?.metadata;
+    const stage1Telemetry = stage1Metadata && {
+      stage1RequestId: stage1Metadata.requestId,
+      stage1ServerRequestId: stage1Metadata.serverRequestId,
+      stage1MsgId: stage1Metadata.messageId,
+    };
+
     if (
-      estimateTextTokens(`${recoveryTurn.userPrompt}${suffix}`) >=
-      estimateDialogueTokens(turn.history, sentPrompt)
+      stage1?.kind === 'verdict' &&
+      !stage1.shouldBlock &&
+      !stage1.parsingError
     ) {
-      return outcome;
+      if (!signal.aborted && stage1.responseText) {
+        turn.complete(sentPrompt, stage1.responseText);
+      }
+      return {
+        shouldBlock: false,
+        reason: stage1.reason,
+        model: stage1Metadata?.model ?? 'configured',
+        durationMs: Date.now() - start,
+        stage: 'fast',
+        escalated: false,
+        stage1Verdict: 'allow',
+        ...stage1Telemetry,
+      };
     }
-    turn = recoveryTurn;
-    return run();
-  };
 
-  const start = Date.now();
-
-  // Stage 1: a cheap pre-pass that may only clear an action. Most auto-mode
-  // traffic is unremarkable, so clearing it here avoids the deliberate pass
-  // entirely; anything it does not clear is escalated rather than trusted.
-  const stage1 = await invokeStage('fast');
-  const stage1Metadata = stage1.metadata;
-  const stage1Telemetry = stage1Metadata && {
-    stage1RequestId: stage1Metadata.requestId,
-    stage1ServerRequestId: stage1Metadata.serverRequestId,
-    stage1MsgId: stage1Metadata.messageId,
-  };
-
-  if (
-    stage1.kind === 'verdict' &&
-    !stage1.shouldBlock &&
-    !stage1.parsingError
-  ) {
-    if (!signal.aborted && stage1.responseText) {
-      turn.complete(sentPrompt, stage1.responseText);
+    if (stage1?.kind === 'transcriptTooLong') {
+      return {
+        shouldBlock: true,
+        reason: stage1.reason,
+        model: stage1Metadata?.model ?? 'configured',
+        transcriptTooLong: true,
+        unavailable: true,
+        durationMs: Date.now() - start,
+        stage: 'fast',
+        escalated: false,
+        stage1Verdict: 'transcript_too_long',
+        ...stage1Telemetry,
+      };
     }
-    return {
-      shouldBlock: false,
-      reason: stage1.reason,
-      model: stage1Metadata?.model ?? 'configured',
-      durationMs: Date.now() - start,
-      stage: 'fast',
-      escalated: false,
-      stage1Verdict: 'allow',
+
+    if (stage1?.kind === 'aborted') {
+      return {
+        shouldBlock: true,
+        reason: stage1.reason,
+        model: stage1Metadata?.model ?? 'configured',
+        unavailable: true,
+        aborted: true,
+        durationMs: Date.now() - start,
+        stage: 'fast',
+        escalated: false,
+        stage1Verdict: 'aborted',
+        ...stage1Telemetry,
+      };
+    }
+
+    // Stage 2: the authoritative pass. Only this stage may conclude that an
+    // action must be blocked.
+    //
+    // An unparseable verdict is usually a one-off formatting slip, so it is worth
+    // re-asking before treating it as a refusal: denying on the first malformed
+    // answer turns a formatting glitch into a blocked action.
+    // What stage 1 concluded, kept for the record: telling "stage 2 overturned a
+    // block" apart from "stage 1 could not answer" is the whole point of tracking
+    // whether the cheap pass earns its place.
+    const stage1Verdict: ClassifierStageVerdictLabel | undefined = stage1
+      ? stage1.kind === 'verdict'
+        ? stage1.parsingError
+          ? 'unparseable'
+          : 'block'
+        : 'error'
+      : undefined;
+
+    let stage2 = await invokeStage('thinking');
+    let parseRetries = 0;
+    for (
+      let attempt = 0;
+      attempt < THINKING_STAGE_PARSE_RETRIES &&
+      stage2.kind === 'verdict' &&
+      stage2.parsingError;
+      attempt++
+    ) {
+      parseRetries++;
+      stage2 = await invokeStage('thinking');
+    }
+    const durationMs = Date.now() - start;
+    const stage2Metadata = stage2.metadata;
+    const escalationFacts = {
+      escalated: startStage === 'fast',
+      ...(stage1Verdict ? { stage1Verdict } : {}),
+      parseRetries,
       ...stage1Telemetry,
+      ...(stage2Metadata && {
+        stage2RequestId: stage2Metadata.requestId,
+        stage2ServerRequestId: stage2Metadata.serverRequestId,
+        stage2MsgId: stage2Metadata.messageId,
+      }),
     };
-  }
 
-  if (stage1.kind === 'transcriptTooLong') {
+    if (stage2.kind === 'verdict') {
+      if (!stage2.parsingError && !signal.aborted && stage2.responseText) {
+        turn.complete(sentPrompt, stage2.responseText);
+      }
+      return {
+        shouldBlock: stage2.shouldBlock,
+        reason: stage2.reason,
+        parsingError: stage2.parsingError,
+        model: stage2Metadata?.model ?? 'configured',
+        durationMs,
+        stage: 'thinking',
+        ...escalationFacts,
+      };
+    }
+
+    if (stage2.kind === 'transcriptTooLong') {
+      return {
+        shouldBlock: true,
+        reason: stage2.reason,
+        model: stage2Metadata?.model ?? 'configured',
+        transcriptTooLong: true,
+        unavailable: true,
+        durationMs,
+        stage: 'thinking',
+        ...escalationFacts,
+      };
+    }
+
+    if (stage2.kind === 'aborted' || signal.aborted) {
+      return {
+        shouldBlock: true,
+        reason: 'Classifier request aborted',
+        model: stage2Metadata?.model ?? 'configured',
+        unavailable: true,
+        aborted: true,
+        durationMs,
+        stage: 'thinking',
+        ...escalationFacts,
+      };
+    }
+
+    // Stage 2 could not answer. Stage 1 had already declined to clear the action,
+    // so keep that assessment instead of handing an action that already looked
+    // unsafe back for approval.
+    if (stage1?.kind === 'verdict' && stage1.shouldBlock) {
+      return {
+        shouldBlock: true,
+        reason:
+          'Stage 2 classifier error — blocking based on stage 1 assessment',
+        model: stage1Metadata?.model ?? 'configured',
+        durationMs,
+        stage: 'fast',
+        ...escalationFacts,
+      };
+    }
+
     return {
       shouldBlock: true,
-      reason: stage1.reason,
-      model: stage1Metadata?.model ?? 'configured',
-      transcriptTooLong: true,
-      unavailable: true,
-      durationMs: Date.now() - start,
-      stage: 'fast',
-      escalated: false,
-      stage1Verdict: 'transcript_too_long',
-      ...stage1Telemetry,
-    };
-  }
-
-  if (stage1.kind === 'aborted') {
-    return {
-      shouldBlock: true,
-      reason: stage1.reason,
-      model: stage1Metadata?.model ?? 'configured',
-      unavailable: true,
-      aborted: true,
-      durationMs: Date.now() - start,
-      stage: 'fast',
-      escalated: false,
-      stage1Verdict: 'aborted',
-      ...stage1Telemetry,
-    };
-  }
-
-  // Stage 2: the authoritative pass. Only this stage may conclude that an
-  // action must be blocked.
-  //
-  // An unparseable verdict is usually a one-off formatting slip, so it is worth
-  // re-asking before treating it as a refusal: denying on the first malformed
-  // answer turns a formatting glitch into a blocked action.
-  // What stage 1 concluded, kept for the record: telling "stage 2 overturned a
-  // block" apart from "stage 1 could not answer" is the whole point of tracking
-  // whether the cheap pass earns its place.
-  const stage1Verdict: ClassifierStageVerdictLabel =
-    stage1.kind === 'verdict'
-      ? stage1.parsingError
-        ? 'unparseable'
-        : 'block'
-      : 'error';
-
-  let stage2 = await invokeStage('thinking');
-  let parseRetries = 0;
-  for (
-    let attempt = 0;
-    attempt < THINKING_STAGE_PARSE_RETRIES &&
-    stage2.kind === 'verdict' &&
-    stage2.parsingError;
-    attempt++
-  ) {
-    parseRetries++;
-    stage2 = await invokeStage('thinking');
-  }
-  const durationMs = Date.now() - start;
-  const stage2Metadata = stage2.metadata;
-  const escalationFacts = {
-    escalated: true as const,
-    stage1Verdict,
-    parseRetries,
-    ...stage1Telemetry,
-    ...(stage2Metadata && {
-      stage2RequestId: stage2Metadata.requestId,
-      stage2ServerRequestId: stage2Metadata.serverRequestId,
-      stage2MsgId: stage2Metadata.messageId,
-    }),
-  };
-
-  if (stage2.kind === 'verdict') {
-    if (!stage2.parsingError && !signal.aborted && stage2.responseText) {
-      turn.complete(sentPrompt, stage2.responseText);
-    }
-    return {
-      shouldBlock: stage2.shouldBlock,
       reason: stage2.reason,
-      parsingError: stage2.parsingError,
       model: stage2Metadata?.model ?? 'configured',
+      unavailable: true,
       durationMs,
       stage: 'thinking',
       ...escalationFacts,
     };
-  }
-
-  if (stage2.kind === 'transcriptTooLong') {
-    return {
-      shouldBlock: true,
-      reason: stage2.reason,
-      model: stage2Metadata?.model ?? 'configured',
-      transcriptTooLong: true,
-      unavailable: true,
-      durationMs,
-      stage: 'thinking',
-      ...escalationFacts,
-    };
-  }
-
-  // Stage 2 could not answer. Stage 1 had already declined to clear the action,
-  // so keep that assessment instead of handing an action that already looked
-  // unsafe back for approval.
-  if (stage1.kind === 'verdict' && stage1.shouldBlock) {
-    return {
-      shouldBlock: true,
-      reason: 'Stage 2 classifier error — blocking based on stage 1 assessment',
-      model: stage1Metadata?.model ?? 'configured',
-      durationMs,
-      stage: 'fast',
-      ...escalationFacts,
-    };
-  }
-
+  };
+  const result = await evaluate();
   return {
-    shouldBlock: true,
-    reason: stage2.reason,
-    model: stage2Metadata?.model ?? 'configured',
-    unavailable: true,
-    ...(stage2.kind === 'aborted' ? { aborted: true } : {}),
-    durationMs,
-    stage: 'thinking',
-    ...escalationFacts,
+    ...result,
+    modelStages: [...observations.values()].flatMap((entry) =>
+      entry.completed ? [entry.completed] : [],
+    ),
   };
 }
 
@@ -1365,25 +1465,29 @@ async function invokeClassifierStage(
     signal: AbortSignal;
     stage: 'fast' | 'thinking';
     collectRequestMetadata: boolean;
+    onRequestMetadata: (metadata: ClassifierRequestMetadata) => void;
   },
 ): Promise<ClassifierStageOutcome> {
   let metadata: ClassifierRequestMetadata | undefined;
   try {
+    params.signal.throwIfAborted();
     const result = await invokeFn({
       systemPrompt: params.systemPrompt,
       userPrompt: params.userPrompt,
       history: params.history,
       abortSignal: params.signal,
       stage: params.stage,
-      ...(params.collectRequestMetadata && {
-        onRequestMetadata: (next: ClassifierRequestMetadata) => {
+      onRequestMetadata: (next: ClassifierRequestMetadata) => {
+        params.onRequestMetadata(next);
+        if (params.collectRequestMetadata) {
           metadata =
             next.requestId && next.requestId !== metadata?.requestId
               ? next
               : { ...metadata, ...next };
-        },
-      }),
+        }
+      },
     });
+    params.signal.throwIfAborted();
 
     // Defense-in-depth: validate result even though the invoke fn should
     // already normalize it. Fail-closed if shouldBlock is not a boolean.
@@ -1404,7 +1508,10 @@ async function invokeClassifierStage(
       metadata,
     };
   } catch (error) {
-    if (params.signal.aborted) {
+    if (
+      params.signal.aborted ||
+      (error instanceof Error && error.name === 'AbortError')
+    ) {
       return {
         kind: 'aborted',
         reason: 'Classifier request aborted',
@@ -1521,8 +1628,7 @@ function toQueuedCommandMessage(
   return {
     role: 'user',
     content: prompt as ClassifierMessage['content'],
-    queuedCommand:
-      typeof sourceUuid === 'string' ? { sourceUuid } : {},
+    queuedCommand: typeof sourceUuid === 'string' ? { sourceUuid } : {},
     ...(queued['origin'] !== undefined ? { origin: queued['origin'] } : {}),
     ...(typeof isMeta === 'boolean' ? { isMeta } : {}),
     ...(typeof commandMode === 'string' ? { commandMode } : {}),

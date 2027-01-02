@@ -17,9 +17,9 @@ import {
 } from './use-voice-input.js';
 import { createVoiceRecorder } from '../voice/voice-recorder.js';
 import {
-  assertVoiceBaseUrlNetworkAllowed,
   isKeytermEcho,
   isStreamingVoiceModel,
+  resolveVoiceBaseUrlNetworkAllowed,
   resolveVoiceStreamConfig,
   transcribeVoiceAudio,
 } from '../voice/voice-transcriber.js';
@@ -144,12 +144,16 @@ export function usePromptVoiceInput({
         settings: settings!,
         voiceModel,
       });
-      return assertVoiceBaseUrlNetworkAllowed(streamConfig)
-        .then(() =>
+      return resolveVoiceBaseUrlNetworkAllowed(streamConfig)
+        .then((lookup) =>
           openVoiceStreamWithRetry(() =>
             streamConfig.transport === 'qwen-asr-realtime'
-              ? openQwenAsrRealtimeStream(streamConfig, callbacks)
-              : openVoiceStream(streamConfig, callbacks),
+              ? lookup
+                ? openQwenAsrRealtimeStream(streamConfig, callbacks, { lookup })
+                : openQwenAsrRealtimeStream(streamConfig, callbacks)
+              : lookup
+                ? openVoiceStream(streamConfig, callbacks, { lookup })
+                : openVoiceStream(streamConfig, callbacks),
           ),
         )
         .then((session) => ({

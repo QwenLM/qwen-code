@@ -9,8 +9,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { evaluatePermissionRules } from '../core/permission-helpers.js';
-import { runWithTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
+import { isSubpath } from '../utils/paths.js';
 import {
   parseRule,
   parseRules,
@@ -193,7 +193,9 @@ function makeConfig(opts: PmOpts = {}): PermissionManagerConfig {
 
 /** An initialized PermissionManager over `makeConfig(opts)`. */
 function makePm(opts?: PmOpts): PermissionManager {
-  const manager = new PermissionManager(makeConfig(opts));
+  const manager = new PermissionManager(makeConfig(opts), (file) =>
+    isSubpath(path.resolve(opts?.projectRoot ?? '/project'), file),
+  );
   manager.initialize();
   return manager;
 }
@@ -240,66 +242,6 @@ const PROTO_KEYS = [
 const sessionAllowRules = (pm: PermissionManager) =>
   (pm as unknown as { sessionRules: { allow: unknown[] } }).sessionRules.allow;
 
-it.each(['read_file', 'run_shell_command'])(
-  'enforces source and staged Read restrictions for %s',
-  async (toolName) => {
-    const source = path.resolve('/project/skills/fixture/SKILL.md');
-    const staged = path.resolve('/snapshot/0/SKILL.md');
-    const request = (name: string) => {
-      const filePath = path.join(path.dirname(staged), name);
-      return toolName === 'read_file'
-        ? { toolName, filePath }
-        : { toolName, command: `cat "${filePath}"` };
-    };
-    const deny = makePm({
-      permissionsDeny: ['Read(./skills/fixture/private.txt)'],
-    });
-    const ask = makePm({
-      permissionsAsk: ['Read(./skills/fixture/review.txt)'],
-    });
-    const stagedFile = path
-      .join(path.dirname(staged), 'local.txt')
-      .replaceAll(path.sep, '/');
-    const stagedDeny = makePm({
-      permissionsDeny: [
-        `Read(${stagedFile.startsWith('/') ? '/' : ''}${stagedFile})`,
-      ],
-    });
-
-    await runWithTurnSkillSnapshot(
-      {
-        version: 1,
-        id: 'fixture',
-        digest: 'fixture',
-        skills: [
-          {
-            name: 'fixture',
-            description: 'fixture',
-            body: 'fixture',
-            level: 'project',
-            filePath: staged,
-            sourceFilePath: source,
-          },
-        ],
-      },
-      async () => {
-        await expect(
-          evaluatePermissionRules(deny, 'allow', request('private.txt')),
-        ).resolves.toEqual({ finalPermission: 'deny', pmForcedAsk: false });
-        await expect(
-          evaluatePermissionRules(ask, 'allow', request('review.txt')),
-        ).resolves.toEqual({ finalPermission: 'ask', pmForcedAsk: true });
-        await expect(
-          evaluatePermissionRules(ask, 'ask', request('public.txt')),
-        ).resolves.toEqual({ finalPermission: 'ask', pmForcedAsk: false });
-        await expect(
-          evaluatePermissionRules(stagedDeny, 'allow', request('local.txt')),
-        ).resolves.toEqual({ finalPermission: 'deny', pmForcedAsk: false });
-      },
-    );
-  },
-);
-
 // ─── getToolNameAliases ──────────────────────────────────────────────────────
 
 describe('getToolNameAliases', () => {
@@ -341,6 +283,7 @@ describe('resolveToolName', () => {
     expect(resolveToolName('Bash')).toBe('run_shell_command');
     expect(resolveToolName('ReadFile')).toBe('read_file');
     expect(resolveToolName('ReadFileTool')).toBe('read_file');
+    expect(resolveToolName('EditFile')).toBe('edit');
     expect(resolveToolName('EditTool')).toBe('edit');
     expect(resolveToolName('NotebookEdit')).toBe('notebook_edit');
     expect(resolveToolName('NotebookEditTool')).toBe('notebook_edit');
@@ -1365,6 +1308,26 @@ describe('matchesDomainPattern', () => {
     ],
     ['is case-insensitive', 'domain:Example.COM', 'example.com', true],
     ['handles missing prefix', 'example.com', 'example.com', true],
+    [
+      'matches FQDN domain with trailing dot',
+      'domain:example.com',
+      'example.com.',
+      true,
+    ],
+    [
+      'matches FQDN subdomain with trailing dot',
+      'domain:example.com',
+      'sub.example.com.',
+      true,
+    ],
+    [
+      'matches FQDN pattern with trailing dot',
+      'domain:example.com.',
+      'example.com',
+      true,
+    ],
+    ['rejects lone root dot domain', 'domain:example.com', '.', false],
+    ['rejects lone root dot pattern', 'domain:.', 'example.com', false],
   ])('%s', async (_title, pattern, domain, expected) => {
     expect(matches(pattern, domain)).toBe(expected);
   });
@@ -1893,6 +1856,12 @@ describe('PermissionManager', () => {
         // The 'ask' from substitution must never downgrade a real deny rule.
         expect(await pm.evaluate(sh('rm -rf "$(pwd)/build"'))).toBe('deny');
       });
+    });
+
+    it('asks for reads unless it is told what may be read', async () => {
+      const manager = new PermissionManager(makeConfig());
+      manager.initialize();
+      expect(await manager.isCommandAllowed('ls')).toBe('ask');
     });
 
     it('isCommandAllowed delegates to evaluate', async () => {
@@ -2472,6 +2441,16 @@ describe('PermissionManager', () => {
 
       pm = makePm({ coreTools: ['AutofixPr'] });
       expect(await enabled('autofix_pr')).toBe(true);
+    });
+
+    it('coreTools allowlist gates sub-session query tools', async () => {
+      pm = makePm({ coreTools: ['read_file'] });
+      expect(await enabled('list_sub_sessions')).toBe(false);
+      expect(await enabled('wait_sub_sessions')).toBe(false);
+
+      pm = makePm({ coreTools: ['ListSubSessions', 'WaitSubSessions'] });
+      expect(await enabled('list_sub_sessions')).toBe(true);
+      expect(await enabled('wait_sub_sessions')).toBe(true);
     });
 
     it('coreTools allowlist gates managed memory tools', async () => {
@@ -3119,8 +3098,8 @@ describe('buildPermissionRules', () => {
       },
     );
 
-    it('falls back to bare display name when no filePath', async () => {
-      expect(build({ toolName: 'read_file' })).toEqual(['Read']);
+    it('persists nothing when no filePath', async () => {
+      expect(build({ toolName: 'read_file' })).toEqual([]);
     });
 
     // A Windows dirPath carries no leading separator, so without the full `//`

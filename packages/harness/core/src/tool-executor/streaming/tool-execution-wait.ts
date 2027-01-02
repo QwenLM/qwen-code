@@ -20,9 +20,10 @@ function isTaskSystemEvent(event: QueryEvent): event is SystemMessage {
 function createSubagentEventMatcher(
   toolUseBlocks: ModelToolUseBlock[],
   includeSessionSnapshots: boolean,
-): (event: QueryEvent) => boolean {
+): (event: QueryEvent, deliveryToolUseId?: string) => boolean {
   const allowedToolUseIds = new Set(toolUseBlocks.map((block) => block.id));
-  return (event: QueryEvent): boolean => {
+  return (event, deliveryToolUseId): boolean => {
+    if (deliveryToolUseId) return allowedToolUseIds.has(deliveryToolUseId);
     if (
       event.type === 'assistant' ||
       event.type === 'user' ||

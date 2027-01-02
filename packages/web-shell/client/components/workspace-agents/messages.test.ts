@@ -13,6 +13,7 @@ import { formatElapsed } from './agents-view-logic';
 import {
   COLLAB_MESSAGES_AR,
   COLLAB_MESSAGES_EN,
+  COLLAB_MESSAGES_JA,
   COLLAB_MESSAGES_RU,
   COLLAB_MESSAGES_ZH,
 } from './messages';
@@ -47,12 +48,14 @@ describe('collaboration messages', () => {
     expect(Object.keys(COLLAB_MESSAGES_ZH).sort()).toEqual([...en].sort());
     expect(Object.keys(COLLAB_MESSAGES_RU).sort()).toEqual([...en].sort());
     expect(Object.keys(COLLAB_MESSAGES_AR).sort()).toEqual([...en].sort());
+    expect(Object.keys(COLLAB_MESSAGES_JA).sort()).toEqual([...en].sort());
   });
 
   it('are replaced by a stub of the same shape in the transcript build', () => {
     expect(Object.keys(transcriptStub).sort()).toEqual([
       'COLLAB_MESSAGES_AR',
       'COLLAB_MESSAGES_EN',
+      'COLLAB_MESSAGES_JA',
       'COLLAB_MESSAGES_RU',
       'COLLAB_MESSAGES_ZH',
     ]);
@@ -60,6 +63,7 @@ describe('collaboration messages', () => {
     expect(transcriptStub.COLLAB_MESSAGES_EN).toEqual({});
     expect(transcriptStub.COLLAB_MESSAGES_ZH).toEqual({});
     expect(transcriptStub.COLLAB_MESSAGES_RU).toEqual({});
+    expect(transcriptStub.COLLAB_MESSAGES_JA).toEqual({});
   });
 
   // A collaboration key in these catalogs would ship to every exported document.

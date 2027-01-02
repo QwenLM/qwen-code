@@ -772,8 +772,15 @@ describe('checkReadOnlyShellCommand', () => {
       expectReadOnly("sed -r 's/foo/bar/' file.txt"));
     it('allows sed with -e expression', () =>
       expectReadOnly("sed -e 's/foo/bar/' -e 's/baz/qux/' file.txt"));
-    it('allows sed with -f script file', () =>
-      expectReadOnly('sed -f script.sed file.txt'));
+    it.each([
+      '-f script.sed',
+      '-fscript.sed',
+      '--file script.sed',
+      '--file=script.sed',
+    ])(
+      'requires authorization for external sed script %s',
+      (flag) => expectNotReadOnly(`sed ${flag} file.txt`),
+    );
     it('allows sed with delete command', () =>
       expectReadOnly("sed '/pattern/d' file.txt"));
     it('allows sed with print specific lines', () =>
@@ -784,6 +791,76 @@ describe('checkReadOnlyShellCommand', () => {
       expectReadOnly("sed 's/foo/bar/'"));
     it('allows sed -n with address', () =>
       expectReadOnly("sed -n '/start/,/end/p' file.txt"));
+
+    it.each([
+      "sed -n '1p;2p' file.txt",
+      "sed -n '1p;\n2p' file.txt",
+      "sed -n 's;old;new;p;2p' file.txt",
+      String.raw`sed 's|before\|after|value|' file.txt`,
+      "sed -n '/before;after/p' file.txt",
+      "sed -n -e'1p' --expression='2p' -- file.txt",
+    ])('accepts complete inline sed commands: %s', expectReadOnly);
+
+    it.each([
+      "sed -n '/alpha/{p;}' file.txt",
+      "sed -n '/alpha/{p}' file.txt",
+      "sed '1{p;}' file.txt",
+      "sed '/alpha/{d;}' file.txt",
+      "sed -n '1{1p;2d;}' file.txt",
+      "sed -n '/alpha/!{p;}' file.txt",
+      "sed -n '/alpha/{ /beta/{p;}; d; }' file.txt",
+      "sed -n '/alpha/{\np;\n}' file.txt",
+      String.raw`sed -n $'/alpha/{\np\n}' file.txt`,
+      String.raw`sed -n $'/alpha/{\n/one/{\np\n}\n}' file.txt`,
+      String.raw`sed -n -e $'/alpha/{\np\n}' file.txt`,
+      "sed -n -e '/alpha/{p;}' -e '2p' file.txt",
+      "sed -n '/alpha/{p;};s/a/b/p' file.txt",
+      "sed -n '/a{2}/{p;}' file.txt",
+    ])('allows complete print/filter sed blocks: %s', expectReadOnly);
+
+    it.each([
+      "sed -n '5,$p' file.txt",
+      "sed -n -e '5,$p' file.txt",
+    ])('allows a literal last-line address in a sed print range: %s', expectReadOnly);
+
+    it.each([
+      "sed -n '/alpha/{s/alpha/BETA/;}' file.txt",
+      "sed -n '/alpha/{p;w out.txt;}' file.txt",
+      "sed -n '/alpha/{p;e touch out.txt;}' file.txt",
+      "sed -n '/alpha/{p;r other.txt;}' file.txt",
+      "sed -n '/alpha/{p;R other.txt;}' file.txt",
+      "sed -n '/alpha/{p;W out.txt;}' file.txt",
+      "sed -n '/alpha/{p;s/a/b/w out.txt;}' file.txt",
+      "sed -n '/alpha/{p;/beta/{e;};}' file.txt",
+      "sed -n '/alpha/{p;};w out.txt' file.txt",
+      "sed -n '/alpha/{p;};s/a/b/e' file.txt",
+      "sed -n '/alpha/{p;' file.txt",
+      "sed -n '/alpha/{p;}}' file.txt",
+      "sed -n '/alpha/{}' file.txt",
+      "sed -n '/alpha/{p;{};}' file.txt",
+      "sed -n '/alpha/{p;}w out.txt' file.txt",
+      "sed -n '/alpha/{p;1}' file.txt",
+      "sed -n -e '/alpha/{p;' -e '}' file.txt",
+      "sed -n -e '/alpha/{p;}' -f script.sed file.txt",
+      "sed -i '/alpha/{p;}' file.txt",
+    ])('keeps unsafe or unsupported sed blocks in authorization: %s', expectNotReadOnly);
+
+    it.each([
+      // Preserve the shared validator's conservative brace-expansion guard.
+      "sed -n '1,3{1p;2d;}' file.txt",
+      "sed '1,+2p' file.txt",
+      "sed 's/[ab]/c/' file.txt",
+      "sed 's/old/new' file.txt",
+      "sed '1p' -n file.txt",
+      "sed -n '5,p' file.txt",
+      'sed -n "5,$p" file.txt',
+      "sed -n '5,$p' \"$INPUT\"",
+      String.raw`sed -n $'1p\n2p' file.txt`,
+      String.raw`sed -n $'/alpha/{\tp\n}' file.txt`,
+      String.raw`sed -n $'/alpha/{\n=\n}' file.txt`,
+      String.raw`sed -n $'/alpha/{\np\n}' $'file.txt'`,
+      'sed -n',
+    ])('requires authorization for unsupported sed syntax: %s', expectNotReadOnly);
 
     // Dangerous: in-place editing
     it('rejects sed -i', () =>

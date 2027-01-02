@@ -16,11 +16,11 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: vi.fn(),
 }));
-import { writeStdoutLine } from '../../utils/stdioHelpers.js';
+import { writeStdoutLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,

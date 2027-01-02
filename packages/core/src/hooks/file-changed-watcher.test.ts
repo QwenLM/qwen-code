@@ -254,6 +254,7 @@ describe('FileChangedWatcher with real files', { timeout: CEILING_MS }, () => {
         [root, explicit],
         registration === 'static' ? [explicit] : [],
       );
+      await delay(500);
       for (const file of [explicit, nested])
         await fs.writeFile(file, 'created');
       await vi.waitFor(() => {
@@ -743,6 +744,8 @@ describe('FileChangedWatcher with real files', { timeout: CEILING_MS }, () => {
       .mockResolvedValue(undefined);
     watcher = new FileChangedWatcher(notify);
     await watcher.setPaths([root]);
+    // FSEvents-attachment settle (see the future-nested case).
+    await delay(500);
     const first = path.join(root, 'first.md');
     const second = path.join(root, 'second.md');
     await fs.writeFile(first, 'first');

@@ -18,13 +18,75 @@ export const SUBSCRIPTION_IMAGE_URL = new URL(
   QWEN_SUBSCRIPTION_BASE_URL,
 ).href;
 
+export const SUBSCRIPTION_VIDEO_BASE_URL = new URL(
+  '/api/v1',
+  QWEN_SUBSCRIPTION_BASE_URL,
+).href;
+export const VIDEO_CREATE_PATH =
+  'services/aigc/video-generation/video-synthesis';
+
+type VideoRequest = {
+  identity: string;
+  video: 'create' | { taskId: string } | { uploadModel: string };
+};
+
+export function isVideoRemoteId(id: unknown): id is string {
+  return (
+    typeof id === 'string' && /^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,255}$/.test(id)
+  );
+}
+
+export function isVideoQuotaCode(code: unknown) {
+  return (
+    code === 'insufficient_quota' ||
+    code === 'Arrearage' ||
+    code === 'InsufficientBalance' ||
+    code === 'QuotaExceeded'
+  );
+}
+
+function videoErrorBody(status: number, value: unknown) {
+  if (status < 400 || status === 401 || status >= 500) return value;
+  const body = value as {
+    code?: unknown;
+    quota?: unknown;
+    error?: { code?: unknown };
+  } | null;
+  if (!body || body.error?.code || !isVideoQuotaCode(body.code)) return value;
+  return { error: { code: body.code, quota: body.quota } };
+}
+
+function videoUrl({ video }: VideoRequest) {
+  if (video === 'create')
+    return SUBSCRIPTION_VIDEO_BASE_URL + '/' + VIDEO_CREATE_PATH;
+  if ('uploadModel' in video) {
+    const query = new URLSearchParams({
+      action: 'getPolicy',
+      model: video.uploadModel,
+    });
+    return SUBSCRIPTION_VIDEO_BASE_URL + '/uploads?' + query;
+  }
+  if (!isVideoRemoteId(video.taskId))
+    throw new Error('Invalid remote task ID.');
+  return (
+    SUBSCRIPTION_VIDEO_BASE_URL + '/tasks/' + encodeURIComponent(video.taskId)
+  );
+}
+
 export async function fetchSubscriptionInference(
-  kind: 'chat' | 'image' | 'voice',
+  kind: 'chat' | 'image' | 'voice' | VideoRequest,
   init: RequestInit,
   fetchFn: typeof fetch = fetch,
 ): Promise<Response> {
   const session = new QwenSubscriptionSession();
-  const identity = session.getIdentity();
+  const identity =
+    typeof kind === 'object' ? kind.identity : session.getIdentity();
+  const url =
+    typeof kind === 'object'
+      ? videoUrl(kind)
+      : kind === 'image'
+        ? SUBSCRIPTION_IMAGE_URL
+        : `${QWEN_SUBSCRIPTION_BASE_URL}/chat/completions`;
   const signal = init.signal ?? undefined;
   const getToken = async (rejected?: string) => {
     try {
@@ -47,18 +109,20 @@ export async function fetchSubscriptionInference(
     signal?.throwIfAborted();
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${token}`);
-    const response = await fetchFn(
-      kind === 'image'
-        ? SUBSCRIPTION_IMAGE_URL
-        : `${QWEN_SUBSCRIPTION_BASE_URL}/chat/completions`,
-      { ...init, headers, redirect: 'error' },
-    );
+    const response = await fetchFn(url, {
+      ...init,
+      headers,
+      redirect: 'error',
+    });
     logSubscriptionGatewayResponse(response);
     return response;
   };
   const token = await getToken();
   let response = await send(token);
-  if (response.status === 401) {
+  if (
+    response.status === 401 &&
+    !(typeof kind === 'object' && kind.video === 'create')
+  ) {
     await response.body?.cancel();
     response = await send(await getToken(token));
   }
@@ -82,7 +146,7 @@ export async function fetchSubscriptionInference(
     }
     const error = subscriptionHttpError(
       response.status,
-      body,
+      typeof kind === 'object' ? videoErrorBody(response.status, body) : body,
       response.headers.get('retry-after'),
     );
     error.message = subscriptionErrorMessage(error);

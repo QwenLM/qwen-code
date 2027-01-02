@@ -2769,7 +2769,6 @@ atexit.register(write_final_counts)
         for (const client of clients) client.destroy();
       }
     },
-    30_000,
   );
 
   it.skipIf(process.platform === 'win32')(
@@ -3582,6 +3581,5 @@ try {
       expect(ccShallow).toContain(b1);
       expect(g(ccHeadOut, ['rev-list', `${ma}..${mb}`])).toBe(hostCcRange);
     },
-    30_000,
   );
 });

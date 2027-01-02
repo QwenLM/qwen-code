@@ -682,6 +682,7 @@ export function OpenTuiExtensionDiscoverTab(
         </text>
       )}
       onHover={actionSelect.highlightIndex}
+      onWheel={actionSelect.wheelScroll}
       onSelectIndex={actionSelect.selectIndex}
     />
   );
@@ -743,7 +744,9 @@ export function OpenTuiExtensionDiscoverTab(
         {queryWidth > 0 ? (
           <>
             {beforeCaret ? <text fg={C.text}>{beforeCaret}</text> : null}
-            <text bg={C.accent}>{caret}</text>
+            <text fg={C.hover} bg={C.accent}>
+              {caret}
+            </text>
             {afterCaret ? <text fg={C.text}>{afterCaret}</text> : null}
           </>
         ) : null}
@@ -759,6 +762,17 @@ export function OpenTuiExtensionDiscoverTab(
           showScrollArrows={listRows.showScrollArrows}
           showNumbers={false}
           focused={props.isActive}
+          onHover={(index) => move(index)}
+          onWheel={(direction) =>
+            move(
+              direction === 'up'
+                ? Math.max(0, cursorRef.current - 1)
+                : Math.min(
+                    Math.max(0, listItems.length - 1),
+                    cursorRef.current + 1,
+                  ),
+            )
+          }
           renderLabel={(item) => {
             const plugin = item.value;
             const count = formatInstalls(plugin.installs);

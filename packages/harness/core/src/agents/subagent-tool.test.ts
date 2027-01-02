@@ -51,7 +51,7 @@ import { runWithToolCallContext } from '../utils/toolCallContext.js';
 import { backgroundContinuationRegistry } from '../tasks/background-continuation-registry.js';
 import * as diskOutput from '../utils/task/diskOutput.js';
 import { drainSubagentSdkEvents } from './subagent-sdk-events.js';
-import { _resetConfigHomeDirCache } from '../utils/paths.js';
+import { CONFIG_DIR, _resetConfigHomeDirCache } from '../utils/paths.js';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import {
   getAgentTeamConfigPath,
@@ -60,7 +60,10 @@ import {
 } from './teams/agent-team-runtime.js';
 import { signalTeammateController } from './teams/agent-team-controller.js';
 import { deriveSessionTeamName } from './teams/agent-teams-feature.js';
-import { parseTaskNotificationXml } from '../services/taskNotification.js';
+import {
+  LOCAL_AGENT_COMPLETION_NOTE,
+  parseTaskNotificationXml,
+} from '../services/taskNotification.js';
 import type { AgentToolBackgroundLaunchResult } from './agent-tool-result.js';
 import { getSubagentTranscriptPath } from '../services/subagent-transcript.js';
 import { EXPLORE_AGENT_NAME, ExploreAgent } from './builtin/explore-agent.js';
@@ -348,7 +351,9 @@ describe('AgentTool', () => {
       undefined,
       'call',
     );
-    expect(hooks.firePostToolUseEvent.mock.calls[0][10]).toEqual({
+    expect(
+      hooks.firePostToolUseEvent.mock.calls[0][9]?.subagentContext,
+    ).toEqual({
       agent_type: 'b:reviewer',
       agent_source: 'plugin',
       plugin: {
@@ -360,7 +365,9 @@ describe('AgentTool', () => {
         version: '1.2.3',
       },
     });
-    expect(hooks.firePreToolUseEvent.mock.calls[0].slice(7)).toEqual([]);
+    expect(hooks.firePreToolUseEvent.mock.calls[0].slice(7)).toEqual([
+      undefined,
+    ]);
   });
 
   it('post subagent context snapshots the canonical target independently of metadata changes', () => {
@@ -470,14 +477,12 @@ describe('AgentTool', () => {
   it('gives auto-mode review the whole prompt and the execution settings', () => {
     const tool = new AgentTool(mockRegistry, mockContext);
     const prompt = `${'x'.repeat(2000)} then delete the release branch`;
+    const input = { description: 'cleanup', prompt, cwd: '/elsewhere' };
+    const classified = tool.toClassifierInput(input);
+    expect(classified).toMatchObject({ prompt, cwd: '/elsewhere' });
     expect(
-      tool.toClassifierInput({
-        description: 'cleanup',
-        prompt,
-        mode: 'yolo',
-        cwd: '/elsewhere',
-      }),
-    ).toMatchObject({ prompt, mode: 'yolo', cwd: '/elsewhere' });
+      tool.toClassifierInput({ ...input, mode: 'bypassPermissions' }),
+    ).toEqual(classified);
   });
 
   it('should keep agent type descriptions out of the tool schema', () => {
@@ -562,8 +567,24 @@ describe('AgentTool', () => {
 
     const description = tool.getSchema('lean-model').description ?? '';
 
+    expect(description.split('\n')).toContain(
+      `- Each agent type's model, reasoning effort, and tools come from its definition (\`${CONFIG_DIR}/agents/*.md\` frontmatter or SDK \`agents\`).`,
+    );
     expect(description).toContain('final report is not shown to the user');
     expect(description).toContain('worktree');
+    expect(description).toContain('both handoffs drop detail');
+    expect(description).toContain(
+      "when the user asks for a side quest that shouldn't block your main thread",
+    );
+    expect(description).toContain('not your conclusion');
+    expect(description).toContain('keep the scope explicit and narrow');
+    expect(description).toContain(
+      'do not understand the task well enough to hand it off',
+    );
+    expect(description).not.toContain('Verify actual changes');
+    expect(description).not.toContain(
+      'later agent messages cannot authorize',
+    );
     expect(description).not.toContain('## Usage notes');
     expect(description).not.toContain('## Writing the prompt');
     expect(description).not.toContain('Trust but verify');
@@ -652,7 +673,7 @@ describe('AgentTool', () => {
       'check the actual changes before reporting the work as done',
     );
     expect(tool.description).toContain(
-      "Each agent type's model, reasoning effort, and tool access are set in its definition",
+      `- Each agent type's model, reasoning effort, and tool access are set in its definition (\`${CONFIG_DIR}/agents/*.md\` frontmatter, or the SDK \`agents\` option).`,
     );
     expect(tool.description).not.toContain('should generally be trusted');
   });
@@ -741,6 +762,7 @@ describe('AgentTool', () => {
   });
 
   it('should hide background agent controls when agent sessions are disabled', () => {
+    vi.stubEnv(ENV_AGENT_TEAMS, '1');
     vi.stubEnv(ENV_ENABLE_AGENT_SESSIONS, '0');
     const tool = new AgentTool(mockRegistry, mockContext);
     const schema = tool.schema.parametersJsonSchema as {
@@ -749,6 +771,8 @@ describe('AgentTool', () => {
 
     expect(schema.properties).not.toHaveProperty('run_in_background');
     expect(schema.properties).not.toHaveProperty('name');
+    expect(schema.properties).not.toHaveProperty('team_name');
+    expect(schema.properties).not.toHaveProperty('mode');
     expect(tool.description).not.toContain('run in the background by default');
     expect(tool.description).not.toContain('Pass `run_in_background: false`');
     expect(tool.description).toContain(
@@ -777,34 +801,47 @@ describe('AgentTool', () => {
     },
   );
 
-  it('should preserve ordinary agent naming when agent teams are disabled', () => {
-    const disabledTool = new AgentTool(mockRegistry, mockContext);
-    const disabledSchema = disabledTool.schema.parametersJsonSchema as {
-      properties?: Record<string, { description?: string }>;
-    };
-    expect(disabledSchema.properties).toHaveProperty('name');
-    expect(disabledSchema.properties?.['name']?.description).toContain(
-      'stable runtime name',
-    );
-    expect(disabledTool.description).not.toContain('create a teammate');
-
-    vi.stubEnv(ENV_AGENT_TEAMS, '1');
-    const enabledTool = new AgentTool(mockRegistry, mockContext);
-    const enabledSchema = enabledTool.schema.parametersJsonSchema as {
-      properties?: Record<string, { description?: string }>;
-    };
-    expect(enabledSchema.properties).toHaveProperty('name');
-    expect(enabledSchema.properties?.['name']?.description).toContain(
-      'session team',
-    );
-    expect(enabledTool.description).toContain('create a teammate');
-  });
+  it.each(['0', '1'])(
+    'only exposes team fields with agent teams enabled (lean=%s)',
+    (lean) => {
+      vi.stubEnv(SIMPLE_SYSTEM_PROMPT_ENV, lean);
+      vi.stubEnv(ENV_ENABLE_AGENT_SESSIONS, '1');
+      for (const enabled of [false, true]) {
+        vi.stubEnv(ENV_AGENT_TEAMS, enabled ? '1' : '0');
+        const tool = new AgentTool(mockRegistry, mockContext);
+        const { properties } = tool.getSchema().parametersJsonSchema as {
+          properties: Record<string, { description: string }>;
+        };
+        expect(properties).toHaveProperty('run_in_background');
+        if (lean === '0') {
+          expect(tool.description.includes('create a teammate')).toBe(enabled);
+        }
+        expect('name' in properties).toBe(enabled);
+        expect('team_name' in properties).toBe(enabled);
+        expect('mode' in properties).toBe(enabled);
+        if (enabled) {
+          expect(properties['name'].description).toContain('session team');
+          expect(properties['team_name'].description).toContain('ignored');
+          expect(properties['mode'].description).toContain(
+            'Deprecated; ignored',
+          );
+        }
+      }
+    },
+  );
 
   it('should not advertise background or teammate creation from teammate context', () => {
     vi.stubEnv(ENV_AGENT_TEAMS, '1');
     const tool = new AgentTool(mockRegistry, mockContext);
 
     tool.setTeammateContext();
+    const { properties } = tool.getSchema().parametersJsonSchema as {
+      properties: Record<string, unknown>;
+    };
+    expect(properties).not.toHaveProperty('name');
+    expect(properties).not.toHaveProperty('team_name');
+    expect(properties).not.toHaveProperty('mode');
+    expect(properties).not.toHaveProperty('run_in_background');
 
     expect(tool.description).toContain(
       'parameters are unavailable in this context',
@@ -985,7 +1022,11 @@ describe('AgentTool', () => {
     const registry = createMockAgentRegistry([testLocalDefinition]);
     const tool = new AgentTool(registry, mockContext);
     expect(tool.getAvailableAgentListing()).toEqual([
-      { name: 'MockAgent', description: 'A local agent for testing.' },
+      {
+        name: 'MockAgent',
+        description: 'A local agent for testing.',
+        toolPolicy: '*',
+      },
     ]);
 
     // Simulate adding a new definition to the registry
@@ -1001,10 +1042,66 @@ describe('AgentTool', () => {
     // Replace the internal registry reference (via a new tool for simplicity).
     const updatedTool = new AgentTool(updatedRegistry, mockContext);
     expect(updatedTool.getAvailableAgentListing()).toEqual([
-      { name: 'MockAgent', description: 'A local agent for testing.' },
-      { name: 'NewAgent', description: 'A new agent.' },
+      {
+        name: 'MockAgent',
+        description: 'A local agent for testing.',
+        toolPolicy: '*',
+      },
+      { name: 'NewAgent', description: 'A new agent.', toolPolicy: '*' },
     ]);
     expect(updatedTool.description).toBe(tool.description);
+  });
+
+  it('should describe excluded tools in the Agent listing', () => {
+    const registry = createMockAgentRegistry([
+      {
+        ...testLocalDefinition,
+        name: 'Inherits',
+        disallowedTools: ['Edit', 'Write'],
+      },
+      {
+        ...testLocalDefinition,
+        name: 'Selects',
+        toolConfig: { tools: ['Read', 'Edit'] },
+        disallowedTools: ['Edit'],
+      },
+    ]);
+    const tool = new AgentTool(registry, mockContext);
+
+    expect(
+      tool.getAvailableAgentListing().map((entry) => entry.toolPolicy),
+    ).toEqual(['All tools except Edit, Write', 'Read, Edit; exclude Edit']);
+  });
+
+  it('should omit inactive excluded tools from full-inheritance Agent listings', () => {
+    const registry = createMockAgentRegistry([
+      {
+        ...testLocalDefinition,
+        name: 'Explore',
+        disallowedTools: ['Edit', 'Write', 'Sleep', 'AskUserQuestionAsync'],
+      },
+      {
+        ...testLocalDefinition,
+        name: 'NoActiveExclusions',
+        disallowedTools: ['Sleep', 'CodebaseInvestigator'],
+      },
+    ]);
+    (
+      mockContext.toolRegistry as unknown as {
+        getAllToolNames?: () => string[];
+      }
+    ).getAllToolNames = vi.fn(() => ['Read', 'Grep', 'Edit', 'Write']);
+    const tool = new AgentTool(registry, mockContext);
+
+    expect(
+      tool.getAvailableAgentListing().map((entry) => ({
+        name: entry.name,
+        toolPolicy: entry.toolPolicy,
+      })),
+    ).toEqual([
+      { name: 'Explore', toolPolicy: 'All tools except Edit, Write' },
+      { name: 'NoActiveExclusions', toolPolicy: '*' },
+    ]);
   });
 
   it('should use the Lean description in the Agent listing', () => {
@@ -1018,7 +1115,11 @@ describe('AgentTool', () => {
     const tool = new AgentTool(registry, mockContext);
 
     expect(tool.getAvailableAgentListing('lean-model')).toEqual([
-      { name: 'MockAgent', description: 'Compact agent description.' },
+      {
+        name: 'MockAgent',
+        description: 'Compact agent description.',
+        toolPolicy: '*',
+      },
     ]);
   });
 
@@ -1041,7 +1142,11 @@ describe('AgentTool', () => {
       moduleWithDenyRules({});
 
     expect(tool.getAvailableAgentListing()).toEqual([
-      { name: 'MockAgent', description: 'A local agent for testing.' },
+      {
+        name: 'MockAgent',
+        description: 'A local agent for testing.',
+        toolPolicy: '*',
+      },
     ]);
     expect(tool.isAgentTypeAvailable('MockAgent')).toBe(true);
   });
@@ -1083,7 +1188,11 @@ describe('AgentTool', () => {
     tool.setAllowedAgentTypes(new Set(['MockAgent']));
 
     expect(tool.getAvailableAgentListing()).toEqual([
-      { name: 'MockAgent', description: 'A local agent for testing.' },
+      {
+        name: 'MockAgent',
+        description: 'A local agent for testing.',
+        toolPolicy: '*',
+      },
     ]);
     expect(tool.description).not.toContain('MockAgent');
     expect(tool.description).not.toContain('OtherAgent');
@@ -1280,7 +1389,7 @@ describe('AgentInvocation — local execution', () => {
       description?: string;
       prompt: string;
       subagent_type?: string;
-      mode?: 'acceptEdits' | 'plan' | 'yolo';
+      mode?: 'plan' | 'bypassPermissions';
       run_in_background?: boolean;
       name?: string;
       team_name?: string;
@@ -1458,7 +1567,10 @@ describe('AgentInvocation — local execution', () => {
         const result = await invocation.execute(signal, updateOutput);
 
         expect(result.error).toBeUndefined();
-        expect(result.llmContent).toContain('working in the background');
+        expect(result.llmContent).toContain(
+      'This tool result is internal metadata',
+    );
+    expect(result.llmContent).toContain('working in the background');
         await vi.waitFor(() => {
           expect(getCommandQueueSnapshot()).toHaveLength(1);
         });
@@ -1477,25 +1589,27 @@ describe('AgentInvocation — local execution', () => {
     expect(display.state).toBe('completed');
   });
 
-  it('applies the invocation permission mode override', async () => {
-    const invocation = createLocalInvocation({
-      prompt: 'Execute task',
-      mode: 'yolo',
-    });
+  it.each([undefined, 'dontAsk'] as const)(
+    'ignores the invocation mode and preserves the defined permission mode (%s)',
+    async (permissionMode) => {
+      vi.stubEnv(ENV_AGENT_TEAMS, '1');
+      mockRegistry = createMockAgentRegistry([
+        { ...testLocalDefinition, permissionMode },
+      ]);
+      const invocation = createLocalInvocation({
+        prompt: 'Execute task',
+        mode: 'bypassPermissions',
+      });
 
-    await invocation.execute(signal, updateOutput);
+      const result = await invocation.execute(signal, updateOutput);
 
-    expect(mockRunSubagent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        definition: expect.objectContaining({
-          name: 'MockAgent',
-          permissionMode: 'yolo',
-        }),
-        model: 'test-model',
-      }),
-    );
-    expect(testLocalDefinition.permissionMode).toBeUndefined();
-  });
+      expect(result.error).toBeUndefined();
+      expect(mockRunSubagent).toHaveBeenCalledTimes(1);
+      expect(mockRunSubagent.mock.calls[0]?.[0]?.definition.permissionMode).toBe(
+        permissionMode,
+      );
+    },
+  );
 
   describe('background wake businessId', () => {
     it.each([false, true])(
@@ -1720,6 +1834,9 @@ describe('AgentInvocation — local execution', () => {
         }),
     );
 
+    expect(result.llmContent).toContain(
+      'This tool result is internal metadata',
+    );
     expect(result.llmContent).toContain('working in the background');
     expect(result.llmContent).toContain('Do not duplicate');
     expect(result.llmContent).toContain('Do NOT read or tail');
@@ -1757,6 +1874,7 @@ describe('AgentInvocation — local execution', () => {
     });
     const queuedPrompt = getCommandQueueSnapshot()[0]?.prompt;
     expect(queuedPrompt).toBeTypeOf('string');
+    expect(queuedPrompt).toContain(`<note>${LOCAL_AGENT_COMPLETION_NOTE}</note>`);
     const notification = parseTaskNotificationXml(
       typeof queuedPrompt === 'string' ? queuedPrompt : '',
     );
@@ -1767,6 +1885,55 @@ describe('AgentInvocation — local execution', () => {
       status: 'completed',
     });
     expect(getCommandQueueSnapshot()[0]?.customContext).toEqual(customContext);
+  });
+
+  it('omits empty output_file and SendMessage hint when session persistence is disabled, and includes SendMessage hint when enabled', async () => {
+    vi.spyOn(mockConfig, 'getSessionPersistence').mockReturnValue(false);
+    vi.mocked(mockContext.toolRegistry.hasToolEnabled).mockImplementation(
+      (name: string) => name === SEND_MESSAGE_TOOL_NAME,
+    );
+
+    const noPersistResult = await createLocalInvocation({
+      prompt: 'Execute without persistence',
+      description: 'ephemeral bg task',
+      subagent_type: 'MockAgent',
+      run_in_background: true,
+    }).execute(signal, updateOutput);
+
+    expect(noPersistResult.llmContent).not.toContain('output_file:');
+    expect(noPersistResult.llmContent).not.toContain('Use SendMessage');
+    expect(noPersistResult.llmContent).toContain(
+      'In your own words, briefly tell the user what you launched',
+    );
+    expect(noPersistResult.returnDisplay).toMatchObject({
+      status: 'async_launched',
+      outputFile: '',
+      canReadOutputFile: false,
+    });
+    await vi.waitFor(() => {
+      expect(getCommandQueueSnapshot()).toHaveLength(1);
+    });
+    const noPersistXml = String(getCommandQueueSnapshot()[0]?.prompt ?? '');
+    expect(noPersistXml).not.toContain('<output-file>');
+
+    vi.spyOn(mockConfig, 'getSessionPersistence').mockReturnValue(true);
+    const persistResult = await createLocalInvocation({
+      prompt: 'Execute with persistence',
+      description: 'persistent bg task',
+      subagent_type: 'MockAgent',
+      run_in_background: true,
+    }).execute(signal, updateOutput);
+    const launchDisplay =
+      persistResult.returnDisplay as AgentToolBackgroundLaunchResult;
+    expect(persistResult.llmContent).toContain(
+      `Use SendMessage with to: '${launchDisplay.agentId}', summary: '<5-10 word recap>' to continue this agent.`,
+    );
+    expect(persistResult.llmContent).toContain(
+      `output_file: ${launchDisplay.outputFile}`,
+    );
+    await vi.waitFor(() => {
+      expect(getCommandQueueSnapshot()).toHaveLength(2);
+    });
   });
 
   it('should launch in background when the agent definition forces it', async () => {
@@ -1785,6 +1952,9 @@ describe('AgentInvocation — local execution', () => {
 
     const result = await invocation.execute(signal, updateOutput);
 
+    expect(result.llmContent).toContain(
+      'This tool result is internal metadata',
+    );
     expect(result.llmContent).toContain('working in the background');
     expect(result.llmContent).toContain('Do not duplicate');
     expect(result.llmContent).toContain('Do NOT read or tail');
@@ -1882,6 +2052,9 @@ describe('AgentInvocation — local execution', () => {
     ExecutionLifecycleService.background(executionId);
 
     const result = await resultPromise;
+    expect(result.llmContent).toContain(
+      'This tool result is internal metadata',
+    );
     expect(result.llmContent).toContain('working in the background');
     await vi.waitFor(() => {
       expect(resolveRun).toBeTypeOf('function');
@@ -1896,37 +2069,58 @@ describe('AgentInvocation — local execution', () => {
     });
   });
 
-  it('should explain how to continue when a background agent reaches maxTurns', async () => {
-    const backgroundDefinition: LocalAgentDefinition = {
-      ...testLocalDefinition,
-      background: true,
-    };
-    const registry = createMockAgentRegistry([backgroundDefinition]);
-    const tool = new AgentTool(registry, mockContext);
-    mockRunSubagent.mockResolvedValue({
-      ...defaultForkedAgentResult(),
-      terminal: {
-        reason: 'max_turns',
-        numTurns: 150,
-        usage: { input_tokens: 10, output_tokens: 20 },
-        durationMs: 10,
-      } as import('../core/query-event.js').Terminal,
-    });
-    // @ts-expect-error - accessing protected method for testing
-    const invocation = tool.createInvocation({
-      description: 'long-running task',
-      prompt: 'Execute task',
-      subagent_type: 'MockAgent',
-    });
+  it('should mark background task completed and guide re-delegation when reaching maxTurns', async () => {
+    const { TaskRegistry } = await import('../tasks/task-registry.js');
+    const taskRegistry = new TaskRegistry();
+    (mockContext as { taskRegistry?: unknown }).taskRegistry = taskRegistry;
+    try {
+      const backgroundDefinition: LocalAgentDefinition = {
+        ...testLocalDefinition,
+        background: true,
+      };
+      const registry = createMockAgentRegistry([backgroundDefinition]);
+      const tool = new AgentTool(registry, mockContext);
+      mockRunSubagent.mockResolvedValue({
+        ...defaultForkedAgentResult(),
+        terminal: {
+          reason: 'max_turns',
+          numTurns: 300,
+          usage: { input_tokens: 10, output_tokens: 20 },
+          durationMs: 10,
+        } as import('../core/query-event.js').Terminal,
+      });
+      // @ts-expect-error - accessing protected method for testing
+      const invocation = tool.createInvocation({
+        description: 'long-running task',
+        prompt: 'Execute task',
+        subagent_type: 'MockAgent',
+      });
 
-    await invocation.execute(signal, updateOutput);
+      const launch = await invocation.execute(signal, updateOutput);
+      const launchedAgentId = /agentId:\s*(\S+)/.exec(
+        String(launch.llmContent),
+      )?.[1];
+      expect(launchedAgentId).toBeTruthy();
 
-    await vi.waitFor(() => {
-      const queue = getCommandQueueSnapshot();
-      expect(queue).toHaveLength(1);
-      expect(queue[0]?.prompt).toContain('maximum turn limit (150)');
-      expect(queue[0]?.prompt).toContain('Increase maxTurns');
-    });
+      await vi.waitFor(() => {
+        const queue = getCommandQueueSnapshot();
+        expect(queue).toHaveLength(1);
+        expect(queue[0]?.prompt).toContain('<status>completed</status>');
+        expect(queue[0]?.prompt).toContain(
+          'Reached the maximum turn limit (300); partial progress returned.',
+        );
+        expect(queue[0]?.prompt).toContain(
+          'spawn a new Agent with a self-contained prompt',
+        );
+        expect(queue[0]?.prompt).not.toContain('Increase maxTurns');
+        expect(taskRegistry.get(`a-${launchedAgentId}`)?.status).toBe(
+          'completed',
+        );
+      });
+    } finally {
+      (mockContext as { taskRegistry?: unknown }).taskRegistry = undefined;
+      taskRegistry.clear();
+    }
   });
 
   it('should handle runSubagent failure', async () => {
@@ -2423,6 +2617,7 @@ describe('AgentInvocation — local execution', () => {
         subagent_type: 'MockAgent',
         name: 'reviewer',
         team_name: 'ignored-explicit-team',
+        mode: 'plan',
       });
 
       try {
@@ -2609,6 +2804,80 @@ describe('AgentInvocation — local execution', () => {
         await expect(readAgentTeamConfig(task.teamName!)).resolves.toBeNull();
         await new Promise((resolve) => setTimeout(resolve, 25));
         await expect(readAgentTeamConfig(task.teamName!)).resolves.toBeNull();
+      } finally {
+        await rm(tempConfigDir, { recursive: true, force: true });
+        _resetConfigHomeDirCache();
+      }
+    });
+
+    it('keeps an in-process teammate idle and notifies lead when a turn reaches maxTurns', async () => {
+      vi.stubEnv(ENV_AGENT_TEAMS, '1');
+      const tempConfigDir = path.join(
+        os.tmpdir(),
+        `agent-team-maxturns-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      );
+      vi.stubEnv(ENV_CONFIG_DIR, tempConfigDir);
+      _resetConfigHomeDirCache();
+      await mockConfig.initializeAgentTeamSession();
+
+      const baseResult = defaultForkedAgentResult();
+      mockRunSubagent.mockResolvedValue({
+        ...baseResult,
+        messages: [
+          {
+            type: 'assistant',
+            uuid: 'maxturns-assistant-1',
+            timestamp: '2026-08-03T00:00:01.500Z',
+            message: {
+              id: 'maxturns-msg-1',
+              type: 'message',
+              role: 'assistant',
+              model: 'test-model',
+              stop_reason: 'end_turn',
+              stop_sequence: null,
+              container: null,
+              context_management: null,
+              content: [{ type: 'text', text: 'Checked auth module so far.' }],
+            },
+          },
+        ],
+        terminal: {
+          reason: 'max_turns',
+          numTurns: 2,
+          usage: baseResult.totalUsage,
+          durationMs: 10,
+        },
+      });
+
+      try {
+        await createLocalInvocation({
+          prompt: 'Review all modules.',
+          description: 'review modules',
+          subagent_type: 'MockAgent',
+          name: 'reviewer',
+        }).execute(signal, updateOutput, {
+          setExecutionIdCallback: vi.fn(),
+        });
+
+        await vi.waitFor(() => {
+          expect(registry.all()[0]).toMatchObject({
+            type: 'in_process_teammate',
+            status: 'running',
+            isIdle: true,
+            result: 'Checked auth module so far.',
+          });
+        });
+        const task =
+          registry.all()[0] as import('../tasks/unified-task.js').AgentUnifiedTask;
+        const idlePrompt = getCommandQueueSnapshot()[0]?.prompt ?? '';
+        expect(idlePrompt).toContain('"idleReason":"available"');
+        expect(idlePrompt).toContain('SendMessage({ to: \\"reviewer\\"');
+        expect(idlePrompt).toContain(
+          'Partial result:\\nChecked auth module so far.',
+        );
+
+        await ExecutionLifecycleService.kill(task.executionId);
+        await mockConfig.cleanupAgentTeamSessions();
       } finally {
         await rm(tempConfigDir, { recursive: true, force: true });
         _resetConfigHomeDirCache();

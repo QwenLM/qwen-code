@@ -196,15 +196,130 @@ describe('core root barrel flat-config integration', () => {
           (m) => m.ruleId === '@typescript-eslint/no-restricted-imports',
         ),
       );
+    const hasTypeSideEffectViolation = (results) =>
+      results.some((r) =>
+        r.messages.some(
+          (m) =>
+            m.ruleId === 'architecture/no-core-root-barrel-type-side-effect',
+        ),
+      );
 
     expect(hasViolation(valueImport)).toBe(true);
     expect(hasViolation(reExport)).toBe(true);
     expect(hasViolation(indexSubpath)).toBe(true);
     expect(hasViolation(typeOnly)).toBe(false);
+    expect(hasTypeSideEffectViolation(typeOnly)).toBe(false);
     expect(hasViolation(inlineTypeOnly)).toBe(false);
+    expect(hasTypeSideEffectViolation(inlineTypeOnly)).toBe(true);
     expect(hasViolation(ownerModule)).toBe(false);
     expect(hasViolation(testFile)).toBe(false);
+    expect(hasTypeSideEffectViolation(testFile)).toBe(false);
     expect(hasViolation(legacyFile)).toBe(false);
+  });
+
+  it('rejects inline-type-only core root imports and exports that emit side effects under verbatimModuleSyntax', async () => {
+    const eslint = new ESLint({
+      cwd: REPO_ROOT,
+      overrideConfigFile: resolve(REPO_ROOT, 'eslint.config.js'),
+      ruleFilter: ({ ruleId }) =>
+        ruleId === 'architecture/no-core-root-barrel-type-side-effect',
+    });
+    const cliFile = resolve(REPO_ROOT, 'packages/cli/src/ui/fixture-inline.ts');
+    const cases = [
+      [
+        'inline type-only import',
+        "import { type Config } from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
+        'inline type-only export',
+        "export { type Config } from '@qwen-code/qwen-code-core';\n",
+        true,
+      ],
+      [
+        'inline type-only index subpath import',
+        "import { type Config } from '@qwen-code/qwen-code-core/index.js';\n",
+        true,
+      ],
+      [
+        'declaration-level import type',
+        "import type { Config } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'declaration-level export type',
+        "export type { Config } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'inline type-only import from owner subpath',
+        "import { type Config } from '@qwen-code/qwen-code-core/config/config.js';\n",
+        false,
+      ],
+      [
+        'value import stays with no-restricted-imports',
+        "import { ApprovalMode } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'mixed value and inline type import',
+        "import { ApprovalMode, type Config } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'bare side-effect import',
+        "import '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+      [
+        'mixed value and inline type export',
+        "export { ApprovalMode, type Config } from '@qwen-code/qwen-code-core';\n",
+        false,
+      ],
+    ];
+    for (const [label, code, expected] of cases) {
+      const results = await eslint.lintText(code, { filePath: cliFile });
+      const flagged = results.some((r) =>
+        r.messages.some(
+          (m) =>
+            m.ruleId === 'architecture/no-core-root-barrel-type-side-effect',
+        ),
+      );
+      expect(flagged, label).toBe(expected);
+    }
+  });
+
+  it('guards inline-type-only core root imports in every file class its scope claims', async () => {
+    const eslint = new ESLint({
+      cwd: REPO_ROOT,
+      overrideConfigFile: resolve(REPO_ROOT, 'eslint.config.js'),
+      ruleFilter: ({ ruleId }) =>
+        ruleId === 'architecture/no-core-root-barrel-type-side-effect',
+    });
+    const code = "import { type Config } from '@qwen-code/qwen-code-core';\n";
+    // The legacy allowlist exempts a file from the value-import rule only; an
+    // inline type import emits a hidden side-effect import wherever it lands.
+    // The last three pin the scope's breadth: both other packages and `.tsx`.
+    const guardedPaths = [
+      'packages/cli/src/ui/fixture-inline.test.ts',
+      'packages/cli/src/ui/fixtures/fixture-inline.ts',
+      legacyCoreBarrelImports[0],
+      'packages/serve/src/fixture-inline.ts',
+      'packages/settings/src/fixture-inline.ts',
+      'packages/cli/src/ui/fixture-inline.tsx',
+    ];
+    for (const path of guardedPaths) {
+      const results = await eslint.lintText(code, {
+        filePath: resolve(REPO_ROOT, path),
+      });
+      const flagged = results.some((r) =>
+        r.messages.some(
+          (m) =>
+            m.ruleId === 'architecture/no-core-root-barrel-type-side-effect',
+        ),
+      );
+      expect(flagged, path).toBe(true);
+    }
   });
 
   it('lists only existing in-scope cli production files', () => {

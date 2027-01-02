@@ -49,11 +49,11 @@ Output speed counts reasoning tokens once, by the same rule as billable output. 
 - The only redefined value is `timingSamples[].outputTokens`, which now counts reasoning once (D4). It is unchanged for OpenAI-compatible providers and Qwen OAuth, so a client released before this change shows the same generation-window rates from a new daemon. For a Gemini thinking model the samples now include the reasoning tokens, while `totalThroughputOutputTokens` still does not. Such a client's speed timeline and spread for that model therefore read higher than its overview speed.
 - A Web Shell reading an older daemon gets none of the new fields. That daemon's sums cover different requests (its TTFT covers all timed requests, its tokens and generation time only windows of at least 100 ms), so the only rate they support is its own: `totalThroughputOutputTokens / totalGenerationDurationMs`. Until the daemon is updated, the Web Shell shows that rate on the overview and the model cards. The timeline and the per-model spread use the same rule, tokens over generation windows of at least 100 ms, so the panel shows one definition of speed. Every model in a status comes from the same daemon, so one model without the fields decides for all of them.
 - All output speeds read lower than before. The difference is larger for long prompts and for providers that hide reasoning text.
-- TTFT starts when the request is issued, so it already covers SDK retries that happen before the stream opens. Such a retry now also lowers that request's output speed, as it would for a client timing the whole call.
+- TTFT starts when the latest outbound attempt before the stream opens is dispatched. SDK-internal 429/5xx retry backoff before stream open is therefore excluded from TTFT and from that request's output speed when the provider reports dispatch at its fetch boundary (see [Accurate Web Shell Composer Output Speed & Live Streaming Rate](accurate-composer-output-speed.md) D3); SDK work or connection setup after the final dispatch mark still counts.
 
 ## Out of scope
 
-- The live tokens/s estimate next to the spinner (`ui.showResponseTokensPerSecond`). It is a character-based estimate over the whole turn, tool time included.
+- The live tokens/s estimate next to the spinner (`ui.showResponseTokensPerSecond`). Its rate population and active receiving clock are covered separately by [Accurate Web Shell Composer Output Speed & Live Streaming Rate](accurate-composer-output-speed.md) (D5).
 - The managed diagnostics panel. Its persisted per-model timing counters are a versioned contract (TypeScript, Java and OpenAPI) and keep the 100 ms floor. Aligning them needs a contract change of its own.
 - Percentiles, and splitting speed by turn type (prose against tool calls).
 

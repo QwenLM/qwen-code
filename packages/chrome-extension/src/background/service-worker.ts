@@ -31,7 +31,7 @@ const LOG_PREFIX = '[ServiceWorker]';
 // Bearer-over-WS subprotocol. A token-gated daemon reads the bearer from the
 // `Sec-WebSocket-Protocol` subprotocol (the WS handshake can't carry an
 // Authorization header). Kept in sync with WS_BEARER_SUBPROTOCOL_PREFIX in
-// `packages/cli/src/serve/acp-http/index.ts` and the web-shell encoder; the
+// `packages/serve/src/acp-http/index.ts` and the web-shell encoder; the
 // daemon completes the handshake by selecting the non-secret `qwen-ws` marker
 // and never echoes the token.
 const WS_BEARER_SUBPROTOCOL_PREFIX = 'qwen-bearer.';
@@ -57,7 +57,7 @@ const ACP_INIT_ID = 'browser-tools-acp-init';
 /**
  * `clientInfo.name` this extension sends so the daemon routes the reverse CDP
  * bridge to it. Must equal `CDP_BRIDGE_CLIENT_NAME` in
- * `packages/cli/src/serve/acp-http/index.ts` (separate packages, no shared
+ * `packages/serve/src/acp-http/index.ts` (separate packages, no shared
  * module).
  */
 const CDP_BRIDGE_CLIENT_NAME = 'qwen-cdp-bridge';

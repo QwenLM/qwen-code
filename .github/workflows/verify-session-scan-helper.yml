@@ -9,6 +9,9 @@ on:
       - 'scripts/build_session_scan.mjs'
       - 'packages/core/src/services/session-scanner.ts'
       - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-scanner-worker.ts'
+      - 'packages/core/src/services/session-scanner-worker.test.ts'
+      - 'packages/core/src/services/session-scanner-worker.adversarial.test.ts'
       - 'packages/core/src/services/session-transcript-prefix-hash.ts'
       - 'packages/core/src/services/session-transcript-prefix-hash.test.ts'
       - 'packages/core/src/services/session-search-scanner.ts'
@@ -28,8 +31,8 @@ on:
       - 'packages/core/src/services/session-transcript-reader.ts'
       - 'packages/core/src/services/session-export-scanner.ts'
       - 'packages/core/src/services/session-export-scanner.test.ts'
-      - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
-      - 'packages/cli/src/serve/server/session-list.ts'
+      - 'packages/serve/src/routes/session-pr-backfill.ts'
+      - 'packages/serve/src/server/session-list.ts'
   push:
     branches:
       - 'main'
@@ -40,6 +43,9 @@ on:
       - 'scripts/build_session_scan.mjs'
       - 'packages/core/src/services/session-scanner.ts'
       - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-scanner-worker.ts'
+      - 'packages/core/src/services/session-scanner-worker.test.ts'
+      - 'packages/core/src/services/session-scanner-worker.adversarial.test.ts'
       - 'packages/core/src/services/session-transcript-prefix-hash.ts'
       - 'packages/core/src/services/session-transcript-prefix-hash.test.ts'
       - 'packages/core/src/services/session-search-scanner.ts'
@@ -59,8 +65,8 @@ on:
       - 'packages/core/src/services/session-transcript-reader.ts'
       - 'packages/core/src/services/session-export-scanner.ts'
       - 'packages/core/src/services/session-export-scanner.test.ts'
-      - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
-      - 'packages/cli/src/serve/server/session-list.ts'
+      - 'packages/serve/src/routes/session-pr-backfill.ts'
+      - 'packages/serve/src/server/session-list.ts'
   workflow_dispatch:
 
 permissions:
@@ -77,20 +83,37 @@ jobs:
             runner: 'ubuntu-24.04'
             rust_target: ''
             exec_prefix: ''
+            binary_suffix: ''
           - target: 'arm64-linux'
             runner: 'ubuntu-24.04-arm'
             rust_target: ''
             exec_prefix: ''
+            binary_suffix: ''
           - target: 'riscv64-linux'
             runner: 'ubuntu-24.04'
             rust_target: 'riscv64gc-unknown-linux-musl'
             exec_prefix: 'qemu-riscv64'
+            binary_suffix: ''
           - target: 'arm64-darwin'
             runner: 'macos-15'
             rust_target: ''
             exec_prefix: ''
+            binary_suffix: ''
+          - target: 'x64-darwin'
+            runner: 'macos-15-intel'
+            rust_target: ''
+            exec_prefix: ''
+            binary_suffix: ''
+          - target: 'x64-win32'
+            runner: 'windows-2022'
+            rust_target: ''
+            exec_prefix: ''
+            binary_suffix: '.exe'
     runs-on: '${{ matrix.runner }}'
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: 'bash'
     steps:
       - uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' # v4.4.0
 
@@ -116,10 +139,11 @@ jobs:
       - name: 'Rebuild helper from committed Rust source'
         env:
           TARGET: '${{ matrix.target }}'
+          BINARY_SUFFIX: '${{ matrix.binary_suffix }}'
         run: |-
-          rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}"
+          rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}${BINARY_SUFFIX}"
           node scripts/build_session_scan.mjs "${TARGET}" "${rebuilt}"
-          file "${rebuilt}"
+          if command -v file >/dev/null 2>&1; then file "${rebuilt}"; fi
 
       - name: 'Typecheck Windows (not(unix)) fallback branch'
         if: "${{ matrix.target == 'x64-linux' }}"
@@ -131,6 +155,9 @@ jobs:
             --release --frozen --target x86_64-pc-windows-msvc \
             --target-dir "${RUNNER_TEMP}/qwen-session-scan-win-check"
 
+      # Native cargo test runs on every natively-built target, x64-win32
+      # included: the Unix-only test helpers are cfg-gated, so the Windows build
+      # is warning-clean and exercises the NTFS junction containment case.
       - name: 'Run Rust unit tests'
         if: "${{ matrix.rust_target == '' }}"
         run: |-
@@ -145,15 +172,23 @@ jobs:
         uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' # v4.6.2
         with:
           name: 'qwen-session-scan-${{ matrix.target }}'
-          path: '${{ runner.temp }}/qwen-session-scan-${{ matrix.target }}'
+          path: '${{ runner.temp }}/qwen-session-scan-${{ matrix.target }}${{ matrix.binary_suffix }}'
           if-no-files-found: 'ignore'
 
       - name: 'Verify committed binary matches source digest and rebuilt behavior'
         env:
           TARGET: '${{ matrix.target }}'
           EXEC_PREFIX: '${{ matrix.exec_prefix }}'
+          BINARY_SUFFIX: '${{ matrix.binary_suffix }}'
         run: |-
-          committed="packages/core/vendor/session-scan/${TARGET}/qwen-session-scan"
-          rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}"
-          test -x "${committed}"
+          committed="packages/core/vendor/session-scan/${TARGET}/qwen-session-scan${BINARY_SUFFIX}"
+          rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}${BINARY_SUFFIX}"
+          # Windows carries no POSIX exec bit — the committed .exe is 0644 like
+          # its ripgrep sibling, and check-release-tarball-exec-bits.mjs skips
+          # win32 for the same reason. Presence is the meaningful assertion.
+          if [ "${TARGET}" = 'x64-win32' ]; then
+            test -f "${committed}"
+          else
+            test -x "${committed}"
+          fi
           node .github/scripts/verify-session-scan-helper-parity.cjs "${committed}" "${rebuilt}"

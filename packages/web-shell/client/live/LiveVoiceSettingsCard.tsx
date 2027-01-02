@@ -329,6 +329,7 @@ export function LiveVoiceSettingsCard({
             <Badge variant="outline">
               {t('settings.liveSetup.experimental')}
             </Badge>
+            <Badge variant="outline">{t('settings.scope.daemon')}</Badge>
           </div>
           <p className="max-w-3xl text-sm text-muted-foreground">
             {t(

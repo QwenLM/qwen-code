@@ -5,8 +5,6 @@
  */
 
 import os from 'node:os';
-import path from 'node:path';
-import { getTurnSkillSourcePath } from '../skills/turn-skill-snapshot.js';
 import {
   partitionDataSinkHeredocs,
   trimBashSpaces,
@@ -27,12 +25,16 @@ import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
+import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
-  isShellCommandReadOnlyAST,
-  isShellCommandReadOnlyASTInDirectory,
+  classifyShellCommandSafetyInDirectory,
+  getShellReadContextChange,
+  shellOutputPartsAfterDirectoryChanges,
+  skipRedundantDirectoryChange,
 } from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
+  hasNonPlainMonitorWrapper,
   normalizeMonitorCommand,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -187,6 +189,7 @@ function splitCommandForRules(command: string, toolName: string): string[] {
  */
 export interface PermissionManagerConfig {
   getToolRegistry?(): Pick<ToolRegistry, 'getMcpToolIdentities'>;
+  /** Returns `true` for rule-only evaluation without a shell execution policy. */
   getShellExecutionSandbox?(): unknown;
   getToolMode?(): ToolMode;
   /** Merged allow-rules (settings + coreTools + allowedTools). */
@@ -324,7 +327,14 @@ export class PermissionManager {
    */
   private eagerToolAllowList: string[] | null = null;
 
-  constructor(private readonly config: PermissionManagerConfig) {}
+  /**
+   * @param canRead Whether a shell command that no rule matches may read this
+   * path without approval. By default it may read none.
+   */
+  constructor(
+    private readonly config: PermissionManagerConfig,
+    private readonly canRead: (filePath: string) => boolean = () => false,
+  ) {}
 
   /**
    * Initialise from the config's permission parameters.
@@ -486,7 +496,7 @@ export class PermissionManager {
         });
         if (bashDecision === 'default') {
           bashDecision = await this.resolveDefaultPermission(
-            partition.outerWithoutBodies,
+            ctx.shellReadCommand ?? partition.outerWithoutBodies,
             ctx.cwd ?? this.config.getCwd?.(),
           );
         }
@@ -530,7 +540,7 @@ export class PermissionManager {
           command !== undefined
         ) {
           bashDecision = await this.resolveDefaultPermission(
-            command,
+            ctx.shellReadCommand ?? command,
             ctx.cwd ?? this.config.getCwd?.(),
           );
         }
@@ -676,28 +686,20 @@ export class PermissionManager {
       toolAliases,
       mcpIdentity,
     } = ctx;
-    const sourcePath =
-      filePath &&
-      getTurnSkillSourcePath(
-        path.resolve(pathCtx?.cwd ?? process.cwd(), filePath),
-      );
-    const filePaths = sourcePath ? [filePath, sourcePath] : [filePath];
     return (rule, restrictive = false) =>
-      filePaths.some((permissionPath) =>
-        matchesRule(
-          rule,
-          toolName,
-          command,
-          permissionPath,
-          domain,
-          pathCtx,
-          specifier,
-          toolParams,
-          toolAliases,
-          restrictive ? 'canonical' : 'lexical',
-          mcpIdentity,
-          restrictive,
-        ),
+      matchesRule(
+        rule,
+        toolName,
+        command,
+        filePath,
+        domain,
+        pathCtx,
+        specifier,
+        toolParams,
+        toolAliases,
+        restrictive ? 'canonical' : 'lexical',
+        mcpIdentity,
+        restrictive,
       );
   }
 
@@ -762,6 +764,13 @@ export class PermissionManager {
     );
   }
 
+  hasRestrictiveReadRules(): boolean {
+    return (
+      this.hasDenyOrAskRuleForTool(ToolNames.READ_FILE) ||
+      this.hasDenyOrAskRuleForTool(ToolNames.LS)
+    );
+  }
+
   /**
    * Evaluate a compound command by splitting it into sub-commands,
    * evaluating each independently, and returning the most restrictive result.
@@ -774,7 +783,8 @@ export class PermissionManager {
    *   - Otherwise (including command substitution) → 'ask'
    *
    * Example: with rules `allow: [git checkout *]`
-   *   - "cd /path && git checkout -b feature" → allow (cd) + allow (rule) → allow
+   *   - "cd <cwd> && git checkout -b feature" → allow (rule), the cd is skipped
+   *   - "cd /path && git checkout -b feature" → ask, the rule may mean this directory only
    *   - "rm /path && git checkout -b feature" → ask (rm) + allow (rule) → ask
    *   - "evil-cmd && git checkout" (deny: [evil-cmd]) → deny + allow → deny
    */
@@ -790,13 +800,52 @@ export class PermissionManager {
       allow: 0,
     };
 
+    const cwd = ctx.cwd ?? this.config.getCwd?.();
+    if (
+      cwd !== undefined &&
+      ctx.command !== undefined &&
+      ctx.shellReadCommand === undefined &&
+      this.config.getShellExecutionSandbox?.() !== true
+    ) {
+      const firstDecision = this.evaluateSingle({
+        ...ctx,
+        command: subCommands[0],
+      });
+      const rest =
+        firstDecision === 'default' || firstDecision === 'allow'
+          ? await skipRedundantDirectoryChange(ctx.command, subCommands, cwd)
+          : null;
+      if (rest) {
+        subCommands = rest.parts;
+        ctx = { ...ctx, command: rest.command };
+      }
+    }
+
     let mostRestrictive: ResolvedDecision = 'allow';
+    // In interpreter heredocs, the rule splitter can expose directory changes
+    // that the outer Bash tree sees as heredoc text.
     const changesDirectory = subCommands.some((command) =>
       /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
     );
+    const wholeReadCommand =
+      ctx.shellReadCommand ??
+      (ctx.command !== undefined &&
+      (changesDirectory ||
+        (await getShellReadContextChange(ctx.command)) === 'directory')
+        ? ctx.command
+        : undefined);
     let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
+    const independentOutputs =
+      wholeReadCommand !== undefined &&
+      ctx.shellReadCommand === undefined &&
+      getShellConfiguration().shell === 'bash'
+        ? await shellOutputPartsAfterDirectoryChanges(
+            wholeReadCommand,
+            subCommands,
+          )
+        : undefined;
 
-    for (const subCmd of subCommands) {
+    for (const [index, subCmd] of subCommands.entries()) {
       const subCtx: PermissionCheckContext = {
         ...ctx,
         command: subCmd,
@@ -805,16 +854,19 @@ export class PermissionManager {
 
       // Resolve 'default' to actual permission using AST analysis
       // (same logic as ShellToolInvocation.getDefaultPermission).
-      // Memoize the full-command AST parse when `changesDirectory` is true, and
+      // Memoize the full-command AST parse when the read check needs it, and
       // skip further AST calls once `mostRestrictive` is already `'ask'` since
       // `resolveDefaultPermission` can only ever return `'allow' | 'ask'`.
       let decision: ResolvedDecision;
       if (rawDecision === 'default') {
         if (mostRestrictive === 'ask') {
           decision = 'ask';
-        } else if (changesDirectory) {
+        } else if (
+          wholeReadCommand !== undefined &&
+          !independentOutputs?.has(index)
+        ) {
           fullCommandDefaultDecision ??= await this.resolveDefaultPermission(
-            ctx.command!,
+            wholeReadCommand,
             ctx.cwd ?? this.config.getCwd?.(),
           );
           decision = fullCommandDefaultDecision;
@@ -1181,7 +1233,7 @@ export class PermissionManager {
    * "relevant" rules for the surrounding compound command.
    *
    * @param command - The shell command to analyze.
-   * @returns 'allow' for read-only, 'ask' otherwise.
+   * @returns 'allow' for reads that need no approval, 'ask' otherwise.
    */
   private async resolveDefaultPermission(
     command: string,
@@ -1189,10 +1241,15 @@ export class PermissionManager {
   ): Promise<'allow' | 'ask'> {
     if (this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
-      const isReadOnly = cwd
-        ? await isShellCommandReadOnlyASTInDirectory(command, cwd)
-        : await isShellCommandReadOnlyAST(command);
-      if (isReadOnly) {
+      if (
+        await isUnpromptedShellRead(
+          command,
+          cwd ?? process.cwd(),
+          (filePath, context) =>
+            (context !== 'leading-glob' || !this.hasRestrictiveReadRules()) &&
+            this.canRead(filePath),
+        )
+      ) {
         return 'allow';
       }
     } catch (e) {
@@ -1221,9 +1278,13 @@ export class PermissionManager {
     // virtual shell ops in evaluateSingle() — resolve against the monitor's
     // working directory rather than the global config cwd. Direct callers
     // of `evaluate()` that bypass that helper must pass `cwd` themselves.
+    const normalized = normalizeMonitorCommand(ctx.command);
     return {
       ...ctx,
-      command: normalizeMonitorCommand(ctx.command).safetyCommand,
+      command: normalized.safetyCommand,
+      ...(hasNonPlainMonitorWrapper(normalized)
+        ? { shellReadCommand: normalized.spawnCommand }
+        : {}),
     };
   }
 
@@ -1268,6 +1329,8 @@ export class PermissionManager {
     'cron_delete',
     'loop_wakeup',
     'create_sub_session',
+    'list_sub_sessions',
+    'wait_sub_sessions',
     'monitor',
     'autofix_pr',
   ]);
@@ -1359,6 +1422,8 @@ export class PermissionManager {
     return (
       canonicalName === ToolNames.STRUCTURED_OUTPUT ||
       PermissionManager.PLAN_LIFECYCLE_TOOLS.has(canonicalName) ||
+      canonicalName === ToolNames.ASK_USER_QUESTION_ASYNC ||
+      canonicalName === ToolNames.WAIT_FOR_USER_INPUT ||
       canonicalName === ToolNames.TASK_STOP ||
       canonicalName === ToolNames.TOOL_CALL ||
       canonicalName === ToolNames.TOOL_SEARCH ||
@@ -1395,15 +1460,14 @@ export class PermissionManager {
    *   `ask_user_question`): the plan-mode system reminder tells the model
    *   to call `exit_plan_mode` to present a plan, so their schemas must
    *   reach the model for the sanctioned plan flow to complete (#9827).
+   * - Foreground async questions: the host renders cards from direct calls.
+   *   ToolSearch wrapping would obscure the question and its call ID.
    * - `task_stop`: registered tools advertise it to the model —
    *   `run_shell_command`'s schema says to use `task_stop` to stop a
    *   background command (and not to use broad process-name kills), and
    *   the background-promotion result instructs `task_stop({ task_id })`
-   *   verbatim. It is `shouldDefer=true` (task-stop.ts), the exact
-   *   property the computer_use__* exemption below cites: deferred
-   *   schemas never enter the eager model request, so gating it buys
-   *   nothing for the schema-shrink goal and only strips the sanctioned
-   *   stop flow while the tool that advertises it stays listed (#9827).
+   *   verbatim. Keep that direct call available from the first turn,
+   *   even with an empty eager list, unless explicitly denied.
    * - Computer Use tools (`computer_use__*`): the generated cua-driver
    *   surface (35 tools, `computerUseEnabled` defaults to true) has no
    *   alias entry, meta-category, or wildcard rule form — the wire names
@@ -1673,11 +1737,13 @@ export class PermissionManager {
   async isCommandAllowed(
     command: string,
     cwd?: string,
+    shellReadCommand?: string,
   ): Promise<PermissionDecision> {
     return this.evaluate({
       toolName: 'run_shell_command',
       command,
       cwd,
+      shellReadCommand,
     });
   }
 
@@ -1982,7 +2048,68 @@ export class PermissionManager {
     return askRules.some((rule) => matches(rule, true));
   }
 
-  private hasAskRuleForTool(toolName: string): boolean {
+  /**
+   * Returns true when the invocation is matched by an explicit `allow` rule
+   * (rather than falling through to a tool's default read-only permission).
+   * In an allowed compound command, an unmatched segment must be read-only.
+   *
+   * Partitioned data-sink heredocs conservatively require a tool-wide allow
+   * rule (`hasMatchingToolWideAllowRule`), matching `evaluate()`'s prefix-allow
+   * floor so partial outer-segment allow rules do not skip AUTO review.
+   */
+  async hasMatchingAllowRule(ctx: PermissionCheckContext): Promise<boolean> {
+    ctx = this.normalizePermissionContext(ctx);
+    const { toolName, command, cwd } = ctx;
+    const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
+
+    if (isShellTool) {
+      const pathCtx: PathMatchContext | undefined =
+        this.config.getProjectRoot && this.config.getCwd
+          ? {
+              projectRoot: this.config.getProjectRoot(),
+              cwd: cwd ?? this.config.getCwd(),
+            }
+          : undefined;
+      const cwdForOps = pathCtx?.cwd ?? process.cwd();
+      const cwdForPartition =
+        pathCtx?.cwd ?? cwd ?? this.config.getCwd?.() ?? process.cwd();
+      const heredocEntry = this.getHeredocPartitionEntry(
+        command,
+        toolName,
+        cwdForPartition,
+        cwdForOps,
+      );
+      if (heredocEntry.partition) {
+        return this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity);
+      }
+
+      const subCommands = splitCommandForRules(command, toolName);
+      if (subCommands.length > 1) {
+        const decisions = subCommands.map((subCmd) =>
+          this.evaluateSingle({ ...ctx, command: subCmd }),
+        );
+        if (!decisions.includes('allow')) return false;
+        for (const [index, decision] of decisions.entries()) {
+          if (decision === 'allow') continue;
+          if (
+            decision !== 'default' ||
+            (await classifyShellCommandSafetyInDirectory(
+              subCommands[index]!,
+              cwdForPartition,
+            )) !== 'read-only'
+          ) {
+            return false;
+          }
+        }
+        return true;
+      }
+    }
+
+    return this.evaluateSingle(ctx) === 'allow';
+  }
+
+  /** Includes parameter-scoped rules even before invocation arguments are known. */
+  hasAskRuleForTool(toolName: string): boolean {
     return [...this.sessionRules.ask, ...this.persistentRules.ask].some(
       (rule) =>
         !rule.invalid && toolMatchesRuleToolName(rule.toolName, toolName),

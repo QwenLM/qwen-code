@@ -124,11 +124,13 @@ export function ModAssistantMessage({
   const text = rewrite?.['text'];
   const rewritten = typeof text === 'string' && text !== props.content;
   const copyOriginal = rewritten && props.showFooterActions;
-  if (isFirstOfReply === undefined) return <AssistantMessage {...props} />;
+  if (isFirstOfReply === undefined)
+    return <AssistantMessage {...props} messageId={messageId} />;
   return (
     <div ref={rowRef}>
       <AssistantMessage
         {...props}
+        messageId={messageId}
         displayContent={rewritten ? text : undefined}
         copySource={copyOriginal ? copySource : undefined}
       />

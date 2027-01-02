@@ -6,7 +6,9 @@ import {
   formatArchivedTimestamp,
   matchesArchivedSearch,
   readArchivedSessionSort,
+  readStoredArchivedSessionSort,
   resolveArchivedSessionTimestamp,
+  resolveEffectiveArchivedSort,
   toServerArchivedSortBy,
   writeArchivedSessionSort,
 } from './archived-session-sort';
@@ -59,6 +61,52 @@ describe('archived-session-sort', () => {
     ).not.toThrow();
   });
 
+  it('defaults to archivedAt only when supported and no preference is saved', () => {
+    expect(
+      readStoredArchivedSessionSort('http://localhost:7777'),
+    ).toBeUndefined();
+    expect(
+      resolveEffectiveArchivedSort(undefined, {
+        archivedAtSortSupported: true,
+        questionSortSupported: true,
+      }),
+    ).toBe('archivedAt');
+    expect(
+      resolveEffectiveArchivedSort(undefined, {
+        archivedAtSortSupported: false,
+        questionSortSupported: true,
+      }),
+    ).toBe('updatedAt');
+    expect(
+      resolveEffectiveArchivedSort('updatedAt', {
+        archivedAtSortSupported: true,
+        questionSortSupported: true,
+      }),
+    ).toBe('updatedAt');
+    expect(
+      resolveEffectiveArchivedSort('archivedAt', {
+        archivedAtSortSupported: false,
+        questionSortSupported: true,
+      }),
+    ).toBe('updatedAt');
+    expect(
+      resolveEffectiveArchivedSort('lastUserPromptAt', {
+        archivedAtSortSupported: false,
+        questionSortSupported: false,
+      }),
+    ).toBe('updatedAt');
+    expect(
+      resolveEffectiveArchivedSort('lastUserPromptAt', {
+        archivedAtSortSupported: false,
+        questionSortSupported: true,
+      }),
+    ).toBe('lastUserPromptAt');
+    writeArchivedSessionSort('http://localhost:7777', 'archivedAt');
+    expect(readStoredArchivedSessionSort('http://localhost:7777')).toBe(
+      'archivedAt',
+    );
+  });
+
   it('maps client sort to server sortBy based on daemon capability', () => {
     expect(toServerArchivedSortBy('updatedAt', false)).toBeUndefined();
     expect(toServerArchivedSortBy('lastUserPromptAt', false)).toBeUndefined();
@@ -67,6 +115,30 @@ describe('archived-session-sort', () => {
     );
     expect(toServerArchivedSortBy('createdAt', true)).toBe('updatedAt');
     expect(toServerArchivedSortBy('alphabetical', true)).toBe('updatedAt');
+    expect(
+      toServerArchivedSortBy('archivedAt', {
+        questionSortSupported: true,
+        archivedAtSortSupported: true,
+      }),
+    ).toBe('archivedAt');
+    expect(
+      toServerArchivedSortBy('alphabetical', {
+        questionSortSupported: true,
+        archivedAtSortSupported: true,
+      }),
+    ).toBe('alphabetical');
+    expect(
+      toServerArchivedSortBy('createdAt', {
+        questionSortSupported: true,
+        createdAtSortSupported: true,
+      }),
+    ).toBe('createdAt');
+    expect(
+      toServerArchivedSortBy('archivedAt', {
+        questionSortSupported: true,
+        archivedAtSortSupported: false,
+      }),
+    ).toBe('updatedAt');
   });
 
   it('resolves timestamps by sort kind with valid fallbacks', () => {
@@ -75,6 +147,20 @@ describe('archived-session-sort', () => {
       createdAt: '2026-10-01T00:00:00Z',
       updatedAt: '2026-10-10T00:00:00Z',
       lastUserPromptAt: '2026-10-05T00:00:00Z',
+      archivedAt: '2026-11-25T10:00:00Z',
+    });
+    expect(resolveArchivedSessionTimestamp(session, 'archivedAt')).toEqual({
+      iso: '2026-11-25T10:00:00Z',
+      kind: 'archivedAt',
+    });
+    const legacy = makeSummary({
+      sessionId: 's-legacy',
+      createdAt: '2026-10-01T00:00:00Z',
+      updatedAt: '2026-10-10T00:00:00Z',
+    });
+    expect(resolveArchivedSessionTimestamp(legacy, 'archivedAt')).toEqual({
+      iso: '2026-10-10T00:00:00Z',
+      kind: 'updatedAt',
     });
     expect(resolveArchivedSessionTimestamp(session, 'updatedAt')).toEqual({
       iso: '2026-10-10T00:00:00Z',
@@ -173,6 +259,26 @@ describe('archived-session-sort', () => {
         .sort((x, y) => compareArchivedSessions(x, y, 'alphabetical'))
         .map((s) => s.sessionId),
     ).toEqual(['a-id', 'b-id', 'c-id']);
+
+    const archivedNew = makeSummary({
+      sessionId: 'z-id',
+      updatedAt: '2026-10-01T00:00:00Z',
+      archivedAt: '2026-11-25T12:00:00Z',
+    });
+    const archivedOld = makeSummary({
+      sessionId: 'y-id',
+      updatedAt: '2026-10-02T00:00:00Z',
+      archivedAt: '2026-11-24T12:00:00Z',
+    });
+    const legacyRecent = makeSummary({
+      sessionId: 'x-id',
+      updatedAt: '2026-11-26T00:00:00Z',
+    });
+    expect(
+      [legacyRecent, archivedOld, archivedNew]
+        .sort((x, y) => compareArchivedSessions(x, y, 'archivedAt'))
+        .map((s) => s.sessionId),
+    ).toEqual(['z-id', 'y-id', 'x-id']);
   });
 
   it('matches displayName, sessionId, and git metadata case-insensitively', () => {

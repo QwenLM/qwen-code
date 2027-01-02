@@ -19,10 +19,32 @@ export function observeRequestDispatch<T>(
   onDispatch: (() => void) | undefined,
   fn: () => T,
 ): T {
-  return requestDispatchContext.run(onDispatch, fn);
+  if (onDispatch === undefined) {
+    return requestDispatchContext.run(undefined, fn);
+  }
+  const parent = requestDispatchContext.getStore();
+  const combined = parent
+    ? () => {
+        try {
+          parent();
+        } finally {
+          onDispatch();
+        }
+      }
+    : onDispatch;
+  return requestDispatchContext.run(combined, fn);
 }
 
 /** Called by providers immediately before sending a built request. */
 export function markRequestDispatched(): void {
   requestDispatchContext.getStore()?.();
+}
+
+export function wrapFetchForRequestDispatch<
+  TFetch extends (...args: never[]) => unknown,
+>(fetchFn: TFetch): TFetch {
+  return ((...args: Parameters<TFetch>) => {
+    markRequestDispatched();
+    return fetchFn(...args);
+  }) as TFetch;
 }

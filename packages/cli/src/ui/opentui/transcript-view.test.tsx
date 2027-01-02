@@ -16,7 +16,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { render, act } from '@testing-library/react';
-import { AgentStatus } from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 
 // theme.ts builds a SyntaxStyle at module scope, which needs the OpenTUI
 // native FFI — unavailable in the test runtime. Stub the graphics surface.
@@ -178,6 +178,7 @@ import {
   projectItemToStreamEvent,
 } from './item-projection.js';
 import { ToolCallStatus, type HistoryItem } from '../types.js';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import { MAX_MOUNTED_ITEMS } from './transcript-window.js';
 import { wrappedRows } from './dialogs-core.js';
 import { EventEmitter } from 'node:events';
@@ -366,6 +367,23 @@ describe('OpenTuiTranscriptView', () => {
     }
   });
 
+  it('shows allowlisted apiErrorDetail on a compaction failure row', () => {
+    const item: LiveHistoryItem = {
+      kind: 'compaction',
+      id: 'cmp-detail',
+      compression: {
+        isPending: false,
+        originalTokenCount: 100,
+        newTokenCount: 100,
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        apiErrorDetail: 'HTTP 429 (rate-limit)',
+      },
+    };
+    const view = render(<OpenTuiTranscriptView items={[item]} />);
+    expect(view.container.textContent).toContain('HTTP 429 (rate-limit)');
+    view.unmount();
+  });
+
   it('filters restored suppression only at display time, including full-detail mode', () => {
     const hidden: LiveHistoryItem = {
       kind: 'user',
@@ -503,37 +521,53 @@ describe('OpenTuiTranscriptView', () => {
     expect(text).toContain('←');
   });
 
-  it('yields pending rows a hook-confirmation dialog needs when expanded (mem0 e2e)', () => {
-    // The mem0 confirmation duplicates the card's description inside its own
-    // body: once ctrl-s expands it, the whole payload plus the confirmation's
-    // chrome must fit the viewport, so a ~4k-char payload must shrink the card
-    // BELOW the collapsed bound (37 rows at h=80). A marker placed past the
-    // yielded budget pins the shrink — that bound alone would still show it
-    // and the e2e expansion stage would stay red.
+  it('yields pending rows for expandable confirmations and keeps full budget for mcp (mem0 e2e)', () => {
+    // At 110 cols (108 content, nameCols=20) and h=80, ~4k chars wraps to 38
+    // rows (> CONFIRMATION_MAX_BODY_ROWS). Expandable `info` yields to 16 rows
+    // (1600 cols: HEAD_MARKER visible, MID_MARKER hidden; 1-row reserve drift
+    // exposes MID_MARKER at 1708). Non-expandable `mcp` keeps 37 rows (3868).
     const description =
       '{"content":"' +
-      'a'.repeat(2500) +
+      'a'.repeat(1450) +
+      'HEAD_MARKER' +
+      'b'.repeat(147) +
       'MID_MARKER' +
-      'b'.repeat(1500) +
+      'c'.repeat(1870) +
+      'DEEP_MARKER' +
+      'd'.repeat(500) +
       '"}';
-    const { container } = render(
-      <OpenTuiTranscriptView
-        availableWidth={110}
-        availableTerminalHeight={80}
-        awaitingCallId="t1"
-        items={[
-          toolItem({
-            tool: 'mcp__fs__write_file',
-            description,
-            confirm: 'pending',
-          }),
-        ]}
-      />,
-    );
-    const text = container.textContent ?? '';
-    expect(text).toContain('←');
-    expect(text).toContain('... last');
-    expect(text).not.toContain('MID_MARKER');
+    const renderPending = (confirmType: 'info' | 'mcp') => {
+      const view = render(
+        <OpenTuiTranscriptView
+          availableWidth={110}
+          availableTerminalHeight={80}
+          awaitingCallId="t1"
+          items={[
+            toolItem({
+              tool: 'mcp__fs__write_file',
+              description,
+              confirm: 'pending',
+              confirmType,
+            }),
+          ]}
+        />,
+      );
+      const text = view.container.textContent ?? '';
+      view.unmount();
+      return text;
+    };
+    const infoText = renderPending('info');
+    expect(infoText).toContain('←');
+    expect(infoText).toContain('... last');
+    expect(infoText).toContain('HEAD_MARKER');
+    expect(infoText).not.toContain('MID_MARKER');
+
+    const mcpText = renderPending('mcp');
+    expect(mcpText).toContain('←');
+    expect(mcpText).toContain('... last');
+    expect(mcpText).toContain('HEAD_MARKER');
+    expect(mcpText).toContain('MID_MARKER');
+    expect(mcpText).toContain('DEEP_MARKER');
   });
 
   it('folds newlines in a live description before the cap measures it (R6-2)', () => {
@@ -816,7 +850,34 @@ describe('OpenTuiTranscriptView', () => {
         ]}
       />,
     );
-    expect(container.textContent).toContain('✕ Model not found (try /model)');
+    expect(container.textContent).toContain('× Model not found (try /model)');
+  });
+
+  it('renders transcript warnings in full and startup notices collapsed', () => {
+    const { container } = render(
+      <OpenTuiTranscriptView
+        items={[
+          { kind: 'warning', id: 'w1', text: '✕ blocked\nnot today' },
+          {
+            kind: 'warning',
+            id: 'w2',
+            text: 'startup notice\ndetail',
+            presentation: 'startup-warning',
+          },
+        ]}
+      />,
+    );
+    expect(container.textContent).toContain('not today');
+    expect(container.textContent).toContain('startup notice');
+    expect(container.textContent).toContain('▸');
+    expect(container.textContent).not.toContain('detail');
+    expect(container.textContent).not.toContain('△');
+    const generic = render(
+      <OpenTuiTranscriptView
+        items={[{ kind: 'warning', id: 'w3', text: 'generic' }]}
+      />,
+    );
+    expect(generic.container.textContent).toContain('△');
   });
 
   it.each([
@@ -1255,6 +1316,9 @@ describe('OpenTuiTranscriptView', () => {
       <OpenTuiTranscriptView items={items} />,
     );
     const bare = container.querySelector('[data-direction="row"]');
+    expect(bare?.querySelector('markdown')?.getAttribute('fg')).toBe(
+      C.markdownFg,
+    );
     expect(bare?.querySelector('markdown')?.getAttribute('content')).toContain(
       'ANSWER_BODY',
     );
@@ -1285,7 +1349,9 @@ describe('OpenTuiTranscriptView', () => {
       />,
     );
     const glyphBoxes = rows.container.querySelectorAll('[data-width="2"]');
-    expect(glyphBoxes).toHaveLength(2);
+    // User row keeps its fixed-width `>` glyph column; assistant row omits
+    // decorative prefixes and aligns cleanly with the left edge.
+    expect(glyphBoxes).toHaveLength(1);
     for (const box of glyphBoxes) {
       const glyph = box.firstElementChild;
       expect(glyph?.textContent).toMatch(/^\S{1,2}$/u);

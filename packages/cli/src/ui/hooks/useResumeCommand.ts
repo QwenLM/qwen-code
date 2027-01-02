@@ -7,13 +7,13 @@
 import { useState, useCallback } from 'react';
 import type { WorkflowModeSnapshot } from '@qwen-code/qwen-code-core/core/workflow-mode.js';
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
-import {
-  SessionService,
-  buildSessionRecoveryPlan,
-  type Config,
-  type ResumedSessionData,
-  type SessionListItem,
+import type {
+  Config,
+  ResumedSessionData,
+  SessionListItem,
 } from '@qwen-code/qwen-code-core';
+import { buildSessionRecoveryPlan } from '@qwen-code/qwen-code-core/core/session-recovery.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   buildResumedHistoryItems,
   applyCollapsePolicyAndSummary,
@@ -180,9 +180,6 @@ export function useResumeCommand(
           return;
         }
 
-        // Restore session name tag from custom title.
-        const customTitle = sessionService.getSessionTitle(sessionId);
-
         // Build UI history items.
         const recoveryPlan = buildSessionRecoveryPlan({
           sessionId,
@@ -258,10 +255,18 @@ export function useResumeCommand(
           computeResumedUserTurnCount(sessionData.conversation.messages),
         );
         uiSwapped = true;
+        // Past the commit point: a failed switch rolls back before here,
+        // so the session it returns to keeps its watch tasks.
+        // A resume onto the session already current is not a transition:
+        // its watch is still its own, so there is nothing to drop.
+        if (oldSessionId !== sessionId) {
+          config.dropSessionWatchTasks(oldSessionId);
+        }
         flushRunUsageOnSessionSwap(config, oldSessionId);
         config.getLlmClient()?.commitTelemetrySwap?.();
         await getInteractiveModSession(config)?.syncSession('resume');
-        setSessionName?.(customTitle ?? null);
+        // Read after initialize(): a SessionStart hook may have renamed it.
+        setSessionName?.(sessionService.getSessionTitle(sessionId) ?? null);
         clearPendingState?.();
         clearItems();
         loadHistory(uiHistoryItems, sessionId);

@@ -368,7 +368,7 @@ describe('SessionPicker', () => {
       await flush();
 
       const output = lastFrame();
-      expect(output).toContain('Search: jk');
+      expect(output).toContain('/ jk');
       expect(output).toContain('jk target');
       expect(output).not.toContain('other session');
     });

@@ -33,10 +33,11 @@ import { spawnSync } from 'node:child_process';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { TeamCreateTool } from './team-create.js';
 
-vi.mock('../config/storage.js', () => {
+vi.mock('../config/storage.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../config/storage.js')>();
   let mockDir = '/tmp/test';
   return {
-    QWEN_DIR: '.qwen',
+    ...actual,
     Storage: {
       getGlobalQwenDir: () => mockDir,
     },

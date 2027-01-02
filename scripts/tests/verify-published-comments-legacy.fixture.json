@@ -1,0 +1,109 @@
+{
+  "capturedFrom": "QwenLM/qwen-code#18614",
+  "comments": [
+    {
+      "source": "recorded-pr-18614",
+      "id": 7241467878,
+      "user": {
+        "login": "qwen-code-review-bot"
+      },
+      "body": "<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=46159767157 -->\n\n**Sandboxed verification: ⚠️ incomplete — infrastructure failure** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46159767157)\n\nThe verification job did not complete (checkout, runner, or setup error) and produced no report. See the workflow run for details.\n",
+      "expectedRunId": "46159767157",
+      "expectedHead": "",
+      "expectedSubstantive": false,
+      "expectedFlaky": false,
+      "expectedRunning": false
+    },
+    {
+      "source": "recorded-pr-18614",
+      "id": 7241733576,
+      "user": {
+        "login": "qwen-code-review-bot"
+      },
+      "body": "<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=46161491435 -->\n\n**Sandboxed verification: ⚠️ incomplete — infrastructure failure** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46161491435)\n\nThe verification job did not complete (checkout, runner, or setup error) and produced no report. See the workflow run for details.\n",
+      "expectedRunId": "46161491435",
+      "expectedHead": "",
+      "expectedSubstantive": false,
+      "expectedFlaky": false,
+      "expectedRunning": false
+    },
+    {
+      "source": "recorded-pr-18614",
+      "id": 7241790287,
+      "user": {
+        "login": "qwen-code-review-bot"
+      },
+      "body": "<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=46161815509 -->\n\n**Sandboxed verification: ⚠️ incomplete — infrastructure failure** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46161815509)\n\nThe verification job did not complete (checkout, runner, or setup error) and produced no report. See the workflow run for details.\n",
+      "expectedRunId": "46161815509",
+      "expectedHead": "",
+      "expectedSubstantive": false,
+      "expectedFlaky": false,
+      "expectedRunning": false
+    },
+    {
+      "source": "recorded-pr-18614",
+      "id": 7241961892,
+      "user": {
+        "login": "qwen-code-review-bot"
+      },
+      "body": "<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=46162278809 -->\n\n**Sandboxed verification: ⚠️ incomplete — infrastructure failure** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46162278809)\n\nThe verification job did not complete (checkout, runner, or setup error) and produced no report. See the workflow run for details.\n",
+      "expectedRunId": "46162278809",
+      "expectedHead": "",
+      "expectedSubstantive": false,
+      "expectedFlaky": false,
+      "expectedRunning": false
+    },
+    {
+      "source": "recorded-pr-18614",
+      "id": 7242601520,
+      "user": {
+        "login": "qwen-code-review-bot"
+      },
+      "body": "<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=46167526313 -->\n\n**Sandboxed verification: ⚠️ not run — skipped** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46167526313)\n\nSkipped because the PR is not open for verification (state=OPEN, draft=true).\n",
+      "expectedRunId": "46167526313",
+      "expectedHead": "",
+      "expectedSubstantive": false,
+      "expectedFlaky": false,
+      "expectedRunning": false
+    },
+    {
+      "source": "recorded-pr-18614",
+      "id": 7256902633,
+      "user": {
+        "login": "qwen-code-review-bot"
+      },
+      "body": "<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=46269929252 -->\n<!-- qwen-triage:verify-head=d3acd50052efd50c7f9bbf4c98bb3218765d59e5 -->\n<!-- qwen-triage:verify-substantive -->\n\n**Sandboxed verification: ✅ passed with findings — non-blocking findings, every scripted assertion passed (agent verdict)** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46269929252)\n\nRan the PR in an isolated, token-free container: A/B against the base build, mock-free harness assertions, targeted gates. **Advisory evidence for human reviewers — not a review, an approval, or a CI check.**\n",
+      "expectedRunId": "46269929252",
+      "expectedHead": "d3acd50052efd50c7f9bbf4c98bb3218765d59e5",
+      "expectedSubstantive": true,
+      "expectedFlaky": false,
+      "expectedRunning": false
+    },
+    {
+      "source": "control-legacy-flaky",
+      "id": 9000000001,
+      "user": {
+        "login": "qwen-code-review-bot"
+      },
+      "body": "<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=46270000001 -->\n<!-- qwen-triage:verify-flaky -->\n<!-- qwen-triage:verify-head=0123456789abcdef0123456789abcdef01234567 -->\n<!-- qwen-triage:verify-substantive -->\n\n**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate)** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46270000001)\n",
+      "expectedRunId": "46270000001",
+      "expectedHead": "0123456789abcdef0123456789abcdef01234567",
+      "expectedSubstantive": true,
+      "expectedFlaky": true,
+      "expectedRunning": false
+    },
+    {
+      "source": "control-running-receipt",
+      "id": 9000000002,
+      "user": {
+        "login": "qwen-code-review-bot"
+      },
+      "body": "<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-state=running -->\n<!-- qwen-triage:verify-run=46270000002 -->\n\n🔬 **Sandboxed verification is running** - [watch live progress](https://github.com/QwenLM/qwen-code/actions/runs/46270000002)\n",
+      "expectedRunId": "46270000002",
+      "expectedHead": "",
+      "expectedSubstantive": false,
+      "expectedFlaky": false,
+      "expectedRunning": true
+    }
+  ]
+}

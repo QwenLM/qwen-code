@@ -816,6 +816,17 @@ describe('runTestPlan', () => {
       expect(verdictOf(r.claims, '../other/x.ts')).toBe('unchecked');
     });
 
+    it('checks paths under a `..`-prefixed child directory instead of ruling them escapes', () => {
+      mkdirSync(join(dir, '..config'), { recursive: true });
+      writeFileSync(join(dir, '..config/app.json'), '{}');
+      const r = run(
+        '## Test Plan\n\nChecked `..config/app.json`, `..config/missing.json`, and `../other/x.ts`',
+      );
+      expect(verdictOf(r.claims, '..config/app.json')).toBe('reproduces');
+      expect(verdictOf(r.claims, '..config/missing.json')).toBe('contradicted');
+      expect(verdictOf(r.claims, '../other/x.ts')).toBe('unchecked');
+    });
+
     it('sheds no claims from a pasted unified diff in an Evidence block', () => {
       // The PR template invites pasting logs/diffs INSIDE the Test Plan;
       // `+++ b/<path>` once became a contradicted claim on a correct body.

@@ -179,7 +179,11 @@ describe('createApprovalModeOverride bound-tool isolation', () => {
       await registry.warmAll();
       expect(
         registry.getFunctionDeclarations().map((tool) => tool.name),
-      ).toEqual([ToolNames.TOOL_CALL, ToolNames.TOOL_SEARCH]);
+      ).toEqual([
+        ToolNames.TASK_STOP,
+        ToolNames.TOOL_CALL,
+        ToolNames.TOOL_SEARCH,
+      ]);
       expect(registry.isPermissionDeferred(ToolNames.READ_FILE)).toBe(true);
       expect(registry.isDeferredAndHidden(ToolNames.READ_FILE)).toBe(true);
       expect(registry.getAllToolNames()).not.toContain(ToolNames.SHELL);
@@ -194,13 +198,18 @@ describe('createApprovalModeOverride bound-tool isolation', () => {
 
       expect(result.error).toBeUndefined();
       expect(result.llmContent).toContain(`"name":"${ToolNames.READ_FILE}"`);
+      expect(result.llmContent).toContain(`Not found: ${parentTool.name}`);
       expect(result.llmContent).toContain(
-        `Not found: ${ToolNames.SHELL}, ${parentTool.name}`,
+        `Turned off in this session: ${ToolNames.SHELL} (also turned off: `,
       );
       expect(registry.isDeferredAndHidden(ToolNames.READ_FILE)).toBe(true);
       expect(
         registry.getFunctionDeclarations().map((tool) => tool.name),
-      ).toEqual([ToolNames.TOOL_CALL, ToolNames.TOOL_SEARCH]);
+      ).toEqual([
+        ToolNames.TASK_STOP,
+        ToolNames.TOOL_CALL,
+        ToolNames.TOOL_SEARCH,
+      ]);
       expect(parentRegistry.isDeferredAndHidden(ToolNames.READ_FILE)).toBe(
         true,
       );

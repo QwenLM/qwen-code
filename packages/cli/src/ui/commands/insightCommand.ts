@@ -12,14 +12,14 @@ import { t } from '../../i18n/index.js';
 import { join } from 'path';
 import { pathToFileURL } from 'node:url';
 import { StaticInsightGenerator } from '../../services/insight/generators/StaticInsightGenerator.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  createDebugLogger,
   encodeInsightErrorMessage,
   encodeInsightProgressMessage,
   encodeInsightReadyMessage,
-  openBrowserSecurely,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/insightProtocol.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { openBrowserSecurely } from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
 
 const logger = createDebugLogger('DataProcessor');
 

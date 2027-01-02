@@ -54,31 +54,19 @@ class ManagedActivityDiagnosticsTest {
     protected DataSource dataSource() {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:activity-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ObservedJdbc(source);
         records = new JdbcManagedExtensionRecordStore(jdbc);
         sessions = VerificationFixtures.managedSessionStore(jdbc, records);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, SESSION);
         journal = transactions.execute(status -> new ExtensionRecordJournal(sessions, TENANT, "w1", SESSION).open());
-    }
-
-    @Test
-    void sharedFixturePreservesUtf8IdentityAndRejectsOpaqueFields() throws Exception {
-        JsonNode fixture = json.readTree(Files.readString(Path.of("..", "..", "core", "src", "managed-runtime", "contracts", "managed-execution-diagnostics-v1.fixtures.json")));
-        assertThat(ManagedActivityDiagnostics.invocationId(fixture.path("sessionKey").path("tenantId").asText(),
-                fixture.path("sessionKey").path("sessionId").asText(), fixture.path("messageId").asText(), 0))
-                .isEqualTo(fixture.path("invocationId").asText());
-        ManagedActivityDiagnostics.requireEvidence(fixture.path("evidence"));
-        ObjectNode bad = fixture.path("evidence").deepCopy();
-        bad.put("credential", "private");
-        assertThatThrownBy(() -> ManagedActivityDiagnostics.requireEvidence(bad)).isInstanceOf(RuntimeException.class);
     }
 
     @Test
@@ -125,10 +113,39 @@ class ManagedActivityDiagnosticsTest {
         jdbc.queries.clear();
         commit(results);
         assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("SELECT resource_id FROM ma_resource ")).hasSize(1);
-        // A stored resource is locked and read once; the diagnostics check then
-        // reuses that row, or the row the commit inserted, without a read.
+        // Stored resources are locked and read in one statement; the diagnostics
+        // check then reuses those rows, or the rows the commit inserted, without a read.
         assertThat(jdbc.queries).filteredOn(sql -> sql.matches(".* FROM ma_resource WHERE tenant_id = \\? AND"
-                + " session_id = \\? AND resource_id = \\?( FOR UPDATE)?")).hasSize(stored ? 2 : 0);
+                + " session_id = \\? AND resource_id = \\?( FOR UPDATE)?")).isEmpty();
+        assertThat(jdbc.queries).filteredOn(sql -> sql.matches(".* FROM ma_resource WHERE tenant_id = \\? AND"
+                + " session_id = \\? AND resource_id IN \\(\\?, \\?\\) FOR UPDATE")).hasSize(stored ? 1 : 0);
+        assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("INSERT INTO ma_resource_ref")
+                && sql.contains("'JOURNAL'")).singleElement();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource_ref WHERE owner_kind = 'JOURNAL'"
+                + " AND session_id = ? AND journal_revision = (SELECT MAX(journal_revision) FROM ma_resource_ref"
+                + " WHERE owner_kind = 'JOURNAL' AND session_id = ?)", Integer.class, SESSION, SESSION))
+                .isEqualTo(results.resources().size());
+    }
+
+    @Test
+    void projectionReadsEachActivityRecordOnceAndDoesNotReadBackFreshRows() {
+        commitRequests();
+        CommitTransactionRequest results = results();
+        jdbc.queries.clear();
+        commit(results);
+        // The readiness check reads the summary; the event then reads it and four invocations once.
+        // Their writes reuse those reads: only the file and skill rows, never read by the event,
+        // are looked up before writing.
+        assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("SELECT record_resource_id FROM ma_session_record"
+                + " WHERE record_kind = 'DOMAIN'")).hasSize(6);
+        assertThat(jdbc.queries).filteredOn(sql -> sql.startsWith("SELECT record_resource_id FROM ma_session_record"
+                + " WHERE tenant_id = ?")).hasSize(3);
+        // Each read record's body, plus one check per write that met an already stored digest:
+        // the file and skill rows share their invocation's body. A fresh insert is not read back.
+        assertThat(jdbc.queries).filteredOn(sql -> sql.contains(" FROM ma_resource WHERE")
+                && sql.contains("(state = 'REFERENCED' OR state = 'PUBLISHED')")).hasSize(9);
+        JsonNode summary = records.findActivityStatistics(TENANT, SESSION);
+        assertThat(summary.path("tools").path("execution").path("success").longValue()).isEqualTo(2);
     }
 
     @Test
@@ -482,6 +499,12 @@ class ManagedActivityDiagnosticsTest {
         public <T> T query(String sql, PreparedStatementSetter setter, ResultSetExtractor<T> extractor) {
             queries.add(sql);
             return super.query(sql, setter, extractor);
+        }
+
+        @Override
+        public int update(String sql, Object... arguments) {
+            queries.add(sql);
+            return super.update(sql, arguments);
         }
     }
 

@@ -25,6 +25,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import { SessionList } from './SessionList';
 import styles from './WebShellSidebar.module.css';
 
 const GROUP_MENU_PORTAL_STYLE: CSSProperties = {
@@ -38,6 +39,10 @@ export interface SessionGroupSectionProps {
   expanded: boolean;
   color?: DaemonSessionGroupColor;
   icon?: ReactNode;
+  /** Status shown before the count, e.g. how many sessions need the user. */
+  hint?: ReactNode;
+  /** Render only the list, as if the sessions had no group. */
+  hideHeader?: boolean;
   children?: ReactNode;
   itemCount?: number;
   renderChildren?: (visibleCount: number) => ReactNode;
@@ -60,6 +65,8 @@ export function SessionGroupSection({
   expanded,
   color,
   icon,
+  hint,
+  hideHeader,
   children,
   itemCount,
   renderChildren,
@@ -136,6 +143,34 @@ export function SessionGroupSection({
     : undefined;
   const renameText = renameLabel ?? t('sidebar.groupRename');
   const deleteText = deleteLabel ?? t('sidebar.groupDelete');
+  const list = expanded && (
+    <SessionList className={styles.sessionGroupList}>
+      {renderChildren
+        ? renderChildren(previewLimited ? visibleCount : total)
+        : previewLimited
+          ? items.slice(0, visibleCount)
+          : items}
+      {previewLimited && (
+        <button
+          type="button"
+          className={styles.showAllSessions}
+          onClick={() =>
+            setVisibleCount((count) => count + SIDEBAR_SESSION_EXPAND_STEP)
+          }
+        >
+          {t('sidebar.showMoreSessions', {
+            count: Math.min(SIDEBAR_SESSION_EXPAND_STEP, total - visibleCount),
+          })}
+        </button>
+      )}
+    </SessionList>
+  );
+  if (hideHeader) return list;
+  const title = (
+    <span className={styles.sessionGroupTitle} title={label}>
+      {label}
+    </span>
+  );
   return (
     <section className={styles.sessionGroupSection} aria-label={label}>
       <div className={styles.sessionGroupHeaderRow}>
@@ -156,7 +191,14 @@ export function SessionGroupSection({
               aria-hidden="true"
             />
           )}
-          <span className={styles.sessionGroupTitle}>{label}</span>
+          {hint ? (
+            <span className={styles.sessionGroupSummary}>
+              {title}
+              {hint}
+            </span>
+          ) : (
+            title
+          )}
           <span className={styles.sessionGroupCount}>· {count}</span>
           <span className={styles.sessionGroupChevron} aria-hidden="true">
             {expanded ? (
@@ -249,31 +291,7 @@ export function SessionGroupSection({
           </div>
         )}
       </div>
-      {expanded && (
-        <div className={styles.sessionGroupList}>
-          {renderChildren
-            ? renderChildren(previewLimited ? visibleCount : total)
-            : previewLimited
-              ? items.slice(0, visibleCount)
-              : items}
-          {previewLimited && (
-            <button
-              type="button"
-              className={styles.showAllSessions}
-              onClick={() =>
-                setVisibleCount((count) => count + SIDEBAR_SESSION_EXPAND_STEP)
-              }
-            >
-              {t('sidebar.showMoreSessions', {
-                count: Math.min(
-                  SIDEBAR_SESSION_EXPAND_STEP,
-                  total - visibleCount,
-                ),
-              })}
-            </button>
-          )}
-        </div>
-      )}
+      {list}
     </section>
   );
 }

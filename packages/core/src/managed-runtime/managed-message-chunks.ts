@@ -24,19 +24,29 @@ export const MANAGED_MESSAGE_CHUNKS_KIND = 'managed-message-chunks';
  */
 export const MANAGED_MESSAGE_PART_BYTES = 60 * 1024;
 export const MANAGED_MESSAGE_INLINE_BYTES = 64 * 1024;
+/**
+ * Maximum serialized body size published directly as one external
+ * `managed-message` object (aligned with server upload JSON base64 limits).
+ */
+export const MANAGED_MESSAGE_EXTERNAL_MAX_BYTES = 32 * 1024 * 1024;
 export const MANAGED_MESSAGE_READ_BATCH_SIZE = 32;
 
 /**
- * Publishes a reader-facing record body as one inline resource, or — past the
- * inline bound — as ordered byte parts behind a chunk manifest. Parts split on
- * byte offsets, not character boundaries; reassembly concatenates bytes before
- * decoding, so a split never damages the document.
+ * Publishes a reader-facing record body as one inline resource, as one external
+ * object when the store supports external objects and the body fits the
+ * external bound, or — otherwise — as ordered byte parts behind a chunk
+ * manifest. Parts split on byte offsets, not character boundaries; reassembly
+ * concatenates bytes before decoding, so a split never damages the document.
  */
 export async function publishManagedMessageBody(
   resources: ManagedSessionResourceStore,
   body: Buffer,
 ): Promise<ManagedSessionDurableRef> {
-  if (body.byteLength <= MANAGED_MESSAGE_INLINE_BYTES) {
+  if (
+    body.byteLength <= MANAGED_MESSAGE_INLINE_BYTES ||
+    (resources.supportsExternalObjects === true &&
+      body.byteLength <= MANAGED_MESSAGE_EXTERNAL_MAX_BYTES)
+  ) {
     return resources.publish(MANAGED_MESSAGE_KIND, body);
   }
   const parts: ManagedSessionDurableRef[] = [];

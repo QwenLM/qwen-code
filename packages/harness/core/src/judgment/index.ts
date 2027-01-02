@@ -6,8 +6,14 @@
  */
 
 export * from './types.js';
-export { parseJudgmentSettings, typeSafeJudgmentSettingsSchema } from './settings.js';
+export {
+  parseJudgmentSettings,
+  typeSafeJudgmentSettingsSchema,
+} from './settings.js';
 export type { JudgmentSettings, TypeSafeJudgmentSettings } from './settings.js';
 export { TypeSafeJudge } from './typesafe.js';
 export type { JudgmentRequestFn } from './typesafe.js';
-export { parseNativeJudgmentResponse, validateJudgmentRequest } from './validation.js';
+export {
+  parseNativeJudgmentResponse,
+  validateJudgmentRequest,
+} from './validation.js';

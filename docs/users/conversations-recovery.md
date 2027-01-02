@@ -5,6 +5,8 @@ time. A loaded session still has one writer. Live activation belongs only to
 the exact publisher of the stable Live locator; losing Live publication does
 not disable standalone conversations.
 
+For encrypted snapshots and restoring ordinary files or offline Managed H2 after data loss, see [Backup and disaster recovery](./backup-recovery.md).
+
 ## A conversation will not open
 
 `session_writer_conflict` means the writer fence prevented access. It can mean
@@ -48,6 +50,31 @@ the more limited compatibility check described below.
   An absent PID in your namespace does not prove a foreign writer exited.
 - Malformed records, uncertain transcript identity, and residual transition
   claims fail closed. Elapsed time alone never authorizes takeover.
+
+## Legacy Desktop deletion
+
+If an older Qwen Code Desktop left a seal after deleting messages, first
+reopen the original conversation in the updated app. A matching seal can
+be taken over normally. If you continued chatting in the old version and
+get `session_transcript_changed`, use this narrow offline procedure.
+
+1. Stop and verify all writers as described below. Use the updated CLI in
+   the original project with the same user profile and runtime directory.
+2. Run `qwen sessions recover-writer <sessionId>` with the full session UUID.
+   This only previews the file, byte offset, appended record count and digest.
+   Check that it is the right file and that you recognize **all** additions.
+   The old seal covers only the prefix. Keep this material private.
+3. Only if the additions are expected and all writers remain stopped, run
+   `qwen sessions recover-writer <sessionId> --writers-stopped --accept-append <digest>`
+   using the digest from that preview. A changed file requires a new review.
+   The command backs up the transcript and moves the seal to the printed
+   private directory, preserving the original transcript and session ID.
+4. Reopen just this conversation and verify the last turn. Keep the backup
+   until continuity is confirmed. If the command refuses recovery, follow the
+   operator procedure. Never clear a claim or substitute another session ID.
+
+This path only covers a verified local dead ACP writer, an intact deletion
+prefix and complete same-session appends in a transcript up to 64 MiB.
 
 ## Operator recovery for a residual lock
 

@@ -314,19 +314,29 @@ For a remote target, A's `resolveWorkspace` returns a proxy launcher. Its
 `launchForRemoteCaller` runs A's caller checks (`assertCurrent`) just before
 it sends the launch, then maps B's stream:
 
-| B's event    | Carries                                    | A does                                                        |
-| ------------ | ------------------------------------------ | ------------------------------------------------------------- |
-| `accepted`   | session id and approved workspace binding  | Records both on the caller with the link name (`daemonLink`). |
-| `waiting`    | `waitingForInput`                          | Updates the record.                                           |
-| `first_turn` | result, stop reason                        | Returns the tool result (`first-turn` only).                  |
-| `completion` | the notification                           | Delivers it to the caller, as for a local `sent` launch.      |
-| `settled`    | final status                               | Settles the record. The stream ends.                          |
-| `error`      | code, message, whether it may have started | Fails the launch with B's reason.                             |
+| B's event    | Carries                                                                         | A does                                                        |
+| ------------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `accepted`   | session id and approved workspace binding                                       | Records both on the caller with the link name (`daemonLink`). |
+| `waiting`    | `waitingForInput`                                                               | Updates the record.                                           |
+| `first_turn` | result, stop reason                                                             | Returns the tool result (`first-turn` only).                  |
+| `completion` | the notification                                                                | Delivers it to the caller, as for a local `sent` launch.      |
+| `settled`    | final status; optional `lostContact` when observation ended before the turn did | Settles the record. The stream ends.                          |
+| `error`      | code, message, whether it may have started                                      | Fails the launch with B's reason.                             |
 
 - **Who holds the stream.** A's launcher holds it, not the tool call. When the
   tool stops waiting (its five minutes pass, or the caller's turn is
   cancelled), the record keeps following B's turn. B follows a `first-turn`
-  turn past the tool's wait since PR #18974.
+  turn past the tool's wait since PR #18974. If B's first-turn background
+  observation times out, loses its subscription, or its event stream ends
+  before the turn does (unless the foreground first-turn wait already
+  confirmed the outcome or a dispatch failure), or a sent drain loses contact,
+  B marks the settled
+  task `lostContact` and A carries that optional flag, preserving an unknown
+  final state rather than claiming the child ended.
+- **Partial replies.** A returns the text received so far when the first-turn
+  wait times out or its stream ends early. A later `settled` event carries
+  no reply text. If it confirms completion, a subsequent result query reports
+  `resultUnavailable: true` and leaves out the partial text.
 - **No resend.** A never resends a launch. A request that fails after it was
   sent is reported as possibly started on B, as a dispatch that times out
   mid-write is reported today. A request that never connected (refused,

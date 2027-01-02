@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWakeRecoveryStore;
@@ -204,5 +205,27 @@ class WakeRecoveryTest {
         recovery().scan();
         verify(store, never()).hasPendingInput(row);
         verify(harness, never()).recoverForWake(anyString(), anyString());
+    }
+
+    @Test
+    void recordsWakeRecoveryMetricsForSucceededAndDeferredAttempts() {
+        var first = new Candidate("tenant", "workspace", "first", 1, 2, 0, null, null, true);
+        var second = new Candidate("tenant", "workspace", "second", 1, 2, 0, null, null, true);
+        when(harness.isAvailable()).thenReturn(true);
+        when(store.findPending("workspace", 8)).thenReturn(List.of(first, second));
+        when(store.claim(first)).thenReturn(true);
+        when(store.claim(second)).thenReturn(true);
+        doThrow(new IllegalStateException("unavailable")).when(harness).recoverForWake("tenant", "first");
+
+        var recorded = new java.util.ArrayList<String>();
+        WakeRecovery wake = recovery();
+        wake.configureMetrics(new ManagedMetrics() {
+            @Override
+            public void recordRecovery(String kind, String outcome) {
+                recorded.add(kind + ":" + outcome);
+            }
+        });
+        wake.scan();
+        assertEquals(List.of("wake:deferred", "wake:ok"), recorded);
     }
 }

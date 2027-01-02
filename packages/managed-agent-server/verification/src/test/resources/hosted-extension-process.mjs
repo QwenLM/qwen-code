@@ -59,7 +59,14 @@ function record(event, fields = {}) {
   });
 }
 
-if (mode === 'child') {
+if (mode === 'stdout-holder') {
+  record('mcp.stdout_holder_start');
+  const marker = process.argv[5];
+  if (!marker) throw new Error('stdout-holder requires a release marker');
+  waitForRelease(marker, 180_000);
+  record('mcp.stdout_holder_exit');
+  process.exit(0);
+} else if (mode === 'child') {
   record('hook.child');
   setInterval(() => {}, 1000);
 } else if (mode === 'hook') {
@@ -101,10 +108,30 @@ if (mode === 'child') {
       case 'initialize':
         result = {
           protocolVersion: request.params.protocolVersion,
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, resources: {} },
           serverInfo: { name: 'extension-proof', version: revision },
         };
         break;
+      case 'resources/list':
+        result = {
+          resources: [{ uri: 'ext://hold', name: 'hold' }],
+        };
+        break;
+      case 'resources/read': {
+        const uri = request.params?.uri;
+        if (uri !== 'ext://hold')
+          throw new Error('Unexpected MCP resource read');
+        record('mcp.raw.hold', { requestId: request.id, uri });
+        if (!waitForRelease('EXT_RAW_HOLD.release')) {
+          record('mcp.raw.hold.timeout', { requestId: request.id, uri });
+          process.exit(25);
+        }
+        record('mcp.raw.effect', { requestId: request.id, uri });
+        result = {
+          contents: [{ uri, text: `EXT_MCP_${revision}_RAW_HOLD` }],
+        };
+        break;
+      }
       case 'tools/list':
         result = {
           tools: [
@@ -126,6 +153,23 @@ if (mode === 'child') {
         if (request.params.name !== 'append' || !/^EXT_[A-Z_]+$/.test(value))
           throw new Error('Unexpected MCP tool invocation');
         if (value === 'EXT_HOLD') {
+          if (existsSync('EXT_HOLD.keep-stdout')) {
+            const holder = spawn(
+              process.execPath,
+              [
+                fileURLToPath(import.meta.url),
+                'stdout-holder',
+                evidence,
+                revision,
+                'EXT_HOLD.release-stdout',
+              ],
+              {
+                detached: true,
+                stdio: ['ignore', process.stdout, 'ignore'],
+              },
+            );
+            holder.unref();
+          }
           record('mcp.hold', { requestId: request.id, value });
           if (!waitForRelease('EXT_HOLD.release')) {
             record('mcp.hold.timeout', { requestId: request.id, value });

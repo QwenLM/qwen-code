@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Script } from 'node:vm';
 import { describe, it, expect, vi } from 'vitest';
 import type { SandboxOptions, WorkflowAgentOpts } from './workflow-sandbox.js';
 import {
@@ -400,6 +401,16 @@ describe('extractAndStripMeta', () => {
     expect(meta).toBeNull();
   });
 
+  it('keeps literal form inputs separate from runtime metadata', () => {
+    const source = `export const meta = {name:'demo', description:'Test', inputs:[{name:'n',type:'number', default:0}]}\nthrow Error()`;
+    const { inputs, meta } = extractAndStripMeta(source);
+    expect(inputs).toEqual([{ name: 'n', type: 'number', default: 0 }]);
+    expect(meta).toEqual({ name: 'demo', description: 'Test' });
+    expect(() =>
+      extractAndStripMeta(source.replace('default:0', 'default:agent()')),
+    ).toThrow(/literal/);
+  });
+
   it('extracts the required name + description fields', () => {
     const src = `export const meta = { name: 'demo', description: 'a demo workflow' }\nreturn 1`;
     const { stripped, meta } = extractAndStripMeta(src);
@@ -733,10 +744,25 @@ describe('createWorkflowSandbox security', () => {
   it('phase global is a vm-realm function (constructor cannot reach host)', () =>
     probeHost('phase.constructor.constructor'));
 
-  // SEC-C2: vm timeout kills a synchronous infinite loop within 30s.
   it('synchronous infinite loop is aborted by vm timeout', async () => {
-    await rejects(`while(true){}`, /Script execution timed out/i);
-  }, 35_000); // wall clock for the test itself
+    const sandbox = sb();
+    // Node's synchronous VM deadline cannot be advanced by fake timers.
+    const run = Script.prototype.runInContext;
+    const probe = vi
+      .spyOn(Script.prototype, 'runInContext')
+      .mockImplementationOnce(function (this: Script, context, options) {
+        expect(options?.timeout).toBe(30_000);
+        return run.call(this, context, { ...options, timeout: 100 });
+      });
+    try {
+      await expect(sandbox.run('while(true){}')).rejects.toThrow(
+        /Script execution timed out/i,
+      );
+      expect(probe).toHaveBeenCalledOnce();
+    } finally {
+      probe.mockRestore();
+    }
+  });
 
   // P3 (PR #5xxx): schema / model / agentType / isolation pass through; the
   // dispatch surfaces "agent type not found", "isolation:'remote' is not

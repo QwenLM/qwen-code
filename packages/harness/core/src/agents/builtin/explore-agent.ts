@@ -31,25 +31,10 @@ import {
 import {
   renderReadOnlyModeBlock,
   renderShellRules,
+  resolveSearchTools,
 } from './read-only-agent-prompt.js';
 
 export const EXPLORE_AGENT_NAME = 'Explore';
-
-/** Search tools, with the shell command to recommend when one is unavailable. */
-const SEARCH_TOOLS = [
-  {
-    tool: GLOB_TOOL_NAME,
-    purpose: 'broad file pattern matching',
-    shellCommand: 'find',
-    powerShellCommand: 'Get-ChildItem',
-  },
-  {
-    tool: GREP_TOOL_NAME,
-    purpose: 'searching file contents with regex',
-    shellCommand: 'grep',
-    powerShellCommand: 'Select-String',
-  },
-] as const;
 
 /**
  * Tools that can independently gather evidence from the local codebase.
@@ -100,42 +85,34 @@ function checkExploreAvailability(context: {
     : `Agent type '${EXPLORE_AGENT_NAME}' is unavailable because no usable exploration tools are available to it.`;
 }
 
-function buildExploreSystemPrompt(toolRegistry?: ToolRegistry): string {
-  if (toolRegistry && !hasExploreToolCapability(toolRegistry)) {
+function buildExploreSystemPrompt(
+  toolRegistry?: ToolRegistry,
+  declaredToolNames?: ReadonlySet<string>,
+): string {
+  const toolNames =
+    declaredToolNames ??
+    (toolRegistry && new Set(toolRegistry.getAllTools().map(({ name }) => name)));
+  const hasTool = (name: string) => toolNames?.has(name) ?? true;
+  if (!EXPLORE_CAPABILITY_TOOL_NAMES.some(hasTool)) {
     return `You are the ${EXPLORE_AGENT_NAME} agent for ${BRAND_NAME}, but no usable exploration tools are available in this invocation. Do not claim to have searched the codebase. Report that exploration cannot proceed because the caller did not provide any usable tools.`;
   }
 
-  const hasTool = (name: string) => toolRegistry?.hasToolEnabled(name) ?? true;
-  const shellName = hasTool(SHELL_TOOL_NAME)
-    ? SHELL_TOOL_NAME
-    : POWERSHELL_TOOL_NAME;
-  const hasShell = hasTool(shellName);
-  const searchCommand = (entry: (typeof SEARCH_TOOLS)[number]) =>
-    shellName === POWERSHELL_TOOL_NAME
-      ? entry.powerShellCommand
-      : entry.shellCommand;
-
-  // A search tool that fell back to the shell must also be permitted by the
-  // read-only command list, otherwise the prompt contradicts itself.
-  const shellFallbacks = hasShell
-    ? SEARCH_TOOLS.filter((entry) => !hasTool(entry.tool)).map(searchCommand)
-    : [];
+  const { shellName, searchTools, shellFallbacks } =
+    resolveSearchTools(toolNames);
 
   const guidelines = [
-    ...SEARCH_TOOLS.flatMap((entry) => {
-      if (hasTool(entry.tool)) {
-        return `Use ${entry.tool} for ${entry.purpose}`;
-      }
-      return hasShell
-        ? `Use ${searchCommand(entry)} via ${shellName} for ${entry.purpose}`
-        : [];
-    }),
+    ...searchTools.map(
+      ({ name, purpose, viaShell }) =>
+        `Use ${name}${viaShell ? ` via ${shellName}` : ''} for ${purpose}`,
+    ),
     ...(hasTool(READ_FILE_TOOL_NAME)
       ? [
           `Use ${READ_FILE_TOOL_NAME} when you know the specific file path you need to read`,
         ]
       : []),
-    ...(hasShell ? renderShellRules(shellFallbacks, toolRegistry) : []),
+    // A search tool that fell back to the shell must also be permitted by the
+    // read-only command list, otherwise the prompt contradicts itself.
+    ...renderShellRules(shellFallbacks, toolNames),
     'Adapt your search approach based on the thoroughness level specified by the caller',
     'Communicate your final report directly as a regular message - do NOT attempt to create files',
   ]
@@ -192,6 +169,7 @@ export const ExploreAgent = (_config: Config): LocalAgentDefinition => ({
     // Static fallback for callers that do not support dynamic agent prompts.
     systemPrompt: buildExploreSystemPrompt(),
   },
-  getSystemPrompt: ({ toolRegistry }) => buildExploreSystemPrompt(toolRegistry),
+  getSystemPrompt: ({ toolRegistry, declaredToolNames }) =>
+    buildExploreSystemPrompt(toolRegistry, declaredToolNames),
   checkAvailability: checkExploreAvailability,
 });

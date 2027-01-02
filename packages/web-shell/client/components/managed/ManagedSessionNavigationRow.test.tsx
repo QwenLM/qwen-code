@@ -5,7 +5,29 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import styles from '../sidebar/WebShellSidebar.module.css';
+import { PrConsoleOpenerContext } from '../SessionPrBadge';
+import { PrLinkOpenerContext } from '../pr-panel/pr-link';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { ManagedSheetContext } from './ManagedStandaloneSidebar';
+
+const externalLinkState = vi.hoisted(() => ({
+  calls: [] as Array<string | undefined>,
+}));
+vi.mock('../../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener:
+    () =>
+    (
+      event: { preventDefault: () => void } | undefined,
+      url: string | undefined,
+      options?: { onOpened?: () => void },
+    ) => {
+      externalLinkState.calls.push(url);
+      event?.preventDefault();
+      options?.onOpened?.();
+      return true;
+    },
+}));
 
 describe('Managed session navigation row', () => {
   let container: HTMLDivElement;
@@ -62,6 +84,145 @@ describe('Managed session navigation row', () => {
     return container.querySelector<HTMLElement>('[role="button"]')!;
   }
 
+  it('shows both reasons only on inactive rows and drops stale reasons on reuse', async () => {
+    const session = props.session;
+    props.session = {
+      ...session,
+      pendingApproval: true,
+      pendingQuestion: true,
+    };
+    await render();
+    expect(row().textContent).toBe('Task one');
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(false);
+    props.active = false;
+    await render();
+    expect(row().textContent).toContain(
+      'Waiting for approval · User input needed',
+    );
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(true);
+    props.session = { ...props.session, pendingApproval: false };
+    await render();
+    expect(row().textContent).not.toContain('Waiting for approval');
+    expect(row().textContent).toContain('User input needed');
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(true);
+    props.session = session;
+    await render();
+    expect(row().textContent).toBe('Task one');
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(false);
+  });
+
+  it('shares the read-only PR preview with the Managed badge', async () => {
+    const url = 'https://github.com/o/r/pull/23';
+    const openPrLink = vi.fn(() => true);
+    props.session.prs = [{ number: 23, url, state: 'open' }];
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <PrLinkOpenerContext.Provider value={openPrLink}>
+              <ManagedSessionNavigationRow {...props} />
+            </PrLinkOpenerContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {
+      row()
+        .querySelector('[data-web-shell-pr-badge]')!
+        .dispatchEvent(new Event('pointerover', { bubbles: true }));
+      vi.advanceTimersByTime(350);
+    });
+    expect(
+      portal
+        .querySelector('[data-web-shell-session-pr-group="23"] a')
+        ?.getAttribute('href'),
+    ).toBe(url);
+    expect(
+      portal.querySelector('[data-web-shell-pr-badge-tooltip]'),
+    ).toBeNull();
+    expect(
+      portal.querySelector('[data-web-shell-session-pr-refresh]'),
+    ).toBeNull();
+    expect(
+      portal.querySelector('[data-web-shell-session-pr-open-panel]'),
+    ).toBeNull();
+  });
+
+  it('opens the read-only PR preview from a touch tap on the badge', async () => {
+    const url = 'https://github.com/o/r/pull/23';
+    props.session.prs = [{ number: 23, url, state: 'open' }];
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedSheetContext.Provider value={true}>
+              <ManagedSessionNavigationRow {...props} />
+            </ManagedSheetContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    const badge = row().querySelector<HTMLElement>(
+      '[data-web-shell-pr-badge]',
+    )!;
+    expect(badge.tagName).toBe('BUTTON');
+    await act(async () => {
+      badge.click();
+    });
+    expect(props.onSelect).not.toHaveBeenCalled();
+    expect(
+      portal.querySelector('[data-web-shell-session-details-content]'),
+    ).not.toBeNull();
+    expect(
+      portal
+        .querySelector('[data-web-shell-session-pr-group="23"] a')
+        ?.getAttribute('href'),
+    ).toBe(url);
+    await act(async () => {
+      badge.click();
+    });
+    expect(
+      portal.querySelector('[data-web-shell-session-details-content]'),
+    ).toBeNull();
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it('keeps Managed PR preview links off the local console opener', async () => {
+    const url = 'https://github.com/o/r/pull/23';
+    const localConsoleOpener = vi.fn(() => true);
+    externalLinkState.calls.length = 0;
+    props.session.prs = [{ number: 23, url, state: 'open' }];
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <PrConsoleOpenerContext.Provider value={localConsoleOpener}>
+              <ManagedSessionNavigationRow {...props} />
+            </PrConsoleOpenerContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {
+      row()
+        .querySelector('[data-web-shell-pr-badge]')!
+        .dispatchEvent(new Event('pointerover', { bubbles: true }));
+      vi.advanceTimersByTime(350);
+    });
+    const link = portal.querySelector<HTMLAnchorElement>(
+      '[data-web-shell-session-pr-group="23"] a',
+    )!;
+    expect(link.getAttribute('href')).toBe(url);
+    await act(async () => {
+      link.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(localConsoleOpener).not.toHaveBeenCalled();
+    expect(externalLinkState.calls).toEqual([url]);
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
   async function hover() {
     await act(async () => {
       row().dispatchEvent(new Event('pointerover', { bubbles: true }));
@@ -69,8 +230,35 @@ describe('Managed session navigation row', () => {
     });
   }
 
+  it('reserves the PR slot only when a PR badge can render', async () => {
+    props.actions = <button type="button">Action</button>;
+    props.session.prs = [
+      { number: 23, url: 'local://not-external', state: 'open' },
+    ];
+    await render();
+    const slot = row().querySelector<HTMLElement>(
+      `.${styles.sessionMetaSlot}`,
+    )!;
+    expect(slot.classList.contains(styles.sessionMetaSlotReserved)).toBe(false);
+    expect(row().querySelector('[data-web-shell-pr-badge]')).toBeNull();
+
+    props.session.prs = [
+      { number: 23, url: 'https://github.com/o/r/pull/23', state: 'open' },
+    ];
+    await render();
+    const reserved = row().querySelector<HTMLElement>(
+      `.${styles.sessionMetaSlot}`,
+    )!;
+    expect(reserved.classList.contains(styles.sessionMetaSlotReserved)).toBe(
+      true,
+    );
+    expect(row().querySelector('[data-web-shell-pr-badge]')).not.toBeNull();
+  });
+
   it('keeps mouse and keyboard actions independent from opening the session', async () => {
     const action = vi.fn();
+    const rowDoubleClick = vi.fn();
+    document.body.addEventListener('dblclick', rowDoubleClick);
     props.actions = <button onClick={action}>Action</button>;
     await render();
     await act(async () => {
@@ -80,9 +268,14 @@ describe('Managed session navigation row', () => {
         .dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
         );
+      container
+        .querySelector('button')!
+        .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     });
+    document.body.removeEventListener('dblclick', rowDoubleClick);
     expect(action).toHaveBeenCalledOnce();
     expect(props.onSelect).not.toHaveBeenCalled();
+    expect(rowDoubleClick).not.toHaveBeenCalled();
     expect(row().getAttribute('aria-current')).toBe('page');
     await act(async () => {
       row().click();

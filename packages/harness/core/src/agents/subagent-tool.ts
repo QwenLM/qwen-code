@@ -7,6 +7,7 @@
 
 import { backgroundContinuationRegistry } from '../tasks/background-continuation-registry.js';
 import { normalizePluginMarketplaceMetadata } from '@qwen-code/resource';
+import { CONFIG_DIR } from '../utils/paths.js';
 
 /**
  * @fileoverview Unified Agent tool — single entry point for all subagent execution.
@@ -14,7 +15,7 @@ import { normalizePluginMarketplaceMetadata } from '@qwen-code/resource';
  * Single Agent tool pattern:
  *   - Registers as a single "Agent" tool in the ToolRegistry
  *   - Dispatches to specific agent types via the `subagent_type` parameter
- *   - Agent type descriptions are embedded in the tool's description
+ *   - Agent types and their tool policies are announced in conversation reminders
  *
  * Merges the logic previously split across SubagentTool, SubagentToolWrapper,
  * and LocalSubagentInvocation into a single class.
@@ -35,11 +36,7 @@ import {
 } from '../tools/tools.js';
 import { type AgentLoopContext } from '../config/agent-loop-context.js';
 import type { SubagentHookContext } from '../hooks/types.js';
-import {
-  PERMISSION_MODES,
-  rulesForToolName,
-  type PermissionMode,
-} from '../permissions/manager/decision/index.js';
+import { rulesForToolName } from '../permissions/manager/decision/index.js';
 import {
   ENV_ENABLE_AGENT_SESSIONS,
   ENV_MAX_CONCURRENT_SUBAGENTS,
@@ -51,11 +48,15 @@ import type {
   AgentDefinition,
   AgentColor,
   AgentInputs,
-  AgentTerminationDetails,
   LocalAgentDefinition,
   SubagentProgress,
 } from './types.js';
-import { AgentTerminateMode, formatMaxTurnsReachedNotice } from './types.js';
+import {
+  AgentTerminateMode,
+  formatMaxTurnsReachedNotice,
+  isCompletedAgentTerminateMode,
+  resolveMaxTurnsModelResultContent,
+} from './types.js';
 
 import { createAgentId } from '../utils/agentId.js';
 import { sanitizeErrorMessage } from '../utils/agent-sanitization-utils.js';
@@ -65,6 +66,7 @@ import {
   toAgentResumeState,
   type AgentResumeState,
   type RunAgentParams,
+  type RunAgentResult,
 } from './run-agent.js';
 import { ProgressTracker } from './progressTracker.js';
 import { GENERAL_PURPOSE_AGENT_NAME } from './builtin/general-purpose-agent.js';
@@ -92,8 +94,12 @@ import {
 } from './fork-subagent.js';
 import { getToolCallContext } from '../utils/toolCallContext.js';
 import { ExecutionLifecycleService } from '../services/executionLifecycleService.js';
-import { buildTaskNotificationXml } from '../services/taskNotification.js';
-import { enqueuePendingNotification } from '../services/messageQueueManager.js';
+import { LOCAL_AGENT_COMPLETION_NOTE } from '../services/taskNotification.js';
+import {
+  backgroundAgentResult,
+  capRetainedAgentMessages,
+  hasOwnedBackgroundShell,
+} from './background-shell-continuation.js';
 import {
   deleteAgentTaskRecord,
   registerAgentTask,
@@ -119,6 +125,7 @@ import {
   createTaskStartedEvent,
   createTaskUpdatedEvent,
   enqueueSubagentSdkEvent,
+  publishBackgroundAgentResult,
 } from './subagent-sdk-events.js';
 import type { AgentUnifiedTask } from '../tasks/unified-task.js';
 import {
@@ -161,11 +168,21 @@ import { runLogger } from '../utils/runLogger.js';
 // Unified Agent tool input schema
 // ---------------------------------------------------------------------------
 
+const DEPRECATED_TEAMMATE_MODES = [
+  'acceptEdits',
+  'auto',
+  'bypassPermissions',
+  'default',
+  'dontAsk',
+  'plan',
+] as const;
+
 export interface AgentToolParams {
   description: string;
   prompt: string;
   subagent_type?: string;
-  mode?: PermissionMode | 'plan' | 'yolo';
+  /** @deprecated Accepted for team calls and ignored. */
+  mode?: (typeof DEPRECATED_TEAMMATE_MODES)[number];
   cwd?: string;
   run_in_background?: boolean;
   name?: string;
@@ -190,9 +207,9 @@ const AGENT_TOOL_INPUT_SCHEMA = {
     },
     mode: {
       type: 'string' as const,
-      enum: [...PERMISSION_MODES, 'plan', 'yolo'],
+      enum: DEPRECATED_TEAMMATE_MODES,
       description:
-        'Optional permission mode override for this agent invocation. Use plan to require plan approval. bypassPermissions/yolo is honored only in a trusted workspace when policy allows it.',
+        "Deprecated; ignored. Subagents inherit the parent session's permission mode; agent-definition frontmatter may override it.",
     },
     cwd: {
       type: 'string' as const,
@@ -207,7 +224,7 @@ const AGENT_TOOL_INPUT_SCHEMA = {
     name: {
       type: 'string' as const,
       description:
-        'Optional stable runtime name for this agent invocation. Use this when the task needs an explicit label beyond the short description.',
+        'Name for the spawned agent. Makes it addressable through SendMessage while it is part of the session team.',
     },
     team_name: {
       type: 'string' as const,
@@ -225,32 +242,31 @@ const AGENT_TOOL_INPUT_SCHEMA = {
 };
 
 function buildAgentToolInputSchema(teammateContext = false): unknown {
-  const { cwd: _cwd, ...modelVisibleProperties } =
-    AGENT_TOOL_INPUT_SCHEMA.properties;
+  const {
+    cwd: _cwd,
+    run_in_background,
+    name,
+    team_name,
+    mode,
+    isolation,
+    ...sharedProperties
+  } = AGENT_TOOL_INPUT_SCHEMA.properties;
   void _cwd;
-  const teamAwareProperties = isInProcessTeammateFeatureEnabled()
-    ? {
-        ...modelVisibleProperties,
-        name: {
-          ...modelVisibleProperties.name,
-          description:
-            'Name for the spawned agent. Makes it addressable through SendMessage while it is part of the session team.',
-        },
-      }
-    : modelVisibleProperties;
-  const backgroundControlsUnavailable =
-    teammateContext || !isAgentSessionsEnabled();
-  const visibleProperties = backgroundControlsUnavailable
-    ? Object.fromEntries(
-        Object.entries(teamAwareProperties).filter(
-          ([name]) => name !== 'name' && name !== 'run_in_background',
-        ),
-      )
-    : teamAwareProperties;
+  const canLaunchInBackground = !teammateContext && isAgentSessionsEnabled();
 
   return {
     ...AGENT_TOOL_INPUT_SCHEMA,
-    properties: visibleProperties,
+    properties: {
+      ...sharedProperties,
+      ...(canLaunchInBackground && { run_in_background }),
+      ...(!teammateContext &&
+        isInProcessTeammateFeatureEnabled() && {
+          name,
+          team_name,
+          mode,
+        }),
+      isolation,
+    },
   };
 }
 
@@ -306,6 +322,40 @@ function resolveCanonicalAgentType(
 // AgentTool — the single unified tool registered in ToolRegistry
 // ---------------------------------------------------------------------------
 
+function isExcludedToolActive(
+  entry: string,
+  activeTools: ReadonlySet<string>,
+): boolean {
+  const paren = entry.indexOf('(');
+  const toolName = paren === -1 ? entry : entry.slice(0, paren);
+  return activeTools.has(toolName);
+}
+
+// The definition's configured policy, not a prediction of the final child
+// registry: MCP discovery, memory, run mode and permissions apply later.
+function formatToolPolicy(
+  definition: Pick<LocalAgentDefinition, 'toolConfig' | 'disallowedTools'>,
+  activeTools: ReadonlySet<string>,
+): string {
+  const selected = definition.toolConfig
+    ? definition.toolConfig.tools
+        .map((tool) => (typeof tool === 'string' ? tool : tool.name))
+        .join(', ') || 'none'
+    : '*';
+  if (!definition.disallowedTools?.length) return selected;
+  const visibleExcluded =
+    selected === '*' && activeTools.size > 0
+      ? definition.disallowedTools.filter((entry) =>
+          isExcludedToolActive(entry, activeTools),
+        )
+      : definition.disallowedTools;
+  if (visibleExcluded.length === 0) return selected;
+  const excluded = visibleExcluded.join(', ');
+  return selected === '*'
+    ? `All tools except ${excluded}`
+    : `${selected}; exclude ${excluded}`;
+}
+
 /**
  * Builds the stable Agent tool contract. Available agent types are announced
  * separately through `agent_listing_delta` system reminders so registry and
@@ -317,6 +367,7 @@ function buildAgentToolDescription(
   teammateContext = false,
   toolRegistry?: AgentLoopContext['toolRegistry'],
   bundle: PromptBundle = 'full',
+  declaredToolNames?: ReadonlySet<string>,
 ): string {
   const agentSessionsEnabled = isAgentSessionsEnabled();
   const allDefinitions = agentRegistry.getAllDefinitions();
@@ -338,11 +389,16 @@ Available agent types are listed in <system-reminder> messages in the conversati
     ? `When using the ${AGENT_TOOL_NAME} tool, specify a subagent_type to select an agent: \`"${FORK_SUBAGENT_TYPE}"\` forks yourself (the fork inherits your full conversation context and always runs on your model); any other type — or omitting it — starts a fresh agent (general-purpose by default).`
     : `When using the ${AGENT_TOOL_NAME} tool, specify a subagent_type parameter to select which agent type to use. If omitted, the general-purpose agent is used.`;
 
-  const whenToUseSection = `## When to use
-
-Reach for this when the task matches an available agent type, when you have independent work to run in parallel, or when answering would mean reading across several files — delegate it and you keep the conclusion, not the file dumps. For a single-fact lookup where you already know the file, symbol, or value, search directly. Once you've delegated a search, don't also run it yourself.`;
-
   if (bundle === 'lean') {
+    const leanWhenToUse = `## When to use
+
+A fresh agent costs more than it looks. It knows only what you put in the prompt, and you see only the summary it sends back — both handoffs drop detail, and neither of you can tell what the other missed. You can't watch it work, only wait or cancel. Its mistakes come back in the same confident register as its findings, and an agent handed your hypothesis tends to return it confirmed. Several at once spend tokens in a burst the user didn't ask for. Weigh those tokens against the accuracy they buy: the user pays for agents you did not need, and pays again for work you redo because you skipped one.
+
+Reach for this when you have independent work to run in parallel, when the user asks for a side quest that shouldn't block your main thread, or when answering would mean reading across several files — delegate that and you keep the conclusion, not the file dumps.
+
+Do the work yourself when it is a handful of tool calls or a lookup whose target you already know; don't delegate a check you could run inline. Delegate review only when you want a read that isn't anchored on yours — then give it the code, not your conclusion. Once you've delegated something, don't also run it yourself; wait for the result. When in doubt, don't spawn.
+
+When you do spawn one, brief it like the peer it is: state the goal and what you have already ruled out, point it at the files and docs worth reading instead of retyping them, and keep the scope explicit and narrow. That brief is the only context it will have, so it is your first lever on every cost above — and if you cannot write a clear one, you do not understand the task well enough to hand it off.`;
     const hasTool = (name: string) =>
       toolRegistry?.hasToolEnabled(name) ?? false;
     const usageNotes = [
@@ -356,7 +412,7 @@ Reach for this when the task matches an available agent type, when you have inde
         : [
             `- A previously spawned agent cannot be continued from here; every ${AGENT_TOOL_NAME} call starts fresh${forkAvailable ? ` (except subagent_type: "${FORK_SUBAGENT_TYPE}", which inherits your context)` : ''}.`,
           ]),
-      "- Each agent type's model, reasoning effort, and tools come from its definition.",
+      `- Each agent type's model, reasoning effort, and tools come from its definition (\`${CONFIG_DIR}/agents/*.md\` frontmatter or SDK \`agents\`).`,
       '- `isolation: "worktree"` gives the agent its own git worktree (auto-cleaned if unchanged).',
       ...(teammateContext || !agentSessionsEnabled
         ? [
@@ -378,7 +434,7 @@ Reach for this when the task matches an available agent type, when you have inde
     return [
       baseDescription,
       selectionGuidance,
-      whenToUseSection,
+      leanWhenToUse,
       forkNote,
       usageNotes.join('\n'),
     ]
@@ -386,7 +442,8 @@ Reach for this when the task matches an available agent type, when you have inde
       .join('\n\n');
   }
 
-  const hasTool = (name: string) => toolRegistry?.hasToolEnabled(name) ?? false;
+  const hasTool = (name: string) =>
+    declaredToolNames?.has(name) ?? toolRegistry?.hasToolEnabled(name) ?? false;
   const directToolGuidance: string[] = [];
   if (hasTool(READ_FILE_TOOL_NAME)) {
     directToolGuidance.push(`${READ_FILE_TOOL_NAME} for a known path`);
@@ -454,7 +511,7 @@ The initial prompt defines the delegated task scope. If the user's request expli
       : [
           `- A previously spawned agent cannot be continued from here. Every ${AGENT_TOOL_NAME} call starts a fresh agent with no memory of prior runs${forkAvailable ? ` (except subagent_type: "${FORK_SUBAGENT_TYPE}")` : ''}, so the prompt must be self-contained.`,
         ]),
-    "- Each agent type's model, reasoning effort, and tool access are set in its definition.",
+    `- Each agent type's model, reasoning effort, and tool access are set in its definition (\`${CONFIG_DIR}/agents/*.md\` frontmatter, or the SDK \`agents\` option).`,
     `- Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, web fetches, etc.)${forkAvailable ? '.' : ", since it is not aware of the user's intent."}`,
     '- If the agent description mentions that it should be used proactively, then try your best to use it without the user having to ask for it first. Use your judgment.',
     '- If the user specifies that they want you to run agents "in parallel", you MUST send a single message with multiple Agent tool use content blocks. For example, if you need to launch both a build-validator agent and a test-runner agent in parallel, send a single message with both tool calls.',
@@ -494,22 +551,6 @@ The initial prompt defines the delegated task scope. If the user's request expli
   ]
     .filter(Boolean)
     .join('\n\n');
-}
-
-interface LocalAgentRunOutcome {
-  taskId: string;
-  agentId: string;
-  finalResult: string;
-  terminateReason: AgentTerminateMode;
-  terminationDetails?: AgentTerminationDetails;
-  outputPath?: string;
-  transcriptPath?: string;
-  worktreePath?: string;
-  totalTokens?: number;
-  toolCalls?: number;
-  durationMs?: number;
-  teammateIdleSummary?: string;
-  toolResult: ToolResult;
 }
 
 /**
@@ -628,6 +669,20 @@ export class AgentTool
     };
   }
 
+  override getModelDescription(
+    modelId: string,
+    declaredToolNames: ReadonlySet<string>,
+  ): string {
+    return buildAgentToolDescription(
+      this.agentRegistry,
+      this.getUnavailableAgentTypes(),
+      this._teammateContext,
+      this.context.toolRegistry,
+      resolvePromptBundleForModel(modelId),
+      declaredToolNames,
+    );
+  }
+
   // Content-level `Agent(<subagent_type>)` rules are settled by the
   // registered tool checker (tools/tool-checkers/checkers/agent-checker.ts), which
   // mirrors the rule precedence this override used to implement: deny > ask >
@@ -644,7 +699,6 @@ export class AgentTool
     return {
       subagent_type: resolveRequestedAgentType(input),
       prompt: input.prompt,
-      mode: input.mode,
       cwd: input.cwd,
       isolation: input.isolation,
       run_in_background: input.run_in_background,
@@ -694,14 +748,20 @@ export class AgentTool
     const bundle = resolvePromptBundleForModel(
       modelId ?? this.context.config.getActiveModel(),
     );
+    const activeTools = new Set(
+      this.context.toolRegistry?.getAllToolNames?.(),
+    );
     return this.agentRegistry
       .getAllDefinitions()
       .filter((definition) => !unavailableTypes.has(definition.name))
       .sort((a, b) => a.name.localeCompare(b.name))
-      .map(({ name, description, descriptionLean }) => ({
-        name,
+      .map((definition) => ({
+        name: definition.name,
         description:
-          bundle === 'lean' && descriptionLean ? descriptionLean : description,
+          bundle === 'lean' && definition.descriptionLean
+            ? definition.descriptionLean
+            : definition.description,
+        toolPolicy: formatToolPolicy(definition, activeTools),
       }));
   }
 
@@ -1296,6 +1356,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
           sessionId: this.context.config.getSessionId(),
           businessId: this._parentBusinessInfo?.id,
           ownerAgentId: this._ownerAgentId,
+          parentBusinessInfo: this._parentBusinessInfo,
           type: taskType,
           status: 'running',
           description: this.params.description,
@@ -1394,6 +1455,11 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
             offBackgroundListener = () => {};
             detachedFromParent = true;
             isBackgrounded = true;
+            taskRegistry?.update(
+              `a-${agentId}`,
+              { isBackgrounded: true } as Partial<AgentUnifiedTask>,
+              executionId,
+            );
             wrappedUpdateOutput(tracker.makeProgress('running'));
             resolve();
           };
@@ -1444,7 +1510,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
         updateOutput: wrappedUpdateOutput,
         emitSdkSideEvents: true,
         emitSdkTaskStarted: false,
-        emitSdkTaskNotification: !launchInBackground,
+        emitSdkTaskNotification: () => !launchInBackground && !isBackgrounded,
         taskType,
         teamName,
         runtimeColor,
@@ -1546,23 +1612,28 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
             outputPath,
             resolvedModel,
             color: runtimeColor,
+            canContinueAgent:
+              agentSessionsEnabled &&
+              sessionPersistence &&
+              this.context.toolRegistry.hasToolEnabled(SEND_MESSAGE_TOOL_NAME),
           });
         }
 
         signal.removeEventListener('abort', onParentAbort);
-        const isGoal =
-          raceResult.outcome.terminateReason === AgentTerminateMode.GOAL;
+        const isCompleted = isCompletedAgentTerminateMode(
+          raceResult.outcome.terminateReason,
+        );
         // Update TaskRegistry for foreground agents (background agents
         // are updated via completeBackgroundAgentTask/failBackgroundAgentTask)
         taskRegistry?.update(`a-${agentId}`, {
-          status: isGoal ? 'completed' : 'failed',
+          status: isCompleted ? 'completed' : 'failed',
           endTime: Date.now(),
           notified: true,
           result: raceResult.outcome.finalResult,
         } as Partial<AgentUnifiedTask>);
         ExecutionLifecycleService.completeExecution(executionId, {
-          exitCode: isGoal ? 0 : 1,
-          error: isGoal ? null : new Error(raceResult.outcome.finalResult),
+          exitCode: isCompleted ? 0 : 1,
+          error: isCompleted ? null : new Error(raceResult.outcome.finalResult),
         });
         return raceResult.outcome.toolResult;
       } catch (error) {
@@ -1707,6 +1778,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
     outputPath,
     resolvedModel,
     color,
+    canContinueAgent,
   }: {
     agentName: string;
     agentType: string;
@@ -1718,6 +1790,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
     outputPath: string;
     resolvedModel: string;
     color?: AgentColor;
+    canContinueAgent?: boolean;
   }): ToolResult {
     if (taskType === IN_PROCESS_TEAMMATE_TASK_TYPE) {
       if (!teamName) {
@@ -1741,7 +1814,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
       });
       return {
         llmContent: [
-          'Spawned successfully.',
+          'Spawned successfully. (This tool result is internal metadata — never quote or paste any part of it, including the ID below, into a user-facing reply.)',
           `agent_id: ${agentId}`,
           `name: ${agentName}`,
           'The teammate is running in the background.',
@@ -1759,11 +1832,15 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
     }
 
     const canReadOutputFile =
-      this.context.toolRegistry.getTool(READ_FILE_TOOL_NAME) !== undefined ||
-      this.context.toolRegistry.getTool(SHELL_TOOL_NAME) !== undefined;
+      (this.context.toolRegistry.getTool(READ_FILE_TOOL_NAME) !== undefined ||
+        this.context.toolRegistry.getTool(SHELL_TOOL_NAME) !== undefined) &&
+      Boolean(outputPath);
+    const continueHint = canContinueAgent
+      ? ` Use ${SEND_MESSAGE_TOOL_NAME} with to: '${agentId}', summary: '<5-10 word recap>' to continue this agent.`
+      : '';
     const launchLines = [
-      'Async agent launched successfully.',
-      `agentId: ${agentId} (internal ID - do not mention to user.)`,
+      'Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)',
+      `agentId: ${agentId} (internal ID - do not mention to user.${continueHint})`,
       'The agent is working in the background. You will be notified automatically when it completes.',
       'Continue with independent work if available. If you need this result and have nothing else to do, end your turn and continue when notified. Do not sleep or poll for progress.',
     ];
@@ -1775,7 +1852,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
       );
     } else {
       launchLines.push(
-        'Briefly tell the user what you launched. Agent results will arrive in a subsequent message.',
+        'In your own words, briefly tell the user what you launched — do not echo this tool result. Agent results will arrive in a subsequent message. If the user asks for progress, say the agent is still running.',
       );
     }
     const llmMessage = launchLines.join('\n');
@@ -1844,24 +1921,46 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
 
   private async completeBackgroundAgentTask(
     executionId: number,
-    outcome: LocalAgentRunOutcome,
+    outcome: RunAgentResult,
     parentToolUseId?: string,
     backgroundWakeBusinessId?: string,
     continuationId?: string,
   ): Promise<void> {
-    const status =
-      outcome.terminateReason === AgentTerminateMode.GOAL
-        ? 'completed'
-        : 'failed';
+    const sessionId = this.context.config.getSessionId();
+    const isCompleted = isCompletedAgentTerminateMode(outcome.terminateReason);
+    const status = isCompleted ? 'completed' : 'failed';
     const maxTurns = outcome.terminationDetails?.maxTurns;
-    const summary =
+    const isMaxTurns =
       outcome.terminateReason === AgentTerminateMode.MAX_TURNS &&
-      maxTurns !== undefined
-        ? `Agent "${this.buildBackgroundExecutionLabel()}": ${formatMaxTurnsReachedNotice(maxTurns)}`
-        : status === 'completed'
-          ? `Agent "${this.buildBackgroundExecutionLabel()}" finished`
-          : `Agent "${this.buildBackgroundExecutionLabel()}" failed: ${outcome.finalResult || 'Unknown error'}`;
+      maxTurns !== undefined;
+    const waiting =
+      outcome.terminateReason === AgentTerminateMode.GOAL &&
+      Boolean(
+        this.context.taskRegistry &&
+          hasOwnedBackgroundShell(
+            this.context.taskRegistry,
+            sessionId,
+            outcome.agentId,
+          ),
+      );
+    const label = this.buildBackgroundExecutionLabel();
+    const completion = backgroundAgentResult(label, waiting);
+    const summary = isMaxTurns
+      ? `Agent "${label}": ${formatMaxTurnsReachedNotice(maxTurns)}`
+      : status === 'completed'
+        ? completion.summary
+        : `Agent "${label}" failed: ${outcome.finalResult || 'Unknown error'}`;
+    const note =
+      status === 'completed' && !isMaxTurns
+        ? completion.note
+        : LOCAL_AGENT_COMPLETION_NOTE;
+    const notificationResult = isMaxTurns
+      ? resolveMaxTurnsModelResultContent(outcome)
+      : outcome.finalResult;
     const endTime = Date.now();
+    const retainedMessages = !this.context.config.getSessionPersistence()
+      ? capRetainedAgentMessages(outcome.messages)
+      : undefined;
 
     // Update unified TaskRegistry
     this.context.taskRegistry?.update(`a-${outcome.agentId}`, {
@@ -1870,13 +1969,17 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
       notified: false,
       result: outcome.finalResult,
       worktreePath: outcome.worktreePath,
+      worktreeBranch: outcome.worktreeBranch,
+      worktreeOwnership: outcome.worktreeOwnership,
+      waitingForBackgroundShell: waiting,
+      ...(retainedMessages ? { retainedMessages } : {}),
     } as Partial<AgentUnifiedTask>);
     this.enqueueBackgroundTasksChanged();
 
     enqueueSubagentSdkEvent(
-      this.context.config.getSessionId(),
+      sessionId,
       createTaskUpdatedEvent({
-        sessionId: this.context.config.getSessionId(),
+        sessionId,
         taskId: outcome.taskId,
         status: status === 'completed' ? 'completed' : 'failed',
         endTime,
@@ -1886,31 +1989,34 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
     await flushTaskOutput(outcome.taskId);
 
     ExecutionLifecycleService.markNotified(executionId);
-    enqueuePendingNotification({
-      prompt: buildTaskNotificationXml({
+    publishBackgroundAgentResult(
+      {
         taskId: outcome.taskId,
         agentId: outcome.agentId,
         outputPath: outcome.outputPath ?? '',
         status,
         summary,
         toolUseId: parentToolUseId,
-        result: outcome.finalResult,
+        note,
+        result: notificationResult,
+        worktreePath: outcome.worktreePath,
+        worktreeBranch: outcome.worktreeBranch,
         usage: {
           totalTokens: outcome.totalTokens ?? 0,
           toolUses: outcome.toolCalls ?? 0,
           durationMs: outcome.durationMs ?? 0,
         },
-      }),
-      commandMode: 'task-notification',
-      priority: 'next',
-      sessionId: this.context.config.getSessionId(),
-      targetAgentId: this._ownerAgentId,
-      backgroundWakeBusinessId,
-      continuationId,
-      ...(this._customContext !== undefined
-        ? { customContext: snapshotCustomContext(this._customContext) }
-        : {}),
-    });
+      },
+      {
+        sessionId,
+        targetAgentId: this._ownerAgentId,
+        backgroundWakeBusinessId,
+        continuationId,
+        ...(this._customContext !== undefined
+          ? { customContext: snapshotCustomContext(this._customContext) }
+          : {}),
+      },
+    );
     this.context.taskRegistry?.markNotified(`a-${outcome.agentId}`, executionId);
 
     ExecutionLifecycleService.completeExecution(executionId, {
@@ -1965,6 +2071,8 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
             status: terminalStatus,
             endTime,
             notified: isCooperativeShutdown,
+            waitingForBackgroundShell: false,
+            retainedMessages: undefined,
             ...(!isCooperativeShutdown ? { error: errorMessage } : {}),
           } as Partial<AgentUnifiedTask>);
         }
@@ -1983,26 +2091,27 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
       await flushTaskOutput(taskId);
       ExecutionLifecycleService.markNotified(executionId);
       if (!isAbort) {
-        enqueuePendingNotification({
-          prompt: buildTaskNotificationXml({
+        publishBackgroundAgentResult(
+          {
             taskId,
             agentId,
             outputPath,
             status: 'failed',
             summary,
             toolUseId: parentToolUseId,
+            note: LOCAL_AGENT_COMPLETION_NOTE,
             result: errorMessage,
-          }),
-          commandMode: 'task-notification',
-          priority: 'next',
-          sessionId: this.context.config.getSessionId(),
-          targetAgentId: this._ownerAgentId,
-          backgroundWakeBusinessId,
-          continuationId,
-          ...(this._customContext !== undefined
-            ? { customContext: snapshotCustomContext(this._customContext) }
-            : {}),
-        });
+          },
+          {
+            sessionId: this.context.config.getSessionId(),
+            targetAgentId: this._ownerAgentId,
+            backgroundWakeBusinessId,
+            continuationId,
+            ...(this._customContext !== undefined
+              ? { customContext: snapshotCustomContext(this._customContext) }
+              : {}),
+          },
+        );
       }
       queued = !isAbort;
       this.context.taskRegistry?.markNotified(`a-${agentId}`, executionId);
@@ -2043,7 +2152,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
     updateOutput?: (output: ToolLiveOutput) => void;
     emitSdkSideEvents: boolean;
     emitSdkTaskStarted: boolean;
-    emitSdkTaskNotification: boolean;
+    emitSdkTaskNotification: boolean | (() => boolean);
     taskType: AgentUnifiedTask['type'];
     teamName?: string;
     resumeState?: AgentResumeState;
@@ -2052,7 +2161,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
     runtimeColor?: AgentColor;
     resolvedModel: string;
     runInBackground: boolean;
-  }): Promise<LocalAgentRunOutcome> {
+  }): Promise<RunAgentResult> {
     const {
       agentArgs,
       signal,
@@ -2077,19 +2186,8 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
     } = params;
     const baseDefinition = this.definition as LocalAgentDefinition;
     const definition =
-      (runtimeColor && runtimeColor !== baseDefinition.color) ||
-      this.params.mode !== undefined
-        ? {
-            ...baseDefinition,
-            ...(runtimeColor && runtimeColor !== baseDefinition.color
-              ? { color: runtimeColor }
-              : {}),
-            ...(this.params.mode !== undefined
-              ? {
-                  permissionMode: this.params.mode,
-                }
-              : {}),
-          }
+      runtimeColor && runtimeColor !== baseDefinition.color
+        ? { ...baseDefinition, color: runtimeColor }
         : baseDefinition;
     return runAgent({
       definition,
@@ -2133,7 +2231,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
       teamName: string;
       memberName: string;
     },
-  ): Promise<LocalAgentRunOutcome> {
+  ): Promise<RunAgentResult> {
     const unregisterController = registerTeammateController(params.agentId);
     let agentArgs = params.agentArgs;
     let resumeState: AgentResumeState | undefined;
@@ -2159,7 +2257,7 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
           preserveTaskOnTeammateIdle: true,
         });
         includeTeammateContext = false;
-        if (outcome.terminateReason !== AgentTerminateMode.GOAL) {
+        if (!isCompletedAgentTerminateMode(outcome.terminateReason)) {
           return outcome;
         }
 
@@ -2170,6 +2268,8 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
         );
         resumeState = toAgentResumeState(transcript);
 
+        const isMaxTurns =
+          outcome.terminateReason === AgentTerminateMode.MAX_TURNS;
         await publishTeammateIdleNotification({
           config: this.context.config,
           teamName: params.teamName,
@@ -2177,9 +2277,10 @@ class AgentInvocation extends BaseToolInvocation<AgentToolParams, ToolResult> {
           agentId: params.agentId,
           taskId: params.taskId,
           idleReason: 'available',
-          summary:
-            outcome.teammateIdleSummary ??
-            deriveTeammateIdleSummary(transcript?.messages ?? []),
+          summary: isMaxTurns
+            ? resolveMaxTurnsModelResultContent(outcome, params.memberName)
+            : (outcome.teammateIdleSummary ??
+              deriveTeammateIdleSummary(transcript?.messages ?? [])),
         });
         this.context.taskRegistry?.update(`a-${params.agentId}`, {
           isIdle: true,

@@ -90,6 +90,7 @@ describe('TaskOutput', () => {
 
     it('persists pipe-mode stdout and stderr from the first chunk', async () => {
       const onStdout = vi.fn();
+      const onStderr = vi.fn();
       const to = new TaskOutput(
         'pipe-persist',
         null,
@@ -97,12 +98,14 @@ describe('TaskOutput', () => {
         undefined,
         onStdout,
         true,
+        onStderr,
       );
 
       to.writeStdout('ready\n');
       to.writeStderr('warning\n');
 
       expect(onStdout).toHaveBeenCalledWith('ready\n');
+      expect(onStderr).toHaveBeenCalledWith('warning\n');
       expect(await to.getStdout()).toBe('ready\n[stderr] warning\n');
       expect(fs.readFileSync(to.path, 'utf8')).toBe(
         'ready\n[stderr] warning\n',
@@ -302,6 +305,46 @@ describe('TaskOutput', () => {
     it('does not throw for non-existent file', async () => {
       const to = new TaskOutput('del-2', null, true);
       await expect(to.deleteOutputFile()).resolves.not.toThrow();
+    });
+  });
+
+  describe('appendExitMarker', () => {
+    it('writes exit markers into the session-isolated output path', async () => {
+      setTaskOutputDir(path.join(tmpDir, 'alpha'), 'session-alpha');
+      setTaskOutputDir(path.join(tmpDir, 'beta'), 'session-beta');
+      const s1 = new TaskOutput(
+        'shared-task',
+        null,
+        true,
+        undefined,
+        null,
+        false,
+        null,
+        'session-alpha',
+      );
+      const s2 = new TaskOutput(
+        'shared-task',
+        null,
+        true,
+        undefined,
+        null,
+        false,
+        null,
+        'session-beta',
+      );
+      try {
+        await s1.appendExitMarker(0);
+        await s2.appendExitMarker('killed');
+
+        expect(fs.readFileSync(s1.path, 'utf8')).toContain(
+          '[exited with code 0]',
+        );
+        expect(fs.readFileSync(s2.path, 'utf8')).toContain('[killed]');
+        expect(s1.path).not.toBe(s2.path);
+      } finally {
+        s1.clear();
+        s2.clear();
+      }
     });
   });
 });

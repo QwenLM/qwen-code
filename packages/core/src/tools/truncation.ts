@@ -79,7 +79,6 @@ export const PERSISTED_OUTPUT_ARTIFACTS_PREFIX =
 
 export const WEB_FETCH_URL_PREFIX = 'URL: ';
 export const WEB_FETCH_SAVED_TEXT_PREFIX = 'Full extracted text saved to: ';
-const WEB_FETCH_HEADER_LIMIT = 4 * 1024;
 
 /**
  * Whether this tool result already paid to move its bytes to a file, so the
@@ -88,32 +87,42 @@ const WEB_FETCH_HEADER_LIMIT = 4 * 1024;
  * Four producers spill: `buildStub` (the `<persisted-output>` envelope),
  * `truncateAndSaveToFile`'s `envelope` (the `Tool output was too large...`
  * one), the send-path finalizer's artifact header, and `web_fetch`'s
- * saved-text note behind its metadata header. Bounded envelopes that could
+ * saved-text note in either its current or legacy metadata layout. Bounded
+ * envelopes that could
  * NOT save (`Full output could not be saved`, `Could not save full output to
  * file`) carry no path and return false: there is nothing to orphan, so they
- * stay clearable.
+ * stay clearable. A binary download instead carries its path in a final note.
  */
 export function isPersistedOutputStub(content: string): boolean {
   if (content.startsWith(PERSISTED_OUTPUT_STUB_PREFIX)) return true;
   if (content.startsWith(PERSISTED_OUTPUT_ARTIFACT_PREFIX)) return true;
+  if (content.startsWith(WEB_FETCH_SAVED_TEXT_PREFIX)) return true;
   if (content.startsWith(WEB_FETCH_URL_PREFIX)) {
-    // The saved-text note belongs to web_fetch's metadata header, before the
-    // fetched content. Do not match the body, which may quote the phrase.
     const headerEnd = content.indexOf('\n\n');
+    if (headerEnd !== -1 && hasBinaryDownloadNote(content)) return true;
     const savedAt = content.indexOf(`\n${WEB_FETCH_SAVED_TEXT_PREFIX}`);
-    if (
-      savedAt >= 0 &&
-      savedAt < WEB_FETCH_HEADER_LIMIT &&
-      (headerEnd === -1 || savedAt < headerEnd)
-    ) {
-      return true;
-    }
+    if (savedAt >= 0 && (headerEnd === -1 || savedAt < headerEnd)) return true;
   }
   if (!content.startsWith(TOOL_OUTPUT_TRUNCATED_PREFIX)) return false;
   // The header is the envelope's second line; matching the whole body would
   // also hit the preview, where the truncated content may quote this phrase.
   const header = content.slice(0, 512).split('\n', 2)[1] ?? '';
   return /^(?:The )?full output (?:has been )?saved to: /.test(header);
+}
+
+// JSON resume loses the in-memory handle. Only recognize a terminal note
+// with the generated download name, so ordinary quoted paths stay clearable.
+function hasBinaryDownloadNote(content: string): boolean {
+  const start = content.lastIndexOf('\n\n') + 2;
+  if (!content.startsWith('[Binary content (', start)) return false;
+  const note = content.slice(start);
+  // The trailing hint sentence varies by mode: the native read_file hint, or
+  // the sandbox PDF refusal wording owned by fileUtils. Accept any single
+  // capital-led sentence so a mode-specific hint never orphans the path.
+  return (
+    note.includes(') saved to ') &&
+    /[/\\]webfetch-\d+-[a-z0-9]{0,6}\.\w+\.(?: [A-Z][^\r\n]+\.)?\]$/.test(note)
+  );
 }
 
 /**

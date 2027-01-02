@@ -7,7 +7,7 @@
 type Message = string | ((vars?: Record<string, string | number>) => string);
 
 export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': 'Reopen and reset',
+  'mcpApp.generatedUi.reset': 'Reset view',
   'mcpApp.generatedUi.reopen': 'Reopen interactive view',
   'mcpApp.generatedUi.openElsewhere': 'Already open elsewhere.',
   'mcpApp.generatedUi.reopenNotice':
@@ -31,6 +31,10 @@ export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
     `Download started: ${name}`,
   'mcpApp.generatedUi.effect.refused': 'Not copied or downloaded.',
   'mcpApp.generatedUi.effect.copy': 'Copy',
+  'mcpApp.generatedUi.modelUnavailable':
+    'The model service is unavailable. Try again later.',
+  'mcpApp.generatedUi.previousResult':
+    'The model service is unavailable. Showing the previous result.',
   'mcpApp.generatedUi.unavailable':
     'Interactive views are off for this session, so only the summary is shown.',
   'mcpApp.generatedUi.replaced': 'A newer version replaced this view.',
@@ -38,6 +42,7 @@ export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
   'mcpApp.generatedUi.title': 'Interactive view',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `Interactive view values: ${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `Sent from: ${title}`,
   'mcpApp.generatedUi.loading': 'Loading the interactive view…',
   'mcpApp.loading': 'Loading the MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': 'Interactive view',
@@ -66,9 +71,78 @@ export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
   'mcpApp.message.unknown':
     'Acceptance could not be confirmed. Check the original session before sending again. This request will not be retried automatically.',
 };
+export const MCP_APP_MESSAGES_JA: Record<string, Message> = {
+  'mcpApp.generatedUi.reset': 'ビューをリセット',
+  'mcpApp.generatedUi.reopen': 'インタラクティブビューを再オープン',
+  'mcpApp.generatedUi.openElsewhere': '別の場所で既に開いています。',
+  'mcpApp.generatedUi.reopenNotice':
+    '再オープンすると、元の内容とビューが保存した状態から開始され、その他の操作は破棄されます。まず元のセッションを確認してください: 送信済みの分析は取り消されず、自動的に再送信されることもありません。',
+  'mcpApp.generatedUi.resetNotice':
+    'リセットすると、このビューが保存した状態がクリアされ、元のコンテンツから開始します。まず元のセッションを確認してください。すでに送信された分析は取り消されず、自動的に再送信されることもありません。',
+  'mcpApp.generatedUi.state.saving': '保存中…',
+  'mcpApp.generatedUi.state.saved': 'この会話に保存済み',
+  'mcpApp.generatedUi.state.stale':
+    '保存されていません: この表示は別の場所で変更されました。ページを再読み込みして最新の状態を取得してください。',
+  'mcpApp.generatedUi.state.too_large':
+    '保存されていません: 表示状態が 16 KiB を超えています。',
+  'mcpApp.generatedUi.state.failed':
+    '保存されていません: セッションに表示状態を保存できませんでした。',
+  'mcpApp.generatedUi.state.unavailable':
+    '保存された表示状態を読み込めなかったため、変更は保存されません。',
+  'mcpApp.generatedUi.effect.copied': 'クリップボードにコピーしました',
+  'mcpApp.generatedUi.effect.copy-pending':
+    'ブラウザーがコピーをブロックしました。「コピー」で再試行してください。',
+  'mcpApp.generatedUi.effect.downloaded': ({ name } = {}) =>
+    `ダウンロードを開始しました: ${name}`,
+  'mcpApp.generatedUi.effect.refused':
+    'コピーまたはダウンロードされていません。',
+  'mcpApp.generatedUi.effect.copy': 'コピー',
+  'mcpApp.generatedUi.modelUnavailable':
+    'モデルサービスを利用できません。しばらくしてからもう一度お試しください。',
+  'mcpApp.generatedUi.previousResult':
+    'モデルサービスを利用できないため、前回の結果を表示しています。',
+  'mcpApp.generatedUi.unavailable':
+    'このセッションではインタラクティブビューが無効になっているため、概要のみが表示されます。',
+  'mcpApp.generatedUi.replaced':
+    '新しいバージョンがこのビューを置き換えました。',
+  'mcpApp.generatedUi.goToNewer': '新しいバージョンへ移動',
+  'mcpApp.generatedUi.title': 'インタラクティブビュー',
+  'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
+    `インタラクティブビューの値: ${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `送信元: ${title}`,
+  'mcpApp.generatedUi.loading': 'インタラクティブビューを読み込み中…',
+  'mcpApp.loading': 'MCP アプリを読み込み中…',
+  'toolName.mcp__generated-ui__generated_ui_show': 'インタラクティブビュー',
+  'mcpApp.message.title': 'Review App のメッセージ',
+  'mcpApp.message.description':
+    'このテキストは MCP App からのものです。送信すると、以下のセッションで通常のリクエストが開始されます。通常のツール承認が引き続き適用されます。',
+  'mcpApp.message.server': 'サーバー',
+  'mcpApp.message.resource': 'リソース',
+  'mcpApp.message.session': '対象セッション',
+  'mcpApp.message.receipt': 'プロンプトの受信',
+  'mcpApp.message.send': 'セッションに送信',
+  'mcpApp.message.stopWaiting': '受領の待機を停止',
+  'mcpApp.message.busy':
+    'セッションは処理中です。完了を待ってから、メッセージをもう一度送信してください。',
+  'mcpApp.message.reviewing':
+    '送信する前に、メッセージ全体を確認してください。',
+  'mcpApp.message.preparing':
+    'メッセージを準備しています。まだキャンセルできます。',
+  'mcpApp.message.dispatched':
+    '送信中。セッションによる受理の確認を待っています。',
+  'mcpApp.message.accepted':
+    'セッションはこのリクエストを受け付けました。分析はまだ実行中の可能性があります。',
+  'mcpApp.message.cancelled': '送信前にキャンセルされました。',
+  'mcpApp.message.expired':
+    '送信前にレビューの有効期限が切れました。アプリから新しいレビューをリクエストしてください。',
+  'mcpApp.message.failed':
+    'メッセージは受け付けられませんでした。入力したテキストはここに残っています。',
+  'mcpApp.message.unknown':
+    '受け入れを確認できませんでした。再送信する前に元のセッションを確認してください。このリクエストは自動的に再試行されません。',
+};
 
 export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': '重新打开并重置',
+  'mcpApp.generatedUi.reset': '重置视图',
   'mcpApp.generatedUi.reopen': '重新打开交互视图',
   'mcpApp.generatedUi.openElsewhere': '已在另一处打开。',
   'mcpApp.generatedUi.reopenNotice':
@@ -90,11 +164,15 @@ export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
     `已开始下载：${name}`,
   'mcpApp.generatedUi.effect.refused': '未复制或下载。',
   'mcpApp.generatedUi.effect.copy': '复制',
+  'mcpApp.generatedUi.modelUnavailable': '模型服务暂时不可用，请稍后再试。',
+  'mcpApp.generatedUi.previousResult':
+    '模型服务暂时不可用，当前显示上次的结果。',
   'mcpApp.generatedUi.unavailable': '此会话未开启交互视图，仅显示摘要。',
   'mcpApp.generatedUi.replaced': '此视图已被新版本取代。',
   'mcpApp.generatedUi.goToNewer': '前往新版本',
   'mcpApp.generatedUi.title': '交互视图',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) => `交互视图参数：${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `来自卡片：${title}`,
   'mcpApp.generatedUi.loading': '正在加载交互视图…',
   'mcpApp.loading': '正在加载 MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': '交互视图',
@@ -120,7 +198,7 @@ export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
 };
 
 export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': 'Открыть заново и сбросить',
+  'mcpApp.generatedUi.reset': 'Сбросить вид',
   'mcpApp.generatedUi.reopen': 'Снова открыть интерактивный вид',
   'mcpApp.generatedUi.openElsewhere': 'Уже открыто в другом месте.',
   'mcpApp.generatedUi.reopenNotice':
@@ -144,6 +222,10 @@ export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
     `Загрузка началась: ${name}`,
   'mcpApp.generatedUi.effect.refused': 'Не скопировано и не загружено.',
   'mcpApp.generatedUi.effect.copy': 'Копировать',
+  'mcpApp.generatedUi.modelUnavailable':
+    'Сервис модели недоступен. Повторите попытку позже.',
+  'mcpApp.generatedUi.previousResult':
+    'Сервис модели недоступен. Показан предыдущий результат.',
   'mcpApp.generatedUi.unavailable':
     'Интерактивные виды для этой сессии выключены, поэтому показана только сводка.',
   'mcpApp.generatedUi.replaced': 'Этот вид заменён более новой версией.',
@@ -151,6 +233,7 @@ export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
   'mcpApp.generatedUi.title': 'Интерактивный вид',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `Значения интерактивного вида: ${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `Отправлено из: ${title}`,
   'mcpApp.generatedUi.loading': 'Загрузка интерактивного вида…',
   'mcpApp.loading': 'Загрузка MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': 'Интерактивный вид',
@@ -180,16 +263,21 @@ export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
 };
 
 export const MCP_APP_MESSAGES_AR: Record<string, Message> = {
-  'mcpApp.generatedUi.reset': 'إعادة الفتح وإعادة الضبط',
+  'mcpApp.generatedUi.reset': 'إعادة ضبط العرض',
   'mcpApp.generatedUi.reopen': 'إعادة فتح العرض التفاعلي',
   'mcpApp.generatedUi.openElsewhere': 'مفتوح بالفعل في مكان آخر.',
   'mcpApp.generatedUi.reopenNotice':
     'تبدأ إعادة الفتح من المحتوى الأصلي وتتجاهل التفاعلات السابقة. تحقق من الجلسة الأصلية أولاً: لن يتم سحب التحليلات المرسلة بالفعل أو إعادة إرسالها تلقائياً.',
+  'mcpApp.generatedUi.modelUnavailable':
+    'خدمة النموذج غير متاحة. حاول مرة أخرى لاحقًا.',
+  'mcpApp.generatedUi.previousResult':
+    'خدمة النموذج غير متاحة. يتم عرض النتيجة السابقة.',
   'mcpApp.generatedUi.unavailable':
     'طرق العرض التفاعلية معطلة لهذه الجلسة، لذا يتم عرض الملخص فقط.',
   'mcpApp.generatedUi.title': 'عرض تفاعلي',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `قيم العرض التفاعلي: ${title}`,
+  'mcpApp.generatedUi.sentFrom': ({ title } = {}) => `أُرسلت من: ${title}`,
   'mcpApp.generatedUi.loading': 'جارٍ تحميل العرض التفاعلي…',
   'mcpApp.loading': 'جارٍ تحميل MCP App…',
   'toolName.mcp__generated-ui__generated_ui_show': 'عرض تفاعلي',

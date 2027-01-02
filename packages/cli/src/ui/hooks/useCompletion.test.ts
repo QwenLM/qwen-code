@@ -436,5 +436,44 @@ describe('useCompletion', () => {
       expect(result.current.activeSuggestionIndex).toBe(1);
       expect(result.current.visibleStartIndex).toBe(0);
     });
+
+    it('clamps at top and bottom without wrapping when wrap=false', () => {
+      const { result } = renderHook(() => useCompletion());
+      const many = Array.from({ length: 12 }, (_, i) => ({
+        label: `cmd-${i}`,
+        value: `cmd-${i}`,
+      }));
+      act(() => {
+        result.current.setSuggestions(many);
+        result.current.setActiveSuggestionIndex(0);
+        result.current.setVisibleStartIndex(0);
+      });
+
+      // Wheel up at index 0 stays at 0 (no wrap to 11)
+      act(() => {
+        result.current.navigateUp(false);
+        result.current.navigateUp(false);
+      });
+      expect(result.current.activeSuggestionIndex).toBe(0);
+      expect(result.current.visibleStartIndex).toBe(0);
+
+      // Wheel down past the end stays at 11 (no wrap to 0)
+      act(() => {
+        for (let i = 0; i < 20; i++) {
+          result.current.navigateDown(false);
+        }
+      });
+      expect(result.current.activeSuggestionIndex).toBe(11);
+      expect(result.current.visibleStartIndex).toBeGreaterThan(0);
+
+      // Wheel up past the top returns to 0 and stays clamped
+      act(() => {
+        for (let i = 0; i < 20; i++) {
+          result.current.navigateUp(false);
+        }
+      });
+      expect(result.current.activeSuggestionIndex).toBe(0);
+      expect(result.current.visibleStartIndex).toBe(0);
+    });
   });
 });

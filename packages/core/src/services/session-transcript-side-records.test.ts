@@ -17,6 +17,8 @@ import {
 import type { ChatRecord } from './chatRecordingService.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
 import { SessionService } from './sessionService.js';
+import { resolveSessionScanner } from './session-scanner.js';
+import { isRustTranscriptSelectDisabled } from './session-transcript-native-select.js';
 import {
   SessionTranscriptReader,
   getSessionTranscriptIndexCacheStatsForTest,
@@ -35,6 +37,9 @@ import {
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
 const CARD_A = 'gc_aaaaaaaaaaaaaaaaaaaaaa';
 const CARD_B = 'gc_bbbbbbbbbbbbbbbbbbbbbb';
+
+const itNative =
+  resolveSessionScanner() && !isRustTranscriptSelectDisabled() ? it : it.skip;
 
 function makeSourceSnapshot(
   sessionId: string,
@@ -95,6 +100,7 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     resetSessionTranscriptIndexCacheForTest();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
@@ -196,10 +202,14 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
     const totalBytes = await writeLines(records);
     expect(totalBytes).toBeGreaterThan(2 * 1024 * 1024);
 
-    // Warm the module-level index cache the same way POST /session/:id/load does.
+    // Warm the module-level index cache through the legacy restore. Native
+    // selection deliberately leaves the index cold, so the warm-index contract
+    // pinned here needs the legacy path to establish its precondition.
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
     await service.readRestoreProjection(SESSION_ID, {
       replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
     });
+    vi.unstubAllEnvs();
 
     const streamed: TranscriptReadStreamBytesEvent[] = [];
     const selectedReads: Array<{ offset: number; length: number }> = [];
@@ -229,6 +239,76 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
     expect(uiBytesRead).toBeLessThan(4096);
   });
 
+  itNative(
+    'native cold restore leaves the index cold, so the first side-record read builds it',
+    async () => {
+      const bigPad = 'A'.repeat(64 * 1024);
+      const records: ChatRecord[] = [];
+      let prev: string | null = null;
+      for (let i = 0; i < 32; i++) {
+        const u = `u-${i}`;
+        const a = `a-${i}`;
+        records.push(userRec(u, prev, `turn ${i}`));
+        records.push(assistantRec(a, u, `reply ${i} ${bigPad}`));
+        prev = a;
+      }
+      const snap = makeSourceSnapshot(SESSION_ID, 1, 'https://example.com/1');
+      records.push(sysRec('src-1', prev, 'session_sources_snapshot', snap));
+      const totalBytes = await writeLines(records);
+      expect(totalBytes).toBeGreaterThan(2 * 1024 * 1024);
+
+      const streamed: TranscriptReadStreamBytesEvent[] = [];
+      const selectedReads: Array<{ offset: number; length: number }> = [];
+      const installHooks = (): void => {
+        setSessionTranscriptReadStreamBytesHookForTest((ev) =>
+          streamed.push(ev),
+        );
+        setSessionTranscriptSelectedLineReadHookForTest((offset, length) => {
+          selectedReads.push({ offset, length });
+        });
+      };
+
+      await service.readRestoreProjection(SESSION_ID, {
+        replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
+      });
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+      installHooks();
+
+      expect(await service.readSessionSources(SESSION_ID)).toEqual({
+        sourcesSnapshot: snap,
+      });
+      expect(streamed).toHaveLength(1);
+      expect(streamed[0]!.bytesRead).toBe(totalBytes);
+      expect(selectedReads).toHaveLength(2);
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+
+      selectedReads.length = 0;
+      expect(await service.readGeneratedUiStates(SESSION_ID)).toEqual({
+        states: new Map(),
+        maxRevision: 0,
+      });
+      expect(streamed).toHaveLength(1);
+      expect(selectedReads).toHaveLength(1);
+
+      // Control arm: with selection disabled the restore warms the index, so
+      // the first side-record read is already targeted.
+      resetSessionTranscriptIndexCacheForTest();
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+      await service.readRestoreProjection(SESSION_ID, {
+        replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
+      });
+      installHooks();
+      streamed.length = 0;
+      selectedReads.length = 0;
+      expect(await service.readSessionSources(SESSION_ID)).toEqual({
+        sourcesSnapshot: snap,
+      });
+      expect(streamed).toEqual([]);
+      expect(selectedReads).toHaveLength(2);
+      vi.unstubAllEnvs();
+    },
+  );
+
   it('reads only firstRecord when no sources or generated-UI records exist', async () => {
     await writeLines([
       userRec('u1', null, 'hello'),
@@ -253,6 +333,55 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
     });
     expect(selectedReads).toHaveLength(1);
   });
+
+  it.each(['default', 'TypeScript'])(
+    'restores a mixed snapshot with the %s transcript reader',
+    async (mode) => {
+      if (mode === 'TypeScript')
+        vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_SELECT', '1');
+      const prior = makeSourceSnapshot(
+        SESSION_ID,
+        1,
+        'https://example.com/old',
+      );
+      const mixed = makeSourceSnapshot(
+        SESSION_ID,
+        2,
+        'https://example.com/new',
+      );
+      const timestamp = '2026-12-09T10:00:01.000Z';
+      const identity = ['remote', 'build', 'tests', 'child'];
+      const id = crypto
+        .createHash('sha256')
+        .update(JSON.stringify([SESSION_ID, identity, null]))
+        .digest('hex');
+      mixed.version = 2;
+      mixed.sources.unshift({
+        id,
+        kind: 'session',
+        title: 'Review',
+        locator: {
+          type: 'session',
+          scope: 'remote',
+          daemonLink: 'build',
+          workspaceId: 'tests',
+          workspaceGeneration: 'current',
+          sessionId: 'child',
+        },
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      await writeLines([
+        userRec('u1', null),
+        assistantRec('a1', 'u1'),
+        sysRec('src-1', 'a1', 'session_sources_snapshot', prior),
+        sysRec('src-2', 'a1', 'session_sources_snapshot', mixed),
+      ]);
+      expect(await service.readSessionSources(SESSION_ID)).toEqual({
+        sourcesSnapshot: mixed,
+      });
+    },
+  );
 
   it('keeps the last physical segment when two session_sources_snapshot records share a UUID', async () => {
     const snap1 = makeSourceSnapshot(SESSION_ID, 1, 'https://example.com/old');

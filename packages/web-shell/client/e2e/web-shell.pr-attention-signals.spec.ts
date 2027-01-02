@@ -1,9 +1,10 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator } from './utils/test';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 
 const workspaceCwd = '/tmp/pr-attention-e2e/project';
 const prUrl = 'https://github.com/QwenLM/qwen-code/pull/17417';
@@ -98,21 +99,17 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   });
 
   await page.goto('/');
-  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  const badge = page.locator('[data-web-shell-pr-badge]').first();
   await expect(badge).toBeVisible();
   await expect(badge).toContainText('#17417');
   await expect(badge.locator('[data-web-shell-pr-attention]')).toHaveCount(0);
   await expect(badge).not.toHaveAttribute('title');
-  await badge.hover();
-  const badgeTooltip = page
-    .locator('[data-web-shell-pr-badge-tooltip]')
-    .first();
-  await expect(badgeTooltip).toBeVisible();
-  await expect(badgeTooltip).toContainText('Review required');
-  await expect(badgeTooltip).toContainText('Synced ');
-  await expect(
-    page.locator('[data-web-shell-session-details-content]'),
-  ).toHaveCount(0);
+  const detailsDialog = await openPrDetailsByHover(page, badge);
+  await expect(detailsDialog).toContainText('Review required');
+  await expect(detailsDialog).toContainText('Synced ');
+  await expect(page.locator('[data-web-shell-pr-badge-tooltip]')).toHaveCount(
+    0,
+  );
 
   // Publish new observation: conflict, failing CI, changes_requested, comment, and remote head change.
   scenario.sessions[0]!.prs = [
@@ -147,36 +144,15 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   await expect(badge.locator('[data-pr-signal="comment"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="remote"]')).toBeVisible();
 
-  // Hovering the badge opens the rich legend tooltip without also opening the
-  // outer session-details popover.
   await badge.hover();
-  await expect(badgeTooltip).toBeVisible();
-  await expect(badgeTooltip).toContainText('Merge conflict');
-  await expect(badgeTooltip).toContainText('CI failing (2)');
-  await expect(badgeTooltip).toContainText('CI / unit, CI / lint');
-  await expect(badgeTooltip).toContainText('Changes requested');
-  await expect(badgeTooltip).toContainText(
-    /New comment by @octocat · \d+ min ago/,
-  );
-  await expect(badgeTooltip).toContainText('Remote head bbbbbbb');
-  await expect(badgeTooltip).toContainText('Synced ');
-  await expect(
-    page.locator('[data-web-shell-session-details-content]'),
-  ).toHaveCount(0);
-
-  // Hovering the session title opens the session details popover with the
-  // signals expanded inline into readable text rows.
-  await page.getByText('PR attention fixture', { exact: true }).first().hover();
-  const detailsDialog = page
-    .locator('[data-web-shell-session-details-content]')
-    .first();
   await expect(detailsDialog).toBeVisible();
+  await expect(detailsDialog).toContainText('Synced ');
   const detailsList = detailsDialog.locator(
     '[data-web-shell-pr-attention-details]',
   );
   await expect(detailsList).toBeVisible();
   await expect(detailsList).toContainText('Merge conflict');
-  await expect(detailsList).toContainText('CI failing (2)');
+  await expect(detailsList).toContainText('Checks failing (2)');
   await expect(detailsList).toContainText('CI / unit, CI / lint');
   await expect(detailsList).toContainText('Changes requested');
   await expect(detailsList).toContainText(
@@ -231,7 +207,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
 });
 
-test('shows static pending CI indicator, keeps it across click, and clears on passing @smoke', async ({
+test('shows static pending CI indicator, keeps it across click, and clears on passing', async ({
   page,
 }, testInfo) => {
   const nowIso = new Date().toISOString();
@@ -304,9 +280,12 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   });
 
   await page.goto('/');
-  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  const badge = page.locator('[data-web-shell-pr-badge]').first();
   const pendingOnlyBadge = page
-    .locator('a[href="' + pendingOnlyUrl + '"]')
+    .locator('[class*="sessionRow"]')
+    .filter({ hasText: 'Pending CI only fixture' })
+    .first()
+    .locator('[data-web-shell-pr-badge]')
     .first();
   await expect(badge).toBeVisible();
   await expect(pendingOnlyBadge).toBeVisible();
@@ -335,44 +314,17 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   for (const target of [pendingOnlyBadge, badge]) {
     await expectStaticPendingIcon(
       target.locator('[data-pr-signal="ci_pending"]'),
-      'a[data-web-shell-pr-badge]',
+      '[data-web-shell-pr-badge]',
     );
   }
 
-  const badgeTooltip = page
-    .locator('[data-web-shell-pr-badge-tooltip]')
-    .first();
-  await badge.hover();
-  await expect(badgeTooltip).toBeVisible();
-  await expect(
-    badgeTooltip.locator('[data-pr-signal="ci_pending"]'),
-  ).toBeVisible();
-  await expect(
-    badgeTooltip.locator('[data-pr-signal="ci_pending"]'),
-  ).toContainText('Checks pending');
-  await expectStaticPendingIcon(
-    badgeTooltip.locator('[data-pr-signal="ci_pending"]'),
-    '[data-web-shell-pr-badge-tooltip]',
-  );
-  await expect(
-    badgeTooltip.locator('[data-pr-signal="approved"]'),
-  ).toBeVisible();
-  await expect(
-    badgeTooltip.locator('[data-pr-signal="approved"]'),
-  ).toContainText('Approved');
-
-  // Session details popover expands the same non-aria-hidden Checks pending row inline.
-  await page
-    .getByText('Pending CI approved fixture', { exact: true })
-    .first()
-    .hover();
-  const detailsDialog = page
-    .locator('[data-web-shell-session-details-content]')
-    .first();
-  await expect(detailsDialog).toBeVisible();
+  const detailsDialog = await openPrDetailsByHover(page, badge);
   const detailsList = detailsDialog.locator(
     '[data-web-shell-pr-attention-details]',
   );
+  const approved = detailsList.locator('[data-pr-signal="approved"]');
+  await expect(approved).toBeVisible();
+  await expect(approved).toContainText('Approved');
   await expect(
     detailsList.locator('[data-pr-signal="ci_pending"]'),
   ).toBeVisible();
@@ -418,7 +370,7 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   await expect(badge.locator('[data-pr-signal="ci_pending"]')).toHaveCount(0);
 });
 
-test('keeps PR number, lifecycle icon, and attention signals visible on a narrow viewport @smoke', async ({
+test('keeps PR number, lifecycle icon, and attention signals visible on a narrow viewport', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -472,8 +424,11 @@ test('keeps PR number, lifecycle icon, and attention signals visible on a narrow
   });
   await expect(toggleMenu).toBeVisible();
   await toggleMenu.click();
-  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  // Inside the drawer the badge is an in-app trigger, not an external anchor:
+  // tapping it opens the Action Sheet, which still carries the GitHub link.
+  const badge = page.locator('button[data-web-shell-pr-badge]').first();
   await expect(badge).toBeVisible();
+  await expect(page.locator('a[href="' + prUrl + '"]')).toHaveCount(0);
   await expect(badge).toContainText('#17417');
   const lifecycleIcon = badge.locator('svg[class*="sessionPrStateOpen"]');
   await expect(lifecycleIcon).toBeVisible();
@@ -488,9 +443,16 @@ test('keeps PR number, lifecycle icon, and attention signals visible on a narrow
   const badgeBox = await badge.boundingBox();
   expect(badgeBox).not.toBeNull();
   expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(390);
+
+  await badge.click();
+  const sheet = page.locator('[data-web-shell-session-action-sheet]');
+  await expect(sheet).toBeVisible();
+  await expect(
+    sheet.locator('[data-web-shell-session-pr-open-console="17417"]'),
+  ).toBeVisible();
 });
 
-test('keeps focus-open legend exclusive with details popover and scrolls long CI names within viewport @smoke', async ({
+test('shares one details popover across badge and title and scrolls long CI names within viewport', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -543,7 +505,7 @@ test('keeps focus-open legend exclusive with details popover and scrolls long CI
     baseURL: String(testInfo.project.use.baseURL),
   });
   await page.goto('/');
-  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  const badge = page.locator('[data-web-shell-pr-badge]').first();
   await expect(badge).toBeVisible();
 
   // Deliver long failing checks + all remaining attention signals after baseline.
@@ -572,102 +534,21 @@ test('keeps focus-open legend exclusive with details popover and scrolls long CI
   await page.reload();
   await expect(badge).toBeVisible();
 
-  const badgeTooltip = page
-    .locator('[data-web-shell-pr-badge-tooltip]')
-    .first();
-  const detailsDialog = page
-    .locator('[data-web-shell-session-details-content]')
-    .first();
   const title = page.getByText('Long CI fixture', { exact: true }).first();
-
-  // 1. Focus-open legend + hover same session's title must stay exclusive.
-  await page.mouse.move(10, 10);
-  await badge.focus();
-  await expect(badgeTooltip).toBeVisible();
-  await expect(detailsDialog).toHaveCount(0);
-
-  await title.hover();
-  await expect(detailsDialog).toBeVisible();
-  await page.waitForTimeout(200);
-  await expect(badgeTooltip).toHaveCount(0);
-
-  // Sliding the pointer from the title back onto the still-focused PR badge
-  // reopens the badge legend and closes the outer details popover.
-  await badge.hover();
-  await expect(badgeTooltip).toBeVisible();
-  await expect(detailsDialog).toHaveCount(0);
-
-  // Reverse: focusing the PR badge while details popover is open closes it.
-  await title.hover();
-  await expect(detailsDialog).toBeVisible();
-  await badge.evaluate((el) => (el as HTMLElement).blur());
-  await badge.focus();
-  await expect(badgeTooltip).toBeVisible();
-  await expect(detailsDialog).toHaveCount(0);
-
-  // Hovering a sibling PR badge while the first badge is focused keeps only
-  // one badge tooltip visible at a time.
-  const secondBadge = page.locator('a[href="' + prUrl + '"]').nth(1);
-  if ((await secondBadge.count()) > 0) {
-    await secondBadge.hover();
-    await page.waitForTimeout(250);
-    await expect(
-      page.locator('[data-web-shell-pr-badge-tooltip-content]'),
-    ).toHaveCount(1);
+  const detailsDialog = await openPrDetailsByHover(page, badge);
+  const original = await detailsDialog.elementHandle();
+  for (const target of [title, badge]) {
+    await target.hover();
+    await expect(detailsDialog).toBeVisible();
+    expect(
+      await detailsDialog.evaluate((node, first) => node === first, original),
+    ).toBe(true);
+    await expect(page.locator('[data-web-shell-pr-badge-tooltip]')).toHaveCount(
+      0,
+    );
   }
 
-  // 2. Hover PR badge with 5 x 256-char failing checks: tooltip stays inside
-  // the 720px viewport, remains open when moving into it, and scrolls to the
-  // later signals and sync timestamp.
-  await badge.evaluate((el) => (el as HTMLElement).blur());
-  await page.mouse.move(10, 10, { steps: 5 });
-  await expect(badgeTooltip).toHaveCount(0);
-
-  await badge.hover();
-  await expect(badgeTooltip).toBeVisible();
-  const tooltipBox = await badgeTooltip.boundingBox();
-  expect(tooltipBox).not.toBeNull();
-  expect(tooltipBox!.y).toBeGreaterThanOrEqual(0);
-  expect(tooltipBox!.y + tooltipBox!.height).toBeLessThanOrEqual(720);
-
-  const tooltipScrollMetrics = await badgeTooltip.evaluate((el) => ({
-    scrollHeight: el.scrollHeight,
-    clientHeight: el.clientHeight,
-  }));
-  expect(tooltipScrollMetrics.scrollHeight).toBeGreaterThan(
-    tooltipScrollMetrics.clientHeight,
-  );
-
-  // Move pointer inside the legend and scroll to the bottom rows.
-  await page.mouse.move(
-    tooltipBox!.x + tooltipBox!.width / 2,
-    tooltipBox!.y + tooltipBox!.height / 2,
-  );
-  await page.waitForTimeout(250);
-  await expect(badgeTooltip).toBeVisible();
-
-  await page.mouse.wheel(0, 2000);
-  await expect
-    .poll(() => badgeTooltip.evaluate((el) => el.scrollTop))
-    .toBeGreaterThan(0);
-  const settledTooltipBox = await badgeTooltip.boundingBox();
-  expect(settledTooltipBox).not.toBeNull();
-  expect(settledTooltipBox!.y).toBeGreaterThanOrEqual(0);
-  expect(settledTooltipBox!.y + settledTooltipBox!.height).toBeLessThanOrEqual(
-    720,
-  );
-  const syncedMeta = badgeTooltip.locator('[data-pr-meta]');
-  await expect(syncedMeta).toBeVisible();
-  const metaBox = await syncedMeta.boundingBox();
-  expect(metaBox).not.toBeNull();
-  expect(metaBox!.y + metaBox!.height).toBeLessThanOrEqual(
-    settledTooltipBox!.y + settledTooltipBox!.height + 2,
-  );
-
-  // 3. Hover session title: the details popover also constrains long CI checks
-  // inside the 720px viewport with its own scroll container.
-  await title.hover();
-  await expect(detailsDialog).toBeVisible();
+  // Moving into the shared popover keeps the long CI list scrollable.
   const detailsBox = await detailsDialog.boundingBox();
   expect(detailsBox).not.toBeNull();
   expect(detailsBox!.y).toBeGreaterThanOrEqual(0);
@@ -690,10 +571,10 @@ test('keeps focus-open legend exclusive with details popover and scrolls long CI
   await expect
     .poll(() => detailsScroll.evaluate((el) => el.scrollTop))
     .toBeGreaterThan(0);
-  await expect(detailsDialog.locator('[data-pr-meta]')).toBeVisible();
+  await expect(detailsDialog.locator('[data-pr-meta]')).toBeInViewport();
 });
 
-test('surfaces unresolved review threads, ready-to-merge convergence, and draft PR state end-to-end @smoke', async ({
+test('surfaces unresolved review threads, ready-to-merge convergence, and draft PR state end-to-end', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -799,7 +680,7 @@ test('surfaces unresolved review threads, ready-to-merge convergence, and draft 
   await page.goto('/');
 
   // 1. Unresolved threads PR shows amber thread count and Approved (NOT ready_to_merge).
-  const threadsBadge = page.locator(`a[href="${prThreadsUrl}"]`).first();
+  const threadsBadge = page.locator('[data-web-shell-pr-badge]').first();
   await expect(threadsBadge).toBeVisible();
   await expect(
     threadsBadge.locator('[data-pr-signal="unresolved_threads"]'),
@@ -811,18 +692,14 @@ test('surfaces unresolved review threads, ready-to-merge convergence, and draft 
     threadsBadge.locator('[data-pr-signal="ready_to_merge"]'),
   ).toHaveCount(0);
 
-  await threadsBadge.focus();
-  const threadsTooltip = page
-    .locator('[data-web-shell-pr-badge-tooltip]')
-    .first();
-  await expect(threadsTooltip).toBeVisible();
+  const details = await openPrDetailsByHover(page, threadsBadge);
   await expect(
-    threadsTooltip.locator('[data-pr-signal="unresolved_threads"]'),
+    details.locator('[data-pr-signal="unresolved_threads"]'),
   ).toContainText('3 unresolved review threads');
 
   // 2. Ready-to-merge PR collapses Approved into Ready to merge on the badge,
   // while keeping both rows in the legend.
-  const readyBadge = page.locator(`a[href="${prReadyUrl}"]`).first();
+  const readyBadge = page.locator('[data-web-shell-pr-badge]').nth(1);
   await expect(readyBadge).toBeVisible();
   await expect(
     readyBadge.locator('[data-pr-signal="ready_to_merge"]'),
@@ -830,20 +707,19 @@ test('surfaces unresolved review threads, ready-to-merge convergence, and draft 
   await expect(readyBadge.locator('[data-pr-signal="approved"]')).toHaveCount(
     0,
   );
-  await readyBadge.focus();
-  const readyTooltip = page
-    .locator('[data-web-shell-pr-badge-tooltip]')
-    .first();
-  await expect(readyTooltip).toBeVisible();
+  await readyBadge.hover();
+  const readyGroup = details.locator(
+    '[data-web-shell-session-pr-group="19551"]',
+  );
   await expect(
-    readyTooltip.locator('[data-pr-signal="ready_to_merge"]'),
+    readyGroup.locator('[data-pr-signal="ready_to_merge"]'),
   ).toContainText('Ready to merge');
-  await expect(
-    readyTooltip.locator('[data-pr-signal="approved"]'),
-  ).toContainText('Approved');
+  await expect(readyGroup.locator('[data-pr-signal="approved"]')).toContainText(
+    'Approved',
+  );
 
   // 3. Draft PR carries Draft aria-label and never shows ready_to_merge.
-  const draftBadge = page.locator(`a[href="${prDraftUrl}"]`).first();
+  const draftBadge = page.locator('[data-web-shell-pr-badge]').nth(2);
   await expect(draftBadge).toBeVisible();
   await expect(draftBadge).toHaveAttribute('aria-label', /Draft/);
   await expect(
@@ -877,7 +753,7 @@ test('surfaces unresolved review threads, ready-to-merge convergence, and draft 
   ).toBeVisible();
 });
 
-test('promotes active PRs ahead of merged tail PRs in badge, tooltip summary, and details popover', async ({
+test('promotes active PRs in badge and keeps history collapsed in shared details', async ({
   page,
 }, testInfo) => {
   const nowIso = new Date().toISOString();
@@ -936,6 +812,21 @@ test('promotes active PRs ahead of merged tail PRs in badge, tooltip summary, an
           },
         ],
       },
+      {
+        sessionId: 'active-pr-priority-neighbor',
+        displayName: 'Neighbor priority fixture',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: new Date(Date.parse(nowIso) - 1_000).toISOString(),
+        prs: [
+          {
+            number: 105,
+            url: 'https://github.com/QwenLM/qwen-code/pull/105',
+            state: 'open',
+          },
+        ],
+      },
     ],
     capabilities: {
       features: [
@@ -959,43 +850,12 @@ test('promotes active PRs ahead of merged tail PRs in badge, tooltip summary, an
   await expect(row).toBeVisible();
 
   // Badge promotes newest active PR (#102) over merged/closed tail PRs (#103/#104).
-  const badge = row.locator('a[data-web-shell-pr-badge]').first();
-  await expect(badge).toHaveAttribute('href', pr102Url);
+  const badge = row.locator('[data-web-shell-pr-badge]').first();
   await expect(badge).toContainText('#102 +3');
+  await expect(badge).toHaveAttribute('data-web-shell-pr-open-console', '');
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
 
-  // Badge hover tooltip summarizes the remaining active and terminal PRs.
-  await badge.hover();
-  const badgeTooltip = page
-    .locator('[data-web-shell-pr-badge-tooltip]')
-    .first();
-  await expect(badgeTooltip).toBeVisible();
-  const otherSection = badgeTooltip.locator(
-    '[data-web-shell-pr-badge-other-prs]',
-  );
-  await expect(otherSection).toBeVisible();
-  await expect(
-    otherSection.locator('[data-web-shell-pr-badge-other-pr="101"]'),
-  ).toContainText('CI failing (1)');
-  await expect(
-    otherSection.locator('[data-web-shell-pr-badge-other-pr="104"]'),
-  ).toContainText('Closed');
-  await expect(
-    otherSection.locator('[data-web-shell-pr-badge-other-pr="103"]'),
-  ).toContainText('Merged');
-
-  await testInfo.attach('active-pr-priority-desktop-tooltip', {
-    body: await badgeTooltip.screenshot(),
-    contentType: 'image/png',
-  });
-
-  // Hovering the session title opens the details popover with active PRs first
-  // and 2+ terminal PRs collapsed until expanded.
-  await row.getByText('Active PR priority fixture').hover();
-  const details = page
-    .locator('[data-web-shell-session-details-content]')
-    .first();
-  await expect(details).toBeVisible();
+  const details = await openPrDetailsByHover(page, badge);
   const visibleGroups = details.locator('[data-web-shell-session-pr-group]');
   await expect(visibleGroups).toHaveCount(2);
   await expect(visibleGroups.nth(0)).toHaveAttribute(
@@ -1012,6 +872,15 @@ test('promotes active PRs ahead of merged tail PRs in badge, tooltip summary, an
   await expect(terminalToggle).toHaveText('Merged / closed PRs (2)');
   await expect(terminalToggle).toHaveAttribute('aria-expanded', 'false');
 
+  await expect(visibleGroups.nth(0)).toContainText('Approved');
+  await expect(visibleGroups.nth(0)).not.toContainText('CI / lint');
+  await expect(visibleGroups.nth(1)).toContainText('Checks failing (1)');
+  await expect(visibleGroups.nth(1)).toContainText('CI / lint');
+  await testInfo.attach('active-pr-priority-desktop-details', {
+    body: await details.screenshot(),
+    contentType: 'image/png',
+  });
+
   await terminalToggle.click();
   await expect(terminalToggle).toHaveAttribute('aria-expanded', 'true');
   await expect(visibleGroups).toHaveCount(4);
@@ -1023,4 +892,61 @@ test('promotes active PRs ahead of merged tail PRs in badge, tooltip summary, an
     'data-web-shell-session-pr-group',
     '103',
   );
+
+  await expect(visibleGroups.nth(2)).toContainText('Closed');
+  await expect(visibleGroups.nth(3)).toContainText('Merged');
+
+  // With only history left, keep the newest PR visible and fold the rest.
+  scenario.sessions[0]!.prs = scenario.sessions[0]!.prs!.slice(2);
+  await page.reload();
+  await expect(badge).toContainText('#104 +1');
+  await badge.hover();
+  await expect(visibleGroups).toHaveCount(1);
+  await expect(visibleGroups).toHaveAttribute(
+    'data-web-shell-session-pr-group',
+    '104',
+  );
+  await expect(terminalToggle).toHaveText('Merged / closed PRs (1)');
+  await badge.focus();
+  await page.keyboard.press('Tab');
+  const focusedLink = visibleGroups.first().locator('a').first();
+  await expect(focusedLink).toBeFocused();
+  await page.mouse.move(10, 10);
+  // Cross the hover dismissal delay while keyboard focus stays in the preview.
+  await page.waitForTimeout(250);
+  await expect(focusedLink).toBeFocused();
+  const neighborBadge = page
+    .locator('[class*="sessionRow"]')
+    .filter({ hasText: 'Neighbor priority fixture' })
+    .first()
+    .locator('[data-web-shell-pr-badge]')
+    .first();
+  await neighborBadge.hover();
+  await page.waitForTimeout(450);
+  await expect(
+    page.locator('[data-web-shell-session-details-content]'),
+  ).toHaveCount(1);
+  await expect(focusedLink).toBeFocused();
+  const workspace = page
+    .locator('aside')
+    .getByText('project', { exact: true })
+    .first();
+  await workspace.hover();
+  await page.waitForTimeout(450);
+  await expect(page.locator('[data-web-shell-workspace-path]')).toHaveCount(0);
+  await expect(focusedLink).toBeFocused();
+  await focusedLink.click({ trial: true, timeout: 2000 });
+  await page.mouse.move(900, 500);
+  await expect(terminalToggle).toHaveJSProperty('tabIndex', 0);
+  await terminalToggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(visibleGroups.nth(1)).toHaveAttribute(
+    'data-web-shell-session-pr-group',
+    '103',
+  );
+  await page.keyboard.press('Escape');
+  await expect(details).toHaveCount(0);
+  await expect(badge).toBeFocused();
+  await workspace.hover();
+  await expect(page.locator('[data-web-shell-workspace-path]')).toBeVisible();
 });

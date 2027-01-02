@@ -4,6 +4,8 @@
 
 - **状态**：已实现（"交付"第 3 步）
 - **日期**：2026-11-25
+- **修订**：2026-12-28。`model.maxToolCallsPerTurn` 现在默认为 1000，不再是没有上限；
+  见"决策与理由"中的"不设默认上限"。下文所有"没有默认上限"的说法均以此为准。
 - **取代**：[循环保护设置](2026-10-21-loop-protection-setting.zh-CN.md)、
   [循环停止原因](2026-10-20-loop-stop-reason.zh-CN.md)（下文保留的两种停止除外）、
   [自适应工具调用上限](2026-07-17-adaptive-tool-call-cap.md)、
@@ -184,7 +186,10 @@ hooks 指南中增加一个简短示例（示例 4），`model.maxToolCallsPerTu
   daemon prompt（包括 cron、Goal、通知和 channel turn）在用户未设置
   `maxToolCallsPerTurn`、也没有其他现有限制生效时，没有内置的调用上限。默认上限
   本身就是一种循环判断（选一个数字来代表"卡住了"），而需要上限的调用方已经有轮数、
-  时间或 deadline 限制。（维护者决定。）
+  时间或 deadline 限制。（维护者决定。）**2026-12-28 推翻：** 未设置
+  `maxToolCallsPerTurn` 时，所有运行面都有 1000 次的硬上限，让没有其他限制的失控 turn
+  能够结束。它是预算，不是对调用模式的判断：不提醒，只看次数。`0` 或负数表示关闭。
+  （维护者决定。）
 - **两种保留的停止继续使用 `loop_detected` 通道。** 改名会同时改动 SDK 的
   `DAEMON_ERROR_KINDS`、`StopFailure` hook 枚举、Web Shell、acp-bridge 和遥测消费方，
   只为一个名字。代价是名字不再贴切：两者分别是预算和协议故障，不是循环。改名可以

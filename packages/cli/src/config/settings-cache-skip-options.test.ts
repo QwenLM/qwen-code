@@ -13,8 +13,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // settings-cache wholesale, so its inline assertions pin the mock's literal
 // rather than this module's behaviour; this file witnesses the real object.
 const calls: Array<{ dir: string; options?: unknown }> = [];
-vi.mock('./settings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./settings.js')>();
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: (dir: string, options?: unknown) => {
@@ -44,7 +47,7 @@ describe('loadSettingsCached skip-path options', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('forwards exactly {consumeCorruptionEnvVars, skipLoadEnvironment}', () => {
+  it('forwards exactly the skip-env options with malformed-workspace preservation', () => {
     loadSettingsCached(root, { skipLoadEnvironment: true });
     const call = calls.find(
       (c) =>
@@ -56,13 +59,16 @@ describe('loadSettingsCached skip-path options', () => {
     expect(call!.options).toEqual({
       consumeCorruptionEnvVars: true,
       skipLoadEnvironment: true,
+      preserveInvalidWorkspaceSettings: true,
     });
   });
 
-  it('forwards no options on the env-loading path', () => {
+  it('forwards only malformed-workspace preservation on the env-loading path', () => {
     loadSettingsCached(root);
     const call = calls.find((c) => c.dir === root);
     expect(call).toBeDefined();
-    expect(call!.options).toBeUndefined();
+    expect(call!.options).toEqual({
+      preserveInvalidWorkspaceSettings: true,
+    });
   });
 });

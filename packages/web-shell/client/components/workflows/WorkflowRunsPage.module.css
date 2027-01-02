@@ -21,7 +21,8 @@
 
 .toolbarActions {
   display: flex;
-  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
 }
@@ -342,36 +343,32 @@
   font-weight: 600;
 }
 
-.startingIcon {
-  animation: workflow-saved-spin 900ms linear infinite;
-}
-
-@keyframes workflow-saved-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .startingIcon {
-    animation: none;
-  }
-}
-
 @media (max-width: 640px) {
   .root {
     gap: 10px;
   }
 
   .toolbar {
-    align-items: flex-end;
-    overflow: hidden;
+    flex-wrap: wrap;
+  }
+
+  .toolbarActions {
+    margin-inline-start: auto;
   }
 
   .toolbar > [role='tablist'] {
     min-width: 0;
+    justify-content: flex-start;
     overflow-x: auto;
     overflow-y: hidden;
+  }
+
+  .toolbar [role='tab'] > svg {
+    display: none;
+  }
+
+  .toolbar [role='tab'] {
+    padding-inline: 4px;
   }
 
   .savedCard {

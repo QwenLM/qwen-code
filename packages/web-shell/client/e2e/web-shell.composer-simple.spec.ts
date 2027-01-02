@@ -10,7 +10,7 @@ import {
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -103,8 +103,11 @@ for (const theme of ['light', 'dark']) {
     const add = composer.getByTestId('composer-add-menu-trigger');
     const send = composer.locator('[data-web-shell-composer-submit]');
     await expect(editor).toBeVisible();
+    await expect(send).toBeHidden();
+    await expect(composer.locator('button:visible')).toHaveCount(1);
+    await editor.locator('.cm-content').fill('Ready to send');
     await expect(send).toBeVisible();
-    await expect(send).toBeDisabled();
+    await expect(send).toBeEnabled();
     await expect(composer.locator('button:visible')).toHaveCount(2);
     await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0);
 
@@ -259,12 +262,22 @@ test('simple add menu remains keyboard accessible without advanced controls', as
   await expect(page.locator('[data-web-shell-model-button]')).toHaveCount(0);
   await expect(page.locator('[data-web-shell-mode-button]')).toHaveCount(0);
   await expect(page.getByTestId('composer-add-menu-plan')).toHaveCount(0);
-  await page.keyboard.press('ArrowRight');
-  await expect(page.getByTestId('composer-add-menu-file-attach')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
+  await expect(
+    page.getByTestId('composer-add-menu-reference-file'),
+  ).toHaveCount(0);
+  const chooser = page.waitForEvent('filechooser');
+  await page.keyboard.press('Enter');
+  await (
+    await chooser
+  ).setFiles({
+    name: 'notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('hello'),
+  });
   await expect(fileMenu).toBeHidden();
-  await expect(add).toBeFocused();
+  await expect(
+    page.locator('[data-web-shell-composer-attachments]'),
+  ).toContainText('notes.txt');
 });
 
 for (const touch of [false, true]) {
@@ -318,6 +331,8 @@ for (const touch of [false, true]) {
         ).toBe(true);
         await expect(editor).toHaveValue(draft);
         await expect(tags).toHaveCount(18);
+        await page.setViewportSize({ width: 390, height: 300 });
+        expect((await editor.boundingBox())!.height).toBeGreaterThanOrEqual(25);
         await expectInsideComposer(send, content);
         await expectInsideComposer(add, content);
         await editor.evaluate((node: HTMLTextAreaElement) => {
@@ -349,6 +364,103 @@ for (const touch of [false, true]) {
   });
 }
 
+test.describe('simple touch input', () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 390, height: 844 },
+  });
+
+  test('taps to type, cancels a hold and releases to fill a draft', async ({
+    page,
+    browserName,
+  }, testInfo) => {
+    test.skip(browserName !== 'chromium', 'Uses CDP touch and fake media');
+    const commands: string[] = [];
+    await page.routeWebSocket(/\/voice\/stream(?:\?|$)/, (socket) => {
+      socket.onMessage((message) => {
+        if (typeof message !== 'string') return;
+        const { type } = JSON.parse(message) as { type: string };
+        commands.push(type);
+        if (type === 'stop') {
+          socket.send(JSON.stringify({ type: 'final', text: '语音草稿' }));
+        }
+      });
+    });
+    const { composer, daemon } = await openComposerHarness(page, testInfo, {
+      voice: true,
+      tags: false,
+    });
+    const editor = composer.locator('textarea[data-web-shell-composer-editor]');
+    const row = composer.locator('[data-web-shell-composer-content]');
+    const waveform = composer.locator('[data-web-shell-voice-waveform]');
+    await expect(editor).toHaveAttribute('placeholder', 'Type or hold to talk');
+    const idle = (await row.boundingBox())!;
+    const original = await editor.elementHandle();
+    await editor.tap();
+    await expect(editor).toBeFocused();
+    expect((await row.boundingBox())!.height).toBeGreaterThan(idle.height);
+    await editor.fill('保留文字');
+    await editor.blur();
+    expect((await row.boundingBox())!.height).toBeGreaterThan(idle.height);
+    await editor.fill('');
+    await editor.blur();
+    await expect
+      .poll(async () => (await row.boundingBox())!.height)
+      .toBe(idle.height);
+    expect(commands).toEqual([]);
+
+    const client = await page.context().newCDPSession(page);
+    const box = (await editor.boundingBox())!;
+    const press = () =>
+      client.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      });
+    const release = () =>
+      client.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+    await press();
+    await expect(waveform).toBeVisible();
+    await expect(editor).not.toBeFocused();
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchCancel',
+      touchPoints: [],
+    });
+    await expect(editor).toBeVisible();
+    await expect(editor).toHaveValue('');
+    await expect.poll(() => commands).toEqual(['start', 'abort']);
+
+    await press();
+    await expect(waveform).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await expect
+      .poll(() => commands)
+      .toEqual(['start', 'abort', 'start', 'abort']);
+    await release();
+    await expect(editor).toHaveValue('');
+
+    await press();
+    await expect(waveform).toBeVisible();
+    await release();
+    await expect(editor).toHaveValue('语音草稿 ');
+    expect(
+      await editor.evaluate((node, before) => node === before, original),
+    ).toBe(true);
+    expect(commands).toEqual([
+      'start',
+      'abort',
+      'start',
+      'abort',
+      'start',
+      'stop',
+    ]);
+    expect(daemon.promptRequests()).toHaveLength(0);
+  });
+});
+
 test.describe('dictation completion', () => {
   for (const { touch, fallback, variant } of [
     { touch: false, fallback: false, variant: 'simple' },
@@ -363,7 +475,7 @@ test.describe('dictation completion', () => {
         isMobile: touch,
       });
 
-      test('restores the same editor, focus, and multiline transcript height @smoke', async ({
+      test('restores the same editor, focus, and multiline transcript height', async ({
         page,
         browserName,
       }, testInfo) => {

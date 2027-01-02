@@ -24,7 +24,7 @@ import {
   PERMANENT_TOKEN_ERROR_CODES,
   ROBOT_MESSAGE_HOSTS,
   TOKEN_API,
-} from './DingtalkAdapter.js';
+} from './dingtalk-protocol.js';
 
 const WEBHOOK_TIMEOUT_MS = 30_000;
 const RECONNECT_RETRY_MS = 5_000;

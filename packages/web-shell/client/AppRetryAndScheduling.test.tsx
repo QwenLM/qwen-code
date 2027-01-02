@@ -46,19 +46,23 @@ describe('App prompt send failure retry', () => {
     );
     renderApp();
     await flush();
+    const commit = vi.fn(() => {
+      testState.prompt = '';
+    });
 
     act(() => {
       testState.latestChatEditorProps?.onSubmit(
         'hello',
         undefined,
         undefined,
-        editorCommit,
+        commit,
       );
     });
     await flush();
 
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
-    expect(editorCommit).not.toHaveBeenCalled();
+    expect(commit).toHaveBeenCalledOnce();
+    expect(testState.prompt).toBe('hello');
     expect(
       document.querySelector('[data-testid="prompt-admission-unknown"]'),
     ).toBeNull();
@@ -3364,13 +3368,17 @@ describe('App /goal command', () => {
       const onToast = vi.fn();
       renderApp({ language: 'zh-CN', onToast });
       await flush();
+      const earlyCommit = prompt === 'hello';
+      const commit = vi.fn(() => {
+        if (earlyCommit) testState.prompt = '';
+      });
       let accepted: boolean | undefined;
       act(() => {
         accepted = testState.latestChatEditorProps?.onSubmit(
           prompt,
           undefined,
           undefined,
-          editorCommit,
+          commit,
         );
       });
       await flush();
@@ -3380,7 +3388,8 @@ describe('App /goal command', () => {
         '已达到当前服务的并发容量上限，暂时无法启动此会话。请稍后重试，或取消本次操作。',
       );
       expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
-      expect(editorCommit).not.toHaveBeenCalled();
+      expect(commit).toHaveBeenCalledTimes(earlyCommit ? 1 : 0);
+      if (earlyCommit) expect(testState.prompt).toBe(prompt);
       expect(mockSessionActions.controlGoal).not.toHaveBeenCalled();
       expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     },

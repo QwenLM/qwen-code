@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { getAutoMemoryFilePath } from './paths.js';
 import { resolveRelevantAutoMemoryPromptForQuery } from './recall.js';
+import { clearAutoMemoryScanCaches } from './recall-scan-cache.js';
 import type { AutoMemoryDocumentCache } from './scan.js';
 import { selectRelevantAutoMemoryDocumentsByModel } from './relevanceSelector.js';
 import { ensureAutoMemoryScaffold } from './store.js';
@@ -82,10 +83,11 @@ function isHostedLane(env: NodeJS.ProcessEnv): boolean {
 // cold best-of-5 measured 140-149ms there against the 125ms ceiling, which
 // is contention, not a scan regression. CI set with both markers absent is
 // exactly that child, so it takes the hosted lane's shared multiplier; a
-// lane whose markers survived takes its own arm: `ecs-qwen-*` the pool's
-// 10x, a github-hosted fallback the 3.4x multiplier, and a marked non-pool
-// self-hosted lane (`ecs-agent-*`, `ecs-update-hk-*`, `ecs-win`) the
-// strict bound.
+// lane whose markers survived takes its own arm: `ecs-qwen-*` (including the
+// Windows ECS runners named `ecs-qwen-runner-win-hk-*`, labeled `ecs-win`)
+// takes the pool's 10x, a github-hosted fallback takes the 3.4x multiplier,
+// and a marked non-pool self-hosted lane (`ecs-agent-*`, `ecs-update-hk-*`)
+// takes the strict bound.
 function isMarkerlessCiLane(env: NodeJS.ProcessEnv): boolean {
   return (
     env['CI'] === 'true' &&
@@ -291,6 +293,12 @@ describe('coldScanCeilingMs lane arms', () => {
       large: 1250,
     },
     {
+      lane: 'ecs pool (Windows ECS runner)',
+      env: { RUNNER_NAME: 'ecs-qwen-runner-win-hk-6' },
+      small: 1000,
+      large: 1250,
+    },
+    {
       lane: 'GitHub-hosted (RUNNER_ENVIRONMENT)',
       env: { RUNNER_ENVIRONMENT: 'github-hosted' },
       small: 340,
@@ -467,6 +475,7 @@ describe('auto-memory recall scan latency', () => {
 
       const samples: number[] = [];
       for (let i = 0; i < REPEATS; i += 1) {
+        clearAutoMemoryScanCaches();
         samples.push(await measureTimeToFastResultMs(projectRoot));
       }
       samples.sort((a, b) => a - b);

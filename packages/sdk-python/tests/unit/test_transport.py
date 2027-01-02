@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import subprocess
 import sys
@@ -671,17 +672,23 @@ async def test_read_messages_skips_malformed_json_lines() -> None:
 
 
 @pytest.mark.asyncio
-async def test_stderr_callback_exceptions_do_not_fail_transport() -> None:
+@pytest.mark.parametrize(
+    "failure_kind",
+    ["raises", "coroutine", "future", "task", "failing_task", "async_generator"],
+)
+async def test_stderr_callback_exceptions_do_not_fail_transport(
+    capsys: pytest.CaptureFixture[str], failure_kind: str
+) -> None:
     class FakeStdout:
         async def readline(self) -> bytes:
             return b""
 
     class FakeStderr:
         def __init__(self) -> None:
-            self._lines = iter([b"error message\n", b""])
+            self._chunks = iter([b"error message\n", b""])
 
-        async def readline(self) -> bytes:
-            return next(self._lines, b"")
+        async def read(self, n: int = -1) -> bytes:
+            return next(self._chunks, b"")
 
     transport_module = __import__(
         "qwen_code_sdk.transport",
@@ -689,12 +696,37 @@ async def test_stderr_callback_exceptions_do_not_fail_transport() -> None:
     )
 
     callback_calls = 0
+    async_results: list[Any] = []
+    scheduled_calls: list[str] = []
 
-    def stderr_callback(text: str) -> None:
+    async def async_sink() -> None:
+        pytest.fail("stderr callbacks must not be awaited")
+
+    async def async_generator() -> Any:
+        pytest.fail("stderr generators must not be iterated")
+        yield None
+
+    async def scheduled_sink() -> None:
+        scheduled_calls.append("error message")
+        if failure_kind == "failing_task":
+            raise RuntimeError("scheduled sink failed")
+
+    def stderr_callback(text: str) -> Any:
         nonlocal callback_calls
         callback_calls += 1
         assert text == "error message"
-        raise RuntimeError("sink failed")
+        if failure_kind == "raises":
+            raise RuntimeError("sink failed")
+        if failure_kind == "coroutine":
+            result: Any = async_sink()
+        elif failure_kind == "future":
+            result = asyncio.get_running_loop().create_future()
+        elif failure_kind in {"task", "failing_task"}:
+            result = asyncio.create_task(scheduled_sink())
+        else:
+            result = async_generator()
+        async_results.append(result)
+        return result
 
     transport = transport_module.ProcessTransport(
         QueryOptions(
@@ -720,3 +752,305 @@ async def test_stderr_callback_exceptions_do_not_fail_transport() -> None:
     await transport.wait_for_exit()
 
     assert callback_calls == 1
+    try:
+        assert capsys.readouterr().err == "error message\n"
+        for result in async_results:
+            if inspect.iscoroutine(result):
+                assert inspect.getcoroutinestate(result) == inspect.CORO_CLOSED
+            elif isinstance(result, asyncio.Future):
+                assert not result.cancelled()
+                if failure_kind == "failing_task":
+                    with pytest.raises(RuntimeError, match="scheduled sink failed"):
+                        await result
+                elif failure_kind == "task":
+                    await result
+        assert scheduled_calls == (
+            ["error message"] if failure_kind in {"task", "failing_task"} else []
+        )
+    finally:
+        for result in async_results:
+            if inspect.iscoroutine(result):
+                result.close()
+            elif inspect.isasyncgen(result):
+                await result.aclose()
+            else:
+                result.cancel()
+
+
+@pytest.mark.asyncio
+async def test_forward_stderr_decodes_split_utf8_and_exact_chunk_boundaries() -> None:
+    from qwen_code_sdk.transport import _STDERR_MAX_LINE_LENGTH
+
+    utf8_bytes = "中文".encode()
+    truncated_utf8 = "中".encode()[:2]
+    exact_long = b"a" * _STDERR_MAX_LINE_LENGTH
+    almost_max = b"b" * (_STDERR_MAX_LINE_LENGTH - 1)
+    chunks = [
+        b"first\n" + utf8_bytes[:2],
+        utf8_bytes[2:] + b"\n",
+        exact_long,
+        b"\n\n",
+        exact_long,
+        b"bb\nnext\n",
+        almost_max,
+        almost_max + b"\n",
+        b"c" * (2 * _STDERR_MAX_LINE_LENGTH),
+        b"\xff\xfe ok\n",
+        b"trailing" + truncated_utf8,
+        b"",
+    ]
+
+    class ChunkedStderr:
+        def __init__(self) -> None:
+            self._iter = iter(chunks)
+
+        async def read(self, n: int = -1) -> bytes:
+            return next(self._iter, b"")
+
+    captured: list[str] = []
+    transport = ProcessTransport(QueryOptions(stderr=captured.append))
+
+    class FakeProcess(DummyProcess):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stderr = ChunkedStderr()
+
+    transport._process = FakeProcess()  # type: ignore[assignment]
+    transport._stderr_task = asyncio.create_task(transport._forward_stderr())
+    await transport.wait_for_exit()
+
+    assert captured == [
+        "first",
+        "中文",
+        "a" * _STDERR_MAX_LINE_LENGTH,
+        "",
+        "a" * _STDERR_MAX_LINE_LENGTH,
+        "bb",
+        "next",
+        "b" * _STDERR_MAX_LINE_LENGTH,
+        "b" * (_STDERR_MAX_LINE_LENGTH - 2),
+        "c" * _STDERR_MAX_LINE_LENGTH,
+        "c" * _STDERR_MAX_LINE_LENGTH,
+        "\ufffd\ufffd ok",
+        "trailing\ufffd",
+    ]
+    assert max(len(item) for item in captured) <= _STDERR_MAX_LINE_LENGTH
+
+
+@pytest.mark.asyncio
+async def test_forward_stderr_flushes_pending_line_on_cancellation() -> None:
+    from qwen_code_sdk.transport import _STDERR_MAX_LINE_LENGTH
+
+    read_blocked = asyncio.Event()
+
+    class HangingStderr:
+        def __init__(self) -> None:
+            self._sent = False
+
+        async def read(self, n: int = -1) -> bytes:
+            if not self._sent:
+                self._sent = True
+                return b"first\n" + b"c" * (2 * _STDERR_MAX_LINE_LENGTH) + b"partial"
+            read_blocked.set()
+            await asyncio.sleep(60)
+            return b""
+
+    captured: list[str] = []
+    transport = ProcessTransport(QueryOptions(stderr=captured.append))
+
+    class FakeProcess(DummyProcess):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stderr = HangingStderr()
+
+    transport._process = FakeProcess()  # type: ignore[assignment]
+    task = asyncio.create_task(transport._forward_stderr())
+    await asyncio.wait_for(read_blocked.wait(), timeout=1.0)
+    # Pending chunks over the cap must flush before EOF or newline arrives.
+    assert captured == [
+        "first",
+        "c" * _STDERR_MAX_LINE_LENGTH,
+        "c" * _STDERR_MAX_LINE_LENGTH,
+    ]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert captured == [
+        "first",
+        "c" * _STDERR_MAX_LINE_LENGTH,
+        "c" * _STDERR_MAX_LINE_LENGTH,
+        "partial",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_transport_drains_long_stderr_line_without_blocking_stdout(
+    tmp_path: Path,
+) -> None:
+    from qwen_code_sdk.transport import _STDERR_MAX_LINE_LENGTH
+
+    script = tmp_path / "long_stderr_peer.py"
+    script.write_text(
+        "import json, sys\n"
+        "chunk = 'e' * (64 * 1024)\n"
+        "for _ in range(128):\n"
+        "    sys.stderr.write(chunk)\n"
+        "sys.stderr.write('\\n')\n"
+        "sys.stderr.flush()\n"
+        "print(json.dumps({'type': 'ok', 'bytes': 128 * 64 * 1024}), flush=True)\n",
+        encoding="utf-8",
+    )
+
+    sizes: list[int] = []
+
+    def on_stderr(line: str) -> None:
+        sizes.append(len(line))
+
+    transport = ProcessTransport(
+        QueryOptions(
+            path_to_qwen_executable=str(script),
+            stderr=on_stderr,
+            timeout=TimeoutOptions(),
+        )
+    )
+    try:
+        await transport.start()
+        messages = await asyncio.wait_for(
+            _collect_transport_messages(transport), timeout=15
+        )
+    finally:
+        await transport.close()
+
+    assert messages == [{"type": "ok", "bytes": 8 * 1024 * 1024}]
+    assert sum(sizes) == 8 * 1024 * 1024
+    assert max(sizes) <= _STDERR_MAX_LINE_LENGTH
+    assert len(sizes) >= 128
+
+
+@pytest.mark.asyncio
+async def test_forward_stderr_reader_exception_does_not_fail_close() -> None:
+    consumed: list[bytes] = []
+
+    class FailingThenReadableStderr:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def at_eof(self) -> bool:
+            return self.calls >= 3
+
+        async def read(self, n: int = -1) -> bytes:
+            self.calls += 1
+            if self.calls == 1:
+                raise OSError("stderr read broken")
+            if self.calls == 2:
+                consumed.append(b"leftover")
+                return b"leftover"
+            return b""
+
+    transport = ProcessTransport(QueryOptions(debug=True))
+    stderr = FailingThenReadableStderr()
+
+    class FakeProcess(DummyProcess):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stderr = stderr
+
+    transport._process = FakeProcess()  # type: ignore[assignment]
+    task = asyncio.create_task(transport._forward_stderr())
+    transport._stderr_task = task
+    await asyncio.wait_for(task, timeout=1.0)
+    assert task.done() and task.exception() is None
+
+    await transport.close()
+    assert transport._stderr_task is None
+    assert consumed == [b"leftover"]
+
+
+@pytest.mark.asyncio
+async def test_transport_close_is_idempotent_with_unclosed_streams(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_wait_for = asyncio.wait_for
+    wait_calls = 0
+
+    async def short_wait(awaitable: Any, timeout: float | None) -> Any:
+        nonlocal wait_calls
+        wait_calls += 1
+        return await real_wait_for(awaitable, timeout=0.01)
+
+    class NeverEofStream:
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def at_eof(self) -> bool:
+            return False
+
+        async def read(self, n: int = -1) -> bytes:
+            self.reads += 1
+            await asyncio.sleep(60)
+            return b""
+
+    stdout = NeverEofStream()
+    stderr = NeverEofStream()
+
+    class FakeProcess(DummyProcess):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stdout = stdout
+            self.stderr = stderr
+
+    monkeypatch.setattr(asyncio, "wait_for", short_wait)
+    transport = ProcessTransport(QueryOptions())
+    transport._process = FakeProcess()  # type: ignore[assignment]
+
+    await real_wait_for(transport.close(), timeout=1.0)
+    first_wait_calls = wait_calls
+    first_reads = (stdout.reads, stderr.reads)
+    assert first_wait_calls >= 2
+
+    await real_wait_for(transport.close(), timeout=1.0)
+    assert wait_calls == first_wait_calls
+    assert (stdout.reads, stderr.reads) == first_reads
+
+
+@pytest.mark.asyncio
+async def test_transport_close_during_pending_start_terminates_child(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = tmp_path / "idle_peer.py"
+    script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+
+    spawn_entered = asyncio.Event()
+    release_spawn = asyncio.Event()
+    real_create = asyncio.create_subprocess_exec
+
+    async def gated_create(*args: Any, **kwargs: Any) -> Any:
+        proc = await real_create(*args, **kwargs)
+        spawn_entered.set()
+        await release_spawn.wait()
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", gated_create)
+
+    transport = ProcessTransport(QueryOptions(path_to_qwen_executable=str(script)))
+    starter = asyncio.create_task(transport.start())
+    try:
+        await asyncio.wait_for(spawn_entered.wait(), timeout=5)
+        close_task = asyncio.create_task(transport.close())
+        await asyncio.sleep(0.02)
+        release_spawn.set()
+        await asyncio.wait_for(close_task, timeout=10)
+        with pytest.raises(RuntimeError, match="Transport is closed"):
+            await asyncio.wait_for(starter, timeout=5)
+        assert transport.is_closed is True
+        assert transport._process is not None
+        assert transport._process.returncode is not None
+        await transport.close()
+    finally:
+        release_spawn.set()
+        if not starter.done():
+            starter.cancel()
+        await asyncio.gather(starter, return_exceptions=True)
+        await transport.close()

@@ -11,11 +11,13 @@ import type { RadioSelectItem } from '../shared/RadioButtonSelect.js';
 import { RadioButtonSelect } from '../shared/RadioButtonSelect.js';
 import { useKeypress } from '../../hooks/useKeypress.js';
 import type { PendingMcpServer } from '../../hooks/useMcpApproval.js';
+import { t } from '../../../i18n/index.js';
 
 export enum McpApprovalChoice {
   APPROVE = 'approve',
   APPROVE_ALL = 'approve_all',
   REJECT = 'reject',
+  SKIP_FOR_SESSION = 'skip_for_session',
 }
 
 interface MCPServerApprovalDialogProps {
@@ -25,6 +27,7 @@ interface MCPServerApprovalDialogProps {
   summary: string;
   /** Where the config came from (e.g. `.mcp.json`, `.qwen/settings.json`). */
   source: string;
+  rejectionSaveError?: string;
   /** All pending servers that would be approved by "Approve all". */
   pendingServers: PendingMcpServer[];
   /** How many more pending gated servers follow this one. */
@@ -34,13 +37,24 @@ interface MCPServerApprovalDialogProps {
 
 export const MCPServerApprovalDialog: React.FC<
   MCPServerApprovalDialogProps
-> = ({ serverName, summary, source, pendingServers, remaining, onSelect }) => {
-  // Esc declines this server (treated as reject), matching the folder-trust
-  // dialog's escape-to-deny convention.
+> = ({
+  serverName,
+  summary,
+  source,
+  rejectionSaveError,
+  pendingServers,
+  remaining,
+  onSelect,
+}) => {
+  const canSkipForSession = Boolean(rejectionSaveError);
   useKeypress(
     (key) => {
       if (key.name === 'escape') {
-        onSelect(McpApprovalChoice.REJECT);
+        onSelect(
+          canSkipForSession
+            ? McpApprovalChoice.SKIP_FOR_SESSION
+            : McpApprovalChoice.REJECT,
+        );
       }
     },
     { isActive: true },
@@ -58,11 +72,18 @@ export const MCPServerApprovalDialog: React.FC<
       key: 'approve_all',
     },
     {
-      label: 'Reject (esc)',
+      label: canSkipForSession ? t('Retry rejection') : 'Reject (esc)',
       value: McpApprovalChoice.REJECT,
       key: 'reject',
     },
   ];
+  if (canSkipForSession) {
+    options.push({
+      label: t('Keep this server off for this session (esc)'),
+      value: McpApprovalChoice.SKIP_FOR_SESSION,
+      key: 'skip_for_session',
+    });
+  }
 
   return (
     <Box flexDirection="column">
@@ -102,6 +123,9 @@ export const MCPServerApprovalDialog: React.FC<
           )}
         </Box>
 
+        {rejectionSaveError && (
+          <Text color={theme.status.error}>{rejectionSaveError}</Text>
+        )}
         <RadioButtonSelect items={options} onSelect={onSelect} isFocused />
       </Box>
     </Box>

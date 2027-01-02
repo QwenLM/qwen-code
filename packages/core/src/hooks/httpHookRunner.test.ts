@@ -439,6 +439,14 @@ describe('HttpHookRunner', () => {
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
+    it('runs a once hook with a malformed if as the hook without one', async () => {
+      mockFetch.mockResolvedValue(okJson());
+
+      await run({ once: true });
+      await run({ once: true, if: 'Bash(rm *' });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
     it('should parse JSON response with hook output', async () => {
       mockFetch.mockResolvedValueOnce(
         okJson({

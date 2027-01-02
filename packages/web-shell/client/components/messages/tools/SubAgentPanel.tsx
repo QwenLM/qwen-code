@@ -101,6 +101,8 @@ function SubToolTime({
   );
 }
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 const SubToolLine = memo(function SubToolLine({
   tool,
   approval,
@@ -125,7 +127,12 @@ const SubToolLine = memo(function SubToolLine({
         hideCollapsedOutput
       />
     );
-  return <SubToolTime timestamp={tool.startTime}>{body}</SubToolTime>;
+  if (typeof __QWEN_HTML_EXPORT__ !== 'undefined') return body;
+  return (
+    <SubToolTime timestamp={tool.startTime ?? tool.subToolTimestamp}>
+      {body}
+    </SubToolTime>
+  );
 });
 
 function TaskToolCallLine({ tc }: { tc: TaskToolCall }) {
@@ -217,6 +224,7 @@ function SubAgentStream({ text }: { text: string }) {
       {compactThinking && !documentMode && (overflowing || streamExpanded) && (
         <button
           className={styles.expandToggle}
+          data-web-shell-expand-toggle=""
           onClick={() => setStreamExpanded((v) => !v)}
           aria-expanded={streamExpanded}
           aria-label={t('subagent.toggleStream')}
@@ -377,7 +385,9 @@ export function SubAgentPanel({
               {showSectionCaps && (
                 <div className={styles.sectionCap}>{t('subagent.result')}</div>
               )}
-              <SubAgentResult content={tool.subContent || resultText} />
+              <SubAgentResult
+                content={taskExec?.result || tool.subContent || resultText}
+              />
             </div>
           )}
 

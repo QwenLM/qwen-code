@@ -10,6 +10,7 @@ import { parse } from 'yaml';
 const {
   appendFileSync,
   chmodSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -17,7 +18,6 @@ const {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -301,7 +301,8 @@ describe('installation scripts', () => {
       'if /i "!PROCESSOR_ARCHITECTURE!"=="AMD64" set "TARGET=win-x64"',
     );
     expect(script).not.toContain('if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64"');
-    expect(script).toContain('Expand-Archive');
+    expect(script).toContain('[IO.Compression.ZipFile]::ExtractToDirectory');
+    expect(script).not.toContain('Expand-Archive');
     expect(script).toContain('$env:QWEN_DOWNLOAD_URL');
     expect(script).toContain('$env:QWEN_ARCHIVE_FILE');
     expect(script).toContain(
@@ -790,6 +791,7 @@ describe('standalone release packaging', () => {
     );
     expect(requiredBlock).not.toBeNull();
     for (const asset of [
+      'managed-workspace-github-identity.mjs',
       'sandboxBwrapRelay.js',
       'sandboxLandlockRelay.js',
       'sandboxFileWorker.js',
@@ -808,6 +810,9 @@ describe('standalone release packaging', () => {
     ]) {
       expect(requiredBlock[1]).toContain(`'generated-ui/${asset}'`);
     }
+    expect(allowedBlock[1]).toContain("'worker-gateway'");
+    expect(npmOnlyBlock[1]).not.toContain("'worker-gateway'");
+    expect(requiredBlock[1]).toContain("'worker-gateway/cli.js'");
   });
 
   it('loads the standalone release packaging helper', () => {
@@ -2218,7 +2223,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            'scripts/create-standalone-package.js',
+            fixturePackager,
             '--target',
             target,
             '--node-archive',
@@ -2246,7 +2251,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            'scripts/create-standalone-package.js',
+            fixturePackager,
             '--target',
             'win-x64',
             '--node-archive',
@@ -2276,7 +2281,7 @@ describe('standalone release packaging', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
     try {
-      rmSync(path.resolve('dist/generated-ui', asset));
+      rmSync(path.join(packageFixture, 'dist/generated-ui', asset));
       const archive = path.join(tmpDir, 'runtime.tar.gz');
       writeFileSync(
         archive,
@@ -2286,7 +2291,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           process.execPath,
           [
-            'scripts/create-standalone-package.js',
+            fixturePackager,
             '--target',
             'linux-x64',
             '--node-archive',
@@ -2312,7 +2317,7 @@ describe('standalone release packaging', () => {
       execFileSync(
         'node',
         [
-          'scripts/create-standalone-package.js',
+          fixturePackager,
           '--target',
           'win-x64',
           '--node-archive',
@@ -2390,7 +2395,7 @@ describe('standalone release packaging', () => {
       execFileSync(
         'node',
         [
-          'scripts/create-standalone-package.js',
+          fixturePackager,
           '--target',
           'win-x64',
           '--node-archive',
@@ -2427,13 +2432,19 @@ describe('standalone release packaging', () => {
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
 
     try {
-      writeFileSync('dist/export-transcript-document.js', 'stale\n');
-      writeFileSync('dist/export-transcript-document.css', 'stale\n');
+      writeFileSync(
+        path.join(packageFixture, 'dist/export-transcript-document.js'),
+        'stale\n',
+      );
+      writeFileSync(
+        path.join(packageFixture, 'dist/export-transcript-document.css'),
+        'stale\n',
+      );
       const outDir = path.join(tmpDir, 'out');
       execFileSync(
         'node',
         [
-          'scripts/create-standalone-package.js',
+          fixturePackager,
           '--target',
           'win-x64',
           '--node-archive',
@@ -2492,7 +2503,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            'scripts/create-standalone-package.js',
+            fixturePackager,
             '--target',
             target,
             '--node-archive',
@@ -2528,12 +2539,12 @@ describe('standalone release packaging', () => {
         ? createFakeWindowsNodeArchive(tmpDir)
         : createFakeNodeArchive(tmpDir);
     const prebuildDir = path.join(
+      packageFixture,
       'packages',
       'audio-capture',
       'prebuilds',
       prebuildDirName,
     );
-    const createdPrebuildDir = !existsSync(prebuildDir);
 
     try {
       mkdirSync(prebuildDir, { recursive: true });
@@ -2542,7 +2553,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            'scripts/create-standalone-package.js',
+            fixturePackager,
             '--target',
             target,
             '--node-archive',
@@ -2562,9 +2573,6 @@ describe('standalone release packaging', () => {
         ),
       ).toThrow(new RegExp(`audio-capture prebuild.*${prebuildDirName}`));
     } finally {
-      if (createdPrebuildDir) {
-        rmSync(prebuildDir, { recursive: true, force: true });
-      }
       rmSync(tmpDir, { recursive: true, force: true });
       restoreMinimalDist(createdDist);
     }
@@ -2577,6 +2585,8 @@ describe('standalone release packaging', () => {
       const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
 
       try {
+        const profile = 'sandbox-macos-permissive-open.sb';
+        writeFileSync(path.join(packageFixture, 'dist', profile), 'profile');
         const archive = packageFakeStandalone(tmpDir);
         const extractDir = path.join(tmpDir, 'extract');
         mkdirSync(extractDir, { recursive: true });
@@ -2584,6 +2594,9 @@ describe('standalone release packaging', () => {
           stdio: 'ignore',
         });
 
+        expect(
+          readScript(path.join(extractDir, 'qwen-code', 'lib', profile)),
+        ).toBe('profile');
         expect(
           existsSync(path.join(extractDir, 'qwen-code', 'lib', 'cli-entry.js')),
         ).toBe(true);
@@ -2609,6 +2622,7 @@ describe('standalone release packaging', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
     const prebuildDir = path.join(
+      packageFixture,
       'packages',
       'audio-capture',
       'prebuilds',
@@ -2618,14 +2632,10 @@ describe('standalone release packaging', () => {
       prebuildDir,
       '@qwen-code+audio-capture.node',
     );
-    const createdPrebuildDir = !existsSync(prebuildDir);
-    const createdPrebuild = !existsSync(prebuildFile);
 
     try {
       mkdirSync(prebuildDir, { recursive: true });
-      if (createdPrebuild) {
-        writeFileSync(prebuildFile, 'fake native addon\n');
-      }
+      writeFileSync(prebuildFile, 'fake native addon\n');
 
       const archive = packageFakeStandalone(tmpDir);
       const extractDir = path.join(tmpDir, 'extract');
@@ -2652,12 +2662,6 @@ describe('standalone release packaging', () => {
         false,
       );
     } finally {
-      if (createdPrebuild) {
-        rmSync(prebuildFile, { force: true });
-      }
-      if (createdPrebuildDir) {
-        rmSync(prebuildDir, { recursive: true, force: true });
-      }
       restoreMinimalDist(createdDist);
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -2935,6 +2939,8 @@ describe('standalone release packaging', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
     try {
+      const profile = 'sandbox-macos-permissive-open.sb';
+      writeFileSync(path.join(packageFixture, 'dist', profile), 'profile');
       const nativeModulesDir = createFakeNodePtyModules(tmpDir, {
         prebuildDirName: 'win32-x64',
         clipboard: '@teddyzhu/clipboard-win32-x64-msvc',
@@ -2960,6 +2966,9 @@ describe('standalone release packaging', () => {
         'node_modules',
         '@lydell',
       );
+      expect(
+        readScript(path.join(extractDir, 'qwen-code', 'lib', profile)),
+      ).toBe('profile');
       expect(existsSync(path.join(scope, 'node-pty'))).toBe(false);
       expect(existsSync(path.join(scope, 'node-pty-win32-x64'))).toBe(false);
       expect(
@@ -2984,7 +2993,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            'scripts/create-standalone-package.js',
+            fixturePackager,
             '--target',
             'linux-x64',
             '--node-archive',
@@ -3233,7 +3242,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            'scripts/create-standalone-package.js',
+            fixturePackager,
             '--target',
             'linux-x64',
             '--node-archive',
@@ -3263,7 +3272,7 @@ describe('standalone release packaging', () => {
         execFileSync(
           'node',
           [
-            'scripts/create-standalone-package.js',
+            fixturePackager,
             '--target',
             'linux-x64',
             '--node-archive',
@@ -3284,18 +3293,33 @@ describe('standalone release packaging', () => {
     }
   });
 
+  it('starts with a clean packaging fixture after interrupted cleanup', () => {
+    const root = ensureMinimalDist();
+    try {
+      const stale = path.join(root, 'dist/debug-cache.tmp');
+      writeFileSync(stale, 'stale');
+      ensureMinimalDist();
+      expect(existsSync(stale)).toBe(false);
+    } finally {
+      restoreMinimalDist(root);
+    }
+  });
+
   itWithZip('rejects unexpected dist assets', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
 
     try {
-      writeFileSync('dist/debug-cache.tmp', 'debug\n');
+      writeFileSync(
+        path.join(packageFixture, 'dist/debug-cache.tmp'),
+        'debug\n',
+      );
 
       expect(() =>
         execFileSync(
           'node',
           [
-            'scripts/create-standalone-package.js',
+            fixturePackager,
             '--target',
             'win-x64',
             '--node-archive',
@@ -3435,7 +3459,7 @@ describe('standalone release packaging', () => {
     expect(ossWorkflow).toContain('vars.OSSUTIL_URL');
     expect(ossWorkflow).toContain('vars.OSSUTIL_SHA256');
     expect(ossWorkflow).not.toContain('sudo install');
-    expect(ossWorkflow).toContain('${HOME}/.local/bin/ossutil');
+    expect(ossWorkflow).toContain('${RUNNER_TEMP}/ossutil-bin/ossutil');
     expect(ossWorkflow).toContain('${GITHUB_PATH}');
     expect(existsSync('scripts/upload-aliyun-oss-assets.js')).toBe(true);
     expect(ossWorkflow).toContain('node scripts/upload-aliyun-oss-assets.js');
@@ -3571,6 +3595,34 @@ describe('standalone release packaging', () => {
     expect(ossWorkflow).toContain(
       '(cd "${hosted_tmp_dir}/global" && sha256sum -c SHA256SUMS)',
     );
+    // Isolated bun-aot-preview-v* releases sync strictly as non-stable
+    // prereleases with an allowlisted Bun AOT archive verifier, leaving
+    // hosted installation assets and latest/VERSION untouched.
+    const parsedOss = parse(ossWorkflow);
+    expect(parsedOss.jobs.prepare.if).toContain(
+      "startsWith(github.event.release.tag_name, 'bun-aot-preview-v')",
+    );
+    expect(parsedOss.jobs.sync.if).toContain(
+      "startsWith(github.event.release.tag_name, 'bun-aot-preview-v')",
+    );
+    const aotVerifyStep = parsedOss.jobs.prepare.steps.find(
+      (step) => step.name === 'Verify Downloaded Bun AOT Preview Assets',
+    );
+    expect(aotVerifyStep?.if).toBe(
+      "${{ steps.meta.outputs.is_bun_aot_preview == 'true' }}",
+    );
+    expect(aotVerifyStep?.run).toContain(
+      'qwen-code-linux-x64-bun-aot-preview.tar.gz',
+    );
+    expect(aotVerifyStep?.run).toContain(
+      'qwen-code-linux-arm64-bun-aot-preview.tar.gz',
+    );
+    expect(aotVerifyStep?.run).toContain(
+      'qwen-code-darwin-arm64-bun-aot-preview.tar.gz',
+    );
+    expect(aotVerifyStep?.run).toContain(
+      'sha256sum --check --strict SHA256SUMS',
+    );
   });
 
   itOnUnix(
@@ -3696,11 +3748,13 @@ printf '%s' "$RELEASE_CHECKSUMS" > "$dir/SHA256SUMS"
       "startsWith(github.event.release.tag_name, 'v')",
     );
     expect(workflow).toContain('github.event.release.prerelease == false');
+    // The mutable ref resolves only in `prepare`, which pins `release_sha`;
+    // `build` checks out that pin and `publish` has no checkout at all.
     expect(
       workflow.match(
         /github\.event\.release\.tag_name \|\| github\.event\.inputs\.ref \|\| github\.sha/g,
       ) || [],
-    ).toHaveLength(3);
+    ).toHaveLength(1);
   });
 
   it('does not whitelist internal planning documents in gitignore', () => {
@@ -4097,7 +4151,6 @@ describe('Linux/macOS installer end-to-end', () => {
         restoreMinimalDist(createdDist);
       }
     },
-    15000,
   );
 
   itOnUnix(
@@ -4221,7 +4274,6 @@ describe('Linux/macOS installer end-to-end', () => {
         restoreMinimalDist(createdDist);
       }
     },
-    15000,
   );
 
   itOnUnix('uninstalls standalone files while preserving user config', () => {
@@ -4624,202 +4676,190 @@ describe('Linux/macOS installer end-to-end', () => {
     }
   });
 
-  itOnUnix(
-    'shell-quotes PATH updates written to shell rc files',
-    () => {
-      const createdDist = ensureMinimalDist();
-      const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-install-test-'));
+  itOnUnix('shell-quotes PATH updates written to shell rc files', () => {
+    const createdDist = ensureMinimalDist();
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-install-test-'));
 
-      try {
-        const archive = packageFakeStandalone(tmpDir);
-        const fakeBin = path.join(tmpDir, 'shadow-bin');
-        const installRoot = path.join(tmpDir, 'install');
-        const home = path.join(tmpDir, 'home');
-        const marker = path.join(tmpDir, 'qwen-pwned');
-        const unsafeBinDir = path.join(
-          installRoot,
-          'bin path $(touch qwen-pwned)',
-        );
+    try {
+      const archive = packageFakeStandalone(tmpDir);
+      const fakeBin = path.join(tmpDir, 'shadow-bin');
+      const installRoot = path.join(tmpDir, 'install');
+      const home = path.join(tmpDir, 'home');
+      const marker = path.join(tmpDir, 'qwen-pwned');
+      const unsafeBinDir = path.join(
+        installRoot,
+        'bin path $(touch qwen-pwned)',
+      );
 
-        mkdirSync(fakeBin, { recursive: true });
-        writeFileSync(path.join(fakeBin, 'qwen'), '#!/usr/bin/env sh\n');
-        chmodSync(path.join(fakeBin, 'qwen'), 0o755);
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(path.join(fakeBin, 'qwen'), '#!/usr/bin/env sh\n');
+      chmodSync(path.join(fakeBin, 'qwen'), 0o755);
 
-        runUnixInstaller(archive, installRoot, home, 'standalone', {
+      runUnixInstaller(archive, installRoot, home, 'standalone', {
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        SHELL: '/bin/bash',
+        QWEN_INSTALL_BIN_DIR: unsafeBinDir,
+      });
+
+      const bashrc = path.join(home, '.bashrc');
+      expect(readScript(bashrc)).toContain(
+        `export PATH='${unsafeBinDir}':$PATH`,
+      );
+      execFileSync('bash', ['-c', `source "${bashrc}"`], {
+        cwd: tmpDir,
+        stdio: 'pipe',
+      });
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+      restoreMinimalDist(createdDist);
+    }
+  });
+
+  itOnUnix('skips shell rc PATH updates for unsupported shells', () => {
+    const createdDist = ensureMinimalDist();
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-install-test-'));
+
+    try {
+      const archive = packageFakeStandalone(tmpDir);
+      const fakeBin = path.join(tmpDir, 'shadow-bin');
+      const installRoot = path.join(tmpDir, 'install');
+      const home = path.join(tmpDir, 'home');
+
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(path.join(fakeBin, 'qwen'), '#!/usr/bin/env sh\n');
+      chmodSync(path.join(fakeBin, 'qwen'), 0o755);
+
+      const output = runUnixInstaller(
+        archive,
+        installRoot,
+        home,
+        'standalone',
+        {
           PATH: `${fakeBin}:${process.env.PATH}`,
-          SHELL: '/bin/bash',
-          QWEN_INSTALL_BIN_DIR: unsafeBinDir,
-        });
+          SHELL: '/bin/tcsh',
+        },
+      ).toString();
 
-        const bashrc = path.join(home, '.bashrc');
-        expect(readScript(bashrc)).toContain(
-          `export PATH='${unsafeBinDir}':$PATH`,
-        );
-        execFileSync('bash', ['-c', `source "${bashrc}"`], {
-          cwd: tmpDir,
-          stdio: 'pipe',
-        });
-        expect(existsSync(marker)).toBe(false);
-      } finally {
-        rmSync(tmpDir, { recursive: true, force: true });
-        restoreMinimalDist(createdDist);
+      expect(output).toContain('Unsupported shell for automatic PATH update');
+      expect(output).toContain(path.join(installRoot, 'bin'));
+      expect(existsSync(path.join(home, '.profile'))).toBe(false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+      restoreMinimalDist(createdDist);
+    }
+  });
+
+  itOnUnix('uses ranged GET fallback when archive HEAD probes fail', () => {
+    const createdDist = ensureMinimalDist();
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-install-test-'));
+
+    try {
+      const archive = packageFakeStandalone(tmpDir);
+      const checksumFile = path.join(path.dirname(archive), 'SHA256SUMS');
+      const fakeBin = path.join(tmpDir, 'bin');
+      const curlLog = path.join(tmpDir, 'curl-urls.log');
+      const installRoot = path.join(tmpDir, 'install');
+      const home = path.join(tmpDir, 'home');
+
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(
+        path.join(fakeBin, 'uname'),
+        [
+          '#!/usr/bin/env sh',
+          'case "$1" in',
+          '  -s) echo Linux ;;',
+          '  -m) echo x86_64 ;;',
+          '  *) /usr/bin/uname "$@" ;;',
+          'esac',
+          '',
+        ].join('\n'),
+      );
+      writeFileSync(
+        path.join(fakeBin, 'curl'),
+        [
+          '#!/usr/bin/env sh',
+          'url=',
+          'dest=',
+          'is_head=0',
+          'is_range=0',
+          'while [ "$#" -gt 0 ]; do',
+          '  case "$1" in',
+          '    -o) shift; dest="$1" ;;',
+          '    --range|-r) is_range=1; shift ;;',
+          '    -H) shift; case "$1" in Range:*) is_range=1 ;; esac ;;',
+          '    -*) case "$1" in *I*) is_head=1 ;; esac ;;',
+          '    http*) url="$1" ;;',
+          '  esac',
+          '  shift',
+          'done',
+          'printf "%s %s %s\\n" "$url" "$is_head" "$is_range" >> "$QWEN_FAKE_CURL_LOG"',
+          'case "$url" in',
+          '  */qwen-code-linux-x64.tar.gz)',
+          '    if [ "$is_head" = "1" ]; then exit 22; fi',
+          '    if [ "$is_range" = "1" ]; then : > "${dest:-/dev/null}"; exit 0; fi',
+          '    cp "$QWEN_FAKE_ARCHIVE" "$dest"; exit 0 ;;',
+          '  */SHA256SUMS)',
+          '    cp "$QWEN_FAKE_SHA256SUMS" "$dest"; exit 0 ;;',
+          '  *)',
+          '    echo "unexpected url: $url" >&2',
+          '    exit 22 ;;',
+          'esac',
+          '',
+        ].join('\n'),
+      );
+      writeFileSync(
+        path.join(fakeBin, 'node'),
+        [
+          '#!/usr/bin/env sh',
+          'if [ "$1" = "-p" ]; then echo 22.0.0; exit 0; fi',
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      writeFileSync(
+        path.join(fakeBin, 'npm'),
+        '#!/usr/bin/env sh\necho npm fallback should not run >&2\nexit 1\n',
+      );
+      for (const command of ['uname', 'curl', 'node', 'npm']) {
+        chmodSync(path.join(fakeBin, command), 0o755);
       }
-    },
-    15000,
-  );
 
-  itOnUnix(
-    'skips shell rc PATH updates for unsupported shells',
-    () => {
-      const createdDist = ensureMinimalDist();
-      const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-install-test-'));
-
-      try {
-        const archive = packageFakeStandalone(tmpDir);
-        const fakeBin = path.join(tmpDir, 'shadow-bin');
-        const installRoot = path.join(tmpDir, 'install');
-        const home = path.join(tmpDir, 'home');
-
-        mkdirSync(fakeBin, { recursive: true });
-        writeFileSync(path.join(fakeBin, 'qwen'), '#!/usr/bin/env sh\n');
-        chmodSync(path.join(fakeBin, 'qwen'), 0o755);
-
-        const output = runUnixInstaller(
-          archive,
-          installRoot,
-          home,
-          'standalone',
-          {
+      const output = execFileSync(
+        'bash',
+        [
+          'scripts/installation/install-qwen-standalone.sh',
+          '--method',
+          'detect',
+          '--base-url',
+          'https://example.com/qwen-code',
+          '--source',
+          'smoke',
+        ],
+        {
+          env: {
+            ...process.env,
+            HOME: home,
             PATH: `${fakeBin}:${process.env.PATH}`,
-            SHELL: '/bin/tcsh',
+            QWEN_FAKE_ARCHIVE: archive,
+            QWEN_FAKE_SHA256SUMS: checksumFile,
+            QWEN_FAKE_CURL_LOG: curlLog,
+            QWEN_INSTALL_ROOT: installRoot,
           },
-        ).toString();
+          stdio: 'pipe',
+        },
+      ).toString();
 
-        expect(output).toContain('Unsupported shell for automatic PATH update');
-        expect(output).toContain(path.join(installRoot, 'bin'));
-        expect(existsSync(path.join(home, '.profile'))).toBe(false);
-      } finally {
-        rmSync(tmpDir, { recursive: true, force: true });
-        restoreMinimalDist(createdDist);
-      }
-    },
-    15000,
-  );
-
-  itOnUnix(
-    'uses ranged GET fallback when archive HEAD probes fail',
-    () => {
-      const createdDist = ensureMinimalDist();
-      const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-install-test-'));
-
-      try {
-        const archive = packageFakeStandalone(tmpDir);
-        const checksumFile = path.join(path.dirname(archive), 'SHA256SUMS');
-        const fakeBin = path.join(tmpDir, 'bin');
-        const curlLog = path.join(tmpDir, 'curl-urls.log');
-        const installRoot = path.join(tmpDir, 'install');
-        const home = path.join(tmpDir, 'home');
-
-        mkdirSync(fakeBin, { recursive: true });
-        writeFileSync(
-          path.join(fakeBin, 'uname'),
-          [
-            '#!/usr/bin/env sh',
-            'case "$1" in',
-            '  -s) echo Linux ;;',
-            '  -m) echo x86_64 ;;',
-            '  *) /usr/bin/uname "$@" ;;',
-            'esac',
-            '',
-          ].join('\n'),
-        );
-        writeFileSync(
-          path.join(fakeBin, 'curl'),
-          [
-            '#!/usr/bin/env sh',
-            'url=',
-            'dest=',
-            'is_head=0',
-            'is_range=0',
-            'while [ "$#" -gt 0 ]; do',
-            '  case "$1" in',
-            '    -o) shift; dest="$1" ;;',
-            '    --range|-r) is_range=1; shift ;;',
-            '    -H) shift; case "$1" in Range:*) is_range=1 ;; esac ;;',
-            '    -*) case "$1" in *I*) is_head=1 ;; esac ;;',
-            '    http*) url="$1" ;;',
-            '  esac',
-            '  shift',
-            'done',
-            'printf "%s %s %s\\n" "$url" "$is_head" "$is_range" >> "$QWEN_FAKE_CURL_LOG"',
-            'case "$url" in',
-            '  */qwen-code-linux-x64.tar.gz)',
-            '    if [ "$is_head" = "1" ]; then exit 22; fi',
-            '    if [ "$is_range" = "1" ]; then : > "${dest:-/dev/null}"; exit 0; fi',
-            '    cp "$QWEN_FAKE_ARCHIVE" "$dest"; exit 0 ;;',
-            '  */SHA256SUMS)',
-            '    cp "$QWEN_FAKE_SHA256SUMS" "$dest"; exit 0 ;;',
-            '  *)',
-            '    echo "unexpected url: $url" >&2',
-            '    exit 22 ;;',
-            'esac',
-            '',
-          ].join('\n'),
-        );
-        writeFileSync(
-          path.join(fakeBin, 'node'),
-          [
-            '#!/usr/bin/env sh',
-            'if [ "$1" = "-p" ]; then echo 22.0.0; exit 0; fi',
-            'exit 0',
-            '',
-          ].join('\n'),
-        );
-        writeFileSync(
-          path.join(fakeBin, 'npm'),
-          '#!/usr/bin/env sh\necho npm fallback should not run >&2\nexit 1\n',
-        );
-        for (const command of ['uname', 'curl', 'node', 'npm']) {
-          chmodSync(path.join(fakeBin, command), 0o755);
-        }
-
-        const output = execFileSync(
-          'bash',
-          [
-            'scripts/installation/install-qwen-standalone.sh',
-            '--method',
-            'detect',
-            '--base-url',
-            'https://example.com/qwen-code',
-            '--source',
-            'smoke',
-          ],
-          {
-            env: {
-              ...process.env,
-              HOME: home,
-              PATH: `${fakeBin}:${process.env.PATH}`,
-              QWEN_FAKE_ARCHIVE: archive,
-              QWEN_FAKE_SHA256SUMS: checksumFile,
-              QWEN_FAKE_CURL_LOG: curlLog,
-              QWEN_INSTALL_ROOT: installRoot,
-            },
-            stdio: 'pipe',
-          },
-        ).toString();
-
-        const curlUrls = readScript(curlLog);
-        expect(curlUrls).toContain('qwen-code-linux-x64.tar.gz 1 0');
-        expect(curlUrls).toContain('qwen-code-linux-x64.tar.gz 0 1');
-        expect(output).toContain('Downloading qwen-code-linux-x64.tar.gz');
-        expect(output).not.toContain('Falling back to npm installation');
-      } finally {
-        rmSync(tmpDir, { recursive: true, force: true });
-        restoreMinimalDist(createdDist);
-      }
-    },
-    15000,
-  );
+      const curlUrls = readScript(curlLog);
+      expect(curlUrls).toContain('qwen-code-linux-x64.tar.gz 1 0');
+      expect(curlUrls).toContain('qwen-code-linux-x64.tar.gz 0 1');
+      expect(output).toContain('Downloading qwen-code-linux-x64.tar.gz');
+      expect(output).not.toContain('Falling back to npm installation');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+      restoreMinimalDist(createdDist);
+    }
+  });
 
   itOnUnix(
     'adds a new shell rc PATH entry when reinstalling with a different bin dir',
@@ -4851,7 +4891,6 @@ describe('Linux/macOS installer end-to-end', () => {
         restoreMinimalDist(createdDist);
       }
     },
-    15000,
   );
 
   itOnUnix('rejects a tampered local archive', () => {
@@ -5674,25 +5713,47 @@ describe('Windows PowerShell uninstaller end-to-end', () => {
   });
 });
 
+// Serve tests launch the real dist/cli.js in parallel. The packager resolves
+// its inputs relative to its own script, so give it a private project root.
+const packageFixture = path.join(
+  realpathSync(tmpdir()),
+  `qwen-package-${crypto.randomUUID()}`,
+);
+const fixturePackager = path.join(
+  packageFixture,
+  'scripts/create-standalone-package.js',
+);
+
 function ensureMinimalDist({
   includeCliEntry = true,
   includeNpmPackageArtifacts = false,
 } = {}) {
-  const distPath = path.resolve('dist');
-  const backupPath = existsSync(distPath)
-    ? path.join(
-        path.dirname(distPath),
-        `qwen-dist-backup-${process.pid}-${Date.now()}-${Math.random()
-          .toString(16)
-          .slice(2)}`,
-      )
-    : null;
-  if (backupPath) {
-    renameSync(distPath, backupPath);
+  restoreMinimalDist(packageFixture);
+  for (const file of [
+    'package.json',
+    'README.md',
+    'LICENSE',
+    'scripts/create-standalone-package.js',
+    'scripts/managed-local-package.js',
+    'scripts/release-packages.mjs',
+    'scripts/workspaces.js',
+    'packages/serve/src/managed-runtime-manifest.json',
+    'packages/audio-capture/package.json',
+  ]) {
+    cpSync(file, path.join(packageFixture, file));
   }
+  for (const dir of [
+    'node_modules',
+    'packages/core',
+    'packages/audio-capture/dist',
+  ]) {
+    symlinkSync(path.resolve(dir), path.join(packageFixture, dir), 'junction');
+  }
+  const distPath = path.join(packageFixture, 'dist');
 
   mkdirSync(path.join(distPath, 'chunks'), { recursive: true });
   mkdirSync(path.join(distPath, 'mem0'), { recursive: true });
+  mkdirSync(path.join(distPath, 'worker-gateway'), { recursive: true });
   for (const file of [
     'main.js',
     'app.html',
@@ -5708,6 +5769,7 @@ function ensureMinimalDist({
     path.join(distPath, 'mem0/write-confirmation.js'),
     'export {};\n',
   );
+  writeFileSync(path.join(distPath, 'worker-gateway/cli.js'), 'export {};\n');
   mkdirSync(path.join(distPath, 'vendor'), { recursive: true });
   mkdirSync(path.join(distPath, 'bundled/qc-helper/docs'), {
     recursive: true,
@@ -5715,6 +5777,10 @@ function ensureMinimalDist({
   writeFileSync(path.join(distPath, 'cli.js'), 'console.log("qwen");\n');
   writeFileSync(path.join(distPath, 'codeModeHost.js'), 'export {};\n');
   writeFileSync(path.join(distPath, 'mod-worker.js'), 'export {};\n');
+  writeFileSync(
+    path.join(distPath, 'managed-workspace-github-identity.mjs'),
+    'export {};\n',
+  );
   writeFileSync(path.join(distPath, 'sandboxBwrapRelay.js'), 'export {};\n');
   writeFileSync(path.join(distPath, 'sandboxLandlockRelay.js'), 'export {};\n');
   writeFileSync(path.join(distPath, 'sandboxFileWorker.js'), 'export {};\n');
@@ -5738,17 +5804,11 @@ function ensureMinimalDist({
     path.join(distPath, 'package.json'),
     JSON.stringify({ name: '@qwen-code/qwen-code', version: '0.0.0' }),
   );
-  return { backupPath, distPath };
+  return packageFixture;
 }
 
-function restoreMinimalDist(state) {
-  rmSync(state?.distPath || path.resolve('dist'), {
-    recursive: true,
-    force: true,
-  });
-  if (state?.backupPath) {
-    renameSync(state.backupPath, state.distPath);
-  }
+function restoreMinimalDist(root) {
+  rmSync(root, { recursive: true, force: true });
 }
 
 function createFakeNodeArchive(tmpDir, options = {}) {
@@ -6066,7 +6126,7 @@ function packageFakeStandalone(
   const outDir = path.join(tmpDir, 'out');
   mkdirSync(outDir, { recursive: true });
   const args = [
-    'scripts/create-standalone-package.js',
+    fixturePackager,
     '--target',
     target,
     '--node-archive',

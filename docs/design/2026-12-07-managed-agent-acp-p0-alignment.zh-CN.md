@@ -48,7 +48,7 @@ P0 在保持无状态多副本 SQL 架构和既有租户/Actor/Workspace 授权�
 
 - **控制流（`GET /acp` 仅带 `Acp-Connection-Id`）**：按 `id` 顺序消费 `stream_scope = 'CONTROL'` 记录，沿用 `row.id * 1_000_000 + slot`（终态回复位于 `+ 999_999`）。
 - **会话流（`GET /acp` 同时带 `Acp-Connection-Id` 与 `Acp-Session-Id`）**：
-  - 公开事件（`ma_public_event`）占用 `sequence * 100 + slot`：`slot 0` 为主帧（文本/思考/工具调用/模式更新/配置更新/标题更新/Prompt 终态回复），`slot 1` 为同一事件伴随的次帧（首次 `tool_call` 后的 `session/request_permission`、`todo_write` 后的 `plan`，或 `current_mode_update` 后的 `config_option_update`）。
+  - 公开事件（`ma_public_event`）占用 `sequence * 100 + slot`：`slot 0` 为主帧（文本/思考/工具调用/模式更新/配置更新/标题更新；Prompt 终态回复使用 `slot 2`），`slot 1` 为同一事件伴随的次帧（首次 `tool_call` 后的 `session/request_permission`、`todo_write` 后的 `plan`，或 `current_mode_update` 后的 `config_option_update`）。
   - 接管活跃 Turn 的既有待决 Action 占用 `[2..65]`；接管终态兜底帧占用 `[66]`。
   - 会话流合成 RPC 回复（Prompt 同步错误及 `stream_scope = 'SESSION'` 的 `session/set_config_option`、`session/set_mode`、`session/set_model`、请求形态 `session/cancel`）在 `max(lastSentId / 100, eventCursor, streamFloorSeq) * 100` 的 `[67..99]` 槽位中严格递增分配，并对 `emitted_event_id` 施加唯一性守卫；若在下一条已提交事件推进 `eventCursor` 之前累积超过 33 条合成帧，则 fail-closed 关闭会话流而不发出碰撞 ID（客户端可通过 `session/resume` 恢复）。
   - `SESSION` 记录通过 CAS 持久化 `emitted_event_id` 后，携带 `Last-Event-ID` 重连会按序补发 `emitted_event_id > lastSentId` 的记录；关闭或重开会话绑定时会回收该会话的 `SESSION` 记录，避免已关闭会话耗尽共享的 `MAX_CONTROL_REQUESTS = 256` 配额。

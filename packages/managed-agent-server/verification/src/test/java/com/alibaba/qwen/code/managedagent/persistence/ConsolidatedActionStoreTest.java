@@ -26,6 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -68,6 +69,69 @@ class ConsolidatedActionStoreTest {
         if (fixture != null) {
             fixture.close();
         }
+    }
+
+    private void bindOwner() {
+        jdbc.update("UPDATE ma_session SET creator_actor_key='creator',owner_actor_key='owner',workspace_id='workspace',"
+                + " workspace_generation=1,workspace_storage_id='storage',cwd_relative='.',context_config_ref='context',"
+                + " context_revision=1,workspace_config_ref='config',workspace_policy_ref='policy'");
+    }
+
+    @Test
+    void attentionSeparatesKindsAndClearsOnlyTheLastLiveRequest() {
+        bindOwner();
+        var ids = List.of("session", "absent");
+        var approval = new ManagedActionStore.Attention(true, false);
+        var none = new ManagedActionStore.Attention(false, false);
+        assertThat(actions.attention("tenant", "owner", ids, 999)).containsOnlyKeys("session").containsEntry("session", approval);
+        assertThat(actions.attention("tenant", "owner", ids, 1000)).containsEntry("session", none);
+        for (String id : List.of("q1", "q2")) {
+            jdbc.update("INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,record_kind,domain,record_id,"
+                    + " action_id,revision,action_version,state,options_json,gmt_create)"
+                    + " VALUES ('tenant','workspace','session','ACTION','action',?,?,1,1,'requested',?,1)",
+                    id, id, "{\"v\":4,\"expiresAt\":2000,\"questions\":[\"private\"]}");
+        }
+        assertThat(actions.attention("tenant", "owner", ids, 999)).containsEntry("session", new ManagedActionStore.Attention(true, true));
+        jdbc.update("UPDATE ma_session_record SET state='cancelled' WHERE action_id='q1'");
+        assertThat(actions.attention("tenant", "owner", ids, 1000)).containsEntry("session", new ManagedActionStore.Attention(false, true));
+        jdbc.update("UPDATE ma_session_record SET state='decided' WHERE action_id='q2'");
+        assertThat(actions.attention("tenant", "owner", ids, 999)).containsEntry("session", approval);
+        jdbc.update("UPDATE ma_session_record SET state='expired' WHERE action_id=?", ACTION);
+        assertThat(actions.attention("tenant", "owner", ids, 999)).containsEntry("session", none);
+    }
+
+    @Test
+    void attentionFallsBackToCreatorOnlyForLivePublicWorkspaceSessions() {
+        var ids = List.of("session");
+        jdbc.update("UPDATE ma_session SET creator_actor_key='creator'");
+        assertThat(actions.attention("tenant", "creator", ids, 10)).isEmpty();
+
+        bindOwner();
+        jdbc.update("UPDATE ma_session SET owner_actor_key=NULL");
+        assertThat(actions.attention("tenant", "creator", ids, 10))
+                .containsEntry("session", new ManagedActionStore.Attention(true, false));
+        jdbc.update("UPDATE ma_session SET session_kind='CONTROL'");
+        assertThat(actions.attention("tenant", "creator", ids, 10)).isEmpty();
+        jdbc.update("UPDATE ma_session SET session_kind='PUBLIC', deleted_at=10");
+        assertThat(actions.attention("tenant", "creator", ids, 10)).isEmpty();
+    }
+
+    @Test
+    void attentionRejectsForeignRowsChildrenAndReservedDecisions() {
+        admit("key", "request", response("allow"));
+        bindOwner();
+        var ids = List.of("session");
+        assertThat(actions.attention("tenant", "owner", ids, 10)).containsEntry("session", new ManagedActionStore.Attention(false, false));
+        jdbc.update("UPDATE ma_request_receipt SET action_version=2");
+        assertThat(actions.attention("tenant", "owner", ids, 10)).containsEntry("session", new ManagedActionStore.Attention(true, false));
+        assertThat(actions.attention("tenant", "creator", ids, 10)).isEmpty();
+        assertThat(actions.attention("tenant", null, ids, 10)).isEmpty();
+        assertThat(actions.attention("other", "owner", ids, 10)).isEmpty();
+        assertThat(actions.attention("tenant", "owner", List.of("other"), 10)).isEmpty();
+        jdbc.update("UPDATE ma_session_record SET workspace_id='other'");
+        assertThat(actions.attention("tenant", "owner", ids, 10)).containsEntry("session", new ManagedActionStore.Attention(false, false));
+        jdbc.update("UPDATE ma_session SET parent_session_id='parent'");
+        assertThat(actions.attention("tenant", "owner", ids, 10)).isEmpty();
     }
 
     @Test
@@ -149,6 +213,34 @@ class ConsolidatedActionStoreTest {
 
         assertThat(ManagedActionStore.decisionDigest(response)).isEqualTo(
                 "d61ff840d95b8aaa9b24999e2910fc687098d73b225c0837b6ec6718fb038ae5");
+    }
+
+    @Test
+    void attentionListingSkipsInvalidAndOversizedRowsWithoutAbortingOtherSessions() {
+        bindOwner();
+        for (String badSession : List.of("corrupt", "oversized")) {
+            jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,approval_mode,gmt_create,"
+                    + " gmt_modified,creator_actor_key,owner_actor_key,workspace_id,workspace_generation,"
+                    + " workspace_storage_id,cwd_relative,context_config_ref,context_revision,workspace_config_ref,"
+                    + " workspace_policy_ref) VALUES ('tenant',?,'agent','ACTIVE','manual',0,0,'creator','owner',"
+                    + " 'workspace',1,'storage','.','context',1,'config','policy')", badSession);
+        }
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,record_kind,domain,record_id,"
+                + " action_id,revision,action_version,state,options_json,gmt_create)"
+                + " VALUES ('tenant','workspace','corrupt','ACTION','action','bad-1','bad-1',1,1,'requested',"
+                + " 'not-json',1)");
+        String huge = "{\"v\":3,\"expiresAt\":2000,\"pad\":\""
+                + "x".repeat(ManagedActionJournalValidation.MAX_ACTION_JSON_BYTES) + "\"}";
+        jdbc.update("INSERT INTO ma_session_record (tenant_id,workspace_id,session_id,record_kind,domain,record_id,"
+                + " action_id,revision,action_version,state,options_json,gmt_create)"
+                + " VALUES ('tenant','workspace','oversized','ACTION','action','huge-1','huge-1',1,1,'requested',?,1)",
+                huge);
+
+        var attention = actions.attention("tenant", "owner", List.of("session", "corrupt", "oversized"), 999);
+        assertThat(attention)
+                .containsEntry("session", new ManagedActionStore.Attention(true, false))
+                .containsEntry("corrupt", new ManagedActionStore.Attention(false, false))
+                .containsEntry("oversized", new ManagedActionStore.Attention(false, false));
     }
 
     private StoreModels.OperationAdmission admit(String key, String digest, JsonNode response) {

@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationAdmissionSt
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -110,6 +111,19 @@ class ToolPublicationStorageMySqlIT {
         ordinaryPublicationDoesNotWaitForStorageMetadata(false, "owner", "reserve", false);
     }
 
+    @Test
+    void reserveRecordsDatabaseTimeWithZeroTimestampDefaults() {
+        fixture(false);
+        long before = journal.jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+
+        assertThat(journal.reserve().path("state").asText()).isEqualTo("OPEN");
+
+        long after = journal.jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+        var timestamps = journal.jdbc.queryForObject("SELECT gmt_create, gmt_modified FROM ma_output_capture",
+                (row, index) -> List.of(row.getLong("gmt_create"), row.getLong("gmt_modified")));
+        assertThat(timestamps.getFirst()).isBetween(before, after).isEqualTo(timestamps.getLast());
+    }
+
     @ParameterizedTest
     @CsvSource({"alias, reserve", "owner, reserve", "alias, admission", "owner, admission", "alias, receipt", "owner, receipt"})
     void publicationRejectsAlreadyCommittedUnavailableStorage(String row, String operation) throws Exception {
@@ -168,6 +182,48 @@ class ToolPublicationStorageMySqlIT {
             assertThat(journal.jdbc.queryForList("SELECT journal_revision, committed_sequence FROM ma_session_head WHERE head_kind = 'MANAGED_SESSION'"))
                     .isEqualTo(before);
             assertThat(blocked).as("ordinary generic commits check storage without locking").isFalse();
+        }
+    }
+
+    /**
+     * The receipt joins the journal commit to its own transaction, and a joined call keeps the outer
+     * isolation, so the commit stays READ COMMITTED (#18793) only if the receipt transaction is too.
+     */
+    @Test
+    void receiptCommitsTheJournalAtReadCommitted() throws Exception {
+        fixture(false);
+        var receipt = work("receipt", false);
+        journal.jdbc.execute("CREATE TABLE journal_isolation (isolation_level VARCHAR(32))");
+        journal.jdbc.execute("CREATE TRIGGER journal_isolation BEFORE INSERT ON ma_session_journal_tx FOR EACH ROW"
+                + " INSERT INTO journal_isolation SELECT ISOLATION_LEVEL FROM performance_schema.events_transactions_current"
+                + " WHERE THREAD_ID = PS_CURRENT_THREAD_ID()");
+        assertThat(receipt.call().path("decision").asText()).isEqualTo("blocked");
+        assertThat(journal.jdbc.queryForList("SELECT isolation_level FROM journal_isolation", String.class))
+                .containsExactly("READ COMMITTED");
+    }
+
+    /**
+     * A retried admission that started before the earlier attempt committed must replay that attempt's
+     * candidate: both attempts read the publication before queueing on the Session root.
+     */
+    @Test
+    void concurrentAdmissionAttemptsReplayOneCandidate() throws Exception {
+        fixture(false);
+        var admission = work("admission", false);
+        try (var root = database.source().getConnection(); var executor = Executors.newFixedThreadPool(2)) {
+            root.setAutoCommit(false);
+            try (var statement = root.prepareStatement("SELECT session_id FROM ma_session"
+                    + " WHERE tenant_id = 'tenant-1' AND session_id = 'session-1' FOR UPDATE")) {
+                statement.executeQuery().close();
+            }
+            var first = executor.submit(admission);
+            var second = executor.submit(admission);
+            try {
+                await().atMost(Duration.ofSeconds(10)).until(() -> MySqlLockProbe.lockWaits(journal.jdbc, schema) >= 2);
+            } finally {
+                root.rollback();
+            }
+            assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(second.get(10, TimeUnit.SECONDS));
         }
     }
 

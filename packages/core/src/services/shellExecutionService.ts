@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import stripAnsi from 'strip-ansi';
 import { isUtf8 } from 'node:buffer';
 import type { PtyImplementation } from '../utils/getPty.js';
@@ -28,7 +29,9 @@ import {
 } from '../utils/terminalSerializer.js';
 import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
+import { stopLeftovers } from '../utils/stop-leftovers.js';
 import { formatMemoryUsage } from '../utils/formatters.js';
+import { withManagedShellEnvironment } from '../managed-runtime/managed-shell-environment.js';
 import { getShellContextEnvVars } from './shellContextEnv.js';
 import { noteConPtyHostReleased, releaseConPtyHost } from './conpty-host.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -39,6 +42,9 @@ const debugLogger = createDebugLogger('SHELL_EXECUTION');
 const DEFAULT_MAX_BUFFERED_OUTPUT_BYTES = 64 * 1024 * 1024;
 const MAX_BUFFERED_OUTPUT_BYTES_CEILING = 256 * 1024 * 1024;
 const SIGKILL_TIMEOUT_MS = 200;
+
+/** Stop the owned POSIX process group without a TERM grace period. */
+export const FORCE_STOP_SHELL = Symbol('force-stop-shell');
 /**
  * Post-exit settle fence: trailing stdio flows until 'close', but inherited
  * pipes held by descendants can defer 'close' indefinitely (PR #12067).
@@ -195,15 +201,16 @@ export interface ProcessLaunch {
 function launchCommand(input: string | ProcessLaunch) {
   if (typeof input !== 'string') {
     return {
-      executable: input.executable,
-      args: [...input.args],
+      ...executionLaunch(input.executable, input.args),
       shell: undefined,
     };
   }
   const { executable, argsPrefix, shell } = getShellConfiguration();
   return {
-    executable,
-    args: [...argsPrefix, applyUtf8Prefix(input, shell)],
+    ...executionLaunch(executable, [
+      ...argsPrefix,
+      applyUtf8Prefix(input, shell),
+    ]),
     shell,
   };
 }
@@ -278,6 +285,11 @@ export interface ShellExecutionResult {
    * A held stderr alone does not set it.
    */
   stdoutHeldAfterExit?: boolean;
+  /**
+   * Set when a raw capture's command left processes that still held its output,
+   * and its process group was stopped.
+   */
+  leftoversStopped?: boolean;
 }
 
 /** A handle for an ongoing shell execution. */
@@ -305,6 +317,7 @@ function createPreSpawnAbortedHandle(): ShellExecutionHandle {
 }
 
 export interface ShellExecutionConfig {
+  observeShell?: (pid: number) => (() => void) | undefined;
   /** Emit buffered output snapshots while a non-PTY command is running. */
   streamBufferedOutput?: boolean;
   terminalWidth?: number;
@@ -979,6 +992,7 @@ export class ShellExecutionService {
       options.postPromote,
       shellExecutionConfig.streamBufferedOutput,
       options.rawCapture,
+      shellExecutionConfig.observeShell,
     );
   }
 
@@ -994,13 +1008,14 @@ export class ShellExecutionService {
     postPromote?: ShellPostPromoteHandlers,
     streamBufferedOutput = false,
     rawCapture?: ShellRawCaptureSink,
+    observeShell?: ShellExecutionConfig['observeShell'],
   ): ShellExecutionHandle {
     try {
       const isWindows = os.platform() === 'win32';
       const launch =
         typeof commandToExecute === 'string' ? undefined : commandToExecute;
       const {
-        executable,
+        command: executable,
         args: shellArgs,
         shell,
       } = launchCommand(commandToExecute);
@@ -1029,7 +1044,9 @@ export class ShellExecutionService {
         env: launch
           ? { ...launch.env }
           : {
-              ...normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ...withManagedShellEnvironment(
+                normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ),
               QWEN_CODE: '1',
               TERM: 'xterm-256color',
               ...getShellPagerEnv(pager, {
@@ -1079,6 +1096,7 @@ export class ShellExecutionService {
             : POST_EXIT_BUFFERED_DRAIN_MS;
         let drainStartedAt = 0;
         let stdoutHeld = false;
+        let leftoversStopped = false;
         let pendingCaptureWrites = 0;
         let stdoutEnded = false;
         let stderrEnded = false;
@@ -1096,18 +1114,34 @@ export class ShellExecutionService {
             return;
           }
           if (remainingDrainMs <= 0) {
-            stdoutHeld = !stdoutEnded;
-            void handleExit(recordedExit.code, recordedExit.signal);
+            endDrain(recordedExit);
             return;
           }
+          const recorded = recordedExit;
           drainStartedAt = performance.now();
           drainTimer = setTimeout(() => {
             drainTimer = null;
-            stdoutHeld = !stdoutEnded;
-            const recorded = recordedExit;
-            if (recorded) void handleExit(recorded.code, recorded.signal);
+            endDrain(recorded);
           }, remainingDrainMs);
           drainTimer.unref?.();
+        };
+        const endDrain = (recorded: NonNullable<typeof recordedExit>) => {
+          // A raw capture is only usable whole, so what still holds a pipe is
+          // stopped once and the rest of the output is drained.
+          if (
+            rawCapture &&
+            !leftoversStopped &&
+            !(stdoutEnded && stderrEnded) &&
+            child.pid !== undefined &&
+            stopLeftovers(child.pid)
+          ) {
+            leftoversStopped = true;
+            remainingDrainMs = POST_EXIT_STREAM_DRAIN_MS;
+            resumeDrain();
+            return;
+          }
+          stdoutHeld = !stdoutEnded;
+          void handleExit(recorded.code, recorded.signal);
         };
 
         let isStreamingRawContent = true;
@@ -1450,6 +1484,7 @@ export class ShellExecutionService {
             pid: undefined,
             executionMethod: 'child_process',
             ...(stdoutHeld ? { stdoutHeldAfterExit: true } : {}),
+            ...(leftoversStopped ? { leftoversStopped: true } : {}),
           });
         };
 
@@ -1889,8 +1924,10 @@ export class ShellExecutionService {
             });
           } else {
             try {
-              process.kill(-child.pid, 'SIGTERM');
-              await new Promise((res) => setTimeout(res, SIGKILL_TIMEOUT_MS));
+              if (abortSignal.reason !== FORCE_STOP_SHELL) {
+                process.kill(-child.pid, 'SIGTERM');
+                await new Promise((res) => setTimeout(res, SIGKILL_TIMEOUT_MS));
+              }
               if (!exited) {
                 process.kill(-child.pid, 'SIGKILL');
               }
@@ -1935,6 +1972,8 @@ export class ShellExecutionService {
 
         if (child.pid) {
           this.activeChildProcesses.add(child.pid);
+          const release = observeShell?.(child.pid);
+          if (release) child.once('exit', release);
         }
 
         child.on('exit', exitHandler);
@@ -2034,7 +2073,7 @@ export class ShellExecutionService {
       const launch =
         typeof commandToExecute === 'string' ? undefined : commandToExecute;
       const {
-        executable,
+        command: executable,
         args: launchArgs,
         shell,
       } = launchCommand(commandToExecute);
@@ -2062,7 +2101,9 @@ export class ShellExecutionService {
         env: launch
           ? { ...launch.env }
           : {
-              ...normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ...withManagedShellEnvironment(
+                normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
+              ),
               QWEN_CODE: '1',
               TERM: 'xterm-256color',
               ...getShellPagerEnv(shellExecutionConfig.pager, {
@@ -2119,6 +2160,8 @@ export class ShellExecutionService {
           : null;
 
         this.activePtys.set(ptyProcess.pid, { ptyProcess, headlessTerminal });
+        const release = shellExecutionConfig.observeShell?.(ptyProcess.pid);
+        if (release) ptyProcess.onExit(release);
 
         let processingChain = Promise.resolve();
         let decoder: TextDecoder | null = null;

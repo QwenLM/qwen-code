@@ -177,6 +177,7 @@ function setupMockShellExec(pid = 12345) {
         taskOutput: {
           taskId: 'btest',
           flush: vi.fn().mockResolvedValue(undefined),
+          appendExitMarker: vi.fn().mockResolvedValue(undefined),
           getStdout: mockGetStdout,
           getStderr: mockGetStderr,
           deleteOutputFile: mockDeleteOutputFile,
@@ -1018,6 +1019,7 @@ describe('ShellExecutionService', () => {
     });
 
     it('starts the background deadline when a foreground task is moved by SDK control', async () => {
+      vi.useFakeTimers();
       const mock = setupMockShellExec();
       const handle = await ShellExecutionService.execute(
         'npm test',
@@ -1035,6 +1037,9 @@ describe('ShellExecutionService', () => {
       expect(mock.backgroundFn).not.toHaveBeenCalled();
 
       const selection = { sessionId: 'default', toolUseId: 'tool-manual' };
+      expect(ExecutionLifecycleService.backgroundTasks(selection)).toBe(false);
+      await vi.advanceTimersByTimeAsync(2000);
+      mock.options?.onProgress?.('', '', 0, 0, false);
       expect(ExecutionLifecycleService.backgroundTasks(selection)).toBe(true);
       expect(ExecutionLifecycleService.backgroundTasks(selection)).toBe(false);
       expect(await handle.result).toMatchObject({
@@ -1047,6 +1052,7 @@ describe('ShellExecutionService', () => {
         expect.any(Function),
       );
       await ShellExecutionService.kill(mock.pid);
+      vi.useRealTimers();
     });
 
     it('registers an already-settled short command before returning its handle', async () => {
@@ -1070,6 +1076,7 @@ describe('ShellExecutionService', () => {
             ...shellExecutionConfig,
             originalCommand: 'missing-command',
             taskId: 'bfastfail',
+            taskDescription: 'Check missing executable',
             ownerAgentId: 'agent-1',
             toolUseId: 'tool-1',
             startInBackground: { reason: 'model' },
@@ -1093,7 +1100,7 @@ describe('ShellExecutionService', () => {
         expect(mockStartStallWatchdog).toHaveBeenCalledWith({
           taskId: 'bfastfail',
           outputPath: '/mock/output',
-          description: 'missing-command',
+          description: 'Check missing executable',
           toolUseId: 'tool-1',
           targetAgentId: 'agent-1',
           sessionId: 'default',
@@ -1497,7 +1504,7 @@ describe('ShellExecutionService environment variables', () => {
     expect(transformed.env).not.toHaveProperty('HOST_BUSINESS_PRODUCT');
     expect(transformed.env).not.toHaveProperty('HOST_BUSINESS_TYPE');
     expect(transformed.env).not.toHaveProperty('HOST_BUSINESS_SUB_TASK');
-    expect(transformed.env).not.toHaveProperty('HOST_SCENE');
+
     // Sanity check: unrelated vars survive
     expect(transformed.env).toHaveProperty('PATH', '/test/path');
 

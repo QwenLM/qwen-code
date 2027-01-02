@@ -11,12 +11,26 @@ import {
   createFileWatcher,
   type FileWatcher,
 } from '../../file-watcher/fileWatcher.js';
+import {
+  registerDiagnosticResourceService,
+  type ResourceServiceDiagnostics,
+} from '../../file-watcher/watchDiagnostics.js';
 import { SKILL_SCAN_IGNORED_DIRS } from '../kinds/skills/skillLoader.js';
 import { createProjectResourcePaths } from '../paths/resourcePaths.js';
 import {
   ProjectResource,
   type ProjectResourceOptions,
 } from './projectResource.js';
+
+export interface ResourceServiceOptions {
+  /**
+   * Idle retention window (ms) for a shared project entry after its active
+   * session count drops to zero. Defaults to 60_000ms.
+   */
+  idleEntryTtlMs?: number;
+}
+
+const DEFAULT_IDLE_ENTRY_TTL_MS = 60_000;
 
 export interface ResourceHandle {
   readonly project: ProjectResource;
@@ -33,6 +47,7 @@ interface ResourceEntry {
   shared: boolean;
   users: number;
   unwatch: Array<() => void>;
+  idleTimer?: ReturnType<typeof setTimeout>;
   disposal?: Promise<void>;
 }
 
@@ -66,6 +81,7 @@ function contextKey(options: ProjectResourceOptions): string {
  * Skill snapshot for its entire lifetime.
  */
 export class ResourceService {
+  private readonly idleEntryTtlMs: number;
   private userResource?: UserResource;
   private userResourceOptions?: Readonly<UserResourceOptions>;
   private readonly entries = new Map<string, ResourceEntry>();
@@ -73,6 +89,16 @@ export class ResourceService {
   private disposed = false;
   private cacheWatcher: FileWatcher | undefined;
   private cacheUnavailable = false;
+  private unregisterDiagnostics?: () => void;
+
+  constructor(options: ResourceServiceOptions = {}) {
+    const ttl = options.idleEntryTtlMs;
+    this.idleEntryTtlMs =
+      ttl !== undefined && Number.isFinite(ttl) && ttl >= 0
+        ? ttl
+        : DEFAULT_IDLE_ENTRY_TTL_MS;
+    this.unregisterDiagnostics = registerDiagnosticResourceService(this);
+  }
 
   /** Startup preload setting; sessions may activate the shared source later. */
   get loadFromAgentsDirectory(): boolean | undefined {
@@ -163,9 +189,7 @@ export class ResourceService {
       const created = entry;
       watcherState.entry = created;
       if (shared) {
-        // Cache invalidation is passive; polling avoids per-file OS watch limits.
         this.cacheWatcher ??= createFileWatcher({
-          usePolling: true,
           onError: () => this.disableCache(),
         });
         const paths = createProjectResourcePaths(options);
@@ -180,7 +204,10 @@ export class ResourceService {
               {
                 path: target,
                 recursive: true,
-                logicalRoot: resolve(target, '..'),
+                depth: 2,
+                preferNativeRecursive: true,
+                signal: true,
+                logicalRoot: paths.cwd,
                 ignoredDirectoryNames: [...SKILL_SCAN_IGNORED_DIRS],
               },
               () => this.invalidateEntry(key, created),
@@ -198,6 +225,7 @@ export class ResourceService {
         this.invalidateEntry(key, created),
       );
     } else {
+      this.clearIdleTimer(entry);
       entry.users++;
     }
     const current = entry;
@@ -220,17 +248,48 @@ export class ResourceService {
         current.users--;
         if (!shared || this.entries.get(key) !== current) {
           if (current.users === 0) {
+            this.clearIdleTimer(current);
             this.privateEntries.delete(current);
             this.detachWatches(current);
             await this.disposeEntry(current);
           }
+        } else if (current.users === 0) {
+          this.scheduleIdleEviction(key, current);
         }
       },
     };
   }
 
+  private clearIdleTimer(entry: ResourceEntry): void {
+    if (entry.idleTimer !== undefined) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+  }
+
+  private scheduleIdleEviction(key: string, entry: ResourceEntry): void {
+    this.clearIdleTimer(entry);
+    if (this.disposed) return;
+    const evict = () => {
+      entry.idleTimer = undefined;
+      if (this.disposed || entry.users > 0 || this.entries.get(key) !== entry) {
+        return;
+      }
+      this.entries.delete(key);
+      this.detachWatches(entry);
+      void this.disposeEntry(entry).catch(() => undefined);
+    };
+    if (this.idleEntryTtlMs === 0) {
+      evict();
+      return;
+    }
+    entry.idleTimer = setTimeout(evict, this.idleEntryTtlMs);
+    entry.idleTimer.unref?.();
+  }
+
   private invalidateEntry(key: string, entry: ResourceEntry): void {
     if (entry.disposal) return;
+    this.clearIdleTimer(entry);
     if (this.entries.get(key) === entry) this.entries.delete(key);
     this.privateEntries.add(entry);
     this.detachWatches(entry);
@@ -256,6 +315,7 @@ export class ResourceService {
   }
 
   private disposeEntry(entry: ResourceEntry): Promise<void> {
+    this.clearIdleTimer(entry);
     entry.disposal ??= (async () => {
       this.detachWatches(entry);
       await entry.project.dispose();
@@ -266,9 +326,12 @@ export class ResourceService {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.unregisterDiagnostics?.();
+    this.unregisterDiagnostics = undefined;
     const entries = [...this.entries.values(), ...this.privateEntries];
     this.entries.clear();
     for (const entry of entries) {
+      this.clearIdleTimer(entry);
       this.detachWatches(entry);
       // General cleanup can precede session hooks/Config.dispose. Active handles
       // keep their resources until their session releases them.
@@ -284,5 +347,22 @@ export class ResourceService {
     ]);
     const failure = results.find((result) => result.status === 'rejected');
     if (failure?.status === 'rejected') throw failure.reason;
+  }
+
+  /** Read-only summary of cached project handles and cache-invalidation watches. */
+  getDiagnostics(): ResourceServiceDiagnostics {
+    let idleCachedProjects = 0;
+    for (const entry of this.entries.values()) {
+      if (entry.users === 0) idleCachedProjects++;
+    }
+    const cacheWatcherDiag = this.cacheWatcher?.getDiagnostics?.();
+    return {
+      cachedProjects: this.entries.size,
+      idleCachedProjects,
+      privateProjects: this.privateEntries.size,
+      cacheUnavailable: this.cacheUnavailable,
+      cacheWatcherRegistrations: cacheWatcherDiag?.registrations ?? 0,
+      cacheWatcherUncFallbacks: cacheWatcherDiag?.uncFallbackRegistrations ?? 0,
+    };
   }
 }

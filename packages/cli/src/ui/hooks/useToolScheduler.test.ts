@@ -26,16 +26,16 @@ import type {
   AnyDeclarativeTool,
   AnyToolInvocation,
 } from '@qwen-code/qwen-code-core';
+import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
   DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
-  MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS,
-  ApprovalMode,
-  CoreToolScheduler,
-  getRuntimeContentGenerator,
-  MockTool,
-  ToolErrorType,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/config/config-constants.js';
+import { CoreToolScheduler } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import { MockTool } from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
+import { MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import { ToolCallStatus } from '../types.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
@@ -48,32 +48,31 @@ const { debugLoggerErrors } = vi.hoisted(() => ({
   debugLoggerErrors: [] as string[],
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual('@qwen-code/qwen-code-core');
-  const realCreateDebugLogger = (
-    actual as {
-      createDebugLogger: (tag?: string) => { error: (...a: unknown[]) => void };
-    }
-  ).createDebugLogger;
-  return {
-    ...actual,
-    ToolRegistry: vi.fn(),
-    Config: vi.fn(),
-    // Delegates to the real logger and records `error` lines, so tests can
-    // assert a contained failure was reported. The real logger is a no-op
-    // without an active debug session, which would make it unobservable.
-    createDebugLogger: (tag?: string) => {
-      const real = realCreateDebugLogger(tag);
-      return {
-        ...real,
-        error: (...args: unknown[]) => {
-          debugLoggerErrors.push(args.map(String).join(' '));
-          real.error(...args);
-        },
-      };
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+      >();
+    return {
+      ...actual,
+      // Delegates to the real logger and records `error` lines, so tests can
+      // assert a contained failure was reported. The real logger is a no-op
+      // without an active debug session, which would make it unobservable.
+      createDebugLogger: (tag?: string) => {
+        const real = actual.createDebugLogger(tag);
+        return {
+          ...real,
+          error: (...args: unknown[]) => {
+            debugLoggerErrors.push(args.map(String).join(' '));
+            real.error(...args);
+          },
+        };
+      },
+    };
+  },
+);
 
 const mockToolRegistry = {
   getTool: vi.fn(),

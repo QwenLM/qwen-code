@@ -286,10 +286,8 @@ export const addDirCommand: SlashCommand = {
       if (!stats.isDirectory()) {
         throw new Error(`Path is not a directory: ${absolutePath}`);
       }
-      // A network location keeps the spelling the user typed: realpathSync
-      // would resolve a DFS alias or a mapped drive to a different UNC host,
-      // and the workspace entry would then not match the paths tools compare.
-      resolvedPath = isNetwork ? absolutePath : fs.realpathSync(absolutePath);
+      // The permission snapshot pins the target alongside this spelling.
+      resolvedPath = absolutePath;
     } catch (err) {
       context.ui.addItem(
         {

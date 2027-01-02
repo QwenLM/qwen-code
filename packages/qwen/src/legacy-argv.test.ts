@@ -245,6 +245,36 @@ describe('translateLegacyArgv', () => {
     ]);
   });
 
+  it('normalizes specifier-qualified entries in --core-tools and --tools to base tool names (#23692)', () => {
+    expect(
+      translated(
+        '--core-tools',
+        'Write,Bash(gh issue view),Bash(gh label list)',
+        '-p',
+        'go',
+      ),
+    ).toEqual(['--tools=Write', '--tools=Bash', '-p', 'go']);
+    expect(
+      translated(
+        '--tools',
+        'Write',
+        'Bash(gh issue view)',
+        'Bash(gh label list)',
+        '-p',
+        'go',
+      ),
+    ).toEqual(['--tools=Write', '--tools=Bash', '-p', 'go']);
+    expect(translated('--tools=Write,Bash(git:*,npm:*)', '-p', 'go')).toEqual([
+      '--tools=Write',
+      '--tools=Bash',
+      '-p',
+      'go',
+    ]);
+    expect(
+      rejected('--tools', 'run_shell_command(gh issue view)', '-p', 'go'),
+    ).toMatch(/`run_shell_command`.*`Bash`/);
+  });
+
   it('passes --tools with a flag-shaped value to the kernel unchanged', () => {
     expect(translated('--tools', '-p', 'go')).toEqual(['--tools', '-p', 'go']);
   });
@@ -269,8 +299,8 @@ describe('translateLegacyArgv', () => {
     expect(translated('-p', 'mcp', '-y')).toEqual(['-p', 'mcp', '--yolo']);
   });
 
-  it.each(['plugin', 'skill', 'agent', 'hook'])(
-    'leaves the %s alias subcommand arguments alone',
+  it.each(['plugin', 'skill', 'agent', 'hook', 'daemon'])(
+    'leaves the %s subcommand arguments alone',
     (alias) => {
       const argv = [alias, 'install', 'foo', '-s', 'project'];
       expect(translated(...argv)).toEqual(argv);
@@ -331,5 +361,44 @@ describe('translateLegacyArgv', () => {
     expect(headless('--input-format', 'stream-json')).toBe(true);
     expect(headless('-m', 'x')).toBe(false);
     expect(headless('--system-prompt', '-p')).toBe(false);
+  });
+
+  it('reports whether the argv asks for ACP mode', () => {
+    const acp = (...argv: string[]) => {
+      const result = translateLegacyArgv(argv);
+      if ('error' in result) throw new Error(result.error);
+      return result.acp;
+    };
+    expect(acp('--acp')).toBe(true);
+    expect(acp('--ACP')).toBe(false);
+    expect(acp('--yolo', '--acp')).toBe(true);
+    expect(acp('--acp', '--sdk')).toBe(false);
+    expect(acp('-p', 'hi')).toBe(false);
+    expect(acp('--system-prompt', '--acp')).toBe(false);
+    expect(acp('--', '--acp')).toBe(false);
+    expect(acp('mcp', 'add', '--acp')).toBe(false);
+  });
+
+  it('leaves options after intercepted 0.x local management subcommands untouched', () => {
+    expect(translated('sessions', 'list', '-s')).toEqual([
+      'sessions',
+      'list',
+      '-s',
+    ]);
+    expect(translated('extensions', 'list', '-y')).toEqual([
+      'extensions',
+      'list',
+      '-y',
+    ]);
+    expect(translated('worker', 'status', '-s')).toEqual([
+      'worker',
+      'status',
+      '-s',
+    ]);
+    expect(translated('review', 'parse-args', '-y')).toEqual([
+      'review',
+      'parse-args',
+      '-y',
+    ]);
   });
 });

@@ -136,5 +136,8 @@ release runner 预检、`scripts/tests` 下的 workflow 测试，以及 workflow
 
 label 不变而 runner 镜像更新时，指纹不会变化。N-API 稳定的是 Node ABI，
 不是 glibc 或工具链链接，所以这里复用的是经过验证的二进制，而不保证重新
-构建能产出逐字节一致的结果。hosted 与 ECS 上的 Linux 使用带版本的 Bookworm 容器 tag，
-并非不可变镜像摘要；macOS 和 Windows 的 hosted 镜像也会继续更新。完全固定这些环境不在本次范围。
+构建能产出逐字节一致的结果。hosted 与 ECS 上的 Linux 按规范不可变摘要固定
+带版本的 Bookworm 容器镜像；hosted runner 优先通过自有 GHCR 镜像源并按顺序回退到
+公开镜像源，自托管 ECS runner 则保持 Docker Hub 优先、失败时回退到 GHCR，两者都带
+重试。macOS 和 Windows 的 hosted 镜像也会继续更新。完全固定这些宿主环境不在本次
+范围。

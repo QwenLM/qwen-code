@@ -137,6 +137,29 @@ final class ManagedExtensionQueries {
 
     private record TimedTask(TaskRow row, long createdAt) { }
 
+    static List<TaskRow> usageTasks(JdbcTemplate jdbc, String tenant, String session, int limit,
+            RowMapper<TaskRow> mapper) {
+        // Unlike the public task page, a rollup needs no hash ordering within timestamp ties.
+        return jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns()
+                        + " FROM ma_session_record WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?"
+                        + " AND domain = 'child_run' AND task_kind IN ('child_agent', 'workflow') ORDER BY record_id LIMIT ?",
+                mapper, tenant, session, limit);
+    }
+
+    static TaskPage childRunTasks(JdbcTemplate jdbc, String tenant, String session, int limit,
+            RowMapper<TaskRow> mapper) {
+        if (limit < 1) {
+            return new TaskPage(List.of(), false);
+        }
+        List<TaskRow> rows = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_RECORD.columns()
+                        + " FROM ma_session_record WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?"
+                        + " AND domain = 'child_run' AND task_kind IN ('child_agent', 'workflow')"
+                        + " ORDER BY gmt_create DESC, record_id DESC LIMIT ?",
+                mapper, tenant, session, limit + 1);
+        boolean hasMore = rows.size() > limit;
+        return new TaskPage(hasMore ? List.copyOf(rows.subList(0, limit)) : List.copyOf(rows), hasMore);
+    }
+
     static Optional<TaskRow> task(JdbcTemplate jdbc, String tenant, String session, String recordKey, RowMapper<TaskRow> mapper) {
         String[] identity = recordIdentity(jdbc, tenant, session, recordKey);
         if (identity == null) {

@@ -35,14 +35,16 @@ const EXPORT_PROBES = new Map([
   ['@qwen-code/qwen-code-core/noFollowOpen', 'openSyncNoFollow'],
 ]);
 const specifiers = new Set(EXPORT_PROBES.keys());
-// serve, acp-bridge and sdk-typescript are runtime dependencies of the cli, and
-// their compiled dist keeps core subpath specifiers verbatim just like the
-// cli's own dist. Scanning them too gates entries that only a dependency names
-// (e.g. ./goalWire, ./transcriptRecords, ./subSessionConstants); without this,
-// those exports entries could be deleted while every gate stays green.
+// serve, settings, acp-bridge and sdk-typescript are runtime dependencies of
+// the cli, and their compiled dist keeps core subpath specifiers verbatim just
+// like the cli's own dist. Scanning them too gates entries that only a
+// dependency names (e.g. ./goalWire, ./transcriptRecords,
+// ./subSessionConstants); without this, those exports entries could be
+// deleted while every gate stays green.
 const scannedSources = [
   path.join(root, 'packages', 'cli', 'src'),
   path.join(root, 'packages', 'serve', 'src'),
+  path.join(root, 'packages', 'settings', 'src'),
   path.join(root, 'packages', 'acp-bridge', 'src'),
   path.join(root, 'packages', 'sdk-typescript', 'src'),
 ];

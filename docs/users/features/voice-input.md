@@ -31,7 +31,7 @@ prompt. For a realtime spoken conversation with the agent, see
 - A [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts):
   open the Web Shell via `localhost` / `127.0.0.1` or over HTTPS. Browsers block
   microphone access on plain HTTP over a LAN IP — see
-  [HTTPS / TLS](../qwen-serve.md#https--tls-for-mobile--cross-device-access).
+  [HTTPS / TLS](../qwen-serve-security.md#https--tls).
 - Microphone permission for the site in your browser (and for the browser in
   your operating system's privacy settings).
 
@@ -150,7 +150,7 @@ Shell does not refine transcripts.
   not advertise the voice feature (for example when the ACP HTTP surface is
   disabled with `QWEN_SERVE_ACP_HTTP=0`).
 - **"Microphone needs a secure context"** — open the Web Shell via
-  `localhost`/`127.0.0.1` or configure [TLS](../qwen-serve.md#https--tls-for-mobile--cross-device-access).
+  `localhost`/`127.0.0.1` or configure [TLS](../qwen-serve-security.md#https--tls).
 - **"Microphone blocked"** — allow the microphone for the site (address-bar
   camera/lock icon) and for the browser in your OS privacy settings.
 - **"No voice model is configured for this workspace"** — select a model with

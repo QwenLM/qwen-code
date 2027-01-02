@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const savedRunnerEnvironment = process.env['RUNNER_ENVIRONMENT'];
 const savedMaxForks = process.env['VITEST_MAX_FORKS'];
+const savedTimeoutMinutes = process.env['TB_TIMEOUT_MINUTES'];
 
 function restoreEnv(name: string, saved: string | undefined) {
   if (saved === undefined) {
@@ -20,6 +21,7 @@ function restoreEnv(name: string, saved: string | undefined) {
 afterEach(() => {
   restoreEnv('RUNNER_ENVIRONMENT', savedRunnerEnvironment);
   restoreEnv('VITEST_MAX_FORKS', savedMaxForks);
+  restoreEnv('TB_TIMEOUT_MINUTES', savedTimeoutMinutes);
   vi.resetModules();
 });
 
@@ -31,10 +33,12 @@ afterEach(() => {
 async function configFor(
   runnerEnvironment: string | undefined,
   maxForks?: string,
+  timeoutMinutes?: string,
 ) {
   vi.resetModules();
   restoreEnv('RUNNER_ENVIRONMENT', runnerEnvironment);
   restoreEnv('VITEST_MAX_FORKS', maxForks);
+  restoreEnv('TB_TIMEOUT_MINUTES', timeoutMinutes);
   const { default: config } = await import(
     '../../integration-tests/vitest.config.js'
   );
@@ -80,6 +84,35 @@ describe('integration Vitest config', () => {
     expect(config.test?.poolOptions?.forks).toEqual({
       minForks: 1,
       maxForks: 1,
+    });
+  });
+
+  describe('setup-hook budget', () => {
+    // Setup hooks install extensions with their own 120s inner timeout
+    // (cli/mods-claude-332.test.ts) and wait for terminal readiness. Vitest's
+    // 10s default killed that legitimate setup on a loaded macOS runner
+    // (interactive/mods-band-claude-332.test.ts), and `retry` covers test bodies
+    // only, so the whole file failed with no retry.
+    it('gives setup hooks the same budget as a test body', async () => {
+      const config = await configFor('github-hosted', undefined, '5');
+      expect(config.test?.testTimeout).toBe(300_000);
+      expect(config.test?.hookTimeout).toBe(300_000);
+    });
+
+    it('scales the hook budget with TB_TIMEOUT_MINUTES', async () => {
+      // A hardcoded hookTimeout must turn this red: the knob that prices test
+      // bodies has to price hooks too, or a raised suite budget still kills
+      // setup at the old ceiling.
+      const config = await configFor('github-hosted', undefined, '2');
+      expect(config.test?.testTimeout).toBe(120_000);
+      expect(config.test?.hookTimeout).toBe(120_000);
+    });
+
+    it('covers the largest inner setup budget in the suite', async () => {
+      // Lowering the hook budget below the 120s execFileSync timeout that
+      // setup hooks already pass must turn this red.
+      const config = await configFor('github-hosted');
+      expect(config.test?.hookTimeout).toBeGreaterThanOrEqual(120_000);
     });
   });
 

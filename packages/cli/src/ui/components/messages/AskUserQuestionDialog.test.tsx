@@ -12,7 +12,7 @@ import {
   formatStructuredAnswerDisplay,
 } from './AskUserQuestionDialog.js';
 import type { ToolAskUserQuestionConfirmationDetails } from '@qwen-code/qwen-code-core';
-import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { renderWithProviders } from '../../../test-utils/render.js';
 import { setLanguageAsync } from '../../../i18n/index.js';
 import stripAnsi from 'strip-ansi';

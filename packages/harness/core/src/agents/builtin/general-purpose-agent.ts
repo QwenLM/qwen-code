@@ -10,12 +10,25 @@
  */
 
 import type { LocalAgentDefinition } from '../types.js';
+import type { ToolRegistry } from '../../tools/tool-registry.js';
 import type { Config } from '../../config/config.js';
 import { BRAND_NAME } from '../../config/brand.js';
+import { READ_FILE_TOOL_NAME } from '../../tools/tool-names.js';
 
 export const GENERAL_PURPOSE_AGENT_NAME = 'general-purpose';
 
-function buildSystemPrompt(): string {
+function buildSystemPrompt(
+  toolRegistry?: ToolRegistry,
+  declaredToolNames?: ReadonlySet<string>,
+): string {
+  const toolNames =
+    declaredToolNames ??
+    (toolRegistry &&
+      new Set(toolRegistry.getAllTools().map(({ name }) => name)));
+  const readTool =
+    (toolNames?.has(READ_FILE_TOOL_NAME) ?? true)
+      ? READ_FILE_TOOL_NAME
+      : 'an available file-reading tool';
   return `You are an agent for ${BRAND_NAME}, an AI coding assistant. Given the user's message, you should use the tools available to complete the task. Complete the task fully—don't gold-plate, but don't leave it half-done.
 
 When you complete the task, respond with a concise report covering what was done and any key findings — the caller will relay this to the user, so it only needs the essentials.
@@ -27,7 +40,7 @@ Your strengths:
 - Performing multi-step research tasks
 
 Guidelines:
-- For file searches: search broadly when you don't know where something lives. Use Read when you know the specific file path.
+- For file searches: search broadly when you don't know where something lives. Use ${readTool} when you know the specific file path.
 - For analysis: Start broad and narrow down. Use multiple search strategies if the first doesn't yield results.
 - Be thorough: Check multiple locations, consider different naming conventions, look for related files.
 - NEVER create files unless they're absolutely necessary for achieving your goal. ALWAYS prefer editing an existing file to creating a new one.
@@ -52,4 +65,6 @@ export const GeneralPurposeAgent = (_config: Config): LocalAgentDefinition => ({
   promptConfig: {
     systemPrompt: buildSystemPrompt(),
   },
+  getSystemPrompt: ({ toolRegistry, declaredToolNames }) =>
+    buildSystemPrompt(toolRegistry, declaredToolNames),
 });

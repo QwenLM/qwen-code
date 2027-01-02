@@ -6,7 +6,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 
 let script: string;
 let styles: string;
@@ -79,7 +79,7 @@ async function expectFixedFrame(page: Page) {
 }
 
 for (const width of [320, 900]) {
-  test(`expanded report keeps entries, pagination and copy reachable at ${width}px @smoke`, async ({
+  test(`expanded report keeps entries, pagination and copy reachable at ${width}px`, async ({
     page,
   }) => {
     await openReport(page, width);
@@ -118,7 +118,7 @@ for (const width of [320, 900]) {
     await expectFixedFrame(page);
   });
 
-  test(`expanded report keeps diagnostics and fragment pagination reachable at ${width}px @smoke`, async ({
+  test(`expanded report keeps diagnostics and fragment pagination reachable at ${width}px`, async ({
     page,
   }) => {
     await openReport(page, width);

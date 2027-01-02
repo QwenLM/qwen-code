@@ -162,6 +162,8 @@ qwen daemon stop
 
 By default, the daemon listens on loopback without bearer authentication; any local process that can reach it can use the full API, including code execution. On shared or untrusted hosts, set `QWEN_SERVER_TOKEN` and use `--require-auth`. See the [Daemon guide](./docs/users/qwen-serve.md) for workspaces, authentication, remote access, and the API.
 
+[Use Qwen Code on a phone or tablet](./docs/users/qwen-serve-mobile.md) to pair over Wi-Fi and add the Web Shell to your home screen.
+
 ## Capabilities
 
 Qwen Code ships with a complete agent harness — multi-agent orchestration, persistent memory, and deep extensibility, all built in.

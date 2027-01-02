@@ -16,7 +16,8 @@ import {
   type MouseEvent,
   type MouseTracking,
 } from '../utils/mouse.js';
-import { useKeypressContext } from '../contexts/KeypressContext.js';
+import { registerCleanup } from '../../utils/cleanup.js';
+import { useOptionalKeypressContext } from '../contexts/KeypressContext.js';
 import { SettingsContext } from '../contexts/SettingsContext.js';
 import { useVirtualViewport } from '../contexts/VirtualViewportContext.js';
 import { useMouseTrackingEnabled } from './use-mouse-tracking-enabled.js';
@@ -74,11 +75,19 @@ function reconcileMouseMode(
   entry.active = desired;
 }
 
+let unregisterExitCleanup: (() => void) | null = null;
+
 const disableAllMouseModes = () => {
   for (const [stdout, entry] of mouseModeRefs) {
-    if (entry.active) disableMouseEvents(stdout, entry.active);
+    if (entry.active) {
+      disableMouseEvents(stdout, entry.active);
+      entry.active = null;
+    }
   }
   mouseModeRefs.clear();
+  unregisterExitCleanup?.();
+  unregisterExitCleanup = null;
+  process.removeListener('exit', disableAllMouseModes);
 };
 
 function acquireMouseMode(
@@ -89,6 +98,9 @@ function acquireMouseMode(
   if (!entry) {
     if (mouseModeRefs.size === 0) {
       process.on('exit', disableAllMouseModes);
+      unregisterExitCleanup = registerCleanup(disableAllMouseModes, {
+        first: true,
+      });
     }
     entry = { button: 0, any: 0, active: null };
     mouseModeRefs.set(stdout, entry);
@@ -110,6 +122,8 @@ function releaseMouseMode(
   if (entry.button === 0 && entry.any === 0) {
     mouseModeRefs.delete(stdout);
     if (mouseModeRefs.size === 0) {
+      unregisterExitCleanup?.();
+      unregisterExitCleanup = null;
       process.removeListener('exit', disableAllMouseModes);
     }
   }
@@ -141,7 +155,9 @@ export function useMouseEvents(
 ): void {
   const { isRawModeSupported } = useStdin();
   const { stdout } = useStdout();
-  const { subscribeMouse, unsubscribeMouse } = useKeypressContext();
+  const keypressContext = useOptionalKeypressContext?.();
+  const subscribeMouse = keypressContext?.subscribeMouse;
+  const unsubscribeMouse = keypressContext?.unsubscribeMouse;
 
   // VP gate: enabling SGR mouse tracking (?1002h) makes the host terminal stop
   // doing native scrollback on the wheel. That is only acceptable when the app
@@ -153,7 +169,7 @@ export function useMouseEvents(
   // pass `bypassVpGate` to opt in. This keeps the non-VP main screen scrollable
   // no matter how many click/hover subscribers are added later.
   const settings = useContext(SettingsContext);
-  const isVpMode = useVirtualViewport(settings?.merged.ui?.useTerminalBuffer);
+  const isVpMode = useVirtualViewport(settings?.merged?.ui?.useTerminalBuffer);
   const vpGateOpen = isVpMode || bypassVpGate;
 
   const handlerRef = useRef(handler);
@@ -172,6 +188,7 @@ export function useMouseEvents(
   // `process.stdout.isTTY` convention so the non-TTY fallback stays byte-clean.
   const enabled =
     isActive &&
+    Boolean(subscribeMouse && unsubscribeMouse) &&
     isRawModeSupported &&
     vpGateOpen &&
     mouseTrackingEnabled &&
@@ -199,7 +216,7 @@ export function useMouseEvents(
   }, []);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !subscribeMouse || !unsubscribeMouse) return;
 
     subscribeMouse(mouseCallback);
     return () => unsubscribeMouse(mouseCallback);

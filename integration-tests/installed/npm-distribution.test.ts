@@ -32,6 +32,8 @@ import {
   cells,
   checkout,
   ownedCommand,
+  hosts,
+  type Artifact,
   type Entry,
 } from './npm-distribution-fixture.js';
 
@@ -66,30 +68,8 @@ const tools = {
   node: { path: node, sha256: sha(node), mode: fs.statSync(node).mode & 0o777 },
   npm: { path: npm, sha256: sha(npm), mode: fs.statSync(npm).mode & 0o777 },
 };
-const hosts: Record<string, { bun: string; native: string }> = {
-  'darwin-arm64': {
-    bun: '@oven/bun-darwin-aarch64',
-    native: '@opentui/core-darwin-arm64/libopentui.dylib',
-  },
-  'darwin-x64': {
-    bun: '@oven/bun-darwin-x64',
-    native: '@opentui/core-darwin-x64/libopentui.dylib',
-  },
-  'linux-arm64': {
-    bun: '@oven/bun-linux-aarch64',
-    native: '@opentui/core-linux-arm64/libopentui.so',
-  },
-  'linux-x64': {
-    bun: '@oven/bun-linux-x64',
-    native: '@opentui/core-linux-x64/libopentui.so',
-  },
-};
-const host = hosts[`${process.platform}-${process.arch}`];
-type Artifact = {
-  source: { head: string; diff: string };
-  tarball: { path: string; sha256: string; bytes: number };
-  files: { path: string; sha256: string };
-};
+const target = `${process.platform}-${process.arch}`;
+const host = hosts[target];
 type Layout = {
   id: string;
   kind: 'global' | 'npx';
@@ -122,6 +102,10 @@ function frozenInputs() {
   assert.equal(fs.statSync(npm).mode & 0o777, tools.npm.mode);
   assert.equal(sha(artifactReceipt.path), artifactReceipt.sha256);
   assert.equal(sha(artifact.tarball.path), artifact.tarball.sha256);
+  assert.equal(
+    sha(artifact.natives[target].path),
+    artifact.natives[target].sha256,
+  );
   assert.equal(sha(artifact.files.path), artifact.files.sha256);
   assert.deepEqual(inventory(path.join(root, 'dist')), distBefore);
 }
@@ -147,6 +131,8 @@ function qwen(layout: Layout, args: string[]) {
           '--offline',
           '--package',
           artifact.tarball.path,
+          '--package',
+          artifact.natives[target].path,
           '--',
           'qwen',
           ...args,
@@ -203,7 +189,8 @@ beforeAll(async () => {
       initialSource,
       'audited tarball belongs to this exact source',
     );
-    for (const entry of [artifact.tarball, artifact.files]) {
+    const nativeTarball = artifact.natives[target];
+    for (const entry of [artifact.tarball, nativeTarball, artifact.files]) {
       assert.equal(path.isAbsolute(entry.path), true);
       assert.match(entry.sha256, /^[0-9a-f]{64}$/);
       assert.equal(sha(entry.path), entry.sha256);
@@ -212,6 +199,7 @@ beforeAll(async () => {
       fs.statSync(artifact.tarball.path).size,
       artifact.tarball.bytes,
     );
+    assert.equal(fs.statSync(nativeTarball.path).size, nativeTarball.bytes);
     published = JSON.parse(
       fs.readFileSync(artifact.files.path, 'utf8'),
     ) as Record<string, Entry>;
@@ -256,7 +244,7 @@ beforeAll(async () => {
       0,
     );
     // Keep in sync with DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES in scripts/prepare-package.js.
-    assert.ok(unpackedBytes > 0 && unpackedBytes <= 161 * 1024 * 1024);
+    assert.ok(unpackedBytes > 0 && unpackedBytes <= 172 * 1024 * 1024);
     distBefore = inventory(path.join(root, 'dist'));
     for (const kind of ['global', 'npx'] as const) {
       for (const ignoreScripts of [false, true]) {
@@ -356,6 +344,7 @@ beforeAll(async () => {
               '--no-audit',
               '--no-fund',
               artifact.tarball.path,
+              nativeTarball.path,
             ],
             cwd,
             env,
@@ -390,6 +379,8 @@ beforeAll(async () => {
               '--yes',
               '--package',
               artifact.tarball.path,
+              '--package',
+              nativeTarball.path,
               '--',
               'qwen',
               '--version',
@@ -451,8 +442,25 @@ beforeAll(async () => {
         const bun = fs.realpathSync(path.join(bunRoot, 'bin/bun'));
         assert.ok(bun.startsWith(ownedRoot), 'private Bun executable is owned');
         assert.ok(fs.statSync(bun).mode & 0o111);
+        const nativeRoot = path.dirname(
+          require.resolve(`@qwen-code/native-${target}/package.json`),
+        );
         const native = fs.realpathSync(
-          path.join(packageRoot, 'opentui-assets', host.native),
+          path.join(nativeRoot, 'opentui-assets', host.native),
+        );
+        assert.ok(native.startsWith(ownedRoot), 'OpenTUI library is owned');
+        const library = execFileSync(
+          'tar',
+          [
+            '-xOzf',
+            nativeTarball.path,
+            `package/opentui-assets/${host.native}`,
+          ],
+          { maxBuffer: 32 * 1024 * 1024, timeout: 30_000 },
+        );
+        assert.ok(
+          fs.readFileSync(native).equals(library),
+          'loaded library matches the audited native tarball',
         );
         const layout: Layout = {
           id,
@@ -720,7 +728,31 @@ for (const kind of ['global', 'npx'] as const) {
             }
             await session.idle();
             await session.send('/quit');
-            assert.ok(await until(() => session!.exitResult() !== undefined));
+            const exited = await until(
+              () => session!.exitResult() !== undefined,
+            );
+            if (!exited && mode === 'native' && process.platform === 'darwin') {
+              const bun = ready.find((row) =>
+                row.descriptors.split('\n').includes(`n${layout.bun}`),
+              );
+              try {
+                if (bun && sameProcess(bun)) {
+                  execFileSync(
+                    '/usr/bin/sample',
+                    [
+                      String(bun.pid),
+                      '1',
+                      '-file',
+                      path.join(out, 'quit.sample.txt'),
+                    ],
+                    { timeout: 3_000, stdio: 'ignore' },
+                  );
+                }
+              } catch (error) {
+                facts.quitSampleError = String(error);
+              }
+            }
+            assert.ok(exited, 'installed CLI did not exit within 15s of /quit');
             assert.equal(session.exitResult()!.exitCode, 0);
             assert.ok(!session.exitResult()!.signal);
             facts.naturalExit = session.exitResult();

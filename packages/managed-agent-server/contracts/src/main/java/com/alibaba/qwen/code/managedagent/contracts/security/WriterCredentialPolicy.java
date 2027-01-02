@@ -22,6 +22,7 @@ import java.util.Base64;
 public class WriterCredentialPolicy {
     private static final String TOKEN_PREFIX = "qwt1_";
     private static final String PLACEMENT_PREFIX = "qwp1_";
+    private static final String SESSION_IMPORT_PREFIX = "qit1_";
     private static final int MIN_BINDING_KEY_BYTES = 32;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final WriterCredentialPolicy UNBOUND =
@@ -125,6 +126,35 @@ public class WriterCredentialPolicy {
     /** A client-files registration token, derived in the same way from the nonce its registration body carries. */
     public String clientFilesToken(String tenantId, String sessionId, String serverId, String nonce) {
         return bodyToken("qwen-managed-client-files/v1", tenantId, sessionId, serverId, nonce);
+    }
+
+    /**
+     * Operation- and generation-bound bearer token for internal Session import callbacks.
+     * Returns {@code null} when no binding key is configured (loopback/unbound deployments).
+     */
+    public String sessionImportToken(String tenantId, String importId, long claimGeneration) {
+        if (!isBound()) {
+            return null;
+        }
+        if (StringUtils.isBlank(tenantId) || StringUtils.isBlank(importId) || claimGeneration < 1) {
+            throw new IllegalArgumentException(
+                    "Session import token requires tenantId, importId, and positive claimGeneration.");
+        }
+        return SESSION_IMPORT_PREFIX + bodyToken(
+                "qwen-managed-session-import/v1", tenantId, importId, Long.toString(claimGeneration));
+    }
+
+    /** Verifies a presented bearer token against the claim-derived Session import credential. */
+    public void requireSessionImportToken(String tenantId, String importId, long claimGeneration, String token) {
+        if (!isBound()) {
+            return;
+        }
+        if (StringUtils.isBlank(tenantId) || StringUtils.isBlank(importId) || claimGeneration < 1
+                || StringUtils.isBlank(token)
+                || !same(sessionImportToken(tenantId, importId, claimGeneration), token)) {
+            throw new ManagedAgentException(403, "import_credential_invalid",
+                    "The Session import credential is not valid for this claim.");
+        }
     }
 
     private String bodyToken(String purpose, String... parts) {

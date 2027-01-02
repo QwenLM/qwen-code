@@ -23,6 +23,7 @@ import {
   sanitizeFilenameComponent,
 } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import { serializeWorkflowSnapshot } from '@qwen-code/acp-bridge/workflowHistory';
+import { sameSessionId } from '@qwen-code/qwen-code-core/utils/session-id.js';
 import {
   nextCronJobFireMs,
   type CronJob,
@@ -127,6 +128,7 @@ function serializeAgentTask(
     ...optionalField('endTime', entry.endTime),
     ...optionalField('subagentType', entry.subagentType),
     isBackgrounded: entry.isBackgrounded,
+    isIdle: false,
     // Nested-agent lineage for client-side tree rendering. AgentTask uses
     // `null` parentAgentId for top-level launches — normalize to absent.
     ...optionalField('parentAgentId', entry.parentAgentId ?? undefined),
@@ -162,13 +164,15 @@ export function serializeShellTask(
     | 'cwd'
     | 'pid'
     | 'exitCode'
+    | 'signal'
     | 'error'
     | 'toolUseId'
-  >,
+  > & { truncatedIds?: readonly string[] },
   now: number,
 ): ServeSessionShellTaskStatus {
   return {
     kind: 'shell',
+    isBackgrounded: true,
     id: entry.id,
     label: entry.description || entry.command,
     description: entry.description,
@@ -181,15 +185,21 @@ export function serializeShellTask(
     ...optionalField('endTime', entry.endTime),
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
+    ...optionalField('signal', entry.signal),
     ...optionalField('error', entry.error),
-    ...optionalField('toolUseId', entry.toolUseId),
+    ...optionalField(
+      'toolUseId',
+      entry.truncatedIds?.includes('toolUseId') ? undefined : entry.toolUseId,
+    ),
   };
 }
 
 function serializeMonitorTask(
   entry: MonitorTask,
   now: number,
+  includeRecentEvents: boolean,
 ): ServeSessionMonitorTaskStatus {
+  const shouldIncludeEvents = includeRecentEvents || entry.status === 'running';
   return {
     kind: 'monitor',
     id: entry.id,
@@ -202,6 +212,20 @@ function serializeMonitorTask(
     eventCount: entry.eventCount,
     lastEventTime: entry.lastEventTime,
     droppedLines: entry.droppedLines,
+    ...optionalField('cwd', entry.cwd),
+    ...optionalField('maxEvents', entry.maxEvents),
+    ...optionalField('idleTimeoutMs', entry.idleTimeoutMs),
+    ...optionalField('source', entry.source),
+    ...(shouldIncludeEvents &&
+    entry.recentEvents &&
+    entry.recentEvents.length > 0
+      ? {
+          recentEvents: entry.recentEvents.map((ev) => ({
+            at: ev.at,
+            line: ev.line,
+          })),
+        }
+      : {}),
     ...optionalField('endTime', entry.endTime),
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
@@ -223,10 +247,17 @@ function plannedPhases(
 function serializeWorkflowTask(
   entry: WorkflowTask,
   now: number,
+  sessionId: string,
 ): ServeSessionWorkflowTaskStatus {
   return {
     kind: 'workflow',
     id: entry.runId,
+    ...(sameSessionId(entry.parentSessionId, sessionId) &&
+    entry.status === 'completed' &&
+    !entry.workflowName &&
+    entry.script?.trim()
+      ? { captureAvailable: true as const }
+      : {}),
     ...optionalField('parentSessionId', entry.parentSessionId),
     ...optionalField('toolUseId', entry.toolUseId),
     ...optionalField('workflowName', entry.workflowName),
@@ -306,9 +337,10 @@ export function buildSessionTasksStatus(
   config: Config,
   now = Date.now(),
   workflowHistory: readonly WorkflowSnapshot[] = [],
-  options: { includeWorkflows?: boolean } = {},
+  options: { includeWorkflows?: boolean; includeMonitorEvents?: boolean } = {},
 ): ServeSessionTasksStatus {
   const includeWorkflows = options.includeWorkflows === true;
+  const includeMonitorEvents = options.includeMonitorEvents === true;
   const workflowTasks = includeWorkflows
     ? config.getWorkflowRunRegistry().list()
     : [];
@@ -327,14 +359,16 @@ export function buildSessionTasksStatus(
     ...config
       .getMonitorRegistry()
       .getAll()
-      .map((entry) => serializeMonitorTask(entry, now)),
+      .map((entry) => serializeMonitorTask(entry, now, includeMonitorEvents)),
     ...(includeWorkflows
-      ? workflowTasks.map((entry) => serializeWorkflowTask(entry, now))
+      ? workflowTasks.map((entry) =>
+          serializeWorkflowTask(entry, now, sessionId),
+        )
       : []),
     ...(includeWorkflows
       ? workflowHistory
           .filter((snapshot) => !inMemoryWorkflowIds.has(snapshot.runId))
-          .map(serializeWorkflowSnapshot)
+          .map((snapshot) => serializeWorkflowSnapshot(snapshot, sessionId))
       : []),
   ].sort((a, b) => a.startTime - b.startTime);
 
@@ -350,11 +384,17 @@ export function buildSessionTasksStatus(
     )
     .sort((a, b) => a.createdAt - b.createdAt);
 
+  const videoTasks = config.getVideoTaskManager?.().list();
+  const startingWorkflowRunIds = includeWorkflows
+    ? (config.getWorkflowRunRegistry().listStartingBackgroundRunIds?.() ?? [])
+    : [];
   return {
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     now,
     tasks,
+    ...(videoTasks?.length ? { videoTasks } : {}),
+    ...(startingWorkflowRunIds.length ? { startingWorkflowRunIds } : {}),
     scheduledTasks,
   };
 }

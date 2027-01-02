@@ -8,13 +8,14 @@ import type React from 'react';
 import { useCallback } from 'react';
 import { Box, Text } from 'ink';
 import { theme } from '../semantic-colors.js';
-import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { reasoningEffortsForCapability } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { RadioButtonSelect } from './shared/RadioButtonSelect.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { t } from '../../i18n/index.js';
 import type { SubscriptionThinkingStrength } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { formatReasoningEffortBudget } from '../../utils/reasoning-display.js';
+import type { ModelReasoningConfiguration } from '../../acp-integration/model-configuration.js';
 
 interface EffortDialogProps {
   /** Callback when a tier is chosen; `undefined` means the dialog was cancelled. */
@@ -22,39 +23,71 @@ interface EffortDialogProps {
 
   /** The currently active effort, used to pre-select the list. */
   currentEffort?: ReasoningEffort;
-  efforts?: readonly ReasoningEffort[];
+  effortNote?: string;
+  reasoning?: ModelReasoningConfiguration;
   thinkingStrength?: SubscriptionThinkingStrength;
 }
 
-export const EFFORT_DESCRIPTIONS: Record<ReasoningEffort, string> = {
+const EFFORT_DESCRIPTIONS: Record<ReasoningEffort, string> = {
   low: 'Fastest and cheapest; least reasoning.',
   medium: 'Balanced speed, cost, and reasoning.',
-  high: 'Default — strong reasoning for hard tasks.',
+  high: 'Strong reasoning for hard tasks.',
   xhigh: 'Extended reasoning for agentic/coding work.',
   max: 'Maximum reasoning; highest cost and latency.',
 };
 
-export function EffortDialog({
-  onSelect,
-  currentEffort,
-  efforts = REASONING_EFFORT_TIERS,
-  thinkingStrength,
-}: EffortDialogProps): React.JSX.Element {
-  const items = efforts.map((tier) => {
+export function buildEffortPicker(
+  currentEffort?: ReasoningEffort,
+  reasoning?: ModelReasoningConfiguration,
+  thinkingStrength?: SubscriptionThinkingStrength,
+  effortNote?: string,
+) {
+  const defaultEffort = reasoning?.toggleOnly
+    ? undefined
+    : reasoning?.defaultEffort;
+  const tiers = reasoningEffortsForCapability(reasoning);
+  const items = tiers.map((tier) => {
     const budget = formatReasoningEffortBudget(tier, thinkingStrength);
+    const marker = tier === defaultEffort ? `${t('Default')} — ` : '';
     return {
-      label: `${tier} — ${t(EFFORT_DESCRIPTIONS[tier])}${budget ? ` (${budget})` : ''}`,
+      label: `${tier} — ${marker}${t(EFFORT_DESCRIPTIONS[tier])}${budget ? ` (${budget})` : ''}`,
       value: tier,
       key: tier,
     };
   });
+  const configuredIndex = currentEffort ? tiers.indexOf(currentEffort) : -1;
+  const defaultIndex = defaultEffort ? tiers.indexOf(defaultEffort) : -1;
+  return {
+    items,
+    initialIndex:
+      configuredIndex >= 0 ? configuredIndex : Math.max(0, defaultIndex),
+    noteText: !items.length
+      ? t('The current model does not expose reasoning effort tiers.')
+      : (effortNote ??
+        (configuredIndex >= 0
+          ? undefined
+          : currentEffort
+            ? t(
+                '{{effort}} is not available for this model — using the model/provider default.',
+                { effort: currentEffort },
+              )
+            : t('No effort configured — using the model/provider default.'))),
+  };
+}
 
-  // Pre-select only a tier this model actually exposes. An unset effort starts
-  // at the top rather than highlighting 'high', as does an unsupported
-  // fallback tier — either way the cursor must not read as "this tier is
-  // current", or a bare Enter silently overwrites the stored value with it.
-  const configuredIndex = currentEffort ? efforts.indexOf(currentEffort) : -1;
-  const initialIndex = Math.max(0, configuredIndex);
+export function EffortDialog({
+  onSelect,
+  currentEffort,
+  effortNote,
+  reasoning,
+  thinkingStrength,
+}: EffortDialogProps): React.JSX.Element {
+  const { items, initialIndex, noteText } = buildEffortPicker(
+    currentEffort,
+    reasoning,
+    thinkingStrength,
+    effortNote,
+  );
 
   const handleSelect = useCallback(
     (effort: ReasoningEffort) => {
@@ -88,28 +121,27 @@ export function EffortDialog({
         </Text>
       </Text>
       <Box height={1} />
-      <RadioButtonSelect
-        items={items}
-        initialIndex={initialIndex}
-        onSelect={handleSelect}
-        isFocused
-        showNumbers
-      />
-      {configuredIndex === -1 && (
+      {items.length > 0 && (
+        <RadioButtonSelect
+          items={items}
+          initialIndex={initialIndex}
+          onSelect={handleSelect}
+          isFocused
+          showNumbers
+        />
+      )}
+      {noteText && (
         <Box marginTop={1}>
           <Text color={theme.text.secondary} wrap="truncate">
-            {currentEffort
-              ? t(
-                  '{{effort}} is not available for this model — using the model/provider default.',
-                  { effort: currentEffort },
-                )
-              : t('No effort configured — using the model/provider default.')}
+            {noteText}
           </Text>
         </Box>
       )}
       <Box marginTop={1}>
         <Text color={theme.text.secondary} wrap="truncate">
-          {t('(Use Enter to select, Esc to cancel)')}
+          {items.length
+            ? t('(Use Enter to select, Esc to cancel)')
+            : t('Esc to cancel')}
         </Text>
       </Box>
     </Box>

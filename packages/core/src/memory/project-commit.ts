@@ -26,7 +26,7 @@ const pending = new Map<string, Promise<unknown>>();
 const debugLogger = createDebugLogger('PROJECT_MEMORY_COMMIT');
 const EMPTY_CURSOR_TIMESTAMP = new Date(0).toISOString();
 
-async function trustedStateDirectory(
+export async function trustedStateDirectory(
   root: string,
   create: boolean,
   owner?: ProjectMemoryOwner,
@@ -46,7 +46,7 @@ async function trustedStateDirectory(
   return resolved;
 }
 
-async function readStateFile(file: string): Promise<Buffer> {
+export async function readStateFile(file: string): Promise<Buffer> {
   const handle = await openNoFollow(file, { nonBlocking: true });
   try {
     if (!(await handle.stat()).isFile()) {

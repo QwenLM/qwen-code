@@ -11,7 +11,7 @@ import type { Config, EditorType } from '@qwen-code/qwen-code-core';
 import {
   allowEditorTypeInSandbox,
   checkHasEditorType,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/editor.js';
 
 interface UseEditorSettingsReturn {
   isEditorDialogOpen: boolean;

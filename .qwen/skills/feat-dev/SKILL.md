@@ -1,9 +1,6 @@
 ---
 name: feat-dev
-description: End-to-end workflow for implementing a non-trivial qwen-code
-  feature. Covers requirements investigation, design, E2E test planning,
-  baseline dry-run, implementation, verification, self-audit, code review,
-  and iteration.
+description: Design, implement, test and review non-trivial Qwen Code features.
 ---
 
 # Feature Development Workflow

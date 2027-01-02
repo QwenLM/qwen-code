@@ -16,13 +16,19 @@ import * as path from 'node:path';
 import type { Config } from '../config/config.js';
 import type { PermissionCheckContext } from '../permissions/types.js';
 import type { PermissionManager } from '../permissions/permission-manager.js';
+import { ToolNames } from '../tools/tool-names.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationPayload,
 } from '../tools/tools.js';
 import { ToolConfirmationOutcome } from '../tools/tools.js';
-import { buildPermissionRules } from '../permissions/rule-parser.js';
+import {
+  buildPermissionRules,
+  normalizeDomainHostname,
+  resolveToolName,
+} from '../permissions/rule-parser.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { resolvePath } from '../utils/paths.js';
 
 const debugLogger = createDebugLogger('PERMISSIONS');
 
@@ -68,16 +74,23 @@ export function buildPermissionCheckContext(
     filePath = toolParams['notebook_path'];
   }
   if (filePath === undefined && typeof toolParams['path'] === 'string') {
-    // LS uses absolute paths; grep/glob may be relative to targetDir.
-    filePath = path.isAbsolute(toolParams['path'])
-      ? toolParams['path']
-      : path.resolve(targetDir, toolParams['path']);
+    const name = resolveToolName(toolName);
+    const root = toolParams['path'];
+    filePath =
+      !mcpIdentity && (name === ToolNames.GREP || name === ToolNames.GLOB)
+        ? resolvePath(targetDir, root)
+        : path.isAbsolute(root)
+          ? root
+          : path.resolve(targetDir, root);
   }
 
   let domain: string | undefined;
   if (typeof toolParams['url'] === 'string') {
     try {
-      domain = new URL(toolParams['url']).hostname;
+      const normalizedDomain = normalizeDomainHostname(
+        new URL(toolParams['url']).hostname,
+      );
+      domain = normalizedDomain || undefined;
     } catch {
       // malformed URL — leave domain undefined
     }
@@ -121,6 +134,11 @@ export interface PermissionEvalResult {
    * higher-priority ask rule.
    */
   pmForcedAsk: boolean;
+  /**
+   * `true` when an explicit `allow` rule matched in PermissionManager (as
+   * opposed to a tool's intrinsic or read-only default `'allow'`).
+   */
+  pmExplicitAllow?: boolean;
 }
 
 /**
@@ -136,6 +154,7 @@ export async function evaluatePermissionRules(
 ): Promise<PermissionEvalResult> {
   let finalPermission = defaultPermission;
   let pmForcedAsk = false;
+  let pmExplicitAllow = false;
 
   if (pm && defaultPermission !== 'deny') {
     if (pm.hasRelevantRules(pmCtx)) {
@@ -146,12 +165,19 @@ export async function evaluatePermissionRules(
         // because ask has higher priority. Hide "Always allow" options.
         if (pmDecision === 'ask' && pm.hasMatchingAskRule(pmCtx)) {
           pmForcedAsk = true;
+        } else if (
+          pmDecision === 'allow' &&
+          (await pm.hasMatchingAllowRule?.(pmCtx))
+        ) {
+          pmExplicitAllow = true;
         }
       }
     }
   }
 
-  return { finalPermission, pmForcedAsk };
+  return pmExplicitAllow
+    ? { finalPermission, pmForcedAsk, pmExplicitAllow: true }
+    : { finalPermission, pmForcedAsk };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -226,6 +252,15 @@ export async function persistPermissionOutcome(
 
   const scope =
     outcome === ToolConfirmationOutcome.ProceedAlwaysUser ? 'user' : 'project';
+
+  // A legacy client can still submit an always-allow payload for a one-time prompt.
+  if (
+    (confirmationDetails.type === 'info' ||
+      confirmationDetails.hideAlwaysAllow) &&
+    confirmationDetails.permissionRules?.length === 0
+  ) {
+    return;
+  }
 
   // Read permissionRules from the stored confirmation details first,
   // falling back to payload for backward compatibility.

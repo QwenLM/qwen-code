@@ -5,7 +5,10 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { isInternalPromptId } from './internalPromptIds.js';
+import {
+  isAuxiliaryTimingPromptId,
+  isInternalPromptId,
+} from './internalPromptIds.js';
 
 describe('isInternalPromptId', () => {
   it('returns true for prompt_suggestion', () => {
@@ -46,5 +49,23 @@ describe('isInternalPromptId', () => {
   it('returns false for ids that contain but do not start with side-query:', () => {
     expect(isInternalPromptId('my-side-query:test')).toBe(false);
     expect(isInternalPromptId(' side-query:leading-space')).toBe(false);
+  });
+});
+
+describe('isAuxiliaryTimingPromptId', () => {
+  it('includes internal prompt ids plus generation: and compress- prefixes', () => {
+    expect(isAuxiliaryTimingPromptId('prompt_suggestion')).toBe(true);
+    expect(isAuxiliaryTimingPromptId('side-query:chat-compression')).toBe(true);
+    expect(isAuxiliaryTimingPromptId('generation:req-1')).toBe(true);
+    expect(isAuxiliaryTimingPromptId('compress-1700000000000')).toBe(true);
+    expect(isAuxiliaryTimingPromptId('compress-fast')).toBe(true);
+  });
+
+  it('keeps normal conversation prompt ids timed', () => {
+    expect(isAuxiliaryTimingPromptId(undefined)).toBe(false);
+    expect(isAuxiliaryTimingPromptId('')).toBe(false);
+    expect(isAuxiliaryTimingPromptId('user_query')).toBe(false);
+    expect(isAuxiliaryTimingPromptId('session-1########1')).toBe(false);
+    expect(isAuxiliaryTimingPromptId('my-compress-turn')).toBe(false);
   });
 });

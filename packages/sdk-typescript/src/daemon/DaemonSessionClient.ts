@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isChannelWorkerClientIdHint } from '@qwen-code/acp-bridge/channelWorkerClientId';
 import type { DaemonClient } from './DaemonClient.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import {
@@ -21,6 +22,8 @@ import {
   type WorktreeResetSessionRequest,
 } from './DaemonClient.js';
 import { parseDaemonBackgroundTurn } from './types.js';
+import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
+import type { DaemonFollowupSuggestionData } from './events.js';
 import type {
   DaemonBackgroundTurn,
   DaemonForkSessionResult,
@@ -38,12 +41,15 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
   DaemonSessionGenerationEvent,
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -61,6 +67,7 @@ import type {
   DaemonSessionSummary,
   DaemonShellCommandResult,
   DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
   SessionSourceInput,
@@ -75,20 +82,30 @@ import type {
   DaemonSessionCancelableTaskKind,
   DaemonSessionTaskRuntimeStatus,
   DaemonSessionTasksStatus,
-  DaemonSessionWorkflowTaskStatus,
   DaemonWorkflowActionInput,
   DaemonSessionWorkflowTasksStatus,
   DaemonSessionSavedWorkflowStatus,
   HeartbeatResult,
   GoalControlRequest,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
+  DaemonSessionSwarmQuery,
+  DaemonSessionSwarmResponse,
+  DaemonSessionSwarmActivateRequest,
+  DaemonSessionSwarmStopResponse,
+  DaemonSessionSwarmPostRequest,
+  DaemonSessionSwarmPostResponse,
+  DaemonSessionSwarmDirectRequest,
+  DaemonSessionSwarmDirectResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
   RateSessionTurnResult,
   SetModelResult,
   SessionMetadataResult,
-  DaemonSessionPrInfo,
 } from './types.js';
 import type {
   CreateStandaloneSessionOptions,
@@ -163,6 +180,8 @@ export interface DaemonSessionClientOptions {
   replayDegraded?: boolean;
   /** Restored artifact snapshot embedded in the load/resume response. */
   restoredArtifacts?: DaemonSessionArtifact[];
+  /** Persisted follow-up suggestion embedded in an idle load response. */
+  restoredFollowupSuggestion?: DaemonFollowupSuggestionData;
   /**
    * Local per-session prompt cap. The counter is shared with the parent
    * `DaemonClient`; other session clients using the same parent instance
@@ -170,6 +189,8 @@ export interface DaemonSessionClientOptions {
    * the local guard. Server-side admission still applies.
    */
   maxPendingPromptsPerSession?: number | null;
+  /** Worker role hint retained so a client-id heal re-arms the same role. */
+  registrationHint?: string;
 }
 
 export type DaemonSessionRestoreStrategy =
@@ -179,7 +200,7 @@ export type DaemonSessionRestoreStrategy =
 export interface DaemonSessionSubscribeOptions
   extends Omit<
     SubscribeOptions,
-    'clientId' | 'previousSseStreamId' | 'onSseStreamAccepted'
+    'clientId' | 'workspaceCwd' | 'previousSseStreamId' | 'onSseStreamAccepted'
   > {
   /**
    * Reuse this client's last seen SSE event id when `lastEventId` is not
@@ -232,6 +253,7 @@ function createStandaloneRestoredClient(
     lastEventId,
     eventEpoch,
     artifacts,
+    followupSuggestion,
     ...session
   } = restored;
   return new DaemonSessionClient({
@@ -242,6 +264,7 @@ function createStandaloneRestoredClient(
     lastEventId: lastEventId ?? 0,
     eventEpoch,
     restoredArtifacts: artifacts,
+    restoredFollowupSuggestion: followupSuggestion,
     ...(includeReplay
       ? {
           replaySnapshot: {
@@ -313,6 +336,8 @@ export class DaemonSessionClient {
   readonly replayDegraded: boolean;
   /** Restored artifact snapshot from the load/resume response, if embedded. */
   readonly restoredArtifacts?: DaemonSessionArtifact[];
+  /** Persisted follow-up suggestion from an idle load response, if embedded. */
+  readonly restoredFollowupSuggestion?: DaemonFollowupSuggestionData;
   private lastSeenEventId: number | undefined;
   /**
    * Epoch token paired with {@link lastSeenEventId}. Seeded from the
@@ -348,6 +373,7 @@ export class DaemonSessionClient {
     number
   >();
   private nextAttachmentCacheSignalId = 0;
+  private readonly registrationHint?: string;
   private readonly _pendingPrompts = new Map<
     string,
     {
@@ -378,6 +404,7 @@ export class DaemonSessionClient {
     this.replayProjectionWatermark = opts.replayProjectionWatermark;
     this.replayDegraded = opts.replayDegraded ?? false;
     this.restoredArtifacts = opts.restoredArtifacts;
+    this.restoredFollowupSuggestion = opts.restoredFollowupSuggestion;
     this.replaySnapshot = opts.replaySnapshot ?? {
       compactedReplay: [],
       liveJournal: [],
@@ -391,6 +418,7 @@ export class DaemonSessionClient {
       opts.maxPendingPromptsPerSession === undefined
         ? opts.client.maxPendingPromptsPerSession
         : normalizePendingPromptLimit(opts.maxPendingPromptsPerSession);
+    this.registrationHint = workerRegistrationHint(opts.registrationHint);
   }
 
   /** Replays the latest confirmed denial so late subscribers cannot miss it. */
@@ -460,6 +488,7 @@ export class DaemonSessionClient {
       // response; older ones don't — the first subscription then learns it
       // from the `X-Qwen-Event-Epoch` response header.
       eventEpoch: session.eventEpoch,
+      registrationHint: workerRegistrationHint(clientId),
     });
   }
 
@@ -475,7 +504,12 @@ export class DaemonSessionClient {
     clientId?: string,
   ): Promise<DaemonSessionClient> {
     const restored = await client.loadSession(sessionId, req, clientId);
-    return this.fromRestoredSession(client, restored, req.signal);
+    return this.fromRestoredSession(
+      client,
+      restored,
+      req.signal,
+      workerRegistrationHint(clientId),
+    );
   }
 
   /**
@@ -506,22 +540,29 @@ export class DaemonSessionClient {
       lastEventId: serverLastEventId ?? 0,
       eventEpoch,
       restoredArtifacts: artifacts,
+      registrationHint: workerRegistrationHint(clientId),
     });
   }
 
   /**
    * Transfer a worktree session's checkout ownership to a fresh replacement
-   * session and return a client bound to the replacement's identity. That
-   * client carries whatever `clientId` the response had: a fresh transfer
-   * mints and registers an owner-style one for the spawn it performs, while
-   * an idempotent resume of a committed transfer returns none. The
+   * session and return a client bound to the replacement's identity. Only a
+   * channel-worker hint is forwarded as `X-Qwen-Client-Id`. A fresh transfer
+   * always mints and registers an owner-style `clientId` for the replacement
+   * and returns that minted id in the body; the hint is not registered itself
+   * (an idempotent resume of a committed transfer returns none). Callers must
+   * also pass `sourceType: 'channel'` in `req` — the route does not inherit
+   * source metadata — for the replacement to be treated as a channel session
+   * and qualify for capacity eviction and idle-TTL reaping.
+   * That client carries whatever minted `clientId` the response had. The
    * registration is not an attachment (the replacement's attach count is
-   * unaffected), but it is a client registration, and a non-empty one is what
-   * holds the daemon's idle cleanup off — so detach a minted id you do not
-   * keep using, or the replacement stays live indefinitely. A registered
-   * attachment still requires the normal restore surface: load or resume the
-   * replacement, passing the minted id to reuse that registration instead of
-   * adding a second one. The replacement is a brand-new conversation; the
+   * unaffected), but a non-empty client registration holds immediate idle
+   * cleanup off, so detach the response's minted id if you do not keep using
+   * it; the idle TTL reaper can still reclaim a channel replacement even with
+   * its pump attached. A registered attachment still requires the normal
+   * restore surface: load or resume the replacement, passing the minted id to
+   * reuse that registration instead of adding a second one. The replacement is
+   * a brand-new conversation; the
    * superseded session keeps its transcript on the daemon and is never
    * restored again (its restore surfaces `worktree_session_superseded`). The
    * existing reattach identity guard applies to the replacement client
@@ -531,8 +572,10 @@ export class DaemonSessionClient {
     client: DaemonClient,
     sessionId: string,
     req: WorktreeResetSessionRequest = {},
+    clientId?: string,
   ): Promise<DaemonSessionClient> {
-    const session = await client.resetWorktreeSession(sessionId, req);
+    const hint = workerRegistrationHint(clientId);
+    const session = await client.resetWorktreeSession(sessionId, req, hint);
     return new DaemonSessionClient({
       client,
       session,
@@ -541,6 +584,7 @@ export class DaemonSessionClient {
       // so events fired during the transfer window are not skipped.
       lastEventId: 0,
       eventEpoch: session.eventEpoch,
+      registrationHint: hint,
     });
   }
 
@@ -560,13 +604,19 @@ export class DaemonSessionClient {
       req,
       clientId,
     );
-    return this.fromRestoredSession(client, restored, req.signal);
+    return this.fromRestoredSession(
+      client,
+      restored,
+      req.signal,
+      workerRegistrationHint(clientId),
+    );
   }
 
   private static async fromRestoredSession(
     client: DaemonClient,
     restored: DaemonRestoredSession,
     signal?: AbortSignal,
+    registrationHint?: string,
   ): Promise<DaemonSessionClient> {
     const replaySnapshotComplete =
       Array.isArray(restored.compactedReplay) &&
@@ -587,6 +637,7 @@ export class DaemonSessionClient {
       lastEventId: serverLastEventId,
       eventEpoch,
       artifacts,
+      followupSuggestion,
       ...session
     } = restored;
     const result = new DaemonSessionClient({
@@ -597,6 +648,7 @@ export class DaemonSessionClient {
       lastEventId: serverLastEventId ?? 0,
       eventEpoch,
       restoredArtifacts: artifacts,
+      restoredFollowupSuggestion: followupSuggestion,
       replaySnapshot: {
         compactedReplay: compactedReplay ?? [],
         liveJournal: liveJournal ?? [],
@@ -612,6 +664,7 @@ export class DaemonSessionClient {
       historyAnchorRecordId,
       replayProjectionWatermark,
       replayDegraded,
+      ...(registrationHint !== undefined ? { registrationHint } : {}),
     });
     await result.hydrateReplaySnapshot(signal);
     return result;
@@ -701,6 +754,14 @@ export class DaemonSessionClient {
     return this.session.modelApplied;
   }
 
+  get planModeApplied(): DaemonSession['planModeApplied'] {
+    return this.session.planModeApplied;
+  }
+
+  get displayName(): DaemonSession['displayName'] {
+    return this.session.displayName;
+  }
+
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
     return this.session.startupConfigApplied;
   }
@@ -768,6 +829,13 @@ export class DaemonSessionClient {
     signal?: AbortSignal,
   ): Promise<PromptResult> {
     signal?.throwIfAborted();
+    // The shared SSE pump cannot replay a settled turn or distinguish two
+    // waiters for the same ID. Reject before reserving a slot or dispatching.
+    if (req.promptId !== undefined) {
+      throw new Error(
+        'Use submitPrompt() for caller-supplied promptId and reconcile by turn ID',
+      );
+    }
     if (!this.subscriptionActive) {
       return await this.withClientIdSelfHeal(() =>
         this.client.prompt(this.sessionId, req, signal, this.clientId),
@@ -1027,16 +1095,21 @@ export class DaemonSessionClient {
   private async reattach(): Promise<void> {
     if (this.reattaching) return this.reattaching;
     const generatedUiGeneration = ++this.generatedUiReadGeneration;
-    // Send no clientId so the bridge issues a fresh registration rather than
-    // validating the stale one. Keep the original context explicit: workspace
-    // restore resolves by cwd, while standalone restore must use its dedicated
-    // route and never fall back to the primary runtime.
+    // Send no stale issued clientId so the bridge issues a fresh registration;
+    // a retained worker role hint keeps the channel-worker role armed. Keep
+    // the original context explicit: workspace restore resolves by cwd, while
+    // standalone restore must use its dedicated route and never fall back to
+    // the primary runtime.
     const resume =
       this.restoreStrategy.kind === 'standalone'
         ? this.client.resumeStandaloneSession(this.sessionId)
-        : this.client.resumeSession(this.sessionId, {
-            workspaceCwd: this.restoreStrategy.workspaceCwd,
-          });
+        : this.client.resumeSession(
+            this.sessionId,
+            {
+              workspaceCwd: this.restoreStrategy.workspaceCwd,
+            },
+            this.registrationHint,
+          );
     this.reattaching = resume.then(async (session) => {
       if (this.session.worktreeState === 'persisted-v1') {
         if (!session.worktree) {
@@ -1091,9 +1164,16 @@ export class DaemonSessionClient {
     });
   }
 
-  async cancel(): Promise<void> {
+  async cancel(options?: { cancelReason?: 'user' }): Promise<void> {
+    // Preserve the empty request body for zero-argument callers while allowing
+    // UI surfaces to pass an explicit user cancellation origin.
     const cancelling =
-      this.cancelling ?? this.client.cancel(this.sessionId, this.clientId);
+      this.cancelling ??
+      (options?.cancelReason
+        ? this.client.cancel(this.sessionId, this.clientId, {
+            cancelReason: options.cancelReason,
+          })
+        : this.client.cancel(this.sessionId, this.clientId));
     this.cancelling = cancelling;
     try {
       await cancelling;
@@ -1102,6 +1182,10 @@ export class DaemonSessionClient {
         this.cancelling = undefined;
       }
     }
+  }
+
+  retryNow(): Promise<{ skipped: boolean }> {
+    return this.client.retryNow(this.sessionId, this.clientId);
   }
 
   /**
@@ -1115,8 +1199,14 @@ export class DaemonSessionClient {
     return this.client.heartbeat(this.sessionId, this.clientId);
   }
 
-  listSources(): Promise<SessionSourcesResult> {
-    return this.client.listSessionSources(this.sessionId, this.clientId);
+  listSources(options?: {
+    includeSessions?: boolean;
+  }): Promise<SessionSourcesResult> {
+    return this.client.listSessionSources(
+      this.sessionId,
+      this.clientId,
+      options,
+    );
   }
 
   upsertSource(source: SessionSourceInput): Promise<SessionSourceUpsertResult> {
@@ -1135,8 +1225,14 @@ export class DaemonSessionClient {
     );
   }
 
-  artifacts(): Promise<DaemonSessionArtifactsEnvelope> {
-    return this.client.listSessionArtifacts(this.sessionId, this.clientId);
+  artifacts(
+    filter?: DaemonSessionArtifactListFilter,
+  ): Promise<DaemonSessionArtifactsEnvelope> {
+    return this.client.listSessionArtifacts(
+      this.sessionId,
+      this.clientId,
+      filter,
+    );
   }
 
   addArtifact(
@@ -1215,6 +1311,9 @@ export class DaemonSessionClient {
         clientId: this.clientId,
         persist: opts?.persist,
         ...(opts?.persistIfUnset === true ? { persistIfUnset: true } : {}),
+        ...(opts?.persistModelPreference === true
+          ? { persistModelPreference: true }
+          : {}),
       },
     );
   }
@@ -1265,12 +1364,14 @@ export class DaemonSessionClient {
    * One-sentence "where did I leave off" recap of this session. See
    * `DaemonClient.recapSession` for the full contract: best-effort
    * (may return `recap: null`); the optional `signal` aborts only the
-   * local HTTP fetch — the daemon-side wait + the LLM call in the ACP
-   * child both run to completion regardless (no cross-process abort
-   * plumbing in v1).
+   * local HTTP fetch, not shared generation in the ACP child.
    */
-  recap(opts?: { signal?: AbortSignal }): Promise<DaemonSessionRecapResult> {
+  recap(opts?: {
+    signal?: AbortSignal;
+    trigger?: 'automatic';
+  }): Promise<DaemonSessionRecapResult> {
     return this.client.recapSession(this.sessionId, {
+      trigger: opts?.trigger,
       ...(opts?.signal ? { signal: opts.signal } : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
@@ -1330,6 +1431,8 @@ export class DaemonSessionClient {
       eventDetailMode?: 'full' | 'summary';
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
     },
   ): Promise<DaemonMidTurnMessageResult> {
     return this.client.enqueueMidTurnMessage(this.sessionId, message, {
@@ -1340,6 +1443,10 @@ export class DaemonSessionClient {
       ...(opts?.messageId ? { messageId: opts.messageId } : {}),
       ...(opts?.content && opts.content.length > 0
         ? { content: opts.content }
+        : {}),
+      ...(opts?.promptLinkId ? { promptLinkId: opts.promptLinkId } : {}),
+      ...(opts?.promptLinkEdited !== undefined
+        ? { promptLinkEdited: opts.promptLinkEdited }
         : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
@@ -1353,6 +1460,20 @@ export class DaemonSessionClient {
     return this.client.sendMidTurnMessagesNow(this.sessionId, {
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
+  }
+
+  reorderMidTurnMessages(
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ): Promise<DaemonReorderMidTurnMessagesResult> {
+    return this.client.reorderMidTurnMessages(
+      this.sessionId,
+      messageId,
+      targetId,
+      position,
+      this.clientId ? { clientId: this.clientId } : {},
+    );
   }
 
   removeMidTurnMessage(
@@ -1413,6 +1534,16 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+    return this.hydrateTranscriptPage(page);
+  }
+
+  /** Resolve image references only when a prefetched page is needed. */
+  async hydrateTranscriptPage(
+    page: DaemonSessionTranscriptPage,
+  ): Promise<DaemonSessionTranscriptPage> {
+    if (page.sessionId !== this.sessionId) {
+      throw new Error('Cannot hydrate a transcript page from another session');
+    }
     return {
       ...page,
       events: await Promise.all(
@@ -1428,6 +1559,34 @@ export class DaemonSessionClient {
       ...opts,
       clientId: opts.clientId ?? this.clientId,
     });
+  }
+
+  getTurnChapterTitle(
+    chapter: DaemonSessionTurnChapterTitleRequest,
+  ): Promise<{ title: string | null }> {
+    return this.client.getSessionTurnChapterTitle(
+      this.sessionId,
+      chapter,
+      this.clientId,
+    );
+  }
+
+  addTurnBookmark(turnId: string): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.addSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
+  }
+
+  removeTurnBookmark(
+    turnId: string,
+  ): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.removeSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
   }
 
   removePendingPrompt(
@@ -1447,10 +1606,12 @@ export class DaemonSessionClient {
   shellCommand(
     command: string,
     signal?: AbortSignal,
+    executionId?: string,
   ): Promise<DaemonShellCommandResult> {
     return this.client.shellCommand(this.sessionId, command, {
       ...(signal ? { signal } : {}),
       ...(this.clientId ? { clientId: this.clientId } : {}),
+      ...(executionId ? { executionId } : {}),
     });
   }
 
@@ -1483,6 +1644,17 @@ export class DaemonSessionClient {
               : {}),
           };
         }
+        // Web Shell uses the captured capability's identity to reject stale
+        // owners. An equivalent context refresh must not invalidate a click.
+        const current = this.session.generatedUi;
+        if (
+          generatedUi?.enabled === true &&
+          current?.version === 1 &&
+          current.enabled === true &&
+          current.reason === generatedUi.reason
+        ) {
+          return status;
+        }
         this.updateGeneratedUi(generatedUi);
       }
       return status;
@@ -1511,17 +1683,25 @@ export class DaemonSessionClient {
     opts: {
       includeSubSessions?: boolean;
       includeRemoteSubSessions?: boolean;
+      includeManagedSubSessions?: boolean;
+      includeMonitorEvents?: boolean;
     } = {},
   ): Promise<DaemonSessionTasksStatus> {
     return this.client.sessionTasks(this.sessionId, this.clientId, opts);
   }
 
-  taskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus> {
-    return this.client.sessionTaskRuntime(
-      this.sessionId,
-      taskId,
-      this.clientId,
-    );
+  taskRuntime(
+    taskId: string,
+    options?: DaemonSessionTaskRuntimeOptions,
+  ): Promise<DaemonSessionTaskRuntimeStatus> {
+    return options !== undefined
+      ? this.client.sessionTaskRuntime(
+          this.sessionId,
+          taskId,
+          this.clientId,
+          options,
+        )
+      : this.client.sessionTaskRuntime(this.sessionId, taskId, this.clientId);
   }
 
   agents(signal?: AbortSignal): Promise<DaemonSessionAgentsStatus> {
@@ -1573,20 +1753,9 @@ export class DaemonSessionClient {
 
   controlWorkflowTask(
     taskId: string,
-    action:
-      | 'pause'
-      | 'resume'
-      | 'retry'
-      | 'rerun'
-      | 'delete-history'
-      | 'run-saved'
-      | 'run-script',
+    action: Parameters<DaemonClient['sessionWorkflowTaskAction']>[2],
     input?: DaemonWorkflowActionInput,
-  ): Promise<{
-    changed: boolean;
-    status?: DaemonSessionWorkflowTaskStatus['status'];
-    taskId?: string;
-  }> {
+  ): ReturnType<DaemonClient['sessionWorkflowTaskAction']> {
     return this.client.sessionWorkflowTaskAction(
       this.sessionId,
       taskId,
@@ -1596,12 +1765,76 @@ export class DaemonSessionClient {
     );
   }
 
+  retryVideoDownload(taskId: string): Promise<{ retried: boolean }> {
+    return this.client.retryVideoDownload(
+      this.sessionId,
+      taskId,
+      this.clientId,
+    );
+  }
+
   clearGoal(): Promise<{ cleared: boolean; condition?: string }> {
     return this.client.sessionGoalClear(this.sessionId, this.clientId);
   }
 
   goal(): Promise<GoalStateResponse> {
     return this.client.sessionGoal(this.sessionId, this.clientId);
+  }
+
+  goalStages(): Promise<DaemonSessionGoalStagesResponse> {
+    return this.client.sessionGoalStages(this.sessionId, this.clientId);
+  }
+
+  team(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse> {
+    return this.client.sessionTeam(this.sessionId, query, this.clientId);
+  }
+
+  swarm(query?: DaemonSessionSwarmQuery): Promise<DaemonSessionSwarmResponse> {
+    return this.client.sessionSwarm(this.sessionId, query, this.clientId);
+  }
+
+  activateSwarm(
+    request?: DaemonSessionSwarmActivateRequest,
+  ): Promise<DaemonSessionSwarmResponse> {
+    return this.client.activateSessionSwarm(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
+  }
+
+  stopSwarm(swarmId?: string): Promise<DaemonSessionSwarmStopResponse> {
+    return this.client.stopSessionSwarm(this.sessionId, this.clientId, swarmId);
+  }
+
+  postSwarmMessage(
+    request: DaemonSessionSwarmPostRequest,
+  ): Promise<DaemonSessionSwarmPostResponse> {
+    return this.client.postSessionSwarmMessage(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
+  }
+
+  sendSwarmDirectMessage(
+    request: DaemonSessionSwarmDirectRequest,
+  ): Promise<DaemonSessionSwarmDirectResponse> {
+    return this.client.sendSessionSwarmDirectMessage(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
+  }
+
+  acknowledgeGoalStage(
+    request?: DaemonSessionGoalStageAckRequest,
+  ): Promise<DaemonSessionGoalStagesResponse> {
+    return this.client.acknowledgeSessionGoalStage(
+      this.sessionId,
+      request,
+      this.clientId,
+    );
   }
 
   controlGoal(request: GoalControlRequest): Promise<GoalStateResponse> {
@@ -1647,17 +1880,18 @@ export class DaemonSessionClient {
     return await this.client.detachSession(this.sessionId, this.clientId, opts);
   }
 
-  async updateMetadata(metadata: {
-    displayName?: string;
-    /** Best-effort initial title for a session without a custom title. */
-    initialDisplayName?: string;
-    pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
-  }): Promise<SessionMetadataResult> {
-    return await this.client.updateSessionMetadata(
+  async updateMetadata(
+    metadata: import('./session-pr.js').SessionMetadataInput,
+  ): Promise<SessionMetadataResult> {
+    const result = await this.client.updateSessionMetadata(
       this.sessionId,
       metadata,
       this.clientId,
     );
+    if (result.displayName !== undefined) {
+      this.session.displayName = result.displayName;
+    }
+    return result;
   }
 
   events(
@@ -1741,6 +1975,7 @@ export class DaemonSessionClient {
       // untyped JavaScript cannot override session-owned REST stream identity.
       const subscribeOpts: SubscribeOptions = { ...sessionSubscribeOpts };
       delete subscribeOpts.clientId;
+      delete subscribeOpts.workspaceCwd;
       delete subscribeOpts.previousSseStreamId;
       delete subscribeOpts.onSseStreamAccepted;
       const lastEventId =
@@ -1768,6 +2003,9 @@ export class DaemonSessionClient {
 
       for await (const event of this.client.subscribeEvents(this.sessionId, {
         ...subscribeOpts,
+        ...(this.restoreStrategy.kind === 'workspace' && this.workspaceCwd
+          ? { workspaceCwd: this.workspaceCwd }
+          : {}),
         lastEventId,
         ...(this.clientId ? { clientId: this.clientId } : {}),
         sseConnectReason,
@@ -1982,6 +2220,12 @@ export class DaemonSessionClient {
     }
     this._pendingPrompts.clear();
   }
+}
+
+function workerRegistrationHint(
+  clientId: string | undefined,
+): string | undefined {
+  return isChannelWorkerClientIdHint(clientId) ? clientId : undefined;
 }
 
 function validateLastEventId(lastEventId: number): number;

@@ -93,6 +93,19 @@ describe('toolbarDropdown', () => {
     ).toBe(252);
   });
 
+  it('keeps the budget stable when the right model expands beyond the leading group', () => {
+    const base = { toolbarWidth: 500, leadingWidth: 60, gap: 8 };
+    for (const currentExpansionWidth of [0, 160]) {
+      expect(
+        getToolbarExpansionBudget({
+          ...base,
+          rightWidth: 100 + currentExpansionWidth,
+          currentExpansionWidth,
+        }),
+      ).toBe(332);
+    }
+  });
+
   it('does not oscillate when aggregate rounding changes the budget by one pixel', () => {
     const items = [{ id: 'workspace', expansionWidth: 60 }];
     let visibility = { workspace: false };
@@ -142,7 +155,6 @@ describe('toolbarDropdown', () => {
 
   it('enables the mobile controls row and keeps labels visible only when every narrow new-session gate holds', () => {
     const collapsed = {
-      mode: false,
       plan: false,
       workflow: false,
       model: false,
@@ -167,7 +179,6 @@ describe('toolbarDropdown', () => {
       mobileContextRowVisible: false,
       mobileBelowContextRowVisible: true,
       showMobileControlsRow: true,
-      showModeLabel: true,
       showPlanLabel: true,
       showWorkflowLabel: true,
       showModelLabel: true,
@@ -179,11 +190,10 @@ describe('toolbarDropdown', () => {
       resolveMobileComposerRows({
         ...base,
         modelLabelReady: false,
-        visibility: { mode: true, plan: true, workflow: true, model: true },
+        visibility: { plan: true, workflow: true, model: true },
       }),
     ).toMatchObject({
       showMobileControlsRow: true,
-      showModeLabel: true,
       showPlanLabel: true,
       showWorkflowLabel: true,
       showModelLabel: false,
@@ -192,7 +202,6 @@ describe('toolbarDropdown', () => {
     // Flipping any single gate disables the dedicated row and falls back to
     // the measured single-row toolbar visibility.
     const measured = {
-      mode: false,
       plan: true,
       workflow: false,
       model: true,
@@ -214,11 +223,42 @@ describe('toolbarDropdown', () => {
         }),
       ).toMatchObject({
         showMobileControlsRow: false,
-        showModeLabel: false,
         showPlanLabel: true,
         showWorkflowLabel: false,
         showModelLabel: true,
       });
+    }
+  });
+
+  it('suppresses mobile inline and below context rows when contextChipPlacement is external', () => {
+    const visibility = {
+      plan: false,
+      workflow: false,
+      model: false,
+    };
+    for (const tier of ['narrow', 'medium', 'wide'] as const) {
+      for (const mobileFocused of [false, true]) {
+        expect(
+          resolveMobileComposerRows({
+            controlsRowEnabled: true,
+            isMobile: true,
+            isSimple: false,
+            mobileVoiceActive: false,
+            tier,
+            mobileFocused,
+            contextMenuOpen: true,
+            contextChipPlacement: 'external',
+            hasWorkspaceContext: true,
+            hasGitContext: true,
+            hasSessionControls: true,
+            modelLabelReady: true,
+            visibility,
+          }),
+        ).toMatchObject({
+          mobileContextRowVisible: false,
+          mobileBelowContextRowVisible: false,
+        });
+      }
     }
   });
 });

@@ -64,7 +64,7 @@ const JOIN_SEGMENT = /^[A-Za-z0-9_-]{1,256}$/;
 /**
  * Reads the link a coordinator shows under Runtime › Add runtime,
  * `<coordinator URL>/join/<workspace id>`. Same rules as `parseJoinLink` in
- * `packages/cli/src/serve/agent-host-join.ts` (keep the two in step); returns
+ * `packages/serve/src/agent-host-join.ts` (keep the two in step); returns
  * undefined instead of throwing so a form can validate as the user types.
  */
 export function parseJoinLink(

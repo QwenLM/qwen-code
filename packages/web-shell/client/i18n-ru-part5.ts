@@ -58,6 +58,31 @@ export const RU_PART5: Record<
   'goals.notYetEvaluated': 'ещё не оценено',
   'goals.openSessionHint': 'Открыть сессию этой цели',
   'goals.viewAll': 'Все цели',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'goals.filterAll': 'Все',
+        'goals.filterActive': 'В работе',
+        'goals.attention': 'Требуют внимания',
+        'goals.search': 'Поиск целей или сессий',
+        'goals.allWorkspaces': 'Все рабочие области',
+        'goals.sort': 'Сортировка целей',
+        'goals.newest': 'Сначала новые',
+        'goals.budgetSort': 'По доле расхода бюджета',
+        'goals.reset': 'Сбросить фильтры',
+        'goals.noMatches': 'Нет целей, соответствующих фильтрам.',
+        'goals.confirmClear':
+          'Снять цель? Автономное продолжение остановится, переписка сохранится.',
+        'goals.confirmRenew':
+          'Возобновление разрешит новый бюджет автономного выполнения.',
+        'goals.renew': 'Разрешить и продолжить',
+        'goals.details': 'Сведения о цели',
+        'goals.blockedHint':
+          'Откройте сессию и устраните препятствие перед продолжением.',
+        'goals.limitedHint': 'Перед повтором проверьте причину в сессии.',
+        'goals.error.goalChanged':
+          'Цель изменилась. Проверьте её и повторите попытку.',
+      }),
   'goals.budget.turns': 'Ходы',
   'goals.budget.tokens': 'Токены',
   'goals.budget.time': 'Активное время',
@@ -146,7 +171,30 @@ export const RU_PART5: Record<
   'plan.toggle.on': 'Сначала составить план',
   'plan.toggle.off': (v) =>
     `Планирование; после одобрения выполнить в режиме ${v?.mode}. Нажмите, чтобы выйти из планирования.`,
+  'toolName.exit_plan_mode': 'Подтверждение выполнения плана',
+  'plan.result.started': (v) =>
+    `Выполнение началось в [дочерней сессии ${v?.id}](${v?.href}). Текущая сессия остаётся в режиме планирования.`,
+  'plan.result.unconfirmed': (v) =>
+    `Не удалось подтвердить запуск дочерней сессии (${v?.reason}). Текущая сессия остаётся в режиме планирования. Прежде чем снова запрашивать одобрение, проверьте, не запущена ли уже дочерняя сессия.`,
   'approval.option.executePlan': (v) => `Одобрить и выполнить · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `Выполнить здесь · ${v?.mode}`,
+  'approval.option.executeHereShort': 'Выполнить здесь',
+  'approval.planSubSessionFailed':
+    'Не удалось подтвердить запуск дочерней сессии. Перед повторной попыткой проверьте результат инструмента.',
+  'approval.option.executeInSubSession': (v) =>
+    `Выполнить в новой дочерней сессии (только план) · ${v?.mode}`,
+  'approval.option.executeInSubSessionShort': 'В новой дочерней сессии',
+  'approval.plan.hereDescription':
+    'Сохранить контекст планирования и выйти из режима плана здесь',
+  'approval.plan.subSessionDescription':
+    'Передать только план; текущая сессия останется в режиме плана',
+  'approval.plan.chooseDestination': 'Выбор места выполнения',
+  'approval.plan.chooseMode': 'Режим одобрения выполнения',
+  'approval.plan.chooseModel': 'Модель и глубина рассуждения',
+  'approval.plan.switchedToSubSession':
+    'Переключено на новую дочернюю сессию, чтобы не менять модель текущей.',
+  'approval.plan.resetModel': 'Сбросить',
+  'approval.plan.noReasoning': 'Не поддерживается',
   'mode.label.plan': 'План',
   'mode.label.default': 'Запрашивать одобрение',
   'mode.label.auto-edit': 'Автоправка',
@@ -209,11 +257,23 @@ export const RU_PART5: Record<
     'Модели недоступны; будет использована модель демона по умолчанию.',
   'model.none': 'Нет доступных моделей',
   'model.select': 'Выбрать модель',
+  'model.manage': 'Управление моделями',
+  'model.favorites': 'Избранное',
+  'model.recent': 'Недавние',
+  'model.pin': 'Добавить в избранное',
+  'model.unpin': 'Удалить из избранного',
   'model.section': 'Модель',
+  'model.alias': 'Локальный псевдоним',
+  'model.samples': 'Мало данных',
+  'model.success': 'Успех',
+  'model.ttft': (v) => `Среднее TTFT ${v?.['ms']} мс`,
+  'model.search': 'Поиск моделей',
   'reasoning.options': 'Параметры',
   'reasoning.thinking': 'Размышление',
   'reasoning.thinkingOff': 'Размышление выкл.',
   'reasoning.effort': 'Усилие',
+  'reasoning.effort.none': 'Выкл.',
+  'reasoning.effort.default': 'Вкл.',
   'reasoning.effort.low': 'Низкое',
   'reasoning.effort.medium': 'Среднее',
   'reasoning.effort.high': 'Высокое',
@@ -226,6 +286,15 @@ export const RU_PART5: Record<
   'auth.purpose.chat': 'Диалог',
   'auth.purpose.chatHint':
     'Использовать этого провайдера для диалога. Текущая модель сохраняется, если она есть в конфигурации.',
+  'auth.purpose.video': 'Генерация видео',
+  'auth.purpose.videoHint':
+    'Выберите протокол видео, поддерживаемый этим HTTPS-адресом.',
+  'auth.videoProtocol': 'Протокол видео',
+  'auth.videoBaseUrl.dashscope-video':
+    'Укажите базовый URL API, например https://example.com/api/v1. Путь video-synthesis добавится автоматически.',
+  'auth.videoBaseUrl.openai-videos':
+    'Укажите базовый URL API, например https://example.com/v1, без /videos.',
+  'model.setVideo': 'Выбрать видеомодель',
   'auth.purpose.image': 'Генерация изображений',
   'auth.purpose.voice': 'Голосовая транскрипция',
   'auth.purpose.realtime': 'Живой голос',
@@ -238,7 +307,7 @@ export const RU_PART5: Record<
   'model.useMain': 'Использовать основную модель',
   'model.disabled': 'Отключено',
   'model.setVision': 'Задать модель зрения',
-  'model.setVisionTimeout': 'Задать тайм-аут моста зрения',
+  'model.setVisionTimeout': 'Задать тайм-аут визуального моста',
   'model.invalidOption': (v) =>
     `Недопустимый параметр /model «${v?.option ?? ''}».`,
   'model.invalidVisionTimeout': (v) =>
@@ -450,6 +519,7 @@ export const RU_PART5: Record<
   'stats.toolTime': 'Время инструментов',
   'stats.total': 'Всего',
   'stats.totalReviewed': 'Всего просмотренных предложений:',
+  'stats.unavailable': 'Расход для этой сессии недоступен.',
   'contextUsage.refresh': 'Обновить',
   'contextUsage.remaining': 'Осталось',
   'contextUsage.advanced': 'Дополнительно · расход по категориям',
@@ -459,7 +529,7 @@ export const RU_PART5: Record<
   'contextUsage.compressing': 'Сжатие…',
   'contextUsage.compressed': 'Сжатие завершено. Расход контекста обновлён.',
   'contextUsage.compressedUnknown':
-    'Сжатие завершено. Расход контекста будет измерен на следующем ходе.',
+    'Сжатие завершено. Расход контекста обновлён.',
   'managed.compression.unconfirmed':
     'Сжатие не подтверждено. Проверьте его статус, прежде чем продолжать.',
   'managed.compression.recoveryBlocked': 'Сжатие ожидает восстановления.',
@@ -484,10 +554,25 @@ export const RU_PART5: Record<
   'contextUsage.compressUnavailable':
     'Нужна простаивающая подключённая сессия с правом сжимать контекст.',
   'contextCompression.result': (v) =>
-    `Контекст сжат ${v?.from ?? ''} → ${v?.to ?? ''}`,
+    `Контекст сжат · ${v?.from ?? ''} → ${v?.to ?? ''} ${ruPlural(String(v?.to ?? '').replace(/^~/, ''), 'токен', 'токена', 'токенов')}`,
   'contextCompression.instructionsTruncated': (v) =>
     `Инструкции сжатия усечены до ${v?.max ?? ''} ${ruPlural(v?.max, 'символа', 'символов', 'символов')}.`,
   'contextCompression.noop': 'Сжатие не требуется.',
+  'timelineDivider.model': (v) => `Модель · ${v?.to ?? ''}`,
+  'timelineDivider.modelTransition': (v) =>
+    `Модель · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.modelPending': (v) =>
+    `Переключение модели · ${v?.to ?? ''}…`,
+  'timelineDivider.modelPendingTransition': (v) =>
+    `Переключение модели · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffort': (v) =>
+    `Уровень размышления · ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortTransition': (v) =>
+    `Уровень размышления · ${v?.from ?? ''} → ${v?.to ?? ''}`,
+  'timelineDivider.thinkingEffortPending': (v) =>
+    `Изменение уровня размышления · ${v?.to ?? ''}…`,
+  'timelineDivider.thinkingEffortPendingTransition': (v) =>
+    `Изменение уровня размышления · ${v?.from ?? ''} → ${v?.to ?? ''}…`,
   'contextUsage.retry': 'Повторить',
   'contextUsage.loadError': 'Не удалось загрузить расход контекста.',
   'contextUsage.previousReading':
@@ -496,23 +581,12 @@ export const RU_PART5: Record<
   'contextUsage.unknown': 'Расход контекста для этой сессии ещё не измерялся.',
   'trajectory.title': 'Траектория',
   'trajectory.description': 'Время и токены',
-  'trajectory.empty': 'В этой сессии пока нет записей.',
-  'trajectory.noTiming':
-    'Для этих записей нет длительностей запросов или инструментов.',
-  'trajectory.loadingPages': (v) =>
-    `Загрузка записей… (${v?.pages ?? 0} ${ruPlural(v?.pages, 'страница', 'страницы', 'страниц')} пока)`,
-  'trajectory.olderFailed': (v) =>
-    `Более ранние записи не удалось прочитать: ${v?.message ?? ''}`,
-  'trajectory.olderPartial':
-    'Более ранние записи удалось прочитать лишь частично, поэтому они не показаны.',
-  'trajectory.loadFailed': (v) =>
-    `Не удалось прочитать журнал: ${v?.message ?? ''}`,
-  'trajectory.partial':
-    'Часть журнала не удалось прочитать, поэтому некоторые записи отсутствуют.',
   'trajectory.turn': (v) => `Ход ${v?.index ?? 0}`,
   'trajectory.turnPartial': (v) => `Ход ${v?.index ?? 0} (продолжение)`,
   'trajectory.turnSummary': (v) =>
     `${v?.requests ?? 0} ${ruPlural(v?.requests, 'запрос', 'запроса', 'запросов')} · ${v?.tools ?? 0} ${ruPlural(v?.tools, 'инструмент', 'инструмента', 'инструментов')} · основная модель всего ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${v?.tools ?? 0} ${ruPlural(v?.tools, 'инструмент', 'инструмента', 'инструментов')} · основная модель всего ${v?.duration ?? ''}`,
   'trajectory.request': 'Запрос модели',
   'trajectory.requestFailed': 'Запрос не выполнен',
   'trajectory.toolFailed': 'Инструмент не выполнен',
@@ -628,6 +702,11 @@ export const RU_PART5: Record<
   'status.disconnected': 'Нет соединения',
   'stream.cancel': 'esc — отмена',
   'stream.cancelArmed': 'Нажмите Esc ещё раз, чтобы остановить',
+  'stream.retryNow': 'Повторить сейчас',
+  'stream.retryStatus': (v) =>
+    `Повтор ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `Повторная попытка ${v?.attempt ?? 0} из ${v?.maxRetries ?? 0} через ${v?.remaining ?? '0s'}`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -638,43 +717,9 @@ export const RU_PART5: Record<
     if (seconds > 0) parts.push(`${seconds} с`);
     return parts.length > 0 ? parts.join(' ') : '0 с';
   },
-  'stream.tokens': (v) =>
-    `${v?.count ?? 0} ${ruPlural(v?.count, 'токен', 'токена', 'токенов')}`,
+  'stream.tokens': (v) => `${v?.count ?? 0} ток`,
   'stream.tokensEstimate':
     'Приблизительная оценка выходных токенов по символам потока; включает аргументы инструментов и расход субагентов.',
-  'waitingGame.title': 'Juust Relax',
-  'waitingGame.activityTitle': 'Активность вопросов и ответов',
-  'waitingGame.usageTitle': 'Расход токенов',
-  'waitingGame.openActivity': 'Открыть активность задач',
-  'waitingGame.startGame': 'Случайная игра',
-  'waitingGame.backToHeatmap': 'Назад к активности',
-  'waitingGame.heatmap': 'Активность',
-  'waitingGame.tokens': 'Расход',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.time ?? ''} · ${v?.count ?? 0} ${ruPlural(v?.count, 'диалог', 'диалога', 'диалогов')}`,
-  'waitingGame.jumpToMessage': 'Нажмите, чтобы найти',
-  'waitingGame.tokenTotal': 'Всего токенов',
-  'waitingGame.tokenInput': 'Вход',
-  'waitingGame.tokenOutput': 'Выход',
-  'waitingGame.tokenCached': 'Кэш',
-  'waitingGame.tokenContext': 'Контекст',
-  'waitingGame.tokenEmpty': 'Данных о токенах пока нет',
-  'waitingGame.snakeControls':
-    'Стрелки / WASD — поворот · Пробел — пауза · Esc — закрыть',
-  'waitingGame.collapse': 'Свернуть',
-  'waitingGame.region': 'Мини-игра ожидания',
-  'waitingGame.score': (v) => `Счёт ${v?.score ?? 0}`,
-  'waitingGame.best': (v) => `Рекорд ${v?.score ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ движение · → ускорение · ← поворот · Пробел пауза/продолжить · полный столбец +50',
-  'waitingGame.paused': 'Пауза',
-  'waitingGame.pausedHint': 'Нажмите Пробел, чтобы продолжить',
-  'waitingGame.gameOver': 'Игра окончена',
-  'waitingGame.restart': 'Играть снова',
-  'waitingGame.cleared': (v) =>
-    `Убрано ${v?.count ?? 0} ${ruPlural(v?.count, 'колонка', 'колонки', 'колонок')} · +${v?.score ?? 0}`,
-  'waitingGame.mute': 'Выключить звук игры',
-  'waitingGame.unmute': 'Включить звук игры',
   'theme.current': (v) => `текущая: ${v?.theme ?? ''}`,
   'theme.auto': 'Авто',
   'theme.dark': 'Тёмная',
@@ -789,6 +834,8 @@ export const RU_PART5: Record<
   'status.mode': 'Режим одобрения',
   'chat.scrollToBottom': 'Прокрутить вниз',
   'chatHeader.toggleEnvironment': 'Переключить сведения об окружении',
+  'chatHeader.backToParentSession': (v) =>
+    `Вернуться к родительской сессии: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'Переключить правую панель',
   'chatHeader.openScheduledTasks': (v) =>
     `${ruPlural(v?.count, 'Задача', 'Задачи', 'Задач')} по расписанию (${v?.count ?? 0})`,
@@ -815,6 +862,7 @@ export const RU_PART5: Record<
   'environment.history': 'История коммитов',
   'environment.agents': 'Субагенты',
   'environment.unnamedAgent': (v) => `Агент (${v?.index ?? 0})`,
+  'environment.subSessions': 'Подсессии',
   'workflow.open': 'Открыть воркфлоу агента',
   'workflow.mainAgent': 'Основной агент',
   'workflow.empty': 'В этом воркфлоу нет субагентов',
@@ -842,6 +890,9 @@ export const RU_PART5: Record<
   'sources.attachmentsLoadFailed': (v) =>
     `Не удалось загрузить файлы: ${v?.error ?? 'Неизвестная ошибка'}`,
   'sources.openOriginal': 'Открыть оригинал',
+  'sources.openSession': 'Открыть сессию',
+  'sources.displayOnly': 'Только просмотр',
+  'sources.details': 'Сведения об источнике',
   'sources.unavailable': 'Эта ссылка больше недоступна в этой рабочей области.',
   'environment.attachments': 'Вложения',
   'environment.artifacts': 'Артефакты',
@@ -889,6 +940,17 @@ export const RU_PART5: Record<
   'turn.stopped': 'Вы отменили этот запрос',
   'turn.stoppedAfter': (v) =>
     `Вы отменили этот запрос спустя ${v?.duration ?? '0s'}`,
+  'turn.stoppedNeutral': 'Запрос остановлен',
+  'turn.stoppedNeutralAfter': (v) =>
+    `Запрос остановлен спустя ${v?.duration ?? '0s'}`,
+  'turn.stoppedPermissionTimeout':
+    'Истекло время ожидания подтверждения; запрос остановлен',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `Истекло время ожидания подтверждения; запрос остановлен спустя ${v?.duration ?? '0s'}`,
+  'turn.stoppedQuestionTimeout':
+    'Истекло время ожидания ответа; запрос остановлен',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `Истекло время ожидания ответа; запрос остановлен спустя ${v?.duration ?? '0s'}`,
   'message.renderError': 'Это сообщение не удалось показать.',
   'tasks.title': 'Фоновые задачи',
 };

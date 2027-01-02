@@ -143,9 +143,7 @@ export async function runHostedFileTurn({
     process.env.OPENAI_MODEL = 'owned-model';
     process.env.OPENAI_BASE_URL = baseUrl;
     const { runHostedCsiTextTurn } = await import(
-      pathToFileURL(
-        `${root}/packages/cli/dist/src/serve/hosted-csi-text-turn.js`,
-      )
+      pathToFileURL(`${root}/packages/serve/dist/hosted-csi-text-turn.js`)
     );
     const before = session.authority.committedSequence;
     let resume;

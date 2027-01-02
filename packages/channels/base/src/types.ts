@@ -2,6 +2,11 @@ import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import type { ChannelAgentBridge } from './ChannelAgentBridge.js';
 import type { ChannelBase, ChannelBaseOptions } from './ChannelBase.js';
 import type { ChannelWebhookConfig } from './ChannelWebhookTask.js';
+import type {
+  ChannelAttendance,
+  ChannelInputSource,
+} from './channel-message-attendance.js';
+import type { ManagedChannelControlPlane } from './managed-channel.js';
 
 /** @deprecated Use PrivatePolicy. */
 export type SenderPolicy = 'allowlist' | 'pairing' | 'open';
@@ -118,6 +123,7 @@ export interface Envelope {
   channelName: string;
   senderId: string;
   senderName: string;
+  inputSource?: ChannelInputSource;
   /**
    * Adapter-supplied marker identifying an automated sender (e.g. a peer bot
    * in a bot-to-bot conversation), rendered as `[tag] ` in front of the
@@ -155,6 +161,8 @@ export interface Envelope {
   threadId?: string;
   /** Platform-specific message ID for response correlation. */
   messageId?: string;
+  /** Stable source event ID when the platform message ID identifies a delivery. */
+  attendanceEventId?: string;
   isGroup: boolean;
   isMentioned: boolean;
   /**
@@ -313,6 +321,7 @@ export interface ChannelBoundSessions {
     sessionId: string,
     prompt: string,
     idempotencyKey?: string,
+    attendance?: ChannelAttendance,
   ): Promise<void>;
   /**
    * The set of GitHub comment identifiers the session has itself posted,
@@ -435,6 +444,10 @@ export interface ChannelOutputSegmentContext {
   messageId?: string;
   partial?: boolean;
 }
+
+export type ChannelResponseOutcome =
+  | { type: 'completed' }
+  | { type: 'failed'; error: Error };
 
 export type ChannelOutputSegmentEndReason =
   | 'response_boundary'
@@ -747,6 +760,27 @@ export interface ChannelManagementDescriptor {
   ) => string | undefined;
 }
 
+/** The lifecycle surface every managed channel adapter exposes to the CLI. */
+export interface ManagedChannelRuntime {
+  readonly generation: number | undefined;
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+}
+
+/** Inputs the CLI supplies when an extension plugin builds a managed adapter. */
+export interface ManagedChannelAdapterContext {
+  readonly name: string;
+  /** Resolved workspace directory (`channel.config.cwd`). */
+  readonly cwd: string;
+  /** Parsed channel configuration, including injected policy defaults. */
+  readonly config: ChannelConfig & Record<string, unknown>;
+  /** The pre-parse channel entry, when available. */
+  readonly rawConfig?: Record<string, unknown>;
+  readonly controlPlane: ManagedChannelControlPlane;
+  /** Resolved egress proxy URL, when configured. */
+  readonly proxy?: string;
+}
+
 /**
  * A channel plugin registers a channel type and provides a factory
  * to create adapter instances. Both built-in adapters and external
@@ -797,4 +831,13 @@ export interface ChannelPlugin {
     bridge: ChannelAgentBridge,
     options?: ChannelBaseOptions,
   ): ChannelBase;
+
+  /**
+   * Optional managed-path adapter factory. When a plugin loaded from an
+   * extension declares this, `qwen channel managed <name>` can serve its
+   * channelType without a built-in CLI command entry.
+   */
+  createManagedAdapter?(
+    context: ManagedChannelAdapterContext,
+  ): ManagedChannelRuntime | Promise<ManagedChannelRuntime>;
 }

@@ -76,10 +76,12 @@ function mkRegistries() {
         if (t.serverName === name) toolMap.delete(k);
       }
     }),
+    replaceMcpToolsByServer: vi.fn(),
     _toolMap: toolMap,
   } as unknown as ToolRegistry & {
     registerTool: ReturnType<typeof vi.fn>;
     removeMcpToolsByServer: ReturnType<typeof vi.fn>;
+    replaceMcpToolsByServer: ReturnType<typeof vi.fn>;
     _toolMap: Map<string, DiscoveredMCPTool>;
   };
 
@@ -274,6 +276,31 @@ describe('SessionMcpView', () => {
     expect(snapshot[0].trust).toBe(false);
     view.applyTools([]);
     expect(tools._toolMap.size).toBe(0);
+  });
+
+  it('refreshTools replaces the tools with the session filter, trust and alwaysLoadTools applied', () => {
+    const snapshotTool = mkTool('srv', 'foo', /*trust*/ false);
+    const { view, tools } = mkView({
+      command: 'node',
+      trust: true,
+      excludeTools: ['bar'],
+      alwaysLoadTools: true,
+    } as MCPServerConfig);
+
+    view.refreshTools([snapshotTool, mkTool('srv', 'bar')]);
+
+    expect(tools.removeMcpToolsByServer).not.toHaveBeenCalled();
+    expect(tools.registerTool).not.toHaveBeenCalled();
+    expect(tools.replaceMcpToolsByServer).toHaveBeenCalledTimes(1);
+    const [serverName, list] = tools.replaceMcpToolsByServer.mock.calls[0] as [
+      string,
+      DiscoveredMCPTool[],
+    ];
+    expect(serverName).toBe('srv');
+    expect(list.map((t) => t.serverToolName)).toEqual(['foo']);
+    expect(list[0].trust).toBe(true);
+    expect(list[0].alwaysLoad).toBe(true);
+    expect(snapshotTool.trust).toBe(false);
   });
 
   it('applyTools skips clone when trust matches (allocation pin)', () => {

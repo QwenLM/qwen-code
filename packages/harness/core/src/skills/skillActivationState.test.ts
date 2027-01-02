@@ -10,6 +10,7 @@ import type { SkillDefinition } from '@qwen-code/resource';
 import { SkillManager } from './skillManager.js';
 import {
   assertSkillCanActivate,
+  getSkillSlashInputName,
   withSkillInputProvenance,
 } from './skillActivationState.js';
 import { activateInlineSkill } from './inlineSkillActivation.js';
@@ -50,6 +51,17 @@ function setup() {
 }
 
 describe('skill activation state', () => {
+  it('recognizes a directory-qualified skill as one slash command token', () => {
+    expect(getSkillSlashInputName('/apps/web/admin:review now')).toBe(
+      'apps/web/admin:review',
+    );
+    expect(getSkillSlashInputName('/apps/web/admin/file.ts')).toBeUndefined();
+    expect(getSkillSlashInputName('/apps/web admin:review now')).toBe(
+      'apps/web admin:review',
+    );
+    expect(getSkillSlashInputName('/review status:ok')).toBe('review');
+  });
+
   it('keeps distinct cased names isolated for lookup, listing and activation', () => {
     const manager = new SkillManager();
     const makeSkill = (name: string): SkillDefinition => ({

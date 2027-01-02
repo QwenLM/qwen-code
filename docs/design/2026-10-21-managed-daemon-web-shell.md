@@ -31,8 +31,9 @@ does not create an unused Local model process for Managed-only work.
 
 The launcher's private dependency configuration mounts the existing Managed
 boot and signed Java proxy routes after daemon authentication and before JSON
-body parsing. `/managed/boot` is process-scoped. The Java WebShell and exact
-artifact-content routes retain Java tenant, actor, Workspace and Session
+body parsing. `/managed/boot` is process-scoped. The Java WebShell, exact
+artifact-content GET/HEAD and exact Session Hook catalog GET routes retain
+Java tenant, actor, Workspace and Session
 authorization. They never fall back to ordinary daemon handlers. `/capabilities`
 returns the actual daemon envelope. Internal Java, writer, Broker and maintenance
 routes remain private.

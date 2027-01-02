@@ -24,10 +24,7 @@ on:
   pull_request_review:
     types:
       - 'submitted'
-  pull_request:
-    types:
-      - 'labeled'
-      - 'unlabeled'
+  workflow_call:
   issue_comment:
     types:
       - 'created'
@@ -591,11 +588,6 @@ jobs:
         needs.route.outputs.do_issue == 'true' &&
         (github.event_name != 'schedule' || (needs.review-scan.result == 'success' && needs.review-scan.outputs.has_targets != 'true' && needs.review-scan.outputs.enum_failed != 'true'))
       }}
-    # Secret-bearing and executes agent-driven code, but the agent runs inside
-    # the docker sandbox image and only ever writes a new branch as the
-    # Full rationale → qwen-autofix.md#af-008
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-autofix"]'') || fromJSON(''["ubuntu-latest"]'') }}'
-    timeout-minutes: 180
     # route.issue_number is only set for forced dispatches; label events carry
     # the issue in the payload, and scan-and-pick runs (cron, unforced
     # Full rationale → qwen-autofix.md#af-009
@@ -605,1003 +597,21 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: 'read'
-    env:
-      REPO: '${{ github.repository }}'
-      # Per-run private dir: this pool carries many registrations sharing one
-      # OS /tmp, and issue-phase runs never serialize against each other, so
-      # a fixed path let concurrent runs clobber each other's decision files.
-      WORKDIR: '/tmp/autofix-${{ github.run_id }}'
-      EVENT_NAME: '${{ github.event_name }}'
-      READY_FOR_AGENT_LABEL: 'status/ready-for-agent'
-      AUTOFIX_APPROVED_LABEL: 'autofix/approved'
-      AUTOFIX_ISSUE_EXCLUDES: 'no:assignee -linked:pr -label:autofix/skip -label:autofix/in-progress -label:status/need-information -label:status/need-retesting sort:created-desc'
-    steps:
-      # Self-hosted runners reuse the workspace; a prior containerised job
-      # can leave root-owned, read-only files anywhere in it. Restore
-      # ownership and write permission unconditionally before checkout.
-      - name: 'Restore workspace ownership'
-        run: |-
-          set -uo pipefail
-          RUNNER_UID="$(id -u)"
-          RUNNER_GID="$(id -g)"
-          if [ "$RUNNER_UID" != "0" ]; then
-            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
-          fi
-          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
-
-      # The pool reuses this workspace, so a prior job can plant git hooks
-      # or filters that fire in this job's PAT-bearing steps. qwen-triage
-      # verified the bypasses below; a fresh hosted runner is a no-op.
-      # Full rationale → qwen-autofix.md#af-010
-      - name: 'Sanitize workspace git config'
-        run: |-
-          set -uo pipefail
-          # The runner USER's global config is the same exec surface as the
-          # workspace config below: pool jobs run human-authored code (branch
-          # Full rationale → qwen-autofix.md#af-010
-          for global_file in "${HOME}/.gitconfig" "${XDG_CONFIG_HOME:-${HOME}/.config}/git/config"; do
-            { GIT_CONFIG_GLOBAL="${global_file}" git config --global --name-only --list 2>/dev/null || true; } \
-              | { grep -iE '^(core\.(hookspath|fsmonitor|pager|editor|sshcommand|askpass|alternaterefscommand|gitproxy)$|diff\.external$|diff\..+\.(command|textconv)$|merge\..+\.driver$|filter\.|alias\.|pager\.|difftool\.|mergetool\.|interactive\.difffilter$|sequence\.editor$|gpg\.(.+\.)?program$|init\.templatedir$|remote\..+\.(uploadpack|receivepack)$|submodule\..+\.update$|url\..+\.(insteadof|pushinsteadof)$|http\.(.+\.)?(sslverify|sslcainfo)$|include\.|includeif\.|protocol\.(ext\.)?allow$)' || true; } \
-              | while IFS= read -r key; do GIT_CONFIG_GLOBAL="${global_file}" git config --global --unset-all "$key" 2>/dev/null || true; done
-          done
-          # `.git` is a directory in a normal checkout but a gitlink file in
-          # a worktree; -e covers both, and a missing .git (first run) too.
-          if [ ! -e .git ]; then
-            echo "no prior workspace; nothing local to sanitize"
-            exit 0
-          fi
-          # Worktree-scoped config first: it can hide core.hooksPath from
-          # the local sweep. Full rationale → qwen-autofix.md#af-085
-          rm -f "$(git rev-parse --git-path config.worktree 2>/dev/null || echo /nonexistent)" 2>/dev/null || true
-          git config --local --unset-all extensions.worktreeConfig 2>/dev/null || true
-          # Keep only command-free plumbing; unset every other local key.
-          # Full rationale → qwen-autofix.md#af-085
-          git config --local --name-only --list 2>/dev/null \
-            | { grep -ivE '^(core\.(repositoryformatversion|bare|filemode|symlinks|ignorecase|precomposeunicode|logallrefupdates|worktree|hidedotfiles|protecthfs|protectntfs)|remote\..+\.(url|fetch|pushurl)|branch\.|extensions\.|gc\.|pack\.|fetch\.|index\.|safe\.|submodule\..+\.(url|active|branch))' || true; } \
-            | while IFS= read -r key; do git config --local --unset-all "$key" 2>/dev/null || true; done
-          # Only sweep hooks inside this repository's git dir; qwen-triage
-          # verified the symlink bypass. Full rationale → qwen-autofix.md#af-085
-          GIT_DIR_ABS="$(git rev-parse --absolute-git-dir 2>/dev/null || echo '')"
-          HOOKS_DIR="$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git rev-parse --git-path hooks 2>/dev/null || echo .git/hooks)"
-          HOOKS_ABS="$(cd "$HOOKS_DIR" 2>/dev/null && pwd -P || echo '')"
-          if [ -n "$GIT_DIR_ABS" ] && [ -n "$HOOKS_ABS" ] && [ "${HOOKS_ABS#"$GIT_DIR_ABS"/}" != "$HOOKS_ABS" ]; then
-            # Match -type f OR -type l: a symlinked hook survives a bare
-            # `-type f` sweep and still fires on the next checkout.
-            find "$HOOKS_ABS" \( -type f -o -type l \) ! -name '*.sample' -delete 2>/dev/null || true
-          else
-            # Resolves outside the git dir (or not at all). Warning and
-            # walking away would leave a live hook directory that the next
-            # git command executes, so unlink the ENTRY without descending
-            # into it and put an empty hooks directory back.
-            RAW_HOOKS="$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git rev-parse --git-path hooks 2>/dev/null || echo .git/hooks)"
-            echo "::warning::hooks path did not resolve inside the git dir (${HOOKS_ABS:-unresolved}); unlinking it."
-            rm -f "$RAW_HOOKS" 2>/dev/null || echo "::warning::refusing to recursively delete planted hooks path '$RAW_HOOKS' (a hooksPath resolving to the git dir itself would otherwise wipe .git); leaving it to the pool re-clean."
-            mkdir -p "${GIT_DIR_ABS:-.git}/hooks" 2>/dev/null || true
-            git config --local --unset-all core.hooksPath 2>/dev/null || true
-          fi
-
-      - name: 'Recreate runner Git metadata'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
-          rm -rf -- "$GITHUB_WORKSPACE/.git"
-
-      - name: 'Checkout'
-        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: 'Remove stale sandbox containers'
-        run: |-
-          # run-agent.mjs's budget kill removes the container it launched,
-          # but a JOB timeout still reaps only the HOST-side docker client,
-          # Full rationale → qwen-autofix.md#af-011
-          command -v docker > /dev/null || exit 0
-          STALE="$(timeout 30 docker ps -aq --filter 'name=qwen-code-' --filter 'status=exited' --filter 'status=dead' 2>/dev/null)" || STALE=''
-          if [ -n "${STALE}" ]; then
-            echo "removing stale sandbox containers:"
-            timeout 30 docker ps -a --filter 'name=qwen-code-' --filter 'status=exited' --filter 'status=dead' --format '  {{.Names}} ({{.Status}})' || true
-            printf '%s\n' "${STALE}" | xargs -r -I{} timeout 30 docker rm -f {} > /dev/null 2>&1 || true
-          fi
-
-      - name: 'Reset autofix workspace'
-        run: |-
-          rm -rf "${WORKDIR}"
-          # 0700: the dir holds agent transcripts and decision files; the
-          # sandbox container runs as this same user, so the tighter mode
-          # costs the job nothing. umask at creation, not mkdir-then-chmod —
-          # the chmod form leaves a world-readable window on this shared /tmp.
-          (umask 077; mkdir -p "${WORKDIR}")
-          # Age-sweep abandoned per-run workdirs; never read a WORKDIR pid as a kill target.
-          # Hard kill skips the always() teardown and run_id never repeats, so
-          # nothing else reclaims them. Full rationale → qwen-autofix.md#af-149
-          find /tmp -maxdepth 1 -name 'autofix*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
-          # The reused workspace's .git accumulates unreferenced objects
-          # across fetch runs on this persistent pool; prune them.
-          git -c gc.autoDetach=false gc --auto --prune=now --quiet 2>/dev/null || true
-
-      # Self-hosted runners keep the workspace's .git across runs, so a
-      # failed earlier attempt's local branch survives here: the agent's
-      # branch create then dies "branch already exists", or an adaptation
-      # checks out the stale line and pushes the failed attempt's commits
-      # into the new PR. Drop them deterministically (refs survive
-      # actions/checkout's untracked-file clean).
-      - name: 'Drop stale autofix branches'
-        run: |-
-          # Detach first: `git branch -D` refuses the currently checked-out
-          # branch, so a stale autofix branch holding HEAD would otherwise
-          # silently survive the sweep (actions/checkout normally leaves
-          # HEAD on the default branch; this makes the sweep unconditional).
-          git checkout --detach 2>/dev/null || true
-          git for-each-ref --format='%(refname:short)' "refs/heads/${BRANCH_PREFIX}*" \
-            | xargs -r -n 1 git branch -D 2>/dev/null || true
-
-      # Same staging as the review-address job: the verify gate always runs the
-      # trusted checkout's copy of the schema gate, never a working-tree copy.
-      - name: 'Stage trusted schema gate'
-        id: 'stage'
-        run: |-
-          cp .github/scripts/check-settings-schema.sh "${RUNNER_TEMP}/check-settings-schema.sh"
-          cp .github/scripts/check-autofix-contracts.sh "${RUNNER_TEMP}/check-autofix-contracts.sh"
-          cp .github/scripts/resolve-owning-packages.sh "${RUNNER_TEMP}/resolve-owning-packages.sh"
-          cp .github/scripts/resanitize-git-config.sh "${RUNNER_TEMP}/resanitize-git-config.sh"
-          # Record staged-copy digests in output context before branch code can write.
-          # Full rationale → qwen-autofix.md#af-086
-          echo "resanitize_sha256=$(sha256sum "${RUNNER_TEMP}/resanitize-git-config.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
-          echo "trusted_path=${PATH}" >> "${GITHUB_OUTPUT}"
-
-      - name: 'Check bot credentials'
-        env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-        run: |-
-          if [[ -z "${GITHUB_TOKEN}" ]]; then
-            echo '::error::CI_DEV_BOT_PAT is required to run the issue autofix job.'
-            exit 1
-          fi
-          api_error_file="$(mktemp)"
-          if ! bot_actor="$(GH_TOKEN="${GITHUB_TOKEN}" gh api user --jq '.login' 2>"${api_error_file}")"; then
-            api_error="$(tr '\r\n' ' ' < "${api_error_file}")"
-            rm -f "${api_error_file}"
-            echo "::error::Failed to verify CI_DEV_BOT_PAT identity with gh api user: ${api_error:-unknown error}."
-            exit 1
-          fi
-          rm -f "${api_error_file}"
-          echo "CI_DEV_BOT_PAT authenticates as ${bot_actor}"
-          if [[ "${bot_actor}" != "${AUTOFIX_BOT}" ]]; then
-            echo "::error::CI_DEV_BOT_PAT authenticates as ${bot_actor}; expected ${AUTOFIX_BOT}."
-            exit 1
-          fi
-
-      - name: 'Check runner environment'
-        env:
-          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
-          RUNNER_NAME: '${{ runner.name }}'
-        run: |-
-          case "${RUNNER_ENVIRONMENT}" in
-            github-hosted|self-hosted) ;;
-            *)
-              echo "::error::Unsupported runner environment: ${RUNNER_ENVIRONMENT:-unset}."
-              exit 1
-              ;;
-          esac
-          # The ecs-autofix label changes routing, not runner names.
-          # Keep the existing registration-name allowlist.
-          if [[ "${RUNNER_ENVIRONMENT}" == 'self-hosted' ]]; then
-            case "${RUNNER_NAME}" in
-              ecs-qwen-*|ecs-agent-*) ;;
-              *)
-                echo "::error::self-hosted runner '${RUNNER_NAME}' is not an approved agent pool member; refusing to run here."
-                exit 1
-                ;;
-            esac
-            echo 'QWEN_SKIP_LATENCY_BUDGETS=1' >> "${GITHUB_ENV}"
-          fi
-          # Capability preflight for the persistent pool: this job's agent
-          # runs inside the docker sandbox, and a missing daemon otherwise
-          # surfaces only at 'Resolve sandbox image' — after npm ci/build
-          # has already burned tens of minutes. Fail in seconds instead.
-          # Hosted runners ship docker; the ECS pool's docker is proven by
-          # qwen-triage's container jobs on the same labels.
-          if ! docker info > /dev/null 2>&1; then
-            echo "::error::docker daemon is not reachable on this runner; the sandboxed agent cannot start."
-            exit 1
-          fi
-          # 'Set up Node.js' assumes this pool keeps ~/.npm across jobs;
-          # log its size so a move to per-job containers is visible.
-          du -sh "${HOME}/.npm" 2>/dev/null || echo '~/.npm is absent on this runner.'
-
-      - name: 'Set up Node.js'
-        uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
-        with:
-          node-version: '22.x'
-          # No remote cache on the pool (qwen-autofix.md#af-012): its pnpm
-          # store stays on disk; only the hosted fallback restores it.
-          package-manager-cache: false
-
-      - name: 'Install tmux'
-        run: |-
-          if command -v tmux > /dev/null 2>&1; then
-            tmux -V
-          elif command -v sudo > /dev/null 2>&1 && command -v apt-get > /dev/null 2>&1; then
-            # sudo -n: a host without passwordless sudo must fail fast with a
-            # clear message, not die on a password prompt (the pr-review pool
-            # steps make the same assumption with `sudo -n ... || ::warning`).
-            sudo -n apt-get update -qq && sudo -n apt-get install -y -qq tmux || {
-              echo '::error::tmux is required on the autofix runner and passwordless install failed.'
-              exit 1
-            }
-          else
-            echo '::error::tmux is required on the autofix runner.'
-            exit 1
-          fi
-
-      # The npm-ci retry recipe and the 'Prepare Qwen Code CLI' shim below
-      # are duplicated in build-cli and review-address; the workflow
-      # contract tests pin every copy in lockstep — edit them together.
-      - name: 'Install dependencies and build'
-        env:
-          QWEN_SKIP_PREPARE: '1'
-        run: |-
-          for attempt in 1 2 3; do
-            if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then
-              break
-            fi
-            if [[ "${attempt}" == "3" ]]; then
-              exit 1
-            fi
-            sleep $((attempt * 15))
-          done
-          git config core.hooksPath .husky
-          npm run build
-          npm run bundle
-
-      - name: 'Prepare Qwen Code CLI'
-        run: |-
-          qwen_version="$(node -p "require('./package.json').version")"
-          echo "Using checked-out Qwen Code bundle ${qwen_version}"
-          qwen_bin="${RUNNER_TEMP}/qwen-bin"
-          mkdir -p "${qwen_bin}"
-          cat > "${qwen_bin}/qwen" <<'EOF'
-          #!/usr/bin/env bash
-          exec node "${GITHUB_WORKSPACE}/dist/cli.js" "$@"
-          EOF
-          chmod +x "${qwen_bin}/qwen"
-          echo "${qwen_bin}" >> "${GITHUB_PATH}"
-          PATH="${qwen_bin}:${PATH}"
-          qwen --version
-
-      - name: 'Find candidate issues'
-        id: 'scan'
-        env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-          # Must resolve to the same issue as this job's concurrency group
-          # expression; a test pins the two equal.
-          FORCED_ISSUE: '${{ needs.route.outputs.issue_number || github.event.issue.number }}'
-        run: |-
-          mkdir -p "${WORKDIR}"
-          OPEN_AUTOFIX_PR_COUNT=0
-
-          if [[ -n "${FORCED_ISSUE}" ]]; then
-            echo "🎯 Forced issue #${FORCED_ISSUE}"
-            forced_issue_json="${WORKDIR}/forced-issue.json"
-            gh issue view "${FORCED_ISSUE}" --repo "${REPO}" \
-              --json number,title,body,labels,createdAt,url,state \
-              > "${forced_issue_json}"
-            if jq -e \
-              '(.labels // []) | map(.name) | any(. == "autofix/skip" or . == "autofix/in-progress")' \
-              "${forced_issue_json}" > /dev/null; then
-              echo "⏭️ Forced issue #${FORCED_ISSUE} has an autofix exclusion label; skipping."
-              jq -n -c '[]' > "${WORKDIR}/candidates.json"
-            elif [[ "$(jq -r '.state // ""' "${forced_issue_json}")" != 'OPEN' ]]; then
-              echo "⏭️ Forced issue #${FORCED_ISSUE} is not open; skipping."
-              jq -n -c '[]' > "${WORKDIR}/candidates.json"
-            # workflow_dispatch is a maintainer-initiated escape hatch, so it
-            # intentionally bypasses the label gates that protect event/cron
-            # paths from issue-content prompt injection.
-            elif [[ "${EVENT_NAME}" != 'workflow_dispatch' ]] && ! jq -e --arg ready "${READY_FOR_AGENT_LABEL}" \
-              '(.labels // []) | map(.name) as $labels | ($labels | index($ready))' \
-              "${forced_issue_json}" > /dev/null; then
-              echo "⏭️ Forced issue #${FORCED_ISSUE} is missing ${READY_FOR_AGENT_LABEL}; skipping."
-              jq -n -c '[]' > "${WORKDIR}/candidates.json"
-            elif [[ "${EVENT_NAME}" != 'workflow_dispatch' ]] && ! jq -e --arg approved "${AUTOFIX_APPROVED_LABEL}" \
-              '(.labels // []) | map(.name) as $labels | ($labels | index($approved))' \
-              "${forced_issue_json}" > /dev/null; then
-              echo "⏭️ Forced issue #${FORCED_ISSUE} is missing ${AUTOFIX_APPROVED_LABEL}; skipping."
-              jq -n -c '[]' > "${WORKDIR}/candidates.json"
-            else
-              if ! jq -c '[. + {autofixTier: 0}]' "${forced_issue_json}" > "${WORKDIR}/candidates.json"; then
-                echo "::warning::Forced issue #${FORCED_ISSUE} processing failed; falling back to an empty candidate list."
-                jq -n -c '[]' > "${WORKDIR}/candidates.json"
-              fi
-            fi
-          else
-            if ! gh pr list --repo "${REPO}" --state open --author "${AUTOFIX_BOT}" \
-              --limit 100 --json number,headRefName,isCrossRepository > "${WORKDIR}/open-autofix-prs.json"; then
-              echo "::warning::Open autofix PR scan failed; proceeding without WIP-cap enforcement."
-            else
-              OPEN_AUTOFIX_PR_COUNT="$(jq --arg p "${BRANCH_PREFIX}" \
-                '[.[] | select((.isCrossRepository != true) and ((.headRefName // "") | startswith($p)))] | length' \
-                "${WORKDIR}/open-autofix-prs.json")"
-            fi
-
-            if [[ "${OPEN_AUTOFIX_PR_COUNT}" -ge "${MAX_OPEN_AUTOFIX_PRS}" ]]; then
-              echo "⏭️ ${OPEN_AUTOFIX_PR_COUNT} open autofix PR(s) already exist; WIP limit is ${MAX_OPEN_AUTOFIX_PRS}; skipping issue fallback."
-              jq -n -c '[]' > "${WORKDIR}/candidates.json"
-            else
-              echo "🔍 Ready-for-agent issues (newest first)..."
-              if ! gh issue list --repo "${REPO}" \
-              --search "is:open is:issue label:${READY_FOR_AGENT_LABEL} label:${AUTOFIX_APPROVED_LABEL} ${AUTOFIX_ISSUE_EXCLUDES}" \
-              --limit 30 --json number,title,body,labels,createdAt,url \
-              > "${WORKDIR}/scan.json"; then
-                echo "::warning::Ready-for-agent issue scan failed; falling back to an empty candidate list."
-                jq -n -c '[]' > "${WORKDIR}/candidates.json"
-              else
-                if ! jq -c '.[0:10] | map(. + {autofixTier: 1})' \
-                  "${WORKDIR}/scan.json" > "${WORKDIR}/candidates.json"; then
-                  echo "::warning::Ready-for-agent result processing failed; falling back to an empty candidate list."
-                  jq -n -c '[]' > "${WORKDIR}/candidates.json"
-                fi
-              fi
-            fi
-          fi
-
-          COUNT="$(jq length "${WORKDIR}/candidates.json")"
-          if [[ "${COUNT}" -gt 0 ]]; then
-            if [[ -s "${WORKDIR}/open-autofix-prs.json" ]]; then
-              echo "ℹ️ Reusing open autofix PR scan for duplicate-PR annotation."
-            elif ! gh pr list --repo "${REPO}" --state open --author "${AUTOFIX_BOT}" \
-              --limit 100 --json number,headRefName,isCrossRepository > "${WORKDIR}/open-autofix-prs.json"; then
-              echo "::warning::Open autofix PR scan failed; candidates will proceed without duplicate-PR annotation."
-            fi
-            if [[ -s "${WORKDIR}/open-autofix-prs.json" ]]; then
-              if ! jq -c --arg p "${BRANCH_PREFIX}" --slurpfile prs "${WORKDIR}/open-autofix-prs.json" '
-                ($prs[0] // []) as $prs
-                | map(
-                    ($p + (.number | tostring)) as $branch
-                    | (
-                        first($prs[] | select((.isCrossRepository != true) and ((.headRefName // "") == $branch)) | {
-                          number,
-                          headRefName
-                        }) // null
-                      ) as $existing
-                    | . + {existingAutofixPr: $existing}
-                  )
-              ' "${WORKDIR}/candidates.json" > "${WORKDIR}/annotated-candidates.json"; then
-                echo "::warning::Open autofix PR annotation failed; candidates will proceed without duplicate-PR annotation."
-              else
-                mv "${WORKDIR}/annotated-candidates.json" "${WORKDIR}/candidates.json"
-                CANDIDATES_WITH_PRS="$(jq '[.[] | select(.existingAutofixPr != null)] | length' "${WORKDIR}/candidates.json")"
-                if [[ "${CANDIDATES_WITH_PRS}" -gt 0 ]]; then
-                  echo "ℹ️ ${CANDIDATES_WITH_PRS} candidate(s) already have open autofix PRs; the skill must skip them."
-                fi
-              fi
-            fi
-          fi
-
-          COUNT="$(jq length "${WORKDIR}/candidates.json")"
-          echo "📋 ${COUNT} candidate(s) found"
-          if [[ "${COUNT}" -gt 0 ]]; then
-            OLDEST_CREATED="$(jq -r 'map(.createdAt) | min' "${WORKDIR}/candidates.json")"
-            NEWEST_CREATED="$(jq -r 'map(.createdAt) | max' "${WORKDIR}/candidates.json")"
-            echo "🕒 Candidate createdAt range: ${OLDEST_CREATED} .. ${NEWEST_CREATED}"
-          fi
-          echo "has_candidates=$([[ "${COUNT}" -gt 0 ]] && echo true || echo false)" >> "${GITHUB_OUTPUT}"
-
-      - name: 'Resolve sandbox image'
-        id: 'sandbox_image'
-        if: |-
-          ${{ steps.scan.outputs.has_candidates == 'true' }}
-        env:
-          # The export is derived from this binary's stdout, so step env
-          # pins it the way the DOCKER_HOST pins do: step env outranks an
-          # appended $GITHUB_ENV value, and the absolute path cannot be
-          # shadowed by a '${RUNNER_TEMP}/qwen-bin' or $GITHUB_PATH plant
-          # (#9527 review).
-          SANDBOX_COMMAND: '/usr/bin/docker'
-        run: |-
-          node .github/scripts/resolve-sandbox-image.mjs \
-            "$(node -p "require('./package.json').config.sandboxImageUri")"
-
-      - name: 'Fast-track decision'
-        id: 'fasttrack'
-        if: |-
-          ${{ steps.scan.outputs.has_candidates == 'true' }}
-        env:
-          EVENT_NAME: '${{ github.event_name }}'
-          FORCED_ISSUE: '${{ inputs.issue_number }}'
-        run: |-
-          FAST_TRACK=false
-          if [[ "${EVENT_NAME}" == 'workflow_dispatch' && -n "${FORCED_ISSUE}" ]]; then
-            FAST_TRACK=true
-          fi
-          if [[ "${EVENT_NAME}" == 'issues' ]]; then
-            FAST_TRACK=true
-          fi
-
-          if [[ "${FAST_TRACK}" == 'true' ]]; then
-            ISSUE_NUM="$(jq -r '.[0].number' "${WORKDIR}/candidates.json")"
-            jq -n -c --argjson num "${ISSUE_NUM}" \
-              '{go: $num, reason: "Fast-tracked: trusted trigger bypasses LLM assessment.", skip: []}' \
-              > "${WORKDIR}/decision.json"
-            echo "⚡ Fast-track decision: issue #${ISSUE_NUM}"
-            echo 'fast_tracked=true' >> "${GITHUB_OUTPUT}"
-          else
-            echo 'fast_tracked=false' >> "${GITHUB_OUTPUT}"
-          fi
-
-      - name: 'Assess candidates'
-        id: 'assess'
-        if: |-
-          ${{ steps.scan.outputs.has_candidates == 'true' && steps.fasttrack.outputs.fast_tracked != 'true' }}
-        env:
-          # Step-level env outranks $GITHUB_ENV: bind the resolver's pinned
-          # digest output, not the appendable env value it also writes.
-          QWEN_SANDBOX_IMAGE: '${{ steps.sandbox_image.outputs.image }}'
-          # Pin the daemon endpoint for the sandbox this step spawns, the
-          # same way the resolver pins its own spawns: an empty DOCKER_HOST
-          # is skipped by the docker CLI, and step env outranks both the
-          # appendable $GITHUB_ENV and the pool-shared currentContext.
-          DOCKER_HOST: ''
-          DOCKER_CONTEXT: 'default'
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-          OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
-          OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          NO_PROXY: '127.0.0.1,localhost,::1'
-          QWEN_HOME: '${{ runner.temp }}/qwen-autofix-home'
-          # 50m, the runner's former default, pinned here on purpose: the
-          # default moved to 90m for `Develop fix`, but assessment is triage
-          # (observed max 41m, p50 7m) and this job has no step-level caps,
-          # so its 180-minute cap must cover build (~6m) + assess + develop
-          # (90m) + gate + publish. Letting assess grow to 90m too would let
-          # a hung assessment push the round into the JOB cap, which cancels
-          # the always() reporters (claim withdrawal) — a silent round.
-          QWEN_TIMEOUT_MS: '3000000'
-          # QWEN_AUTOFIX_EFFORT maps to Kimi K3 reasoning_effort (default: max).
-          # maxSessionTurns stays inside model because a model object replaces
-          # the flat V1 key during migration.
-          SETTINGS_JSON: |-
-            {
-              "model": { "maxSessionTurns": 60, "generationConfig": { "samplingParams": { "reasoning_effort": "${{ vars.QWEN_AUTOFIX_EFFORT || 'max' }}" } } },
-              "coreTools": [
-                "read_file",
-                "read_many_files",
-                "glob",
-                "search_file_content",
-                "write_file",
-                "run_shell_command(cat)",
-                "run_shell_command(git log)",
-                "run_shell_command(git diff)"
-              ],
-              "tools": {
-                "sandbox": "docker"
-              }
-            }
-        run: |-
-          rm -rf "${QWEN_HOME}"
-          mkdir -p .qwen "${QWEN_HOME}"
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
-            echo '::error::AUTOFIX_OPENAI_API_KEY secret is required for Qwen Autofix.'
-            exit 1
-          fi
-          printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
-          rm -f "${WORKDIR}/decision.json" "${WORKDIR}/failure.md" "${WORKDIR}/failure.zh.md"
-          node .qwen/skills/autofix/scripts/run-agent.mjs \
-            --mode assess-candidates \
-            --workdir "${WORKDIR}"
-
-      - name: 'Read decision'
-        id: 'decision'
-        if: |-
-          ${{ steps.scan.outputs.has_candidates == 'true' }}
-        env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-          DRY_RUN: '${{ needs.route.outputs.dry_run }}'
-          EVENT_NAME: '${{ github.event_name }}'
-        run: |-
-          if [[ ! -s "${WORKDIR}/decision.json" ]] || ! jq -e . "${WORKDIR}/decision.json" > /dev/null; then
-            echo "❌ Assessment produced no valid decision.json"
-            echo "go_issue=" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-
-          GO="$(jq -r '.go // empty' "${WORKDIR}/decision.json")"
-          if [[ -n "${GO}" && ! "${GO}" =~ ^[1-9][0-9]*$ ]]; then
-            echo "❌ Assessment produced an invalid issue number"
-            echo "go_issue=" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-
-          CANDIDATE_NUMS="$(jq -r '.[].number' "${WORKDIR}/candidates.json")"
-          if [[ -n "${GO}" ]] && ! grep -qx "${GO}" <<< "${CANDIDATE_NUMS}"; then
-            echo "❌ Assessment selected issue #${GO} which is not in the candidate list"
-            echo "go_issue=" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-
-          if [[ -n "${GO}" ]]; then
-            EXISTING_PR="$(jq -r --argjson go "${GO}" '
-              first(.[] | select(.number == $go) | .existingAutofixPr.number) // empty
-            ' "${WORKDIR}/candidates.json")"
-            if [[ -n "${EXISTING_PR}" ]]; then
-              echo "⏭️ Selected issue #${GO} already has open autofix PR #${EXISTING_PR}; skipping issue develop."
-              echo "go_issue=" >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
-          fi
-
-          if [[ -n "${GO}" && "${DRY_RUN}" != "true" && "${EVENT_NAME}" != 'workflow_dispatch' ]]; then
-            if ! live_issue_json="$(gh issue view "${GO}" --repo "${REPO}" --json labels,state)"; then
-              echo "::warning::Failed to re-validate live labels for issue #${GO}; skipping due to API error"
-              echo "go_issue=" >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
-            if [[ "$(jq -r '.state // ""' <<< "${live_issue_json}")" != 'OPEN' ]]; then
-              echo "⏭️ Selected issue #${GO} is no longer open; skipping."
-              echo "go_issue=" >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
-            if ! jq -e --arg ready "${READY_FOR_AGENT_LABEL}" --arg approved "${AUTOFIX_APPROVED_LABEL}" \
-              '(.labels // []) | map(.name) as $labels | (($labels | index($ready)) and ($labels | index($approved)))' \
-              <<< "${live_issue_json}" > /dev/null; then
-              echo "⏭️ Selected issue #${GO} no longer has both ${READY_FOR_AGENT_LABEL} and ${AUTOFIX_APPROVED_LABEL}; skipping."
-              echo "go_issue=" >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
-          fi
-
-          echo "go_issue=${GO}" >> "${GITHUB_OUTPUT}"
-          echo "🧭 Decision: go=${GO:-none}"
-          jq -r '.reason // empty' "${WORKDIR}/decision.json"
-
-          # Label permanently-skipped issues so future scans move past them.
-          if [[ "${DRY_RUN}" != "true" ]]; then
-            gh label create 'autofix/skip' --repo "${REPO}" \
-              --description 'Not eligible for the scheduled autofix agent' \
-              --color 'ededed' 2> /dev/null || true
-            jq -c '(.skip // [])[] | select(.permanent == true)' "${WORKDIR}/decision.json" \
-              | while read -r row; do
-                  NUM="$(jq -r '.number' <<< "${row}")"
-                  if [[ ! "${NUM}" =~ ^[1-9][0-9]*$ ]]; then
-                    echo "⚠️ Invalid skip number: ${NUM}"
-                    continue
-                  fi
-                  if ! grep -qx "${NUM}" <<< "${CANDIDATE_NUMS}"; then
-                    echo "⚠️ Skip issue #${NUM} is not in the candidate list"
-                    continue
-                  fi
-                  echo "🏷️ Skipping #${NUM} permanently: $(jq -r '.reason' <<< "${row}")"
-                  gh issue edit "${NUM}" --repo "${REPO}" --add-label 'autofix/skip' || true
-                done
-          fi
-
-      - name: 'Claim issue'
-        id: 'claim'
-        if: |-
-          ${{ steps.decision.outputs.go_issue != '' && needs.route.outputs.dry_run != 'true' }}
-        env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-          ISSUE: '${{ steps.decision.outputs.go_issue }}'
-        run: |-
-          BODY="🤖 The scheduled autofix agent is picking this issue up. It will attempt to establish the current behavior, implement the requested change, run E2E verification, and open a pull request linked to this issue. If the attempt fails, this claim will be withdrawn so a human can take over.
-
-          Maintainers: comment or assign someone to stop future automated attempts, or add the \`autofix/skip\` label."
-
-          # The label, not the comment, is what future scans key off to
-          # avoid double-claiming.
-          gh label create 'autofix/in-progress' --repo "${REPO}" \
-            --description 'The scheduled autofix agent has claimed this issue' \
-            --color '1d76db' 2> /dev/null || true
-          gh label create "${AUTOFIX_APPROVED_LABEL}" --repo "${REPO}" \
-            --description 'Maintainer explicitly approved this issue for autonomous autofix' \
-            --color '0e8a16' 2> /dev/null || true
-          if ! gh issue edit "${ISSUE}" --repo "${REPO}" \
-            --add-label 'autofix/in-progress'; then
-            echo "::error::Failed to add autofix/in-progress label on #${ISSUE} before claim comment was posted"
-            exit 1
-          fi
-          gh issue edit "${ISSUE}" --repo "${REPO}" \
-            --remove-label "${AUTOFIX_APPROVED_LABEL}" || true
-
-          COMMENT_URL="$(gh issue comment "${ISSUE}" --repo "${REPO}" --body "${BODY}")"
-          COMMENT_ID="${COMMENT_URL##*-}"
-          echo "comment_id=${COMMENT_ID}" >> "${GITHUB_OUTPUT}"
-          echo "📌 Claimed #${ISSUE} (comment ${COMMENT_ID})"
-
-      - name: 'Develop fix'
-        id: 'develop'
-        if: |-
-          ${{ steps.decision.outputs.go_issue != '' }}
-        env:
-          QWEN_SANDBOX_IMAGE: '${{ steps.sandbox_image.outputs.image }}'
-          DOCKER_HOST: ''
-          DOCKER_CONTEXT: 'default'
-          ISSUE: '${{ steps.decision.outputs.go_issue }}'
-          OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
-          OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          NO_PROXY: '127.0.0.1,localhost,::1'
-          QWEN_HOME: '${{ runner.temp }}/qwen-autofix-home'
-          SETTINGS_JSON: |-
-            {
-              "model": { "maxSessionTurns": 400, "generationConfig": { "samplingParams": { "reasoning_effort": "${{ vars.QWEN_AUTOFIX_EFFORT || 'max' }}" } } },
-              "coreTools": [
-                "read_file",
-                "read_many_files",
-                "glob",
-                "search_file_content",
-                "write_file",
-                "run_shell_command(cat)",
-                "run_shell_command(git add)",
-                "run_shell_command(git checkout)",
-                "run_shell_command(git commit)",
-                "run_shell_command(git diff)",
-                "run_shell_command(git log)",
-                "run_shell_command(git status)",
-                "run_shell_command(git switch)",
-                "run_shell_command(ls)",
-                "run_shell_command(mkdir)",
-                "run_shell_command(npm run build)",
-                "run_shell_command(npm run typecheck)",
-                "run_shell_command(npm run lint)",
-                "run_shell_command(npx vitest)",
-                "run_shell_command(npm run generate:settings-schema)",
-                "run_shell_command(pwd)"
-              ],
-              "tools": {
-                "sandbox": "docker"
-              }
-            }
-        run: |-
-          rm -rf "${QWEN_HOME}"
-          mkdir -p .qwen "${QWEN_HOME}"
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
-            echo '::error::AUTOFIX_OPENAI_API_KEY secret is required for Qwen Autofix.'
-            exit 1
-          fi
-          printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
-          rm -f "${WORKDIR}/failure.md" "${WORKDIR}/failure.zh.md"
-          node .qwen/skills/autofix/scripts/run-agent.mjs \
-            --mode develop-issue \
-            --issue "${ISSUE}" \
-            --workdir "${WORKDIR}"
-
-      - name: 'Verification gate'
-        id: 'verify'
-        if: |-
-          ${{ steps.decision.outputs.go_issue != '' }}
-        env:
-          ISSUE: '${{ steps.decision.outputs.go_issue }}'
-        run: |-
-          BRANCH="autofix/issue-${ISSUE}"
-
-          # Hermetic git config for the gate and every check it spawns, same
-          # rationale and shape as run-autofix-review-verification.sh (a
-          # leaked global exec knob on the persistent pool must not fail
-          # branch tests, a branch-authored `git config --global` must not
-          # outlive the run, and GITHUB_ENV-injected git env channels outrank
-          # every file layer) — the contract test pins this env+redirect
-          # block equal to the review gate's copy.
-          unset GIT_CONFIG_PARAMETERS GIT_ALLOW_PROTOCOL GIT_PROXY_COMMAND \
-            GIT_SSL_NO_VERIFY GIT_SSL_CAINFO GIT_EXEC_PATH GIT_DIR \
-            GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-            GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SHALLOW_FILE \
-            GIT_ASKPASS GIT_SSH GIT_SSH_COMMAND
-          export GIT_CONFIG_COUNT=0
-          export GIT_TERMINAL_PROMPT=0
-          export GIT_CONFIG_SYSTEM=/dev/null
-          export GIT_CONFIG_GLOBAL="${RUNNER_TEMP}/autofix-gate-gitconfig"
-          : > "${GIT_CONFIG_GLOBAL}"
-          git config --file "${GIT_CONFIG_GLOBAL}" safe.directory "$(pwd)"
-          if [ -s /etc/gitconfig ]; then
-            echo "::notice::/etc/gitconfig exists but is bypassed by the gate's GIT_CONFIG_SYSTEM redirect — replicate any setting the checks need via per-job env."
-          fi
-
-          if [[ -f "${WORKDIR}/failure.md" && -n "$(git status --porcelain)" ]]; then
-            echo "❌ Agent wrote failure.md after leaving a dirty workspace:"
-            git status --short
-            # Agent-written content on step stdout: neutralize both command
-            # syntaxes (`##[` parses mid-line too — #9761).
-            sed -e 's/::/;;/g' -e 's/##\[/##［/g' "${WORKDIR}/failure.md"
-            exit 1
-          fi
-
-          if [[ -f "${WORKDIR}/failure.md" ]]; then
-            echo "🛑 Agent aborted intentionally:"
-            sed -e 's/::/;;/g' -e 's/##\[/##［/g' "${WORKDIR}/failure.md"
-            exit 1
-          fi
-
-          if ! git rev-parse --verify "${BRANCH}" > /dev/null 2>&1; then
-            echo "❌ Expected branch ${BRANCH} does not exist"
-            exit 1
-          fi
-          git config core.hooksPath /dev/null
-          git checkout "${BRANCH}"
-
-          if git diff --quiet origin/main..."${BRANCH}"; then
-            echo "❌ Branch has no changes against main"
-            exit 1
-          fi
-
-          for f in pr-title.txt pr-body.md e2e-report.md; do
-            if [[ ! -s "${WORKDIR}/${f}" ]]; then
-              echo "❌ Missing required output ${f}"
-              exit 1
-            fi
-          done
-
-          echo '🔬 Re-running deterministic checks (independent of the agent)...'
-          npm run build
-          npm run typecheck
-          npm run lint
-
-          # Settings-schema freshness gate, shared with the triage-and-address
-          # verify step so the two copies cannot drift (rationale + the
-          # generator crash guard live in the script).
-          # Full rationale → qwen-autofix.md#af-087
-          bash "${RUNNER_TEMP}/check-settings-schema.sh"
-          git diff --name-only "origin/main...${BRANCH}" \
-            | bash "${RUNNER_TEMP}/check-autofix-contracts.sh"
-
-          # Run changed/related tests for the packages this fix touches.
-          # Full rationale → qwen-autofix.md#af-013
-          CHANGED_PKGS="$(git diff --name-only "origin/main...${BRANCH}" \
-            | bash "${RUNNER_TEMP}/resolve-owning-packages.sh")"
-          if [[ -z "${CHANGED_PKGS}" ]]; then
-            echo 'No package changes detected; skipping package tests.'
-          else
-            for p in ${CHANGED_PKGS}; do
-              if [[ ! -f "${p}/package.json" ]]; then
-                echo "Skipping ${p}: no package.json."
-                continue
-              fi
-              test_script="$(node -e 'const fs = require("node:fs"); const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); process.stdout.write(pkg.scripts?.test || "");' "${p}/package.json")"
-              if [[ "${test_script}" != *vitest* ]]; then
-                echo "Skipping ${p}: test script is not Vitest."
-                continue
-              fi
-              echo "🧪 Testing ${p} (changed files only)..."
-              npm run test --workspace "${p}" --if-present -- --changed origin/main --passWithNoTests
-            done
-          fi
-
-      - name: 'Show run artifacts'
-        if: |-
-          ${{ always() && steps.decision.outputs.go_issue != '' }}
-        env:
-          ISSUE: '${{ steps.decision.outputs.go_issue }}'
-        run: |-
-          BRANCH="autofix/issue-${ISSUE}"
-          if git rev-parse --verify "${BRANCH}" > /dev/null 2>&1; then
-            git diff "origin/main...${BRANCH}" > "${WORKDIR}/fix.diff" || true
-          fi
-          for f in decision.json pr-title.txt pr-body.md e2e-report.md failure.md failure.zh.md fix.diff; do
-            if [[ -f "${WORKDIR}/${f}" ]]; then
-              echo "=============== ${f} ==============="
-              # Agent-written content on step STDOUT: both workflow-command
-              # syntaxes parse here — a line-start `::` (::error::,
-              # ::add-mask::) AND `##[` even mid-line (a quoted
-              # `##[add-matcher]` fails THIS step; measured on #9761). The
-              # same reason the PR-lane dump loop neutralizes both. (The two
-              # step-SUMMARY loops write to a file, where commands are not
-              # parsed.)
-              sed -e 's/::/;;/g' -e 's/##\[/##［/g' "${WORKDIR}/${f}"
-              echo
-            fi
-          done
-
-      - name: 'Upload run artifacts'
-        if: |-
-          ${{ always() && steps.scan.outputs.has_candidates == 'true' }}
-        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
-        with:
-          name: 'autofix-issue-artifacts'
-          path: '${{ env.WORKDIR }}/'
-          if-no-files-found: 'ignore'
-
-      - name: 'Publish PR'
-        id: 'publish'
-        if: |-
-          ${{ steps.decision.outputs.go_issue != '' && needs.route.outputs.dry_run != 'true' }}
-        env:
-          # CI_DEV_BOT_PAT opens the PR as the configured autofix bot. This is
-          # required: the default GITHUB_TOKEN is
-          # blocked from creating PRs ("GitHub Actions is not permitted to
-          # create or approve pull requests"), and PRs it does create do not
-          # trigger CI. The bot PAT clears both problems.
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-          ISSUE: '${{ steps.decision.outputs.go_issue }}'
-          MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          RESANITIZE_SHA256: '${{ steps.stage.outputs.resanitize_sha256 }}'
-          TRUSTED_PATH: '${{ steps.stage.outputs.trusted_path }}'
-        run: |-
-          # gh has its own $GITHUB_ENV-injectable channels: pin the host and
-          # drop any planted token BEFORE the identity check below, so a
-          # GH_HOST reroute cannot spoof `gh api user` and a planted GH_TOKEN
-          # cannot outrank the inline GITHUB_TOKEN. (git's channels are
-          # stripped in the hermetic preamble further down.)
-          export GH_HOST=github.com
-          unset GH_ENTERPRISE_TOKEN GH_TOKEN
-          # Point gh at a fresh empty config dir, not the default
-          # ~/.config/gh on the shared attacker-writable HOME — its
-          # config.yml can carry http_unix_socket and other transport
-          # reroutes no sweep here touches. mktemp -d gives an
-          # unpredictable path a watcher cannot pre-seed.
-          export GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/autofix-gh-config.XXXXXX")"
-          MODEL_DISPLAY="${MODEL:-default}"
-          # Same agent-model preference + defensive reads as 'Push and
-          # report' (each step is its own shell, so the block does not carry
-          # over): regular file only, never a symlink, bounded head -c
-          # prefixes, allowlist + cap, || true — a planted path degrades to
-          # the configured MODEL and must not abort this PAT-bearing step.
-          AGENT_MODEL=''
-          AGENT_CLI_VERSION=''
-          if [[ -f "${WORKDIR}/agent-model" && ! -L "${WORKDIR}/agent-model" ]]; then
-            AGENT_MODEL="$(head -c 400 "${WORKDIR}/agent-model" 2>/dev/null | sed -n '1p' | tr -cd 'A-Za-z0-9._:/+-' | cut -c1-100 || true)"
-            AGENT_CLI_VERSION="$(head -c 1000 "${WORKDIR}/agent-model" 2>/dev/null | sed -n '2p' | tr -cd 'A-Za-z0-9._+-' | cut -c1-40 || true)"
-          fi
-          [[ -n "${AGENT_MODEL}" ]] && MODEL_DISPLAY="${AGENT_MODEL}"
-          CLI_DISPLAY="${AGENT_CLI_VERSION:+ · CLI \`${AGENT_CLI_VERSION}\`}"
-          if [[ -z "${GITHUB_TOKEN}" ]]; then
-            echo '::error::CI_DEV_BOT_PAT is required to publish the PR as the autofix bot.'
-            exit 1
-          fi
-          api_error_file="$(mktemp)"
-          if ! publish_actor="$(GH_TOKEN="${GITHUB_TOKEN}" gh api user --jq '.login' 2>"${api_error_file}")"; then
-            api_error="$(tr '\r\n' ' ' < "${api_error_file}")"
-            rm -f "${api_error_file}"
-            echo "::error::Failed to verify CI_DEV_BOT_PAT identity with gh api user: ${api_error:-unknown error}."
-            exit 1
-          fi
-          rm -f "${api_error_file}"
-          echo "CI_DEV_BOT_PAT authenticates as ${publish_actor}"
-          if [[ "${publish_actor}" != "${AUTOFIX_BOT}" ]]; then
-            echo "::error::CI_DEV_BOT_PAT authenticates as ${publish_actor}; expected ${AUTOFIX_BOT}."
-            exit 1
-          fi
-          BRANCH="autofix/issue-${ISSUE}"
-          # Take this PAT-bearing step off every mutable host git surface —
-          # both the shared config FILES and git's ENV channels — keep this
-          # Full rationale → qwen-autofix.md#af-014
-          export PATH="${TRUSTED_PATH}"
-          unset LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH \
-            GIT_CONFIG_PARAMETERS GIT_ALLOW_PROTOCOL GIT_PROXY_COMMAND \
-            GIT_SSL_NO_VERIFY GIT_SSL_CAINFO GIT_EXEC_PATH GIT_DIR \
-            GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-            GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_SHALLOW_FILE \
-            GIT_ASKPASS GIT_SSH GIT_SSH_COMMAND
-          export GIT_CONFIG_COUNT=0
-          export GIT_TERMINAL_PROMPT=0
-          export GIT_CONFIG_SYSTEM=/dev/null
-          export GIT_CONFIG_GLOBAL="$(mktemp "${RUNNER_TEMP}/autofix-pat-gitconfig.XXXXXX")"
-          git config --file "${GIT_CONFIG_GLOBAL}" safe.directory "$(pwd)"
-          # Host hygiene + LOCAL .git/config scrub (the throwaway global above
-          # covers only the global scope, not the highest-precedence local
-          # file the branch/agent can plant). The staged copy's trusted-base
-          # provenance holds at cp time only — RUNNER_TEMP is writable by that
-          # same branch code — so verify the digest the staging step recorded
-          # in GITHUB_OUTPUT (unreachable from a disk write) before executing.
-          # Never run the script from the working tree; it holds the branch.
-          echo "${RESANITIZE_SHA256}  ${RUNNER_TEMP}/resanitize-git-config.sh" | sha256sum -c - > /dev/null
-          bash "${RUNNER_TEMP}/resanitize-git-config.sh"
-          git config --local --unset-all http.https://github.com/.extraheader || true
-          git config core.hooksPath /dev/null
-          # Authenticate the push with a one-shot, host-scoped credential
-          # helper via `git -c`: nothing is written to the reused
-          # Full rationale → qwen-autofix.md#af-015
-          git -c http.sslVerify=true -c credential.helper= -c credential."https://github.com".helper='!f(){ echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; };f' \
-            push --no-verify "https://github.com/${REPO}.git" "${BRANCH}"
-
-          PR_URL="$(gh pr create --repo "${REPO}" \
-            --base main --head "${BRANCH}" \
-            --title "$(cat "${WORKDIR}/pr-title.txt")" \
-            --body-file "${WORKDIR}/pr-body.md")"
-          echo "🚀 Opened ${PR_URL}"
-
-          # Per AGENTS.md, post the E2E report as a separate PR comment.
-          {
-            echo
-            echo "---"
-            echo "🧠 Handled by **Qwen Code** · model/模型 \`${MODEL_DISPLAY}\`${CLI_DISPLAY}"
-          } >> "${WORKDIR}/e2e-report.md"
-          gh pr comment "${PR_URL}" --body-file "${WORKDIR}/e2e-report.md"
-
-      - name: 'Report dry-run / failure'
-        if: |-
-          ${{ always() && (needs.route.outputs.dry_run == 'true' || failure() || cancelled()) }}
-        env:
-          ISSUE: '${{ steps.decision.outputs.go_issue }}'
-          DRY_RUN: '${{ needs.route.outputs.dry_run }}'
-          OUTCOME: '${{ steps.verify.outputs.outcome }}'
-        run: |-
-          SUFFIX=''
-          [[ "${DRY_RUN}" == "true" ]] && SUFFIX=' (dry-run, nothing pushed)'
-          {
-            echo "### Issue autofix${ISSUE:+ #${ISSUE}} — outcome=${OUTCOME:-unknown}${SUFFIX}"
-            echo
-            for f in decision.json pr-title.txt pr-body.md e2e-report.md failure.md failure.zh.md fix.diff; do
-              if [[ -s "${WORKDIR}/${f}" ]]; then
-                echo "**${f}:**"
-                echo '```'
-                cat "${WORKDIR}/${f}"
-                echo '```'
-                echo
-              fi
-            done
-          } >> "${GITHUB_STEP_SUMMARY}"
-
-      - name: 'Withdraw claim on failure'
-        if: |-
-          ${{ (failure() || cancelled()) && steps.claim.outcome == 'success' }}
-        env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-          ISSUE: '${{ steps.decision.outputs.go_issue }}'
-          COMMENT_ID: '${{ steps.claim.outputs.comment_id }}'
-          PUBLISH_OUTCOME: '${{ steps.publish.outcome }}'
-        run: |-
-          # shellcheck disable=SC2016
-          if [[ -f "${WORKDIR}/failure.md" ]]; then
-            REASON='no further automated attempts will be made on this issue.'
-            REASON_ZH='不会对该 issue 再做自动尝试。'
-            # Truncate failure output safely and neutralize markup before posting.
-            # Full rationale → qwen-autofix.md#af-088
-            DETAIL="$(head -c 1500 "${WORKDIR}/failure.md" | iconv -f utf-8 -t utf-8 -c | sed -e 's/<!--/<!\\-\\-/g' -e 's/<[dD][eE][tT][aA][iI][lL][sS]/＜details/g' -e 's/<\/[dD][eE][tT][aA][iI][lL][sS]/＜\/details/g' -e 's/<[sS][uU][mM][mM][aA][rR][yY]/＜summary/g' || true)"
-            LABEL_ARGS=(--remove-label 'autofix/in-progress' --add-label 'autofix/skip')
-          elif [[ "${PUBLISH_OUTCOME}" == 'failure' ]]; then
-            REASON='the issue will require the `autofix/approved` label to be re-added before any future automated attempt.'
-            REASON_ZH='该 issue 需要重新添加 `autofix/approved` 标签才能再次自动尝试。'
-            DETAIL='The agent produced and verified a fix, but publishing the PR failed. Check the Publish PR step logs for the CI_DEV_BOT_PAT actor, git push, PR creation, or PR comment error.'
-            LABEL_ARGS=(--remove-label 'autofix/in-progress')
-          else
-            REASON='the issue will require the `autofix/approved` label to be re-added before any future automated attempt.'
-            REASON_ZH='该 issue 需要重新添加 `autofix/approved` 标签才能再次自动尝试。'
-            DETAIL='The run failed before producing a verified fix.'
-            LABEL_ARGS=(--remove-label 'autofix/in-progress')
-          fi
-          gh issue edit "${ISSUE}" --repo "${REPO}" "${LABEL_ARGS[@]}" || true
-          # failure.zh.md is the agent's translation of failure.md (SKILL:
-          # GitHub Actions Rules); the same sanitization as the PR-lane
-          # handoff keeps a pathological translation from breaking markup.
-          ZH_DETAIL=''
-          if [[ -s "${WORKDIR}/failure.zh.md" ]]; then
-            ZH_DETAIL="$(head -c 3000 "${WORKDIR}/failure.zh.md" | iconv -f utf-8 -t utf-8 -c | sed -e 's/<!--/<!\\-\\-/g' -e 's/<[dD][eE][tT][aA][iI][lL][sS]/＜details/g' -e 's/<\/[dD][eE][tT][aA][iI][lL][sS]/＜\/details/g' -e 's/<[sS][uU][mM][mM][aA][rR][yY]/＜summary/g' || true)"
-          fi
-          BODY="🤖 Withdrawing the claim above — the automated fix attempt did not succeed; ${REASON}
-
-          What the agent found, in case it helps a human contributor:
-
-          ${DETAIL}"
-          # The 中文说明 block renders UNCONDITIONALLY, mirroring the PR
-          # lane's floor: on the crash shapes run-agent.mjs writes failure.md
-          # itself with no zh companion, and degrading this lane to zero
-          # Chinese while the PR lane still shows HEADLINE_ZH contradicts the
-          # design doc §5 floor — so the translated REASON always renders,
-          # with the sanitized excerpt inside it only when present.
-          ZH_BLOCK="${REASON_ZH}"
-          if [[ -n "${ZH_DETAIL}" ]]; then
-            ZH_BLOCK="${ZH_BLOCK}
-
-          ${ZH_DETAIL}"
-          fi
-          BODY="${BODY}
-
-          <details>
-          <summary>中文说明</summary>
-
-          ${ZH_BLOCK}
-
-          </details>"
-          gh issue comment "${ISSUE}" --repo "${REPO}" --body "${BODY}" || true
-          if [[ -n "${COMMENT_ID}" ]]; then
-            gh api -X DELETE "/repos/${REPO}/issues/comments/${COMMENT_ID}" || true
-          fi
-
-      # Reclaim the per-run WORKDIR on every scan exit.
-      # Full rationale → qwen-autofix.md#af-148
-      - name: 'Clean up autofix workdir'
-        if: 'always()'
-        run: 'rm -rf "${WORKDIR}"'
+      issues: 'read'
+      pull-requests: 'read'
+    # Delegate the issue phase to the split reusable workflow so the outer
+    # concurrency group spans scan -> assess -> claim -> develop -> publish
+    # atomically while untrusted execution jobs hold zero CI_DEV_BOT_PAT.
+    uses: './.github/workflows/qwen-autofix-issue.yml'
+    with:
+      forced_issue: '${{ needs.route.outputs.issue_number || github.event.issue.number }}'
+      explicit_dispatch_issue: '${{ needs.route.outputs.issue_number }}'
+      dry_run: '${{ needs.route.outputs.dry_run }}'
+    secrets:
+      CI_DEV_BOT_PAT: '${{ secrets.CI_DEV_BOT_PAT }}'
+      AUTOFIX_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
+      AUTOFIX_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL }}'
+      OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
 
   # ===========================================================================
   # TAKEOVER COMMAND — the accepted comment command's side effects are the
@@ -2472,18 +1482,20 @@ jobs:
             # against a client-side allow-list that rejects 'pending' before
             # 2.65.0; the API filter is server-side on every gh version.
             # The REST envelope's field is `id`, NOT the gh-CLI `databaseId`.
-            if ! PART="$(gh api "repos/${REPO}/actions/workflows/qwen-autofix.yml/runs?status=${LIVE_STATUS}&per_page=50" \
-              --jq '.workflow_runs[].id' 2>> "${BUSY_ENUM_ERR}")"; then
-              BUSY_ENUM_OK=0
-              break
-            fi
-            LIVE_RUNS="${LIVE_RUNS}${PART}"$'\n'
+            for AUTOFIX_WORKFLOW in qwen-autofix.yml qwen-autofix-pr.yml; do
+              if ! PART="$(gh api "repos/${REPO}/actions/workflows/${AUTOFIX_WORKFLOW}/runs?status=${LIVE_STATUS}&per_page=50" \
+                --jq '.workflow_runs[].id' 2>> "${BUSY_ENUM_ERR}")"; then
+                BUSY_ENUM_OK=0
+                break 2
+              fi
+              LIVE_RUNS="${LIVE_RUNS}${PART}"$'\n'
+            done
           done
           if [[ "${BUSY_ENUM_OK}" == '1' ]]; then
             while IFS= read -r LIVE_RUN; do
               [[ -z "${LIVE_RUN}" ]] && continue
               if ! BUSY_OUT="$(gh run view "${LIVE_RUN}" --repo "${REPO}" --json jobs \
-                --jq '.jobs[] | select(.status != "completed") | .name | capture("^review-address \\((?<pr>[0-9]+),") | .pr' 2>> "${BUSY_ENUM_ERR}")"; then
+                --jq '.jobs[] | select(.status != "completed") | .name | capture("^(autofix / )?review-address \\((?<pr>[0-9]+),") | .pr' 2>> "${BUSY_ENUM_ERR}")"; then
                 BUSY_ENUM_OK=0
                 break
               fi
@@ -2601,7 +1613,11 @@ jobs:
             else
               ISSUE="${PR}"
             fi
-            CHECKS_JSON="$(jq -c '.statusCheckRollup // []' <<< "${PR_META}")"
+            # Keep the existing self-trigger filters independent of the caller prefix.
+            CHECKS_JSON="$(jq -c '.statusCheckRollup // [] | map(
+              if .workflowName == "Qwen Autofix PR" then
+                .workflowName = "Qwen Autofix" | .name |= ltrimstr("autofix / ")
+              else . end)' <<< "${PR_META}")"
             PR_HEAD_OID="$(jq -r '.headRefOid // ""' <<< "${PR_META}")"
 
             # Review-in-flight gate (#8888): NON_BLOCKING_CHECKS keeps an
@@ -2647,6 +1663,10 @@ jobs:
                 WF_NAME="${RUN_META#*$'\t'}"
                 # Mirror the gate's self-trigger guard: skip Qwen Autofix runs
                 # unless the check is a review-address job.
+                if [[ "${WF_NAME}" == "Qwen Autofix PR" ]]; then
+                  WF_NAME="Qwen Autofix"
+                  CR_NAME="${CR_NAME#autofix / }"
+                fi
                 if [[ "${WF_NAME}" == "Qwen Autofix" && "${CR_NAME}" != review-address* ]]; then
                   continue
                 fi
@@ -3816,6 +2836,10 @@ jobs:
           cp .github/scripts/resolve-owning-packages.sh "${RUNNER_TEMP}/resolve-owning-packages.sh"
           cp .github/scripts/run-autofix-review-verification.sh "${RUNNER_TEMP}/run-autofix-review-verification.sh"
           cp .github/scripts/resanitize-git-config.sh "${RUNNER_TEMP}/resanitize-git-config.sh"
+          rm -rf "${RUNNER_TEMP}/autofix-openai-proxy"
+          mkdir -p "${RUNNER_TEMP}/autofix-openai-proxy"
+          cp .github/scripts/ci/review-openai-proxy.cjs "${RUNNER_TEMP}/autofix-openai-proxy/review-openai-proxy.cjs"
+          cp .github/scripts/ci/run-with-openai-proxy.sh "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh"
           # A missing trusted-base heartbeat copy must leave no plantable staged file.
           # Full rationale → qwen-autofix.md#af-158
           rm -rf "${RUNNER_TEMP}/autofix-status-heartbeat.sh"
@@ -3824,6 +2848,8 @@ jobs:
           # Full rationale → qwen-autofix.md#af-111
           echo "resanitize_sha256=$(sha256sum "${RUNNER_TEMP}/resanitize-git-config.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
           echo "verify_runner_sha256=$(sha256sum "${RUNNER_TEMP}/run-autofix-review-verification.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          echo "openai_proxy_script_sha256=$(sha256sum "${RUNNER_TEMP}/autofix-openai-proxy/review-openai-proxy.cjs" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+          echo "openai_proxy_wrapper_sha256=$(sha256sum "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
           if [[ -f "${RUNNER_TEMP}/autofix-status-heartbeat.sh" ]]; then
             echo "heartbeat_sha256=$(sha256sum "${RUNNER_TEMP}/autofix-status-heartbeat.sh" | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
           fi
@@ -3863,6 +2889,8 @@ jobs:
           # HOME's .npmrc script-shell wraps every verdict-determining
           # `npm run` in an attacker shell (R8-3).
           echo "trusted_home=${HOME}" >> "${GITHUB_OUTPUT}"
+          echo "trusted_http_proxy=${HTTP_PROXY:-${http_proxy:-}}" >> "${GITHUB_OUTPUT}"
+          echo "trusted_https_proxy=${HTTPS_PROXY:-${https_proxy:-}}" >> "${GITHUB_OUTPUT}"
           # The agent step runs AFTER prepare checks out the PR branch, so
           # invoking the runner from the working tree would execute
           # branch-controlled code on the host with the model key in env
@@ -4244,7 +3272,10 @@ jobs:
           # headRefOid rides the same read as the rollup (af-157).
           PR_ROLLUP="$(gh pr view "${PR}" --repo "${REPO}" \
             --json statusCheckRollup,headRefOid 2> /dev/null || echo '{}')"
-          jq '.statusCheckRollup // []' <<< "${PR_ROLLUP}" > "${WORKDIR}/checks.json" 2> /dev/null \
+          jq '.statusCheckRollup // [] | map(
+              if .workflowName == "Qwen Autofix PR" then
+                .workflowName = "Qwen Autofix" | .name |= ltrimstr("autofix / ")
+              else . end)' <<< "${PR_ROLLUP}" > "${WORKDIR}/checks.json" 2> /dev/null \
             || echo '[]' > "${WORKDIR}/checks.json"
           ROLLUP_HEAD="$(jq -r '.headRefOid // ""' <<< "${PR_ROLLUP}" 2> /dev/null || echo '')"
 
@@ -5206,10 +4237,14 @@ jobs:
           DOCKER_CONTEXT: 'default'
           PR: '${{ env.PR }}'
           ISSUE: '${{ env.ISSUE }}'
-          OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
+          UPSTREAM_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          OPENAI_PROXY_MODE: 'docker-bridge'
+          OPENAI_PROXY_SCRIPT: '${{ runner.temp }}/autofix-openai-proxy/review-openai-proxy.cjs'
+          OPENAI_PROXY_SCRIPT_SHA256: '${{ steps.stage.outputs.openai_proxy_script_sha256 }}'
+          OPENAI_PROXY_WRAPPER_SHA256: '${{ steps.stage.outputs.openai_proxy_wrapper_sha256 }}'
           OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          NO_PROXY: '127.0.0.1,localhost,::1'
+          NO_PROXY: '127.0.0.1,localhost,::1,host.docker.internal'
           QWEN_HOME: '${{ runner.temp }}/qwen-autofix-review-home'
           # Real budget; unset → runner-split default in the run body.
           # Full rationale → qwen-autofix.md#af-125
@@ -5249,10 +4284,16 @@ jobs:
         run: |-
           rm -rf "${QWEN_HOME}"
           mkdir -p .qwen "${QWEN_HOME}"
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
+          if [[ -z "${UPSTREAM_OPENAI_API_KEY:-}" ]]; then
             echo '::error::AUTOFIX_OPENAI_API_KEY secret is required for Qwen Autofix.'
             exit 1
           fi
+          if [[ -z "${UPSTREAM_OPENAI_BASE_URL:-}" ]]; then
+            echo '::error::AUTOFIX_OPENAI_BASE_URL or OPENAI_BASE_URL secret is required for Qwen Autofix.'
+            exit 1
+          fi
+          /usr/bin/echo "${OPENAI_PROXY_SCRIPT_SHA256}  ${OPENAI_PROXY_SCRIPT}" | /usr/bin/sha256sum -c - > /dev/null
+          /usr/bin/echo "${OPENAI_PROXY_WRAPPER_SHA256}  ${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | /usr/bin/sha256sum -c - > /dev/null
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           rm -f "${WORKDIR}/failure.md" "${WORKDIR}/failure.zh.md"
           # Prepare severed hooks for its PAT-bearing git ops; THIS step
@@ -5293,7 +4334,8 @@ jobs:
           # ../SKILL.md to the trusted staged SKILL, never the PR branch's.
           # Self-review CLI by absolute path: the host's qwen wrapper is
           # not on PATH inside the sandbox.
-          node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
+          /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+            node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
             --mode address-review \
             --pr "${PR}" \
             --issue "${ISSUE}" \
@@ -5435,15 +4477,31 @@ jobs:
         # path still writes `agent-timeout` before the step cap fires.
         timeout-minutes: 70
         env:
+          BASH_ENV: ''
+          SHELLOPTS: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          RUNNER_TEMP: '${{ runner.temp }}'
+          WORKDIR: '/tmp/autofix-review-${{ matrix.target.pr }}'
+          HOME: '${{ steps.stage.outputs.trusted_home }}'
+          GITHUB_WORKSPACE: '${{ github.workspace }}'
+          TRUSTED_PATH: '${{ steps.stage.outputs.trusted_path }}'
+          TRUSTED_HTTP_PROXY: '${{ steps.stage.outputs.trusted_http_proxy }}'
+          TRUSTED_HTTPS_PROXY: '${{ steps.stage.outputs.trusted_https_proxy }}'
           QWEN_SANDBOX_IMAGE: '${{ steps.sandbox_image.outputs.image }}'
           DOCKER_HOST: ''
           DOCKER_CONTEXT: 'default'
-          PR: '${{ env.PR }}'
-          ISSUE: '${{ env.ISSUE }}'
-          OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          PR: '${{ matrix.target.pr }}'
+          ISSUE: '${{ matrix.target.issue }}'
+          UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
+          UPSTREAM_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          OPENAI_PROXY_MODE: 'docker-bridge'
+          OPENAI_PROXY_SCRIPT: '${{ runner.temp }}/autofix-openai-proxy/review-openai-proxy.cjs'
+          OPENAI_PROXY_SCRIPT_SHA256: '${{ steps.stage.outputs.openai_proxy_script_sha256 }}'
+          OPENAI_PROXY_WRAPPER_SHA256: '${{ steps.stage.outputs.openai_proxy_wrapper_sha256 }}'
           OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          NO_PROXY: '127.0.0.1,localhost,::1'
+          NO_PROXY: '127.0.0.1,localhost,::1,host.docker.internal'
           QWEN_HOME: '${{ runner.temp }}/qwen-autofix-review-home'
           # 60m. The repair attempt starts from a deterministic rejection —
           # an opaque check failure, not the structured review feedback the
@@ -5490,11 +4548,57 @@ jobs:
               }
             }
         run: |-
+          # Post-gate step holding UPSTREAM_OPENAI_API_KEY: launch the entire
+          # body inside an env -i clean child so $GITHUB_ENV BASH_FUNC_*
+          # imports from Verification gate cannot hijack any command word.
+          LD_PRELOAD= LD_AUDIT= LD_LIBRARY_PATH= \
+            /usr/bin/env -i \
+            PATH="${RUNNER_TEMP}/qwen-bin:${TRUSTED_PATH}" \
+            HOME="${HOME}" \
+            RUNNER_TEMP="${RUNNER_TEMP}" \
+            WORKDIR="${WORKDIR}" \
+            GITHUB_WORKSPACE="${GITHUB_WORKSPACE}" \
+            GITHUB_OUTPUT="${GITHUB_OUTPUT}" \
+            CI='true' \
+            PR="${PR}" \
+            ISSUE="${ISSUE}" \
+            CONFLICT="${CONFLICT}" \
+            BASE="${BASE}" \
+            QWEN_HOME="${QWEN_HOME}" \
+            QWEN_SANDBOX_IMAGE="${QWEN_SANDBOX_IMAGE}" \
+            QWEN_TIMEOUT_MS="${QWEN_TIMEOUT_MS}" \
+            DOCKER_HOST="${DOCKER_HOST}" \
+            DOCKER_CONTEXT="${DOCKER_CONTEXT}" \
+            SETTINGS_JSON="${SETTINGS_JSON}" \
+            UPSTREAM_OPENAI_API_KEY="${UPSTREAM_OPENAI_API_KEY}" \
+            UPSTREAM_OPENAI_BASE_URL="${UPSTREAM_OPENAI_BASE_URL}" \
+            OPENAI_PROXY_MODE="${OPENAI_PROXY_MODE}" \
+            OPENAI_PROXY_SCRIPT="${OPENAI_PROXY_SCRIPT}" \
+            OPENAI_PROXY_SCRIPT_SHA256="${OPENAI_PROXY_SCRIPT_SHA256}" \
+            OPENAI_PROXY_WRAPPER_SHA256="${OPENAI_PROXY_WRAPPER_SHA256}" \
+            OPENAI_MODEL="${OPENAI_MODEL}" \
+            NO_PROXY="${NO_PROXY}" \
+            TRUSTED_HTTP_PROXY="${TRUSTED_HTTP_PROXY:-}" \
+            TRUSTED_HTTPS_PROXY="${TRUSTED_HTTPS_PROXY:-}" \
+            /bin/bash --norc -e -o pipefail -s <<'REPAIR_CLEAN_CHILD'
+          if [[ -n "${TRUSTED_HTTP_PROXY:-}" ]]; then
+            export HTTP_PROXY="${TRUSTED_HTTP_PROXY}" http_proxy="${TRUSTED_HTTP_PROXY}"
+          fi
+          if [[ -n "${TRUSTED_HTTPS_PROXY:-}" ]]; then
+            export HTTPS_PROXY="${TRUSTED_HTTPS_PROXY}" https_proxy="${TRUSTED_HTTPS_PROXY}"
+          fi
+          unset TRUSTED_HTTP_PROXY TRUSTED_HTTPS_PROXY
           echo "attempted=true" >> "${GITHUB_OUTPUT}"
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
+          if [[ -z "${UPSTREAM_OPENAI_API_KEY:-}" ]]; then
             echo '::error::AUTOFIX_OPENAI_API_KEY secret is required for Qwen Autofix.'
             exit 1
           fi
+          if [[ -z "${UPSTREAM_OPENAI_BASE_URL:-}" ]]; then
+            echo '::error::AUTOFIX_OPENAI_BASE_URL or OPENAI_BASE_URL secret is required for Qwen Autofix.'
+            exit 1
+          fi
+          /usr/bin/echo "${OPENAI_PROXY_SCRIPT_SHA256}  ${OPENAI_PROXY_SCRIPT}" | /usr/bin/sha256sum -c - > /dev/null
+          /usr/bin/echo "${OPENAI_PROXY_WRAPPER_SHA256}  ${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" | /usr/bin/sha256sum -c - > /dev/null
           if [[ ! -s "${WORKDIR}/gate-rejection.md" ]]; then
             echo '::error::Retryable verification rejection has no gate-rejection.md.'
             exit 1
@@ -5581,13 +4685,15 @@ jobs:
           mkdir -p .qwen "${QWEN_HOME}"
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           git config core.hooksPath .husky
-          node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
+          /bin/bash --norc "${RUNNER_TEMP}/autofix-openai-proxy/run-with-openai-proxy.sh" \
+            node "${RUNNER_TEMP}/autofix-skill/scripts/run-agent.mjs" \
             --mode address-review \
             --pr "${PR}" \
             --issue "${ISSUE}" \
             --workdir "${WORKDIR}" \
             --conflict "${CONFLICT}" \
             --base "${BASE}"
+          REPAIR_CLEAN_CHILD
 
       - name: 'Repair verification gate'
         id: 'verify_repair'

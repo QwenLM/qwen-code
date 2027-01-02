@@ -51,7 +51,8 @@ class RuntimeExtensionMetadataControlTest {
         try (var fixture = new Fixture(true)) {
             var before = fixture.original;
             var result = fixture.broker.extensionControl("harness", null, null, status()).toCompletableFuture().join();
-            assertEquals(Map.of("bindingId", before.getBindingId(), "generation", Long.toString(before.getGeneration())), result.get("runtime"));
+            assertEquals(Map.of("bindingId", before.getBindingId(), "generation", Long.toString(before.getGeneration()),
+                    "provisionerKind", before.getRequest().getProvisionerKind()), result.get("runtime"));
             assertEquals(1, fixture.observations.get());
             assertEquals(1, fixture.attestations.get());
             assertEquals(1, fixture.controls.get());
@@ -90,7 +91,8 @@ class RuntimeExtensionMetadataControlTest {
         try (var fixture = new Fixture(true, SHARED_SCOPE, sharedRequest())) {
             var before = fixture.original;
             var result = fixture.broker.extensionControl("harness", null, null, status()).toCompletableFuture().join();
-            assertEquals(Map.of("bindingId", before.getBindingId(), "generation", Long.toString(before.getGeneration())), result.get("runtime"));
+            assertEquals(Map.of("bindingId", before.getBindingId(), "generation", Long.toString(before.getGeneration()),
+                    "provisionerKind", before.getRequest().getProvisionerKind()), result.get("runtime"));
             assertEquals(1, fixture.controls.get());
             assertEquals(0, fixture.sessions.countActiveByBinding(before.getBindingId(), before.getGeneration()));
             assertUnchanged(before, fixture.bindings.findById(before.getBindingId()));
@@ -103,7 +105,8 @@ class RuntimeExtensionMetadataControlTest {
             var before = fixture.original;
             var result = fixture.broker.extensionControl("harness", before.getBindingId(), before.getGeneration(), status())
                     .toCompletableFuture().join();
-            assertEquals(Map.of("bindingId", before.getBindingId(), "generation", Long.toString(before.getGeneration())), result.get("runtime"));
+            assertEquals(Map.of("bindingId", before.getBindingId(), "generation", Long.toString(before.getGeneration()),
+                    "provisionerKind", before.getRequest().getProvisionerKind()), result.get("runtime"));
             assertEquals("managed_extension_owner_unavailable", failure(fixture.broker.extensionControl("harness",
                     before.getBindingId(), before.getGeneration() + 1, status())).getCode());
         }
@@ -139,7 +142,8 @@ class RuntimeExtensionMetadataControlTest {
                     binding.withState(RuntimeBindingRecord.State.DRAINING, binding.getLease(), NOW).withDrainRequested(true, NOW));
             var result = fixture.broker.extensionControl("harness", binding.getBindingId(), binding.getGeneration(), status())
                     .toCompletableFuture().join();
-            assertEquals(Map.of("bindingId", binding.getBindingId(), "generation", Long.toString(binding.getGeneration())), result.get("runtime"));
+            assertEquals(Map.of("bindingId", binding.getBindingId(), "generation", Long.toString(binding.getGeneration()),
+                    "provisionerKind", binding.getRequest().getProvisionerKind()), result.get("runtime"));
             assertEquals(1, fixture.controls.get());
         }
     }

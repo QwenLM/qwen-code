@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { GitWorktreeService } from './gitWorktreeService.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
 const tmpDirs: string[] = [];
 
@@ -61,7 +62,8 @@ const isLinked = (repo: string, target: string) =>
 // on slower runners; bump per-test and per-hook timeouts so the suite isn't
 // flaky on CI, matching the sibling hooks/symlinks integration suites.
 describe('GitWorktreeService.isRegisteredLinkedWorktree() (real git)', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   it('returns false for the repository primary working tree', async () => {
     const repo = initRepo('qwen-linked-main-');
@@ -201,7 +203,8 @@ describe('GitWorktreeService.isRegisteredLinkedWorktree() (real git)', () => {
 });
 
 describe('GitWorktreeService.getMainWorktreePath() (real git)', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   it('answers the main tree even when called from inside a linked worktree', async () => {
     // The anchor this PR re-anchored on: `--show-toplevel` from a linked

@@ -120,6 +120,9 @@ export function resolveModOptions(
   scopes: readonly unknown[],
   name: string,
   marketplace?: string,
+  onMissing = (key: string): void => {
+    throw new Error(`Missing required Mod option: ${key}.`);
+  },
 ): ModOptions {
   const parsed = schema.safeParse(declaration === undefined ? {} : declaration);
   if (!parsed.success) throw new Error('Invalid Mod userConfig declaration.');
@@ -159,8 +162,7 @@ export function resolveModOptions(
   for (const [key, config] of fields) {
     const value = Object.hasOwn(result, key) ? result[key] : undefined;
     if (value === undefined || value === '') {
-      if (config.required)
-        throw new Error(`Missing required Mod option: ${key}.`);
+      if (config.required) onMissing(key);
     } else {
       const valid =
         config.type === 'number'

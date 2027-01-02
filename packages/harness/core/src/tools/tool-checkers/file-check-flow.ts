@@ -23,12 +23,16 @@
 
 import type { ToolCheckContext } from '../../permissions/manager/decision/index.js';
 import {
-  checkReadPermissionForPath,
-  checkWritePermissionForPath,
+  checkReadPermissionForPathAsync,
+  checkWritePermissionForPathAsync,
   getPathsForPermissionCheck,
+  getPathsForPermissionCheckAsync,
 } from '../filesystem-permissions/filesystem.js';
 import { runLogger } from '../../utils/runLogger.js';
-import type { ToolPermissionReason } from './checker-reasons.js';
+import type {
+  PathPermissionContext,
+  ToolPermissionReason,
+} from './checker-reasons.js';
 import { isManagedAsk, type ToolPermissionResult } from './rule-precedence.js';
 import { stringField } from './content-checkers.js';
 
@@ -65,34 +69,68 @@ export function logCheckedPaths(
   );
 }
 
-/** Input shape of the read-only file tools: read_file, glob, ripGrep. */
-export interface ReadToolPermissionInput extends Record<string, unknown> {
-  file_path?: string;
-  path?: string;
-  pattern?: string;
-}
-
-/** Input shape of the write tools: write_file, edit, notebook_edit. */
-export interface WriteToolPermissionInput extends Record<string, unknown> {
-  file_path?: string;
-  notebook_path?: string;
-}
-
-export function checkReadToolInput(
+/**
+ * Async counterpart of logCheckedPaths. Returns the resolved path set so the
+ * following permission check can reuse it instead of resolving the same path a
+ * second time (each resolution can be a network round trip on Windows).
+ */
+export async function logCheckedPathsAsync(
+  toolName: string,
   input: Record<string, unknown>,
   ctx: ToolCheckContext<ToolPermissionReason>,
-): ToolPermissionResult {
+  rawFields: readonly string[],
+  resolveField?: string,
+  resolvedPath?: string,
+): Promise<readonly string[] | undefined> {
+  const raw: Record<string, unknown> = {};
+  for (const field of rawFields) {
+    const value = stringField(input, field);
+    if (value !== undefined) {
+      raw[field] = value;
+    }
+  }
+  const pathToResolve =
+    resolvedPath ??
+    (resolveField ? stringField(input, resolveField) : undefined);
+  const resolved = pathToResolve
+    ? await getPathsForPermissionCheckAsync(pathToResolve, ctx.cwd)
+    : [];
+  runLogger.log(
+    `[permission-path] ${toolName} raw=${JSON.stringify(raw)}` +
+      ` cwd=${JSON.stringify(ctx.cwd)} resolved=${JSON.stringify(resolved)}`,
+  );
+  return pathToResolve ? resolved : undefined;
+}
+
+// Only file tools consume aliases. Keep the session cwd, Shell policy and
+// additionalDirectories visible to other tools exactly as supplied.
+async function fileContext(
+  ctx: ToolCheckContext<ToolPermissionReason>,
+): Promise<PathPermissionContext> {
+  if (!ctx.directoryTargets) return ctx;
+  const aliases = new Map<string, string>();
+  for (const [dir, pending] of ctx.directoryTargets) {
+    const target = await pending;
+    if (target) aliases.set(dir, target);
+  }
+  return aliases.size ? { ...ctx, workspaceAliases: aliases } : ctx;
+}
+
+export async function checkReadToolInputAsync(
+  input: Record<string, unknown>,
+  ctx: ToolCheckContext<ToolPermissionReason>,
+  precomputedPaths?: readonly string[],
+): Promise<ToolPermissionResult> {
   const filePath =
     stringField(input, 'file_path') ?? stringField(input, 'path');
   if (!filePath) {
-    // A no-path search covers the working directory plus every trusted
-    // directory — the execution layer fans out over exactly those roots —
-    // so each root goes through the normal read pipeline: any deny refuses
-    // the whole search. Ordinary root asks stay silent; a managed ask must
-    // still reach the person.
     let managedAsk: ToolPermissionResult | undefined;
     for (const root of [ctx.cwd, ...ctx.additionalDirectories]) {
-      const decision = checkReadPermissionForPath(root, ctx, ctx.cwd);
+      const decision = await checkReadPermissionForPathAsync(
+        root,
+        ctx,
+        ctx.cwd,
+      );
       if (decision.kind === 'deny') {
         return decision;
       }
@@ -105,18 +143,23 @@ export function checkReadToolInput(
     };
   }
 
-  return checkReadPermissionForPath(filePath, ctx, ctx.cwd);
+  return checkReadPermissionForPathAsync(
+    filePath,
+    await fileContext(ctx),
+    ctx.cwd,
+    undefined,
+    precomputedPaths,
+  );
 }
 
-export function checkWriteToolInput(
+export async function checkWriteToolInputAsync(
   input: Record<string, unknown>,
   ctx: ToolCheckContext<ToolPermissionReason>,
-): ToolPermissionResult {
+  precomputedPaths?: readonly string[],
+): Promise<ToolPermissionResult> {
   const filePath =
     stringField(input, 'file_path') ?? stringField(input, 'notebook_path');
   if (!filePath) {
-    // Fail closed: a write with no path to validate cannot be judged, and the
-    // old pipeline's fallthrough no longer exists to catch it.
     return {
       kind: 'deny',
       extra: {
@@ -131,5 +174,11 @@ export function checkWriteToolInput(
     };
   }
 
-  return checkWritePermissionForPath(filePath, ctx, ctx.cwd);
+  return checkWritePermissionForPathAsync(
+    filePath,
+    await fileContext(ctx),
+    ctx.cwd,
+    undefined,
+    precomputedPaths,
+  );
 }

@@ -8,12 +8,10 @@ import type { SlashCommand } from './types.js';
 import { CommandKind } from './types.js';
 import { t } from '../../i18n/index.js';
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
-import {
-  uiTelemetryService,
-  SessionEndReason,
-  ToolNames,
-  createDebugLogger,
-} from '@qwen-code/qwen-code-core';
+import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   flushRunUsageOnSessionSwap,
   persistSessionUsageOnClose,
@@ -96,6 +94,10 @@ export const clearCommand: SlashCommand = {
 
       const interactiveMods = getInteractiveModSession(config);
       interactiveMods?.invalidateTools();
+      // This conversation is abandoned for good, so its session-only watch
+      // tasks go with it — unlike a `/resume` or `/branch` rotation, which may
+      // return to the session that owns them.
+      config.dropSessionWatchTasks(previousSessionId);
       const newSessionId = config.startNewSession();
       // In ACP, notify the session of the switch before yielding to old work.
       if (interactiveMods) await interactiveMods.syncSession('clear');

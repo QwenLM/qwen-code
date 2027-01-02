@@ -4,11 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Config } from '@qwen-code/qwen-code-core';
 import {
   ApprovalMode,
   APPROVAL_MODES,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { useEffect, useRef, useState } from 'react';
 import { useKeypress } from './useKeypress.js';
 import type { HistoryItemWithoutId } from '../types.js';
@@ -38,6 +38,43 @@ export interface UseAutoAcceptIndicatorArgs {
   shouldBlockTab?: () => boolean;
   /** When true, the keyboard handler is disabled (e.g. agent tab is active). */
   disabled?: boolean;
+}
+
+export function cycleApprovalModeOnce(opts: {
+  config: Config;
+  settings?: LoadedSettings;
+  addItem?: (item: HistoryItemWithoutId, timestamp: number) => void;
+  onApprovalModeChange?: (mode: ApprovalMode) => void;
+}): ApprovalMode | null {
+  const { config, settings, addItem, onApprovalModeChange } = opts;
+  const currentMode = config.getApprovalMode();
+  const currentIndex = APPROVAL_MODES.indexOf(currentMode);
+  const nextIndex =
+    currentIndex === -1 ? 0 : (currentIndex + 1) % APPROVAL_MODES.length;
+  const nextApprovalMode = APPROVAL_MODES[nextIndex];
+
+  try {
+    config.setApprovalMode(nextApprovalMode);
+
+    if (
+      nextApprovalMode === ApprovalMode.AUTO &&
+      currentMode !== ApprovalMode.AUTO
+    ) {
+      emitAutoModeEntryNotices({ config, settings, addItem });
+    }
+
+    onApprovalModeChange?.(nextApprovalMode);
+    return nextApprovalMode;
+  } catch (e) {
+    addItem?.(
+      {
+        type: MessageType.INFO,
+        text: (e as Error).message,
+      },
+      Date.now(),
+    );
+    return null;
+  }
 }
 
 export function useAutoAcceptIndicator({
@@ -104,35 +141,14 @@ export function useAutoAcceptIndicator({
           return;
         }
 
-        const currentMode = config.getApprovalMode();
-        const currentIndex = APPROVAL_MODES.indexOf(currentMode);
-        const nextIndex =
-          currentIndex === -1 ? 0 : (currentIndex + 1) % APPROVAL_MODES.length;
-        const nextApprovalMode = APPROVAL_MODES[nextIndex];
-
-        try {
-          config.setApprovalMode(nextApprovalMode);
-          // Update local state immediately for responsiveness
+        const nextApprovalMode = cycleApprovalModeOnce({
+          config,
+          settings,
+          addItem,
+          onApprovalModeChange,
+        });
+        if (nextApprovalMode !== null) {
           setShowAutoAcceptIndicator(nextApprovalMode);
-
-          // On AUTO entry: first-time info message + stripped-rules notice.
-          if (
-            nextApprovalMode === ApprovalMode.AUTO &&
-            currentMode !== ApprovalMode.AUTO
-          ) {
-            emitAutoModeEntryNotices({ config, settings, addItem });
-          }
-
-          // Notify the central handler about the approval mode change
-          onApprovalModeChange?.(nextApprovalMode);
-        } catch (e) {
-          addItem?.(
-            {
-              type: MessageType.INFO,
-              text: (e as Error).message,
-            },
-            Date.now(),
-          );
         }
       }
     },

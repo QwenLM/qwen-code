@@ -1,0 +1,38 @@
+name: 'Cache large workspace outputs'
+description: 'Restore exact build outputs separately from the smaller fallback tree.'
+inputs:
+  keys:
+    description: 'Per-workspace build digests, including transitive dependencies'
+    required: true
+runs:
+  using: 'composite'
+  steps:
+    # Pushes seed clean builds. An existing key needs neither a download
+    # nor another save. A missing key is saved only after a successful job.
+    - id: 'core'
+      uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+      continue-on-error: true
+      with:
+        path: 'packages/core/dist'
+        key: 'qwen-dist-v1-${{ runner.os }}-core-${{ fromJSON(inputs.keys).core }}'
+        lookup-only: "${{ github.event_name == 'push' }}"
+    - id: 'cli'
+      uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+      continue-on-error: true
+      with:
+        path: 'packages/cli/dist'
+        key: 'qwen-dist-v1-${{ runner.os }}-cli-${{ fromJSON(inputs.keys).cli }}'
+        lookup-only: "${{ github.event_name == 'push' }}"
+    - id: 'web'
+      uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+      continue-on-error: true
+      with:
+        path: 'packages/web-shell/dist'
+        key: "qwen-dist-v1-${{ runner.os }}-web-shell-${{ fromJSON(inputs.keys)['web-shell'] }}"
+        lookup-only: "${{ github.event_name == 'push' }}"
+    - shell: 'bash'
+      env:
+        HITS: "${{ steps.core.outputs.cache-hit == 'true' && 'core' || '' }} ${{ steps.cli.outputs.cache-hit == 'true' && 'cli' || '' }} ${{ steps.web.outputs.cache-hit == 'true' && 'web-shell' || '' }}"
+      run: |-
+        if [[ "$GITHUB_EVENT_NAME" == push ]]; then HITS=none; fi
+        echo "QWEN_CI_DIST_HITS=$HITS" >> "$GITHUB_ENV"

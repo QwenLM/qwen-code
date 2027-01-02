@@ -124,6 +124,7 @@ class SDKSystemMessage(TypedDict):
 
 class SDKResultMessageSuccess(TypedDict):
     type: Literal["result"]
+    terminal_reason: NotRequired[str]
     subtype: Literal["success"]
     uuid: str
     session_id: str
@@ -143,6 +144,7 @@ class ResultErrorObject(TypedDict):
 
 class SDKResultMessageError(TypedDict):
     type: Literal["result"]
+    terminal_reason: NotRequired[str]
     subtype: Literal["error_max_turns", "error_during_execution"]
     uuid: str
     session_id: str
@@ -216,6 +218,7 @@ class CLIControlPermissionRequest(TypedDict):
 
 class CLIControlInitializeRequest(TypedDict):
     subtype: Literal["initialize"]
+    askPermissionsByDefault: NotRequired[bool]
     hooks: NotRequired[Any]
     mcpServers: NotRequired[dict[str, dict[str, Any]]]
     effort: NotRequired[str]

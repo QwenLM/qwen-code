@@ -16,6 +16,10 @@ public interface ManagedTaskEventStore {
 
     public static final int ARTIFACT_REF_BOUND = 100;
 
+    public static final int OUTPUT_RANGE_BOUND = 512;
+
+    public static final int MAX_OUTPUT_RANGES_BYTES = 65_535;
+
     public static final int RETAIN_TARGET = 256;
 
     public static final int BACKLOG_BOUND = 512;

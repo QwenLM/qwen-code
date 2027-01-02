@@ -13,6 +13,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
+import { getSandboxFileVersion } from '../sandbox/file-version.js';
+import { writeSandboxFile } from '../sandbox/file-worker-client.js';
 import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { FileReadCache } from '../services/fileReadCache.js';
 import { StandardFileSystemService } from '../services/fileSystemService.js';
@@ -31,6 +33,16 @@ import {
 } from './autofix-pr-grants.js';
 import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 
+const launcher = vi.hoisted(() => ({ enabled: false }));
+vi.mock('../utils/execution-launcher.js', () => ({
+  get executionLauncherEnabled() {
+    return launcher.enabled;
+  },
+}));
+vi.mock('../sandbox/file-worker-client.js', () => ({
+  writeSandboxFile: vi.fn(),
+}));
+
 vi.mock('../telemetry/loggers.js', () => ({
   logFileOperation: vi.fn(),
 }));
@@ -41,10 +53,11 @@ describe('NotebookEditTool', () => {
   let config: Config;
   let tool: NotebookEditTool;
   let mockFileHistoryService: { trackEdit: ReturnType<typeof vi.fn> };
+  let commitAttributionService: CommitAttributionService;
   const abortSignal = new AbortController().signal;
 
   beforeEach(() => {
-    CommitAttributionService.resetInstance();
+    commitAttributionService = new CommitAttributionService();
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'notebook-edit-test-'));
     fileReadCache = new FileReadCache();
     mockFileHistoryService = { trackEdit: vi.fn() };
@@ -59,6 +72,7 @@ describe('NotebookEditTool', () => {
       getDefaultFileEncoding: () => 'utf-8',
       getFileReadCache: () => fileReadCache,
       getFileHistoryService: () => mockFileHistoryService,
+      getCommitAttributionService: () => commitAttributionService,
       getFileReadCacheDisabled: () => false,
       getLlmClient: vi.fn(),
       getBaseLlmClient: vi.fn(),
@@ -85,8 +99,9 @@ describe('NotebookEditTool', () => {
   });
 
   afterEach(() => {
+    launcher.enabled = false;
+    vi.mocked(writeSandboxFile).mockReset();
     vi.restoreAllMocks();
-    CommitAttributionService.resetInstance();
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -169,6 +184,99 @@ describe('NotebookEditTool', () => {
     });
     return path.join('.qwen', 'team-memory', 'analysis.ipynb');
   };
+
+  it('passes the pre-read version and edited notebook to the launcher worker', async () => {
+    launcher.enabled = true;
+    const file = writeSeeded('edit.ipynb', nb45([CODE_A]));
+    const expected = getSandboxFileVersion(file);
+    const direct = vi.spyOn(
+      StandardFileSystemService.prototype,
+      'writeTextFile',
+    );
+    vi.spyOn(config, 'getFileReadCacheDisabled').mockReturnValue(true);
+    const service = new StandardFileSystemService();
+    const read = service.readTextFile.bind(service);
+    vi.spyOn(config, 'getFileSystemService').mockReturnValue(service);
+    vi.spyOn(service, 'readTextFile').mockImplementation(async (request) => {
+      const snapshot = await read(request);
+      fs.appendFileSync(file, ' ');
+      return snapshot;
+    });
+    vi.mocked(writeSandboxFile).mockRejectedValueOnce(
+      new Error('stale version'),
+    );
+
+    const result = await editA(file);
+
+    expect(result.error).toMatchObject({
+      type: ToolErrorType.FILE_WRITE_FAILURE,
+      message: 'stale version',
+    });
+    expect(writeSandboxFile).toHaveBeenCalledWith(
+      undefined,
+      {
+        operation: 'write',
+        destination: file,
+        content: expect.any(Buffer),
+        expected,
+      },
+      abortSignal,
+    );
+    const request = vi.mocked(writeSandboxFile).mock.calls[0][1];
+    expectFreshCode(JSON.parse(request.content.toString()).cells[0], ['x = 2']);
+    expect(direct).not.toHaveBeenCalled();
+    expect(readNotebook(file).cells[0].source).toEqual(['x = 1']);
+  });
+
+  it('honors an existing file sandbox without a host launcher', async () => {
+    const file = writeSeeded('sandbox.ipynb', nb45([CODE_A]));
+    const policy = {
+      workspace: fs.realpathSync(tempDir),
+      installation: '/installation',
+      state: '/state',
+      filesystem: 'read-only',
+      network: 'closed',
+    } as const;
+    config.getShellExecutionSandbox = () => policy;
+    vi.spyOn(config, 'getFileReadCacheDisabled').mockReturnValue(true);
+    vi.mocked(writeSandboxFile).mockRejectedValueOnce(
+      new Error('read-only sandbox'),
+    );
+
+    expect((await editA(file)).error?.message).toBe('read-only sandbox');
+    expect(writeSandboxFile).toHaveBeenCalledWith(
+      policy,
+      expect.objectContaining({ destination: file }),
+      abortSignal,
+    );
+    expect(readNotebook(file).cells[0].source).toEqual(['x = 1']);
+  });
+
+  it('keeps a scoped notebook on the provider when a launcher is enabled', async () => {
+    launcher.enabled = true;
+    vi.spyOn(config, 'getFileReadCacheDisabled').mockReturnValue(true);
+    const file = path.join(tempDir, 'provider.ipynb');
+    fs.mkdirSync(file);
+    const service = Object.assign(new StandardFileSystemService(), {
+      textFileIo: { inspect: vi.fn(), withMutation: vi.fn() },
+    });
+    vi.spyOn(config, 'getFileSystemService').mockReturnValue(service);
+    vi.spyOn(service, 'readTextFile').mockResolvedValue({
+      content: JSON.stringify(nb45([CODE_A])),
+    });
+    const direct = vi.spyOn(service, 'writeTextFile').mockResolvedValue({});
+
+    expect((await editA(file)).error).toBeUndefined();
+
+    expect(direct).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: file,
+        toolWriteOrigin: 'notebook_edit',
+      }),
+    );
+    expect(writeSandboxFile).not.toHaveBeenCalled();
+    expect(fs.statSync(file).isDirectory()).toBe(true);
+  });
 
   it('replaces a code cell by real ID and clears stale outputs', async () => {
     const filePath = writeSeeded(
@@ -903,7 +1011,7 @@ describe('NotebookEditTool', () => {
     expect(readNotebook(filePath).cells[0].source).toEqual(['x = 99']);
     expect(result.llmContent).toContain('modified by the user');
     expect(
-      CommitAttributionService.getInstance().getFileAttribution(filePath),
+      commitAttributionService.getFileAttribution(filePath),
     ).toBeUndefined();
   });
 
@@ -935,8 +1043,7 @@ describe('NotebookEditTool', () => {
     const result = await editA(filePath);
 
     expect(result.error).toBeUndefined();
-    const attribution =
-      CommitAttributionService.getInstance().getFileAttribution(filePath);
+    const attribution = commitAttributionService.getFileAttribution(filePath);
     expect(attribution).toBeDefined();
     expect(attribution!.aiContribution).toBeGreaterThan(0);
     expect(mockFileHistoryService.trackEdit).toHaveBeenCalledWith(filePath);

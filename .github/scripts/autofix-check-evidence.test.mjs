@@ -199,6 +199,10 @@ describe('selectJobs', () => {
     assert.deepEqual(
       selectJobs([
         failedCheck({ workflowName: 'Qwen Autofix', name: 'review-scan' }),
+        failedCheck({
+          workflowName: 'Qwen Autofix PR',
+          name: 'autofix / review-scan',
+        }),
       ]),
       [],
     );

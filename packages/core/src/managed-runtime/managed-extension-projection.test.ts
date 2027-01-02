@@ -135,6 +135,9 @@ describe('managed-extension-projection/1 fixtures', () => {
                   shell: body?.taskKindOf({ kind: 'shell' }),
                   child_agent: body?.taskKindOf({ kind: 'child_agent' }),
                   workflow: body?.taskKindOf({ kind: 'workflow' }),
+                  session_delegation: body?.taskKindOf({
+                    kind: 'session_delegation',
+                  }),
                 }
               : body?.taskKindOf({
                   configurationId: 'probe',

@@ -10,7 +10,15 @@ import { theme } from '../../../semantic-colors.js';
 import { useKeypress } from '../../../hooks/useKeypress.js';
 import { RadioButtonSelect } from '../../shared/RadioButtonSelect.js';
 import { t } from '../../../../i18n/index.js';
-import { MCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  getMCPServerLastError,
+  MCPServerStatus,
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  sanitizeStderrText,
+  truncateMiddleSafeUtf16,
+} from '@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import type { ServerDetailStepProps } from '../types.js';
 import {
   getStatusColor,
@@ -20,6 +28,47 @@ import {
 
 // 标签列宽度
 const LABEL_WIDTH = 15;
+const MAX_DETAIL_ERROR_LINES = 6;
+const MAX_DETAIL_ERROR_CHARS = 512;
+
+function formatDetailErrorSummary(rawError: string): string {
+  const sanitized = sanitizeStderrText(rawError);
+  const lines = sanitized
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0);
+  if (lines.length === 0) {
+    return '';
+  }
+  if (lines.length <= MAX_DETAIL_ERROR_LINES) {
+    return truncateMiddleSafeUtf16(lines.join('\n'), MAX_DETAIL_ERROR_CHARS);
+  }
+  // Dropping internal lines must be disclosed: the shape this flow produces is
+  // `base` / `stderr:` / tail, so an unmarked head+tail splice would silently
+  // lose the label and the line naming the cause. Keep the label and first
+  // tail line alongside the final tail lines, then bound each part before
+  // joining so the marker and label cannot fall inside the char cut.
+  const marker = t('... and {{count}} more', {
+    count: String(lines.length - 5),
+  });
+  const keptLines =
+    lines[1] === 'stderr:'
+      ? [lines[0]!, marker, lines[1]!, lines[2]!, ...lines.slice(-2)]
+      : [lines[0]!, marker, lines[1]!, ...lines.slice(-3)];
+  const newlineCount = keptLines.length - 1;
+  const perLineBudget = Math.max(
+    1,
+    Math.floor(
+      (MAX_DETAIL_ERROR_CHARS - marker.length - newlineCount) /
+        (keptLines.length - 1),
+    ),
+  );
+  return keptLines
+    .map((line, index) =>
+      index === 1 ? line : truncateMiddleSafeUtf16(line, perLineBudget),
+    )
+    .join('\n');
+}
 
 type ServerAction =
   | 'view-tools'
@@ -59,6 +108,24 @@ export const ServerDetailStep: React.FC<ServerDetailStepProps> = ({
       ? 'yellow'
       : getStatusColor(server.status)
     : 'gray';
+  // Suppress the cause only for an OBSERVED auth failure. `needsAuth` also
+  // covers "OAuth merely configured without a token", which is true for a
+  // server that never spawned — gating on it would hide `spawn ENOENT` behind a
+  // "needs authentication" label.
+  const observedAuthFailure =
+    !!server && mcpServerRequiresOAuth.get(server.name) === true;
+  const showLastError =
+    !!server &&
+    !server.isDisabled &&
+    !awaitingApproval &&
+    !observedAuthFailure &&
+    server.status === MCPServerStatus.DISCONNECTED;
+  const rawErrorMessage = showLastError
+    ? (server.errorMessage ?? getMCPServerLastError(server.name))
+    : undefined;
+  const errorSummary = rawErrorMessage
+    ? formatDetailErrorSummary(rawErrorMessage)
+    : undefined;
 
   // 根据服务器状态动态生成可用操作
   const actions = useMemo(() => {
@@ -285,14 +352,14 @@ export const ServerDetailStep: React.FC<ServerDetailStepProps> = ({
           </Box>
         )}
 
-        {server.errorMessage && (
+        {errorSummary && (
           <Box>
-            <Box width={LABEL_WIDTH}>
+            <Box width={LABEL_WIDTH} flexShrink={0}>
               <Text color={theme.status.error}>{t('Error:')}</Text>
             </Box>
-            <Box>
+            <Box flexShrink={1}>
               <Text color={theme.status.error} wrap="wrap">
-                {server.errorMessage}
+                {errorSummary}
               </Text>
             </Box>
           </Box>

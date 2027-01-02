@@ -17,12 +17,13 @@ export const RU_PART6: Record<
   'tasks.failed': 'Ошибка',
   'tasks.cancelled': 'Остановлено',
   'tasks.paused': 'На паузе',
+  'tasks.starting': 'Запуск',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Монитор',
+  'tasks.kind.mcpEvents': 'События MCP',
   'tasks.kind.workflow': 'Рабочий процесс',
   'workflow.graph.waiting': 'Ожидание первого запуска агента…',
-  'workflow.graph.notRecorded':
-    'Для этого запуска граф выполнения не сохранён.',
+  'workflow.graph.notRecorded': 'Нет подробностей о запуске агентов.',
   'workflow.inline.loading':
     'Загрузка выполнения рабочего процесса в реальном времени…',
   'workflow.inline.unavailable':
@@ -102,6 +103,10 @@ export const RU_PART6: Record<
   'tasks.waitingForInput': 'Ждёт вашего ответа',
   'user.sentFrom': (v) => `Из ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `В ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `Родительский сеанс · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `Родительский сеанс · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': 'Отправлено человеком',
   'tasks.pill.monitor': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'монитор', 'монитора', 'мониторов')}`,
   'tasks.pill.monitors': (v) =>
@@ -222,6 +227,8 @@ export const RU_PART6: Record<
   'toolGroup.summary.provideInformation': 'Предоставить сведения',
   'toolGroup.summary.askedQuestions': (v) =>
     `Задано ${v?.count ?? 0} ${ruPlural(v?.count, 'вопрос', 'вопроса', 'вопросов')}`,
+  'toolGroup.summary.waited': (v) =>
+    `Ожидание ${v?.count ?? 0} ${ruPlural(v?.count, 'раз', 'раза', 'раз')}`,
   'toolGroup.summary.otherTools': (v) =>
     `Вызвано ${v?.count ?? 0} ${ruPlural(v?.count, 'другой инструмент', 'других инструмента', 'других инструментов')}`,
   'toolGroup.running': (v) =>
@@ -247,10 +254,20 @@ export const RU_PART6: Record<
   'thinking.inputTokens': (v) => `Входные токены: ${v?.count ?? '--'}`,
   'thinking.outputTokens': (v) => `Выходные токены: ${v?.count ?? '--'}`,
   'sessionsOverview.current': 'Текущая',
-  'sessionsOverview.empty': 'Сессий пока нет',
+  'sessionsOverview.empty':
+    'Отправьте сообщение, чтобы начать сессию. Здесь можно следить за её статусом.',
+  'changeOverview.emptyUncommitted':
+    'Измените файл в рабочей области и обновите список, чтобы увидеть изменения вне коммитов.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': 'Ход',
+        'changes.unifiedDescription':
+          'Просмотр изменений хода, незафиксированных правок и PR.',
+      }),
   'sessionsOverview.loadFailed': 'Не удалось загрузить сессии',
   'sessionsOverview.loading': 'Загрузка сессий…',
-  'sessionsOverview.noData': 'Нет данных',
+  'sessionsOverview.noData': 'Нет подходящих сессий',
   'sessionsOverview.openInSplit': 'Открыть в разделении',
   'sessionsOverview.openInSplitHint':
     'Показать выбранные сессии рядом в этом окне',
@@ -369,6 +386,16 @@ export const RU_PART6: Record<
   'splitView.noOtherSessions': 'Других сессий нет',
   'splitView.empty': 'В разделении нет сессий. Добавьте одну, чтобы начать.',
   'splitView.composerPlaceholder': 'Сообщение этой сессии…',
+  'splitView.openInChat': 'Открыть в чате',
+  'splitView.paneReconnect': 'Переподключить',
+  'splitView.paneReconnecting': 'Переподключение…',
+  'splitView.paneStatusRunning': 'Выполняется',
+  'splitView.paneStatusApproval': 'Ожидает ввода',
+  'splitView.paneStatusError': 'Ошибка соединения',
+  'splitView.paneTabs': 'Панели разделённого вида',
+  'splitView.pickerSearchPlaceholder': 'Поиск сессий…',
+  'splitView.pickerSearchLabel': 'Фильтр сессий для добавления',
+  'splitView.pickerNoMatches': 'Подходящих сессий нет',
   'channels.title': 'Каналы',
   'channels.description':
     'Подключите Qwen Code к местам, где уже работает ваша команда.',
@@ -417,6 +444,15 @@ export const RU_PART6: Record<
     `Настроить ${v?.platform ?? 'канал'}`,
   'channels.status.stopped': 'Остановлен',
   'channels.status.starting': 'Запуск',
+  'channels.health.all': 'Все',
+  'channels.health.filter': 'Фильтр по состоянию',
+  'channels.health.inbound': 'Последнее получение',
+  'channels.health.outbound': 'Последняя отправка',
+  'channels.health.poll': 'Последний опрос',
+  'channels.health.none':
+    'Нет подходящих записей получения, отправки или опроса',
+  'channels.health.noneTruncated':
+    'В последнем окне журнала нет подходящих записей получения, отправки или опроса',
   'channels.status.connected': 'Подключён',
   'channels.status.partial': 'Частично подключён',
   'channels.status.error': 'Ошибка',
@@ -446,6 +482,9 @@ export const RU_PART6: Record<
   'channels.action.start': 'Запустить',
   'channels.action.stop': 'Остановить',
   'channels.action.restart': 'Перезапустить',
+  'channels.action.restartNamed': (v) => `Перезапустить ${v?.name ?? 'канал'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Подключать при запуске Qwen Code: ${v?.name ?? 'канал'}`,
   'channels.action.retry': 'Повторить',
   'channels.action.edit': 'Изменить',
   'channels.action.editNamed': (v) => `Изменить ${v?.name ?? 'канал'}`,
@@ -453,8 +492,6 @@ export const RU_PART6: Record<
     `Другие действия для ${v?.name ?? 'канала'}`,
   'channels.action.delete': 'Удалить',
   'channels.action.deleteNamed': (v) => `Удалить ${v?.name ?? 'канал'}`,
-  'channels.action.startWithServeNamed': (v) =>
-    `Запускать ${v?.name ?? ''} вместе с serve`,
   'channels.delete.title': (v) => `Удалить ${v?.name ?? 'канал'}?`,
   'channels.delete.description':
     'Канал будет остановлен и удалён из этой рабочей области. Это действие нельзя отменить.',
@@ -476,6 +513,9 @@ export const RU_PART6: Record<
   'channels.editor.section.access': 'Контроль доступа',
   'channels.editor.section.access.description':
     'Настройте доступ личных сообщений и групп отдельно.',
+  'channels.editor.draftPreview': 'Предпросмотр черновика',
+  'channels.editor.draftPreview.incompatibleWithNamedTasks':
+    'конфликт с «Именованными задачами»',
   'channels.editor.section.advanced': 'Расширенные настройки',
   'channels.editor.section.advanced.description':
     'Редко меняемые параметры подключения, маршрутизации и поведения сессий.',
@@ -693,6 +733,9 @@ export const RU_PART6: Record<
     'Наблюдение за комментариями PR',
   'channels.editor.field.github.prCommentWatch.description':
     'Опрашивать комментарии обсуждения и встроенные замечания рецензии в том же аккаунте на привязанных PR и доставлять каждый новый во все привязанные сессии, которые его не отправили. Включено по умолчанию; выключите, чтобы отключить. Требуется «Доставлять в сессии, привязанные к PR».',
+  'channels.editor.field.github.trustedCiBotLogin': 'Логин доверенного CI-бота',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    'Необязательно: логин GitHub доверенного бота патруля сбоев CI. При включённом «Доставлять в сессии, привязанные к PR» проверенные уведомления о сбоях CI разделяют приватную квитанцию дедупликации с наблюдениями демона за PR.',
   'channels.editor.field.github.prWatchEvents': 'События наблюдения за PR',
   'channels.editor.field.github.prWatchEvents.description':
     'Устарело. Демон теперь сам обнаруживает переходы состояния PR: настройте serve.sessionPrWatch в параметрах демона. В течение одного minor-релиза ключ принимается и читается как псевдоним для хоста для PR на веб-хосте этого канала, пока этот параметр не задан и включено «Доставлять в сессии, привязанные к PR».',
@@ -953,6 +996,10 @@ export const RU_PART6: Record<
     `Этот канал хранит запись группы, которая не является объектом: ${v?.repositories ?? ''}. Пока она есть, демон отклоняет любое сохранение, а в форме для неё нет строки. Исправьте или удалите эту запись в settings.json, затем перезагрузите канал.`,
   'channels.editor.validation.invalidOption':
     'Удалите значения, которых нет в списке разрешённых.',
+  'channels.editor.validation.requiresUserScope':
+    'Выберите «По пользователю» для изоляции диалогов или отключите «Именованные задачи».',
+  'channels.editor.validation.requiresBoundDeliveryForActions':
+    'Включите «Доставлять в сессии, привязанные к PR» или удалите шаблоны действий.',
   'channels.editor.validation.requiresBoundDeliveryForWatchGate':
     'Включите «Доставлять в сессии, привязанные к PR», чтобы требовать активное наблюдение.',
   'channels.editor.validation.repoFilterRequired':
@@ -994,13 +1041,21 @@ export const RU_PART6: Record<
   'localControl.disabledHint':
     'Локальное управление выключено. Включите его в настройках, чтобы сопрячь телефон в той же сети.',
   'localControl.openSettings': 'Открыть настройки',
+  'localControl.guide': 'HTTPS и установка на главный экран',
   'welcome.changeModel': '(/model — сменить)',
   'welcome.defaultModel': 'неизвестная модель',
   'welcome.exitShellForSuggestion':
     'Выйдите из режима командной оболочки, чтобы использовать предложенную задачу.',
   'welcome.modeHint': 'Shift+Tab или /approval-mode',
+  'welcome.placeholder': 'Опишите задачу или укажите файл через @',
   'welcome.prompt': 'Что вы хотите сделать?',
   'welcome.taskSuggestions': 'Предлагаемые задачи',
+  'welcome.explore': 'О проекте',
+  'welcome.explorePrompt':
+    'Объясни назначение проекта и его основных файлов. Не меняй файлы.',
+  'welcome.run': 'Как запустить',
+  'welcome.runPrompt':
+    'Изучи документацию и настройки проекта. Объясни, как запустить его локально. Не выполняй команды и не меняй файлы.',
   'welcome.titlePrefix': 'Добро пожаловать в',
   'welcome.tipLabel': 'Подсказки:',
 };

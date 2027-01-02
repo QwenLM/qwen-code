@@ -25,6 +25,61 @@
 仍表示实际值来自 remote、local、cache 或 defaults，名称与取值保持原样。
 需要独立新鲜读取的消费者仅在实现提供 `resolveValue()` 时使用该能力。
 
+## Grep 和 Glob 的展示开关
+
+CN 和 Global 均读取 `qodercli-feature-gates` 下的 `glob_grep`。两端可以分别下发
+`{"enabled":true}` 展示两个工具，或下发 `{"enabled":false}` 在可用 Bash 替代搜索时
+同时隐藏它们。也支持直接下发布尔值。没有配置、值无效或删除配置时默认展示。
+每次生成模型工具列表时读取当前账号的配置快照，更新后无需重启。
+
+显式设置 `QODER_ENABLE_GLOB_GREP`（`1` / `true` 或 `0` / `false`）优先于 QCS。
+关闭时，Windows、没有可用 Bash、子 Agent 的 Bash 命令受限或启用了 CodeMode 的场景
+仍保留原本允许的搜索工具。Fork 沿用原工具列表。开关只影响模型可见性，不改变工具注册和权限。
+
+## Qoder 上下文模型身份
+
+QCS 在 `qodercli-feature-gates` 下使用 `qoder_model_identity`。使用
+`EnvConfigService` 的独立 CLI 可以通过 `QWEN_CONFIG_QODER_MODEL_IDENTITY`
+传入相同的 JSON 字符串。以下是配置示例，实际 ID 应由模型路由维护方确认。
+
+```json
+{
+  "enabled": true,
+  "models": {
+    "qmodel_latest": "qwen4-max",
+    "qmodel_38max": "qwen3.8-max",
+    "qfmodel": "qwen3.8-flash"
+  },
+  "enterprise_models_by_id": {
+    "example-enterprise-id": "qwen4-max"
+  },
+  "enterprise_models_by_key": {
+    "example-enterprise-key": "glm-5.4"
+  }
+}
+```
+
+仅在会话开启模型身份附件时生效。请求准备阶段按已选模型的目录字段精确匹配，
+区分大小写。每个条目只查一张表，未命中时不再查其他表。
+
+| 服务端目录条目                                                                 | 映射表                     | 查找字段              |
+| ------------------------------------------------------------------------------ | -------------------------- | --------------------- |
+| 带非空企业 ID 的模型，包括 `assistant` 场景                                    | `enterprise_models_by_id`  | `enterprise_model_id` |
+| 没有企业 ID 的 Enterprise 条目（`byok_enterprise` 场景或 `organization` 来源） | `enterprise_models_by_key` | `key`                 |
+| 平台系统模型                                                                   | `models`                   | `key`                 |
+
+企业 ID 只用来查表。上下文仅提示映射值，不直接使用企业 ID 或展示名。
+企业映射应按组织下发，仅配置已确认的具体模型。旗舰、高级、基础等路由档位
+没有固定对应模型，应从表中省略。直连 BYOK、自定义 Provider、外部渠道和
+企业多模态专用条目不查这些表。选模、请求路由、计费和界面展示保持原样。
+
+配置支持对象或 JSON 字符串。`enabled` 必须为布尔值 `true`，ID 以英文字母或
+数字开头，其余字符可包含英文字母、数字、点、下划线、冒号、斜杠和连字符。
+配置缺失、关闭、未命中或对应 ID 无效时不声明具体模型，不从展示名推断。
+配置更新整表替换，下次准备请求时生效。新 ID 与历史一致时不重复提示。
+旧映射移除，或切换到没有可声明 ID 的模型时，会提示一次原身份已失效。
+别名切换版本时要同步更新映射。
+
 ## Auto mode 审批预设名单
 
 QCS namespace 为 `qodercli-feature-gates`，key 为 `auto_mode_review_presets`。

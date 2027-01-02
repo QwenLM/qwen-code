@@ -3,11 +3,13 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.adapters.artifact.AliyunObjectStoreClient;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 
-@AutoConfiguration
+@AutoConfiguration(afterName = "com.alibaba.qwen.code.managedagent.starter.ManagedAgentAutoConfiguration")
+@ConditionalOnBean(ManagedAgentProperties.class)
 @ConditionalOnProperty(prefix = "qwen.managed-agent.object-storage",
         name = "enabled", havingValue = "true")
 @ConditionalOnMissingBean(ToolPublicationObjectStore.class)
