@@ -507,6 +507,17 @@ class RuntimeStageStoreTest {
     }
 
     @Test
+    void everyRunOnAnExternalWorkerIsPullable() {
+        for (int i = 0; i < 300; i++) {
+            seedPreparedBackgroundProcess("call-" + i);
+        }
+        assertThat(stageStore.findPullableRuns()).hasSize(256);
+        jdbc.update("UPDATE ma_runtime_binding SET provisioner_kind = 'external-workspace'");
+        assertThat(stageStore.findPullableRuns()).extracting(PullableRun::executionCallId)
+                .hasSize(300).doesNotHaveDuplicates();
+    }
+
+    @Test
     void aReplayedExecutionAdmissionKeepsTheFirstTraceContext() {
         ManagedTracer tracer = new SpanRecorder().tracer;
         bindingRepo.configureTracer(tracer);

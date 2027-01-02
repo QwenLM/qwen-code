@@ -19,6 +19,7 @@ describe('ManagedTaskPanel', () => {
   let onClose: ReturnType<typeof vi.fn>;
   let restore: ReturnType<typeof vi.fn>;
   let onOpenChild: ReturnType<typeof vi.fn>;
+  let onOpenTarget: ReturnType<typeof vi.fn>;
   let waitingSessions: ReadonlySet<string>;
   beforeEach(() => {
     container = document.createElement('div');
@@ -27,6 +28,7 @@ describe('ManagedTaskPanel', () => {
     onClose = vi.fn();
     restore = vi.fn();
     onOpenChild = vi.fn();
+    onOpenTarget = vi.fn();
     waitingSessions = new Set();
     tasks = {
       page: { data: [task], hasMore: false },
@@ -78,6 +80,7 @@ describe('ManagedTaskPanel', () => {
             reader={reader}
             waitingSessions={waitingSessions}
             onOpenChild={onOpenChild}
+            onOpenTarget={onOpenTarget}
           />
         </I18nProvider>,
       ),
@@ -90,6 +93,29 @@ describe('ManagedTaskPanel', () => {
     expect(found).toBeDefined();
     return found!;
   }
+
+  it('names a delegation in the list and in its details', async () => {
+    const delegation = {
+      ...task,
+      kind: 'session_delegation' as const,
+      targetWorkspaceId: 'workspace-b',
+    };
+    tasks.page = { data: [delegation], hasMore: false };
+    await render();
+    expect(container.textContent).toContain('Workspace delegation');
+    tasks.task = delegation;
+    tasks.selectedId = delegation.taskId;
+    await render();
+    expect(container.textContent).toContain('Workspace delegation');
+    expect(container.textContent).toContain('workspace-b');
+    // Nothing to open until the delegation has a Session.
+    expect(container.textContent).not.toContain('View delegated Session');
+    tasks.task = { ...delegation, targetSessionId: 'target-1' };
+    await render();
+    await act(async () => button('View delegated Session').click());
+    expect(onOpenTarget).toHaveBeenCalledWith('target-1', 'workspace-b');
+    expect(onOpenChild).not.toHaveBeenCalled();
+  });
 
   it('keeps a stop request separate from termination and uses the full active child count', async () => {
     const child = {

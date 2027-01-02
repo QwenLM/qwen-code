@@ -18,6 +18,7 @@ import {
   computeInitialActiveIndex,
   cycleTab,
   findNextEnabledIndex,
+  findNextEnabledIndexClamped,
   followScrollOffset,
   getSelectionScrollOffset,
   matchesSearchQuery,
@@ -61,6 +62,24 @@ describe('findNextEnabledIndex', () => {
 
   it('keeps the index for an empty list', () => {
     expect(findNextEnabledIndex([], 3, 'down')).toBe(3);
+  });
+});
+
+describe('findNextEnabledIndexClamped', () => {
+  it('moves down and up without wrapping at the list boundaries', () => {
+    const items = rows('aaa');
+    expect(findNextEnabledIndexClamped(items, 0, 'up')).toBe(0);
+    expect(findNextEnabledIndexClamped(items, 0, 'down')).toBe(1);
+    expect(findNextEnabledIndexClamped(items, 2, 'down')).toBe(2);
+    expect(findNextEnabledIndexClamped(items, 2, 'up')).toBe(1);
+  });
+
+  it('skips disabled rows and stops at the first/last enabled row', () => {
+    const items = rows('xaxax');
+    expect(findNextEnabledIndexClamped(items, 1, 'up')).toBe(1);
+    expect(findNextEnabledIndexClamped(items, 1, 'down')).toBe(3);
+    expect(findNextEnabledIndexClamped(items, 3, 'down')).toBe(3);
+    expect(findNextEnabledIndexClamped(items, 3, 'up')).toBe(1);
   });
 });
 

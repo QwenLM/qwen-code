@@ -7,6 +7,9 @@ import { WebShellCustomizationProvider } from '../../customization';
 import { getTranslator, I18nProvider, loadLanguage } from '../../i18n';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import { ToolGroup } from './ToolGroup';
+import { SessionShellDetailsProvider } from '../../shellDetailsContext';
+import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonSessionShellTaskStatus } from '@qwen-code/sdk/daemon';
 
 const shell: ACPToolCall = {
   callId: 'build',
@@ -51,6 +54,369 @@ function render(...tools: ACPToolCall[]) {
   return container.querySelector('button')!;
 }
 
+const BUILD_ID = 'bg_1a2b3c4d';
+const OTHER_ID = 'bg_2b3c4d5e';
+const MISSING_ID = 'bg_0000dead';
+
+const build: DaemonSessionShellTaskStatus = {
+  kind: 'shell',
+  id: BUILD_ID,
+  command: 'npm run build --token=secret',
+  isBackgrounded: true,
+  status: 'running',
+  startTime: 1000,
+  runtimeMs: 9000,
+  cwd: '/private',
+  label: 'private',
+  description: 'private',
+};
+const runtime = {
+  v: 1 as const,
+  sessionId: 'session',
+  taskId: build.id,
+  runtime: { outputBytes: 30, outputAgeMs: 3000, outputTail: 'secret' },
+};
+const getTaskRuntime = vi.fn<DaemonSessionActions['getTaskRuntime']>();
+async function renderWait(
+  tasks: DaemonSessionShellTaskStatus[],
+  description = 'Wait for build',
+) {
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <SessionShellDetailsProvider
+          sessionId="session"
+          sessionActions={{ getTaskRuntime } as unknown as DaemonSessionActions}
+          tasks={tasks}
+          onOpenShell={undefined}
+        >
+          <ToolGroup
+            tools={[{ ...wait, args: { ...wait.args, description } }]}
+          />
+        </SessionShellDetailsProvider>
+      </I18nProvider>,
+    ),
+  );
+  return container.querySelector('button')!;
+}
+
+it('labels concurrent activity separately without leaking arguments or polling on ticks', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const button = await renderWait([
+    build,
+    { ...build, id: 'fg', isBackgrounded: false },
+  ]);
+  expect(button.textContent).toContain('0:02 left in wait');
+  expect(button.textContent).toContain(
+    'Session background · npm run build · Running · Last output 3s ago',
+  );
+  expect(button.outerHTML).not.toMatch(/private|secret/);
+  act(() => vi.advanceTimersByTime(1000));
+  expect(button.textContent).toContain('Last output 4s ago');
+  expect(getTaskRuntime).toHaveBeenCalledTimes(1);
+  act(() => button.click());
+  expect(button.textContent).not.toContain('Session background');
+});
+
+it.each(['', 'sleep 6 # intentional-sleep: secret'])(
+  'shows session activity without a visible wait reason (%s)',
+  async (description) => {
+    getTaskRuntime.mockReset().mockResolvedValue(runtime);
+    const button = await renderWait([build], description);
+    expect(button.textContent).toContain('0:02 left in wait');
+    expect(button.textContent).toContain(
+      'Session background · npm run build · Running · Last output 3s ago',
+    );
+    expect(button.outerHTML).not.toMatch(/sleep 6|secret/);
+  },
+);
+
+it('deduplicates repeated task ids and requires the production id alphabet', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];
+  let button = await renderWait(
+    tasks,
+    `Wait for ${BUILD_ID}; stop if ${BUILD_ID} fails`,
+  );
+  expect(button.textContent).toContain('npm run build · Running');
+  expect(button.textContent).not.toContain('Session background');
+  button = await renderWait(tasks, `Wait for ${BUILD_ID}-output to be written`);
+  expect(button.textContent).toContain('npm run build · Running');
+  expect(button.textContent).not.toContain('Session background');
+  button = await renderWait(tasks, `Wait for ${BUILD_ID}abc`);
+  expect(button.textContent).toContain('Running × 2');
+  expect(button.textContent).not.toContain('npm run build');
+  button = await renderWait(
+    tasks,
+    `Wait for ${BUILD_ID} and ${OTHER_ID} and ${BUILD_ID}`,
+  );
+  expect(button.textContent).not.toMatch(/npm run build|×/);
+});
+
+it('uses only the explicit target and keeps terminal results distinct from waiting', async () => {
+  getTaskRuntime.mockReset();
+  const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];
+  const button = await renderWait(tasks);
+  expect(button.textContent).toContain('Running × 2');
+  await renderWait(tasks, `Wait for ${MISSING_ID}`);
+  expect(button.textContent).not.toMatch(/Session background|npm|×/);
+  await renderWait(tasks, `Wait for ${BUILD_ID} and ${OTHER_ID}`);
+  expect(button.textContent).not.toContain('npm');
+  await renderWait(
+    [{ ...build, status: 'failed' }, tasks[1]],
+    `Wait for ${BUILD_ID}`,
+  );
+  expect(button.textContent).toContain('npm run build · Failed');
+  expect(button.textContent).toContain('0:02 left');
+  expect(getTaskRuntime).not.toHaveBeenCalled();
+});
+
+it('drops stale running snapshots and does not bind hidden task ids', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const button = await renderWait([build], `${'x'.repeat(120)} ${BUILD_ID}`);
+  expect(button.textContent).not.toContain('npm');
+  await renderWait([build]);
+  expect(button.textContent).toContain('npm run build');
+  act(() => vi.advanceTimersByTime(11000));
+  expect(button.textContent).not.toContain('npm');
+  expect(button.textContent).toContain('0:00 left');
+  await renderWait([{ ...build }]);
+  expect(button.textContent).toContain('npm run build');
+});
+
+it('re-samples on task snapshot updates and keeps the newest sample', async () => {
+  const first = Promise.withResolvers<typeof runtime>();
+  const second = Promise.withResolvers<typeof runtime>();
+  getTaskRuntime
+    .mockReset()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  await renderWait([build]);
+  await renderWait([{ ...build }]);
+  expect(getTaskRuntime).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    second.resolve({
+      ...runtime,
+      runtime: { ...runtime.runtime, outputAgeMs: 1000 },
+    });
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Last output 1s ago',
+  );
+  await act(async () => {
+    first.resolve(runtime);
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Last output 1s ago',
+  );
+});
+
+it('samples after a hidden tab becomes visible', async () => {
+  let hidden = true;
+  const descriptor = Object.getOwnPropertyDescriptor(document, 'hidden');
+  Object.defineProperty(document, 'hidden', {
+    configurable: true,
+    get: () => hidden,
+  });
+  try {
+    getTaskRuntime.mockReset().mockResolvedValue(runtime);
+    await renderWait([build]);
+    expect(getTaskRuntime).not.toHaveBeenCalled();
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getTaskRuntime).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('button')?.textContent).toContain(
+      'Last output 3s ago',
+    );
+  } finally {
+    if (descriptor) Object.defineProperty(document, 'hidden', descriptor);
+  }
+});
+
+it('binds an explicit task id wrapped in control characters', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];
+  const button = await renderWait(tasks, `Wait for \u2066${BUILD_ID}\u2069`);
+  expect(button.textContent).toContain('npm run build · Running');
+  expect(button.textContent).not.toContain('Session background');
+});
+
+it('keeps the task binding when only control characters were escaped', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];
+  const button = await renderWait(tasks, `Wait for ${BUILD_ID}\u200f`);
+  expect(button.textContent).toContain('npm run build · Running');
+  expect(button.textContent).not.toContain('Session background');
+});
+
+it('allows explicit legacy tasks without isBackgrounded but not implicit ones', async () => {
+  getTaskRuntime.mockReset().mockResolvedValue(runtime);
+  const legacy = { ...build };
+  delete legacy.isBackgrounded;
+  let button = await renderWait([legacy], `Wait for ${BUILD_ID}`);
+  expect(button.textContent).toContain('npm run build · Running');
+  button = await renderWait([legacy], 'Wait for build');
+  expect(button.textContent).not.toContain('npm run build');
+  expect(button.textContent).not.toContain('Session background');
+});
+
+it('clears prior samples and ignores old replies when switching back', async () => {
+  const pendingAgain = Promise.withResolvers<typeof runtime>();
+  getTaskRuntime
+    .mockReset()
+    .mockResolvedValueOnce(runtime)
+    .mockResolvedValueOnce({ ...runtime, taskId: OTHER_ID })
+    .mockReturnValueOnce(pendingAgain.promise);
+  const tasks = [build, { ...build, id: OTHER_ID, command: 'npm test' }];
+  await renderWait(tasks, `Wait for ${BUILD_ID}`);
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Last output 3s ago',
+  );
+  await renderWait(tasks, `Wait for ${OTHER_ID}`);
+  await renderWait(tasks, `Wait for ${BUILD_ID}`);
+  expect(container.querySelector('button')?.textContent).toContain(
+    'npm run build · Running',
+  );
+  expect(container.querySelector('button')?.textContent).not.toContain(
+    'Last output',
+  );
+  await act(async () => {
+    pendingAgain.resolve(runtime);
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Last output 3s ago',
+  );
+});
+
+it('anchors a slow runtime response to its request time', async () => {
+  const pending = Promise.withResolvers<typeof runtime>();
+  getTaskRuntime.mockReset().mockReturnValueOnce(pending.promise);
+  await renderWait([build]);
+  act(() => vi.advanceTimersByTime(9000));
+  await act(async () => {
+    pending.resolve({
+      ...runtime,
+      runtime: { ...runtime.runtime, outputAgeMs: 0 },
+    });
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).toContain(
+    'Last output 9s ago',
+  );
+});
+
+it('does not revive an older sample after a newer response cleared it', async () => {
+  const first = Promise.withResolvers<typeof runtime>();
+  const second = Promise.withResolvers<typeof runtime>();
+  getTaskRuntime
+    .mockReset()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  await renderWait([build]);
+  await renderWait([{ ...build }]);
+  await act(async () => {
+    second.resolve({
+      ...runtime,
+      runtime: { outputBytes: 0, outputAgeMs: 9000 },
+    });
+    await Promise.resolve();
+  });
+  await act(async () => {
+    first.resolve(runtime);
+    await Promise.resolve();
+  });
+  expect(container.querySelector('button')?.textContent).not.toContain(
+    'Last output',
+  );
+});
+
+it('ignores replies requested before the tab was hidden', async () => {
+  let hidden = false;
+  const descriptor = Object.getOwnPropertyDescriptor(document, 'hidden');
+  Object.defineProperty(document, 'hidden', {
+    configurable: true,
+    get: () => hidden,
+  });
+  const first = Promise.withResolvers<typeof runtime>();
+  const second = Promise.withResolvers<typeof runtime>();
+  try {
+    getTaskRuntime
+      .mockReset()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    await renderWait([build]);
+    hidden = true;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getTaskRuntime).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      first.resolve(runtime);
+      await Promise.resolve();
+    });
+    expect(container.querySelector('button')?.textContent).not.toContain(
+      'Last output',
+    );
+    await act(async () => {
+      second.resolve({
+        ...runtime,
+        runtime: { ...runtime.runtime, outputAgeMs: 1000 },
+      });
+      await Promise.resolve();
+    });
+    expect(container.querySelector('button')?.textContent).toContain(
+      'Last output 1s ago',
+    );
+  } finally {
+    if (descriptor) Object.defineProperty(document, 'hidden', descriptor);
+  }
+});
+
+it('ignores stale replies, mismatched sessions and empty output', async () => {
+  const pending = Promise.withResolvers<typeof runtime>();
+  const task2 = { ...build, id: OTHER_ID };
+  const task3 = { ...build, id: 'bg_3c4d5e6f' };
+  const task4 = { ...build, id: 'bg_4d5e6f7a' };
+  getTaskRuntime
+    .mockReset()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({
+      ...runtime,
+      taskId: task2.id,
+      sessionId: 'other',
+    })
+    .mockResolvedValueOnce({
+      ...runtime,
+      taskId: task3.id,
+      runtime: { outputBytes: 0, outputAgeMs: 9000 },
+    })
+    .mockRejectedValueOnce(new Error('offline'));
+  await renderWait([build]);
+  await renderWait([task2]);
+  await act(async () => pending.resolve(runtime));
+  expect(container.querySelector('button')?.textContent).not.toContain(
+    'Last output',
+  );
+  await renderWait([task3]);
+  expect(container.querySelector('button')?.textContent).not.toContain(
+    'Last output',
+  );
+  await renderWait([task4]);
+  expect(container.querySelector('button')?.textContent).not.toContain(
+    'Last output',
+  );
+  expect(getTaskRuntime).toHaveBeenCalledTimes(4);
+});
+
 it('shows the command and description without assignment values or argument tails', () => {
   const button = render(shell);
   expect(button.textContent).toContain('Build project');
@@ -88,7 +454,15 @@ it('replaces the icon and visible running label only while collapsed', () => {
   expect(button.querySelector('[class*="liveCommands"]')).toBeNull();
 });
 
-it('shares a clock, keeps Waiting at zero and removes rows only on status updates', () => {
+it('truncates and escapes the visible wait reason', () => {
+  const description = `A\u202e${'x'.repeat(119)}`;
+  const button = render({ ...wait, args: { ...wait.args, description } });
+  expect(button.querySelector('bdi')?.textContent).toBe(
+    `A\\u202e${'x'.repeat(118)}...`,
+  );
+});
+
+it('shares a clock, keeps the reason at zero and removes rows only on status updates', () => {
   const button = render(shell, wait);
   const times = () =>
     Array.from(button.querySelectorAll('time'), (el) => el.textContent);
@@ -96,8 +470,12 @@ it('shares a clock, keeps Waiting at zero and removes rows only on status update
   expect(button.querySelectorAll('[data-waiting]')).toHaveLength(1);
   expect(button.querySelectorAll('[data-has-command]')).toHaveLength(1);
   expect(button.querySelector('[data-slot="spinner"]')).not.toBeNull();
-  expect(button.textContent).toContain('Waiting');
-  expect(button.textContent).toContain('Allow sync');
+  expect(button.querySelector('[data-waiting] bdi')?.textContent).toBe(
+    'Allow sync',
+  );
+  expect(button.querySelector('[data-waiting] .sr-only')?.textContent).toBe(
+    'Waiting',
+  );
   expect(button.textContent).not.toContain('sleep 6');
   expect(button.textContent).not.toContain('secret');
   expect(button.textContent).toContain('0:02 left');
@@ -106,10 +484,11 @@ it('shares a clock, keeps Waiting at zero and removes rows only on status update
     vi.advanceTimersByTime(3000);
   });
   expect(times()).toEqual(['12s', '7s']);
-  expect(button.textContent).toContain('Waiting');
+  expect(button.textContent).toContain('Allow sync');
   expect(button.textContent).toContain('0:00 left');
   const done = { ...wait, status: 'completed' as const };
-  expect(render(shell, done).textContent).not.toContain('Waiting');
+  expect(render(shell, done).querySelector('[data-waiting]')).toBeNull();
+  expect(button.textContent).not.toContain('Allow sync');
   expect(times()).toEqual(['12s']);
   expect(
     render({ ...shell, status: 'failed' }, done).querySelector('time'),
@@ -303,8 +682,18 @@ it('rounds remaining fractions up, but does not invent a start time', () => {
   expect(
     render({ ...wait, args: { command: ' sleep 1.01m ' } }).textContent,
   ).toContain('0:57 left');
-  const button = render({ ...wait, startTime: undefined });
+  const button = render({
+    ...wait,
+    startTime: undefined,
+    args: {
+      command: 'sleep 6 # private',
+      description: 'Shell: sleep 6 # private',
+    },
+  });
+  expect(button.outerHTML).not.toMatch(/sleep 6|private/);
+  expect(button.querySelector('[class*="track"]')).toBeNull();
   expect(button.textContent).toContain('Waiting');
+  expect(button.querySelector('[data-waiting] .sr-only')).toBeNull();
   expect(button.textContent).not.toContain('left');
   expect(button.querySelector('time')).toBeNull();
   expect(vi.getTimerCount()).toBe(0);
@@ -477,22 +866,72 @@ it('does not add live rows when built for transcripts', () => {
 });
 
 it.each([
-  ['en', 'Running', 'Waiting', '0:02 left'],
-  ['zh-CN', '正在执行', '等待中', '剩余 0:02'],
-  ['zh-TW', '正在執行', '等待中', '剩餘 0:02'],
-  ['ru', 'Выполняется', 'Ожидание', 'Осталось 0:02'],
-  ['ar', 'قيد التنفيذ', 'قيد الانتظار', 'المتبقي 0:02'],
+  [
+    'en',
+    'Running',
+    'Waiting',
+    '0:02 left in wait',
+    'Session background',
+    'Last output 3s ago',
+  ],
+  [
+    'zh-CN',
+    '正在执行',
+    '定时等待',
+    '本轮等待剩余 0:02',
+    '本会话后台',
+    '最近输出 3s前',
+  ],
+  [
+    'zh-TW',
+    '正在執行',
+    '定時等待',
+    '本輪等待剩餘 0:02',
+    '本工作階段背景',
+    '最近輸出 3s前',
+  ],
+  [
+    'ja',
+    '実行中',
+    '待機中',
+    '待機残り 0:02',
+    'セッションのバックグラウンド',
+    '最終出力 3s前',
+  ],
+  [
+    'ru',
+    'Выполняется',
+    'Ожидание',
+    'Осталось 0:02 ожидания',
+    'В фоне сеанса',
+    'Вывод 3s назад',
+  ],
+  [
+    'ar',
+    'قيد التنفيذ',
+    'قيد الانتظار',
+    'المتبقي 0:02 للانتظار',
+    'خلفية الجلسة',
+    'آخر إخراج منذ 3s',
+  ],
 ] as const)(
   'renders the %s catalog',
-  async (language, running, waiting, remaining) => {
+  async (language, running, waiting, remaining, background, outputAge) => {
     await loadLanguage(language);
-    expect(getTranslator(language)('runningCommands.live.running')).toBe(
-      running,
+    const t = getTranslator(language);
+    expect(t('runningCommands.live.running')).toBe(running);
+    expect(t('runningCommands.live.waiting')).toBe(waiting);
+    expect(t('runningCommands.live.remaining', { time: '0:02' })).toBe(
+      remaining,
     );
+    expect(t('runningCommands.live.background')).toBe(background);
+    expect(t('runningCommands.live.outputAge', { time: '3s' })).toBe(outputAge);
     act(() =>
       root.render(
         <I18nProvider language={language}>
-          <ToolGroup tools={[shell, wait]} />
+          <ToolGroup
+            tools={[shell, { ...wait, args: { command: 'sleep 6' } }]}
+          />
         </I18nProvider>,
       ),
     );

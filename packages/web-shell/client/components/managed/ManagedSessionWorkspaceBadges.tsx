@@ -39,8 +39,15 @@ export function useManagedSessionHeaderWorkspaceDisplay({
 
   const ws = summary?.workspace;
   const wsMeta = catalog.getWorkspaceMeta(ws?.workspaceId);
+  const catalogDisplayName = ws
+    ? catalog.workspaces
+        .find((item) => item.workspaceId === ws.workspaceId)
+        ?.displayName?.trim()
+    : undefined;
   const workspaceName = ws
-    ? (workspaceLabelMap.get(ws.workspaceId) ?? ws.workspaceId)
+    ? workspaceLabelMap.get(ws.workspaceId) ||
+      catalogDisplayName ||
+      ws.workspaceId
     : undefined;
 
   let workspacePath: string | undefined;
@@ -73,25 +80,44 @@ export function useManagedSessionHeaderWorkspaceDisplay({
         <span className="truncate">{phaseLabel}</span>
       </Badge>
     );
+    const runtimeLabel =
+      summary.phase !== 'created' &&
+      (summary.runtimeState === 'starting' || summary.runtimeState === 'failed')
+        ? `${t('managed.runtime')}: ${t(`managed.runtime.${summary.runtimeState}`)}`
+        : undefined;
+    const runtimeBadge = runtimeLabel ? (
+      <Badge
+        variant={summary.runtimeState === 'failed' ? 'destructive' : 'outline'}
+        className="min-w-0 max-w-full shrink"
+        title={runtimeLabel}
+      >
+        <span className="truncate">{runtimeLabel}</span>
+      </Badge>
+    ) : null;
     const hasWorkerContext =
       catalog.hasPersonalWorkerContext ||
       Boolean(wsMeta) ||
       [...workspaceLabelMap.keys()].some((id) =>
         isPersonalWorkerWorkspaceId(id),
       );
-    if (ws && (wsMeta || hasWorkerContext)) {
+    const workerBadge =
+      ws && (wsMeta || hasWorkerContext) ? (
+        <PersonalWorkerWorkspaceBadge
+          variant="header"
+          withTooltip
+          workspaceLabel={workspaceName ?? ws.workspaceId}
+          meta={wsMeta}
+          cwdRelative={ws.cwdRelative}
+          className={wsMeta ? undefined : 'hidden sm:inline-flex'}
+          data-testid="managed-session-workspace-badge"
+        />
+      ) : null;
+    if (runtimeBadge || workerBadge) {
       location = (
         <span className="flex min-w-0 max-w-full items-center gap-1.5">
           {phaseBadge}
-          <PersonalWorkerWorkspaceBadge
-            variant="header"
-            withTooltip
-            workspaceLabel={workspaceName ?? ws.workspaceId}
-            meta={wsMeta}
-            cwdRelative={ws.cwdRelative}
-            className={wsMeta ? undefined : 'hidden sm:inline-flex'}
-            data-testid="managed-session-workspace-badge"
-          />
+          {runtimeBadge}
+          {workerBadge}
         </span>
       );
     } else {
@@ -105,71 +131,4 @@ export function useManagedSessionHeaderWorkspaceDisplay({
     workspaceRemote: Boolean(wsMeta),
     location,
   };
-}
-
-export function ManagedStandaloneWorkspaceBinding({
-  summary,
-  workspaceLabelMap,
-  className,
-}: {
-  readonly summary: ManagedAgentSessionSummary;
-  readonly workspaceLabelMap: ReadonlyMap<string, string>;
-  readonly className: string;
-}) {
-  const { t } = useI18n();
-  const catalog = usePersonalWorkerCatalog();
-  const workerCopy = useWorkerWorkspaceMessages();
-
-  const ws = summary.workspace;
-  if (!ws) return null;
-  const wsMeta = catalog.getWorkspaceMeta(ws.workspaceId);
-  const hasWorkerContext =
-    catalog.hasPersonalWorkerContext ||
-    Boolean(wsMeta) ||
-    [...workspaceLabelMap.keys()].some((id) => isPersonalWorkerWorkspaceId(id));
-  const remotePath = wsMeta
-    ? formatPersonalWorkerRemotePath(wsMeta.canonicalRoot, ws.cwdRelative)
-    : undefined;
-
-  return (
-    <div
-      className={className}
-      data-managed-workspace-binding
-      data-workspace-execution={
-        wsMeta ? 'remote-worker' : hasWorkerContext ? 'local' : undefined
-      }
-    >
-      <p>
-        {t('managed.workspaceBound')}: {ws.workspaceId}
-      </p>
-      <p>
-        {t('managed.workspaceDirectory')}: {ws.cwdRelative}
-      </p>
-      {wsMeta && (
-        <p data-testid="managed-standalone-worker-host">
-          {workerCopy.standaloneRemoteHostLabel}:{' '}
-          {formatPersonalWorkerBadgeText(wsMeta, workerCopy)}
-        </p>
-      )}
-      {wsMeta && remotePath && (
-        <p
-          className="font-mono text-xs text-muted-foreground"
-          data-testid="managed-standalone-worker-path"
-        >
-          {workerCopy.standaloneRemotePathLabel}: {remotePath}
-        </p>
-      )}
-      {!wsMeta && hasWorkerContext && (
-        <p data-testid="managed-standalone-worker-host">
-          {workerCopy.executionLocationLabel}:{' '}
-          {workerCopy.standaloneLocalHostLabel}
-        </p>
-      )}
-      {!summary.capabilities.workspaceTurns && (
-        <p className="text-muted-foreground">
-          {t('managed.workspaceExecutionUnavailable')}
-        </p>
-      )}
-    </div>
-  );
 }

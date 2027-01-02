@@ -53,7 +53,7 @@ describe('idle suspension', () => {
     vi.spyOn(
       HostedWorkspaceBroker.prototype,
       'listStagedDeliveries',
-    ).mockResolvedValue([]);
+    ).mockResolvedValue({ entries: [], givenUp: [] });
   }
 
   const executedToolName = () =>

@@ -288,25 +288,25 @@ class ManagedShellEnvironmentAdmissionTest {
         String parent = create("create", values("alpha", "rg1")).sessionId();
         JsonNode launched = json("{\"PROJECT_ID\":\"alpha\",\"RESOURCE_GROUP_ID\":null}");
         CommandAdmission child = in(() -> host.service().createChildSession(tenant, parent, "run-1", "audit", "review",
-                false, null, launched));
+                false, null, launched, null, null));
         assertThat(frozen(child)).isEqualTo("alpha/unset");
         replace(parent, "switch", 1, "{\"PROJECT_ID\":\"beta\"}");
         assertThat(frozen(child)).isEqualTo("alpha/unset");
         assertThat(in(() -> host.service().createChildSession(tenant, parent, "run-1", "audit", "review", false, null,
-                launched)).sessionId()).isEqualTo(child.sessionId());
+                launched, null, null)).sessionId()).isEqualTo(child.sessionId());
         assertCode(() -> replace(child.sessionId(), "child", 1, "{}"), "unsupported_feature");
         assertThat(environment(in(() -> host.service().createChildSession(tenant, parent, "run-2", "audit", "review",
                 false)))).isNull();
         assertThat(frozen(in(() -> host.service().createWorkflowChildSession(tenant, parent, "run-3", "workflow/audit",
-                1, "a".repeat(64), "return 1;", null, launched)))).isEqualTo("alpha/unset");
+                1, "a".repeat(64), "return 1;", null, launched, null, null)))).isEqualTo("alpha/unset");
         // What the operator no longer allows is not handed on.
         JsonNode wider = json("{\"PROJECT_ID\":\"alpha\",\"TENANT_REGION\":\"eu\"}");
         CommandAdmission narrowed = in(() -> host.service().createChildSession(tenant, parent, "run-4", "audit",
-                "review", false, null, wider));
+                "review", false, null, wider, null, null));
         assertThat(host.api().get(tenant, "actor", narrowed.sessionId()).values()).containsOnlyKeys("PROJECT_ID");
         host = host();
         CommandAdmission disabled = in(() -> host.service().createChildSession(tenant, parent, "run-5", "audit",
-                "review", false, null, launched));
+                "review", false, null, launched, null, null));
         assertThat(environment(disabled)).isNull();
         assertThat(host.store().requireSession(tenant, disabled.sessionId()).shellEnvironment()).isFalse();
     }
@@ -314,12 +314,12 @@ class ManagedShellEnvironmentAdmissionTest {
     private CommandAdmission create(String key, String environment) {
         return in(() -> host.service().createWorkspaceSession(tenant, "actor", key, "qwen-code", null, null, null, INPUT,
                 new WorkspaceSelection("ws", "."), null, null, null, null, null, null, null, null, null, null, null,
-                null, environment == null ? null : json(environment)));
+                null, environment == null ? null : json(environment), null, null));
     }
 
     private CommandAdmission submit(String session, String key, String environment) {
         return in(() -> host.service().submitTurn(tenant, "actor", key, session, INPUT,
-                environment == null ? null : json(environment)));
+                environment == null ? null : json(environment), null, null));
     }
 
     private com.alibaba.qwen.code.managedagent.contracts.session.ShellEnvironmentStore.SessionEnvironment replace(

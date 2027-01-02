@@ -311,6 +311,12 @@ final class JournalLifecycleAuthorization {
     void authorizeNewLifecycleDispatch(String tenantId, String sessionId,
             RuntimeLifecycleAuthority authority,
             byte[] recordBytes, Function<String, StoredResource> reader) {
+        if (authority != null && SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
+            if (extensionRecords.hasNewLifecycleDispatch(tenantId, sessionId, recordBytes, reader, false, false)) {
+                throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
+            }
+            return;
+        }
         boolean v2 = authority != null && jdbc.queryForObject(
                                         "SELECT lifecycle_protocol_version FROM ma_operation WHERE"
                                             + " operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE')"

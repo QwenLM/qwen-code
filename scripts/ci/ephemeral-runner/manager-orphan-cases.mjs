@@ -125,6 +125,29 @@ test('anchored cleanup fails when a container survives a successful rm', async (
   assert.equal(f.networkIds().length, 2);
 });
 
+test('a legacy instance suffix cannot authorize sweeping an offline registration', async (t) => {
+  const f = await managerFixture(t);
+  f.addOrphanContainer({
+    ...labels,
+    'qwen.instance': 'ecs-qwen-trial-1-deadbeef',
+  });
+  f.setRunner({
+    id: 77,
+    name: 'ecs-qwen-trial-01-deadbeef',
+    status: 'offline',
+  });
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(
+    manager.cycle(1),
+    /Orphaned resources carry no unambiguous/,
+  );
+  assert.equal(
+    f.calls.some((c) => c.program === 'gh'),
+    false,
+  );
+  assert.equal(f.runnerList()[0].id, 77);
+});
+
 test('blocked orphan sweep keeps labelled networks as retry anchors', async (t) => {
   const f = await managerFixture(t);
   f.addOrphanContainer({

@@ -2,8 +2,9 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import type { QueuedPrompt } from '../components/QueuedPromptDisplay';
+import type { WebShellComposerTag } from '../customization';
 import { createPromptLinkFillToken } from './prompt-link-fill';
-import { addPreviewSelectionTags } from './preview-selection-tag';
+import { planPreviewSelectionAdd } from './preview-selection-tag';
 import {
   applyRestoredPromptQuotes,
   planQueuedPromptQuoteRestore,
@@ -54,7 +55,7 @@ export function restoreQueuedPromptsIntoEditor({
   );
   if (restorable.length === 0) return false;
   const currentText = editor.getText();
-  const prepared = restorable.map((prompt) => {
+  const parsedPrompts = restorable.map((prompt) => {
     const parsed = parseReplyQuotesFromMessage(prompt.text);
     const body =
       parsed.quotes.length > 0
@@ -68,22 +69,40 @@ export function restoreQueuedPromptsIntoEditor({
             quotes: [] as ReplyQuote[],
             bodyStartOffset: 0,
           };
-    const preview = extractQueuedPromptPreviewSelections(
-      body.text,
-      prompt.inputAnnotations,
-      body.bodyStartOffset,
-    );
     return {
       prompt,
-      text: preview?.text ?? body.text,
+      body,
+      preview: extractQueuedPromptPreviewSelections(
+        body.text,
+        prompt.inputAnnotations,
+        body.bodyStartOffset,
+      ),
+    };
+  });
+  const acceptedTags = [...(editor.getTags?.() ?? [])];
+  const acceptedAdditions = new Map<string, WebShellComposerTag>();
+  const acceptedPreviews = parsedPrompts.map(({ preview }) => {
+    if (!preview) return null;
+    const additions = planPreviewSelectionAdd(acceptedTags, preview.tags);
+    if (additions === null) return null;
+    for (const addition of additions) {
+      const existingIndex = acceptedTags.findIndex(
+        (tag) => tag.id === addition.id,
+      );
+      if (existingIndex >= 0) acceptedTags[existingIndex] = addition;
+      else acceptedTags.push(addition);
+      acceptedAdditions.set(addition.id, addition);
+    }
+    return preview;
+  });
+  const prepared = parsedPrompts.map(({ prompt, body }, index) => {
+    const accepted = acceptedPreviews[index] ?? null;
+    return {
+      prompt,
+      text: accepted?.text ?? body.text,
       quotes: body.quotes,
-      bodyStartOffset: preview ? 0 : body.bodyStartOffset,
-      ...(preview
-        ? {
-            previewAnnotations: preview.annotations,
-            previewTags: preview.tags,
-          }
-        : {}),
+      bodyStartOffset: accepted ? 0 : body.bodyStartOffset,
+      ...(accepted ? { previewAnnotations: accepted.annotations } : {}),
     };
   });
   const planned = planQueuedPromptQuoteRestore(
@@ -123,10 +142,9 @@ export function restoreQueuedPromptsIntoEditor({
   }
   if (!textAdded) editor.restoreInputAnnotations?.([]);
   applyRestoredPromptQuotes(editor, planned);
-  const previewTags = planned.flatMap((entry) =>
-    'previewTags' in entry ? (entry.previewTags ?? []) : [],
-  );
-  if (previewTags.length > 0) addPreviewSelectionTags(editor, previewTags);
+  if (acceptedAdditions.size > 0) {
+    editor.addTags([...acceptedAdditions.values()], { placement: 'top' });
+  }
   const attachmentPrompts = planned.map(({ prompt }) => prompt);
   const currentAttachments =
     editor.getImages && editor.getFiles

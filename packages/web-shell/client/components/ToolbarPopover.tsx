@@ -56,6 +56,14 @@ import {
 } from './use-composer-hover';
 import styles from './ChatEditor.module.css';
 
+export interface ToolbarPopoverFooterAction {
+  label: string;
+  icon?: ReactNode;
+  badge?: string | number;
+  disabled?: boolean;
+  onSelect: () => void;
+}
+
 export function ToolbarPopover({
   open,
   items,
@@ -79,6 +87,7 @@ export function ToolbarPopover({
   modelPicker,
   pickerContext,
   hover,
+  footerAction,
 }: {
   hover?: ReturnType<typeof useComposerHover>['hover']['model'];
   open: boolean;
@@ -105,6 +114,7 @@ export function ToolbarPopover({
   itemTooltipMount?: WebShellUnavailableModelTooltipMount;
   modelPicker?: WebShellModelPickerOptions;
   pickerContext?: ModelPickerContext;
+  footerAction?: ToolbarPopoverFooterAction;
 }) {
   const { t, language, isRtl } = useI18n();
   const channelsOn = useChannelAliasRevision();
@@ -349,6 +359,35 @@ export function ToolbarPopover({
         onToggleSort={toggleSortMode}
       />
       {dropdownItems}
+      {footerAction && (
+        <div
+          className={`${mobileSheet ? '-mx-3 px-3' : modePopover ? '-mx-1.5 px-1.5' : '-mx-2 px-2'} shrink-0 ${visibleItems.length > 0 ? 'mt-1 border-t border-border pt-1' : ''}`}
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={footerAction.disabled}
+            data-web-shell-mode-footer-action=""
+            className="w-full justify-between gap-2 px-2 text-xs font-normal text-muted-foreground hover:text-foreground pointer-coarse:min-h-11"
+            onClick={() => {
+              handoffRef.current = true;
+              hoverCard.dismissHoverCard();
+              onOpenChange(false);
+              footerAction.onSelect();
+            }}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {footerAction.icon}
+              <span className="truncate">{footerAction.label}</span>
+            </span>
+            {footerAction.badge !== undefined && (
+              <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                {footerAction.badge}
+              </span>
+            )}
+          </Button>
+        </div>
+      )}
       {pickerContext && manageModels && (
         <div className="-mx-2 mt-1 shrink-0 border-t px-2 pt-1">
           <Button

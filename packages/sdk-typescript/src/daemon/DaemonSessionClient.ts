@@ -830,6 +830,13 @@ export class DaemonSessionClient {
     signal?: AbortSignal,
   ): Promise<PromptResult> {
     signal?.throwIfAborted();
+    // The shared SSE pump cannot replay a settled turn or distinguish two
+    // waiters for the same ID. Reject before reserving a slot or dispatching.
+    if (req.promptId !== undefined) {
+      throw new Error(
+        'Use submitPrompt() for caller-supplied promptId and reconcile by turn ID',
+      );
+    }
     if (!this.subscriptionActive) {
       return await this.withClientIdSelfHeal(() =>
         this.client.prompt(this.sessionId, req, signal, this.clientId),

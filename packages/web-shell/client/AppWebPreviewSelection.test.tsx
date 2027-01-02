@@ -13,6 +13,7 @@ import {
   editorGetTags,
   editorInsertText,
   flush,
+  mockConnection,
   mockWorkspace,
   rawEnqueuePrompt,
   renderApp,
@@ -87,11 +88,11 @@ describe('App web preview selection handoff', () => {
     await openPreviewPanel();
     const add = testState.latestArtifactPanelProps?.onAddPreviewSelection;
     expect(add).toBeTypeOf('function');
-    let accepted: boolean | undefined;
+    let accepted: boolean | string | undefined;
     act(() => {
       accepted = add!([previewTag], 'Make it green');
     });
-    expect(accepted).toBe(false);
+    expect(accepted).toBe('command');
     expect(editorAddTags).not.toHaveBeenCalled();
     expect(editorInsertText).not.toHaveBeenCalled();
 
@@ -100,18 +101,30 @@ describe('App web preview selection handoff', () => {
     act(() => {
       accepted = add!([previewTag], 'Make it green');
     });
-    expect(accepted).toBe(false);
+    expect(accepted).toBe('unavailable');
     expect(editorAddTags).not.toHaveBeenCalled();
     expect(editorInsertText).not.toHaveBeenCalled();
 
     testState.chatEditorShellMode = false;
     testState.prompt = '';
+    editorGetTags.mockReturnValue([]);
     act(() => {
-      accepted = add!([previewTag], '/api/users');
+      accepted = add!([previewTag], '/model');
     });
-    expect(accepted).toBe(false);
+    expect(accepted).toBe('command');
     expect(editorAddTags).not.toHaveBeenCalled();
     expect(editorInsertText).not.toHaveBeenCalled();
+
+    act(() => {
+      accepted = add!([previewTag], '/api/login returns 401');
+    });
+    expect(accepted).toBe(true);
+    expect(editorAddTags).toHaveBeenCalledWith([previewTag], {
+      placement: 'top',
+    });
+    expect(editorInsertText).toHaveBeenCalledWith('/api/login returns 401', {
+      position: 'end',
+    });
   });
 
   it('deduplicates preview tags in the draft and enforces the ten-tag bound', async () => {
@@ -124,7 +137,7 @@ describe('App web preview selection handoff', () => {
     await openPreviewPanel();
     const add = testState.latestArtifactPanelProps?.onAddPreviewSelection;
     expect(add).toBeTypeOf('function');
-    let accepted: boolean | undefined;
+    let accepted: boolean | string | undefined;
     act(() => {
       accepted = add!([previewTag], 'Make it green');
     });
@@ -145,7 +158,12 @@ describe('App web preview selection handoff', () => {
     });
     expect(accepted).toBe(true);
     expect(editorAddTags).toHaveBeenCalledWith(
-      [expect.objectContaining({ id: previewTag.id })],
+      [
+        expect.objectContaining({
+          id: previewTag.id,
+          serialized: expect.stringContaining('bounds=9,9 80x32'),
+        }),
+      ],
       { placement: 'top' },
     );
 
@@ -171,8 +189,105 @@ describe('App web preview selection handoff', () => {
         '',
       );
     });
-    expect(accepted).toBe(false);
+    expect(accepted).toBe('draft-full');
     expect(editorAddTags).not.toHaveBeenCalled();
+
+    const nineExisting = Array.from({ length: 9 }, (_, index) => ({
+      ...previewTag,
+      id: `preview:${index}`,
+      value: `#element-${index}`,
+      serialized: `[Web Preview Element]\n#element-${index}`,
+    }));
+    editorGetTags.mockReturnValue(nineExisting);
+    editorAddTags.mockClear();
+    act(() => {
+      accepted = add!(
+        [
+          {
+            ...previewTag,
+            id: 'preview:refreshed',
+            value: '#element-0',
+            serialized: '[Web Preview Element]\n#element-0\nbounds=9,9 80x32',
+          },
+          { ...previewTag, id: 'preview:new', value: '#new' },
+        ],
+        '',
+      );
+    });
+    expect(accepted).toBe(true);
+    expect(editorAddTags).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          id: 'preview:0',
+          value: '#element-0',
+          serialized: expect.stringContaining('bounds=9,9 80x32'),
+        }),
+        expect.objectContaining({ id: 'preview:new', value: '#new' }),
+      ],
+      { placement: 'top' },
+    );
     editorGetTags.mockReturnValue([]);
+  });
+
+  it('disables preview picks while shell mode is active before opening the panel', async () => {
+    seedWorkspace();
+    const { container } = renderApp({
+      rightPanel: { items: ['webPreview'] },
+    });
+    await flush();
+    act(() => testState.latestChatEditorProps?.onShellModeChange?.(true));
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    await flush();
+    expect(
+      testState.latestArtifactPanelProps?.onAddPreviewSelection,
+    ).toBeUndefined();
+    act(() => testState.latestChatEditorProps?.onShellModeChange?.(false));
+    await flush();
+    expect(
+      testState.latestArtifactPanelProps?.onAddPreviewSelection,
+    ).toBeTypeOf('function');
+  });
+
+  it('withdraws preview pick and sibling handlers while a session restore is pending', async () => {
+    seedWorkspace();
+    const { container, rerender } = renderApp({
+      rightPanel: { items: ['webPreview'] },
+    });
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    await flush();
+    expect(
+      testState.latestArtifactPanelProps?.onAddPreviewSelection,
+    ).toBeTypeOf('function');
+    expect(testState.latestArtifactPanelProps?.previewSources).toBeDefined();
+    expect(testState.latestArtifactPanelProps?.tableComposer).toBeDefined();
+
+    act(() => {
+      mockConnection.sessionId = 'session-2';
+      mockConnection.loadingTranscript = true;
+    });
+    rerender();
+    await flush();
+    await flush();
+    expect(
+      testState.latestArtifactPanelProps?.onAddPreviewSelection,
+    ).toBeUndefined();
+    expect(testState.latestArtifactPanelProps?.previewSources).toBeUndefined();
+    expect(testState.latestArtifactPanelProps?.tableComposer).toBeUndefined();
   });
 });

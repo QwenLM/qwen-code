@@ -51,6 +51,66 @@ export interface ProviderServiceOptions {
 }
 
 const DEFAULT_CONTROL_TIMEOUT_MS = 30_000;
+const WORKSPACE_GIT_READ_OPERATIONS = new Set([
+  'capabilities',
+  'status',
+  'diff',
+  'diffFile',
+  'log',
+]);
+
+function isValidWorkspaceGitCwdRelative(value: string): boolean {
+  if (value === '.') {
+    return true;
+  }
+  if (
+    value.length === 0 ||
+    value.length > 1024 ||
+    /^[a-zA-Z]:/.test(value) ||
+    /[\\\p{Cc}\p{Cs}]/u.test(value)
+  ) {
+    return false;
+  }
+  return value.split('/').every((segment) => {
+    const lower = segment.toLowerCase();
+    return (
+      segment.length > 0 &&
+      segment !== '.' &&
+      segment !== '..' &&
+      lower !== '.git' &&
+      lower !== '.qwen-child-workspaces' &&
+      !lower.startsWith('.qwen-managed-')
+    );
+  });
+}
+
+function extractWorkerErrorCode(reply: {
+  readonly errorCode?: string;
+  readonly body?: string;
+}): string | null {
+  if (typeof reply.errorCode === 'string' && reply.errorCode.length > 0) {
+    return reply.errorCode;
+  }
+  if (reply.body) {
+    try {
+      const parsed = parseJsonObject(reply.body);
+      if (typeof parsed['code'] === 'string' && parsed['code'].length > 0) {
+        return parsed['code'];
+      }
+      const nested = asObject(parsed['error']);
+      if (
+        nested &&
+        typeof nested['code'] === 'string' &&
+        nested['code'].length > 0
+      ) {
+        return nested['code'];
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 function asObject(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -679,6 +739,210 @@ export class ExternalProviderService {
       handle: publicHandle,
       state: 'UNKNOWN',
     };
+  }
+
+  async workspaceGit(
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    requireProtocolVersionOne(body);
+
+    const scope = asObject(body['scope']);
+    const storage = asObject(body['storage']);
+    const git = asObject(body['git']);
+
+    const tenantId = asNonEmptyString(scope?.['tenantId']);
+    const workspaceId = asNonEmptyString(scope?.['workspaceId']);
+    const cwdRelative =
+      typeof scope?.['cwdRelative'] === 'string' ? scope['cwdRelative'] : null;
+    const storageProviderId = asNonEmptyString(storage?.['providerId']);
+    const physicalKey = asNonEmptyString(storage?.['physicalKey']);
+    const rawRegistrationRevision = storage?.['registrationRevision'];
+    const storageMountRoot = asNonEmptyString(storage?.['mountRoot']);
+    const gitOperation = asNonEmptyString(git?.['operation']);
+
+    if (
+      !tenantId ||
+      !workspaceId ||
+      !cwdRelative ||
+      !isValidWorkspaceGitCwdRelative(cwdRelative) ||
+      !storageProviderId ||
+      !physicalKey ||
+      typeof rawRegistrationRevision !== 'number' ||
+      !Number.isSafeInteger(rawRegistrationRevision) ||
+      rawRegistrationRevision < 1 ||
+      !storageMountRoot ||
+      !git ||
+      git['protocolVersion'] !== 1 ||
+      !gitOperation ||
+      !WORKSPACE_GIT_READ_OPERATIONS.has(gitOperation)
+    ) {
+      throw new GatewayError(
+        400,
+        'invalid_request',
+        'Workspace Git request is invalid.',
+      );
+    }
+
+    const workspace = this.#store.findWorkspaceById(tenantId, workspaceId);
+    if (!workspace) {
+      throw new GatewayError(
+        404,
+        'external_storage_registration_not_found',
+        'No registered personal workspace matches this Workspace Git request.',
+      );
+    }
+    if (
+      workspace.physicalKey !== physicalKey ||
+      workspace.providerId !== storageProviderId ||
+      workspace.registrationRevision !== rawRegistrationRevision
+    ) {
+      throw new GatewayError(
+        409,
+        'external_storage_registration_mismatch',
+        'Workspace Git storage registration does not match the registered personal workspace.',
+      );
+    }
+    if (workspace.virtualMountRoot !== storageMountRoot) {
+      throw new GatewayError(
+        409,
+        'external_storage_scope_mismatch',
+        'Workspace Git storage mountRoot does not match the registered virtual mountRoot.',
+      );
+    }
+
+    const node = this.#store.findNodeById(workspace.tenantId, workspace.nodeId);
+    if (
+      !node ||
+      node.status !== 'ACTIVE' ||
+      node.actorId !== workspace.actorId
+    ) {
+      throw new GatewayError(
+        409,
+        'personal_worker_inactive',
+        'Owning personal worker device is no longer active.',
+      );
+    }
+    const online = this.#workerService.isNodeOnline(
+      node,
+      this.#streams.hasActiveStream(node.tenantId, node.nodeId),
+    );
+    if (!online) {
+      throw new GatewayError(
+        503,
+        'personal_worker_offline',
+        'Personal worker device is currently offline.',
+      );
+    }
+    if (!node.capabilities.includes('workspace/git/1')) {
+      throw new GatewayError(
+        409,
+        'workspace_git_unsupported',
+        'Owning personal worker does not support Workspace Git read.',
+      );
+    }
+
+    const reply = await this.#relay.send(node.tenantId, node.nodeId, {
+      kind: 'WORKSPACE_GIT',
+      method: 'POST',
+      path: '/workspace-git',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        protocolVersion: 1,
+        canonicalRoot: workspace.canonicalRoot,
+        cwdRelative,
+        git,
+      }),
+      timeoutMs: this.#controlTimeoutMs,
+    });
+
+    const latestWorkspace = this.#store.findWorkspaceById(
+      workspace.tenantId,
+      workspace.workspaceId,
+    );
+    if (
+      !latestWorkspace ||
+      latestWorkspace.physicalKey !== workspace.physicalKey ||
+      latestWorkspace.providerId !== workspace.providerId ||
+      latestWorkspace.registrationRevision !== workspace.registrationRevision ||
+      latestWorkspace.virtualMountRoot !== workspace.virtualMountRoot ||
+      latestWorkspace.canonicalRoot !== workspace.canonicalRoot ||
+      latestWorkspace.nodeId !== workspace.nodeId ||
+      latestWorkspace.actorId !== workspace.actorId
+    ) {
+      throw new GatewayError(
+        409,
+        'external_storage_registration_mismatch',
+        'Personal workspace registration changed during Workspace Git request.',
+      );
+    }
+    const latestNode = this.#store.findNodeById(
+      workspace.tenantId,
+      workspace.nodeId,
+    );
+    if (
+      !latestNode ||
+      latestNode.status !== 'ACTIVE' ||
+      latestNode.actorId !== workspace.actorId
+    ) {
+      throw new GatewayError(
+        409,
+        'personal_worker_inactive',
+        'Owning personal worker device is no longer active.',
+      );
+    }
+
+    if (reply.status === 200) {
+      try {
+        return parseJsonObject(reply.body);
+      } catch {
+        throw new GatewayError(
+          502,
+          'workspace_git_unavailable',
+          'Personal worker returned an invalid Workspace Git response.',
+        );
+      }
+    }
+    if (reply.status === 400) {
+      throw new GatewayError(
+        400,
+        'invalid_request',
+        'Personal worker rejected the Workspace Git request.',
+      );
+    }
+    if (reply.status === 404 || reply.status === 501) {
+      throw new GatewayError(
+        409,
+        'workspace_git_unsupported',
+        'Owning personal worker does not support Workspace Git read.',
+      );
+    }
+    if (reply.status === 409) {
+      const workerCode = extractWorkerErrorCode(reply);
+      if (workerCode === 'workspace_git_scope_invalid') {
+        throw new GatewayError(
+          409,
+          'workspace_git_scope_invalid',
+          'Personal worker Workspace Git scope is invalid.',
+        );
+      }
+      throw new GatewayError(
+        409,
+        'workspace_git_unsupported',
+        'Owning personal worker does not support Workspace Git read.',
+      );
+    }
+    if (reply.status === 503) {
+      throw new GatewayError(
+        503,
+        reply.errorCode ?? 'workspace_git_unavailable',
+        'Personal worker Workspace Git access is temporarily unavailable.',
+      );
+    }
+    throw new GatewayError(
+      502,
+      'workspace_git_unavailable',
+      'Personal worker Workspace Git request failed.',
+    );
   }
 
   #findLeaseByNormalizedHandle(normalized: {

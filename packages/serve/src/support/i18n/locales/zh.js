@@ -1591,12 +1591,12 @@ export default {
     '没有匹配的托管自动记忆条目：{{query}}',
   'Bind a GitHub pull request to this session':
     '将 GitHub 拉取请求绑定到本会话',
-  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': '本会话尚未绑定 PR。',
   'Bound PRs: {{list}}': '已绑定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '无法通过 gh 解析 PR #{{number}}。请改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3238,5 +3238,7 @@ export default {
     'PR #{{number}} 匹配到多个绑定，无法选择依赖目标。',
   'Failed to update PR dependency: {{message}}':
     '更新 PR 依赖失败：{{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR 依赖冲突。请先用 /pr 刷新，再重试。',
   'Failed to update PR dependency.': '更新 PR 依赖失败。',
 };

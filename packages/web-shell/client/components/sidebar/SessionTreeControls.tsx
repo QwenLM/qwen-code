@@ -122,6 +122,8 @@ export function sessionTreeChildStatusLabel(
       return t('sidebar.waitingForApproval');
     case 'input':
       return t('sidebar.userInputNeeded');
+    case 'continuation':
+      return t('sidebar.continuationNeeded');
     case 'error':
       return t('sidebar.subSessionStatusError');
     case 'running':
@@ -181,11 +183,14 @@ export function SessionTreeToggleButton({
         }
       }}
     >
-      {collapsedStatus ? (
+      {collapsedStatus === 'continuation' && (
+        <span aria-hidden="true">{t('sidebar.continuationNeededShort')}</span>
+      )}
+      {collapsedStatus && collapsedStatus !== 'continuation' && (
         <span className={dotClassName} aria-hidden="true">
           {collapsedStatus === 'running' ? <RunningRingIcon /> : null}
         </span>
-      ) : null}
+      )}
       <span aria-hidden="true">
         {statusCount ? `${statusCount}/` : ''}
         {tree.childCount}

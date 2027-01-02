@@ -254,21 +254,29 @@ export function formatPickedElementForComposer(
 ): string {
   const lines: string[] = ['[Web Preview Element]'];
   lines.push(`- URL: ${displayUrl || el.url}`);
-  lines.push(`- Selector: \`${el.selector}\``);
+  const selector = el.selector.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+  lines.push(`- Selector: \`${selector}\``);
   const meta: string[] = [`<${el.tagName}>`];
-  if (el.role) meta.push(`role="${el.role}"`);
-  if (el.accessibleName) meta.push(`name="${el.accessibleName}"`);
+  if (el.role) meta.push(`role=${JSON.stringify(el.role)}`);
+  if (el.accessibleName) {
+    meta.push(`name=${JSON.stringify(el.accessibleName)}`);
+  }
   meta.push(
     `bounds=${el.bounds.x},${el.bounds.y} ${el.bounds.width}x${el.bounds.height}`,
   );
   lines.push(`- Element: ${meta.join(' · ')}`);
   if (el.textPreview) {
-    lines.push(`- Text: "${el.textPreview}"`);
+    lines.push(`- Text: ${JSON.stringify(el.textPreview)}`);
   }
   if (el.outerHtmlSnippet) {
-    lines.push('```html');
+    let longestRun = 0;
+    for (const match of el.outerHtmlSnippet.matchAll(/`+/g)) {
+      longestRun = Math.max(longestRun, match[0].length);
+    }
+    const fence = '`'.repeat(Math.max(3, longestRun + 1));
+    lines.push(`${fence}html`);
     lines.push(el.outerHtmlSnippet);
-    lines.push('```');
+    lines.push(fence);
   }
   return `${lines.join('\n')}\n`;
 }

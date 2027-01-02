@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeftIcon, ArrowRightIcon, CopyIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
+import { isImeComposingEscape } from '../overlays/overlay-stack';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { isLoopbackPreviewUrl } from './preview-bridge';
@@ -73,6 +74,8 @@ export function PreviewAddress({
         <Input
           aria-label={t('webPreview.address')}
           aria-invalid={showError}
+          data-web-preview-address="true"
+          data-web-preview-draft={draft !== undefined ? 'true' : 'false'}
           placeholder="http://localhost:3000"
           value={address}
           onChange={(event) => {
@@ -81,15 +84,16 @@ export function PreviewAddress({
           }}
           onKeyDown={(event) => {
             if (
-              event.key === 'Escape' &&
-              draft !== undefined &&
-              !event.nativeEvent.isComposing
+              draft === undefined ||
+              isImeComposingEscape(event.nativeEvent) ||
+              event.key !== 'Escape'
             ) {
-              event.preventDefault();
-              event.stopPropagation();
-              setDraft(undefined);
-              setInvalid(false);
+              return;
             }
+            event.preventDefault();
+            event.stopPropagation();
+            setDraft(undefined);
+            setInvalid(false);
           }}
           autoComplete="off"
           spellCheck={false}

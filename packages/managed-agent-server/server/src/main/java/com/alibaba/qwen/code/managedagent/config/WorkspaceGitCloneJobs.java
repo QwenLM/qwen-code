@@ -29,7 +29,7 @@ final class WorkspaceGitCloneJobs implements SmartLifecycle, JobCommands {
 
         boolean allows(String callerTenant, String caller) {
             try {
-                return tenant.equals(callerTenant) && actor.equals(caller) && authorized.getAsBoolean() && supervisor.available();
+                return tenant.equals(callerTenant) && actor.equals(caller) && supervisor.available() && authorized.getAsBoolean();
             } catch (RuntimeException | AssertionError | LinkageError unavailable) {
                 long now = System.currentTimeMillis();
                 long last = lastFailureLog.get();

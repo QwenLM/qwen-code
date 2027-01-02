@@ -381,6 +381,11 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     }
 
     @Override
+    public boolean supportsBackgroundWork(RuntimeLease lease) {
+        return delegate.supportsBackgroundWork(lease);
+    }
+
+    @Override
     public CompletionStage<String> fence(RuntimeLease lease,
             RuntimeSession session, Map<String, Object> reference) {
         requireOriginalRuntime(lease, session);

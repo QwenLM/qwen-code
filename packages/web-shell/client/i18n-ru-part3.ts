@@ -256,7 +256,21 @@ export const RU_PART3: Record<
   'workflowRuns.starting': 'Запуск…',
   'workflowRuns.runNamed': (v) => `Запустить ${v?.name ?? ''}`,
   'workflowRuns.startFailed':
-    'Сохранённый воркфлоу не удалось запустить. Обновите и повторите.',
+    'Запуск не подтверждён. Обновите список, проверьте доверие к рабочей области и наличие запуска.',
+  'workflowRuns.startInvalid':
+    'Проверка не пройдена. Проверьте определение воркфлоу и входные параметры.',
+  'workflowRuns.startBusy':
+    'Сеанс или сервис занят. Дождитесь завершения текущей работы и обновите список.',
+  'workflowRuns.startAccess':
+    'Доступ запрещён. Проверьте авторизацию и права на рабочую область.',
+  'workflowRuns.startSession':
+    'Сеанс недоступен. Подключитесь снова или откройте сеанс в этом проекте.',
+  'workflowRuns.startTimeout':
+    'Время ожидания истекло. Воркфлоу мог запуститься. Перед повторным запуском обновите данные и проверьте разделы «Выполняются» и «История».',
+  'workflowRuns.startUnknown':
+    'Не удалось подтвердить запуск. Проверьте подключение, обновите данные и проверьте разделы «Выполняются» и «История» перед повторным запуском.',
+  'workflowRuns.startUnsupported':
+    'Этот сеанс не поддерживает аргументы воркфлоу. Переподключитесь и повторите попытку.',
   'scheduledTasks.reference.extension': 'Расширения',
   'scheduledTasks.reference.skill': 'Навыки',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -706,11 +720,6 @@ export const RU_PART3: Record<
   'webPreview.entryAddress':
     'Начальный адрес · Переходы не отслеживаются. Если предпросмотр остаётся пустым, страница может запрещать встраивание — откройте её во внешнем окне.',
   'webPreview.currentAddress': 'Текущий адрес · Переход перезагрузит страницу.',
-  'webPreview.services.heading': 'Открыть предпросмотр из этого сеанса',
-  'webPreview.services.monitor': 'Вывод задачи',
-  'webPreview.services.published': 'Опубликовано',
-  'webPreview.services.local':
-    'localhost и 127.0.0.1 указывают на устройство этого браузера, а не на удалённое рабочее пространство.',
   'webPreview.open': 'Открыть',
   'webPreview.refresh': 'Обновить превью',
   ...(import.meta.env.MODE === 'transcript'
@@ -750,6 +759,13 @@ export const RU_PART3: Record<
     'Живая страница. Ссылка из более раннего сообщения покажет текущее содержимое, а не сохранённую версию.',
   'webPreview.invalidUrl':
     'Укажите отдельный HTTP/HTTPS-адрес разработки с именем хоста или IPv4, без учётных данных. Адреса Web Shell и демона превьюить нельзя.',
+  'webPreview.reuse': 'Использовать пустое превью',
+  'webPreview.new': 'Новое веб-превью',
+  'webPreview.services.heading': 'Открыть превью из этой сессии',
+  'webPreview.services.monitor': 'Вывод задачи',
+  'webPreview.services.published': 'Опубликовано',
+  'webPreview.services.local':
+    'localhost и 127.0.0.1 указывают на устройство этого браузера, а не на удалённое рабочее пространство.',
   'webPreview.inspect': 'Инспектор',
   'webPreview.inspectHint':
     'Выберите элементы в превью, проверьте их и добавьте в черновик',
@@ -759,6 +775,8 @@ export const RU_PART3: Record<
     'Элементы предпросмотра требуют обычного черновика сообщения, а не слеш-команды.',
   'webPreview.addBlocked':
     'Сейчас не удается добавить элементы предпросмотра в этот черновик.',
+  'webPreview.draftFull':
+    'Черновик заполнен: удалите элемент предпросмотра, прежде чем добавлять новые.',
   'webPreview.diagnostics': 'Консоль',
   'webPreview.diagnosticsHint':
     'Перехватывать ошибки консоли и исключения выполнения из этого превью',
@@ -1195,6 +1213,15 @@ export const RU_PART3: Record<
   'update.restarting': 'Перезапуск…',
   'update.readyTitle': (v) => `Обновить до v${v?.version} и перезапустить`,
   'update.manualTitle': (v) => `Обновить до v${v?.version} (вручную)`,
+  'update.adoptTitle': (v) =>
+    `Обновить до v${v?.version} (требуется разрешение)`,
+  'update.retryTitle': (v) =>
+    v?.version
+      ? `Повторить обновление до v${v.version}`
+      : 'Повторить обновление',
+  'update.adoptButton': 'Разрешить и подготовить обновление',
+  'update.adoptHint':
+    'После обновления Local Managed будет использовать среду выполнения из кеша версий Qwen. Исходная среда не изменится.',
   'update.manualHint':
     'Эту установку нельзя обновить из Web Shell. Как обновить:',
   'update.failed':

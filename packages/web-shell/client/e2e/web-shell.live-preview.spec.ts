@@ -251,7 +251,7 @@ async function mockPreviewBridge(page: Page) {
     const script = buildPreviewBridgeScript(hostOrigin, nonce);
     await route.fulfill({
       contentType: 'text/html',
-      body: `<!doctype html><html><body style="margin:0"><button id="scaled-target" style="position:absolute;left:300px;top:120px;width:100px;height:60px;padding:0;border:0;box-sizing:border-box">Scaled target</button><script>${script}</script></body></html>`,
+      body: `<!doctype html><html><body style="margin:0"><button id="scaled-target" style="position:absolute;left:300px;top:120px;width:100px;height:60px;padding:0;border:0;box-sizing:border-box">Scaled target</button><button id="second-target" style="position:absolute;left:20px;top:20px;width:100px;height:60px;padding:0;border:0;box-sizing:border-box">Second target</button><script>${script}</script></body></html>`,
     });
   });
 }
@@ -305,6 +305,9 @@ test('keeps a live preview and its viewport across turns @smoke', async ({
   await input.fill('still mounted');
   await second.click();
   await expect(frames).toHaveCount(1);
+  await expect(
+    page.getByRole('tab', { name: 'Updated webpage', exact: true }),
+  ).toBeVisible();
   await expect(input).toHaveValue('still mounted');
   await expect(frames).toHaveCSS('width', '390px');
   await page.reload();
@@ -355,7 +358,9 @@ test('dismisses the viewport popover before cancelling inspection on Escape @smo
   const inspect = panel.getByRole('button', { name: 'Inspect', exact: true });
   await inspect.click();
   await expect(
-    page.getByText('Inspect mode active', { exact: false }),
+    page.getByText('Shift + click to select more · Esc to stop', {
+      exact: false,
+    }),
   ).toBeVisible();
   await panel.getByRole('button', { name: /^Viewport/ }).click();
   const rotate = page.getByRole('button', { name: 'Rotate', exact: true });
@@ -388,7 +393,9 @@ test('maps scaled pointer coordinates through the bridge frame once @smoke', asy
   ).toHaveCount(0);
   await panel.getByRole('button', { name: 'Inspect', exact: true }).click();
   await expect(
-    page.getByText('Inspect mode active', { exact: false }),
+    page.getByText('Shift + click to select more · Esc to stop', {
+      exact: false,
+    }),
   ).toBeVisible();
 
   const bridge = frame.contentFrame();
@@ -422,13 +429,58 @@ test('maps scaled pointer coordinates through the bridge frame once @smoke', asy
   });
 
   await page.mouse.click(clickX, clickY);
+  const selection = panel.locator('[data-web-shell-preview-selection]');
+  await expect(selection.locator('summary')).toContainText('#scaled-target');
+  await expect(selection.locator('details')).toContainText(
+    'bounds=300,120 100x60',
+  );
+  await selection.getByRole('button', { name: 'Add to draft' }).click();
   const composer = page.locator('[data-web-shell-composer-editor] .cm-content');
-  await expect(composer).toContainText('[Web Preview Element]');
-  await expect(composer).toContainText('#scaled-target');
-  await expect(composer).toContainText('bounds=300,120 100x60');
+  await expect(composer).not.toContainText('[Web Preview Element]');
+  await expect(
+    page.locator('[data-web-shell-composer-tag]:visible'),
+  ).toContainText('#scaled-target');
   await expect(
     panel.getByRole('button', { name: 'Inspect', exact: true }),
   ).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('keeps selection review controls reachable in a narrow layout', async ({
+  page,
+}) => {
+  await mockPreviewBridge(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const panel = page.locator('[data-web-shell-web-preview]:visible');
+  await expect(panel).toBeVisible();
+  await panel
+    .getByRole('textbox', { name: 'Development URL' })
+    .fill(fixtureUrl);
+  await panel.getByRole('button', { name: 'Open', exact: true }).click();
+  const frame = panel.locator('iframe[title="Web preview frame"]');
+  await expect(frame).toBeVisible();
+  const inspect = panel.getByRole('button', {
+    name: 'Inspect',
+    exact: true,
+  });
+  await inspect.click();
+  await expect(
+    page.getByText('Shift + click to select more · Esc to stop', {
+      exact: false,
+    }),
+  ).toBeVisible();
+  const bridge = frame.contentFrame();
+  await expect(bridge.locator('#scaled-target')).toBeVisible();
+  await bridge.locator('#scaled-target').click();
+  await inspect.click();
+  await bridge.locator('#second-target').click();
+
+  const selection = panel.locator('[data-web-shell-preview-selection]');
+  await expect(selection).toBeVisible();
+  await expect(selection.locator('summary')).toHaveCount(2);
+  const add = selection.getByRole('button', { name: 'Add to draft' });
+  await expect(add).toBeVisible();
+  await expect(add).toBeInViewport();
+  await expect(frame).toBeVisible();
 });
 
 test('runs modules, storage and HMR, preserves tabs, and restores settings', async ({
@@ -631,4 +683,68 @@ test('opens recorded links in a new page instead of a panel tab', async ({
     page.getByRole('tab', { name: 'Recorded link', exact: true }),
   ).toHaveCount(0);
   await popup.close();
+});
+
+test('defers keyboard-scoped Escape to a later window listener in Chromium @smoke', async ({
+  page,
+}) => {
+  await mockPreviewBridge(page);
+  await page
+    .locator('[data-web-shell-message-list]')
+    .locator('[title="Historical webpage"] > button')
+    .click();
+  const panel = page.locator('[data-web-shell-web-preview]:visible');
+  const inspect = panel.getByRole('button', { name: 'Inspect', exact: true });
+  await inspect.click();
+  await expect(
+    page.getByText('Shift + click to select more · Esc to stop', {
+      exact: false,
+    }),
+  ).toBeVisible();
+
+  await page.evaluate(() => {
+    const scope = document.createElement('div');
+    scope.setAttribute('data-keyboard-scope', '');
+    const button = document.createElement('button');
+    button.id = 'late-keyboard-scope';
+    button.type = 'button';
+    button.textContent = 'Scope action';
+    scope.append(button);
+    document.body.append(scope);
+    button.focus();
+    const state = { late: 0, preventedBeforeLate: false };
+    (window as unknown as { __lateEscape: typeof state }).__lateEscape = state;
+    window.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      state.preventedBeforeLate = event.defaultPrevented;
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      state.late += 1;
+    });
+  });
+
+  await page.keyboard.press('Escape');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __lateEscape: { late: number; preventedBeforeLate: boolean };
+            }
+          ).__lateEscape.late,
+      ),
+    )
+    .toBe(1);
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __lateEscape: { late: number; preventedBeforeLate: boolean };
+          }
+        ).__lateEscape.preventedBeforeLate,
+    ),
+  ).toBe(false);
+  await expect(inspect).toHaveAttribute('aria-pressed', 'true');
 });

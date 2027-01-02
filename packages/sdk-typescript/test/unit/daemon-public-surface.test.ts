@@ -117,6 +117,16 @@ import type {
   DaemonSessionSwarmMember,
   DaemonSessionSwarmPlan,
   DaemonSessionSwarmSummary,
+  DaemonSessionSwarmBoardMessageType,
+  DaemonSessionSwarmReasoningEffort,
+  DaemonSessionSwarmWorkflowRunStatus,
+  DaemonSessionSwarmWorkflowRunUsage,
+  DaemonSessionSwarmUsageLedger,
+  DaemonSessionSwarmDreamStatus,
+  DaemonSessionSwarmDreamResult,
+  DaemonSessionSwarmActivateBudget,
+  DaemonSessionSwarmKvCacheWarmingConfig,
+  DaemonSessionSwarmDreamConsolidationConfig,
   DaemonSwarmUpdatedData,
   DaemonSwarmUpdatedEvent,
   DaemonUiSessionSwarmUpdatedEvent,
@@ -451,6 +461,16 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonSessionSwarmMember>().not.toBeNever();
     expectTypeOf<DaemonSessionSwarmPlan>().not.toBeNever();
     expectTypeOf<DaemonSessionSwarmSummary>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmBoardMessageType>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmReasoningEffort>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmWorkflowRunStatus>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmWorkflowRunUsage>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmUsageLedger>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmDreamStatus>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmDreamResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmActivateBudget>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmKvCacheWarmingConfig>().not.toBeNever();
+    expectTypeOf<DaemonSessionSwarmDreamConsolidationConfig>().not.toBeNever();
     expectTypeOf<DaemonSwarmUpdatedData>().not.toBeNever();
     expectTypeOf<DaemonUiSessionSwarmUpdatedEvent>().not.toBeNever();
     // F2 (#4175 commit 6 review fix — claude-opus-4-7 W121): pin

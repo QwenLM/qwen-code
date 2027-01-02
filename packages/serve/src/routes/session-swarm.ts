@@ -32,11 +32,18 @@ import type {
 } from '../workspace-registry.js';
 import { requireTrustedWorkspaceRuntime } from '../workspace-route-runtime.js';
 import { requireSessionRuntime } from './session-runtime.js';
-import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import {
   getSwarmOrchestrator,
   isValidSwarmId,
   isValidSwarmSessionId,
+  normalizeKvCacheWarmingConfig,
+  normalizeSwarmDreamConfig,
+  readSwarmDreamStopPolicy,
+  readSwarmSettingsSnapshot,
+  type SwarmActivateBudgetInput,
+  type SwarmDreamConsolidationConfig,
+  type SwarmKvCacheWarmingConfig,
+  validateBudgetTokens,
   type SwarmSnapshotResponse,
 } from '../swarm/index.js';
 
@@ -47,18 +54,39 @@ import {
  * so one workspace's variables would leak into every later read in the process.
  */
 export function readSwarmEnabled(runtime: WorkspaceRuntime): boolean {
-  const environment =
-    runtime.env.effectiveEnv ??
-    (runtime.env.mode === 'parent-process' ? process.env : undefined);
-  if (!environment) return false;
+  return readSwarmSettingsSnapshot(runtime)?.experimental?.swarm === true;
+}
+
+export function readSwarmKvCacheWarmingConfig(
+  runtime: WorkspaceRuntime,
+): SwarmKvCacheWarmingConfig | undefined {
+  const raw = readSwarmSettingsSnapshot(runtime)?.experimental
+    ?.swarmKvCacheWarming as Record<string, unknown> | undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const config: SwarmKvCacheWarmingConfig = {};
+  if (typeof raw['enabled'] === 'boolean') {
+    config.enabled = raw['enabled'];
+  }
+  if (typeof raw['intervalMs'] === 'number') {
+    config.intervalMs = raw['intervalMs'];
+  }
+  if (typeof raw['minContextTokens'] === 'number') {
+    config.minContextTokens = raw['minContextTokens'];
+  }
+  if (
+    config.enabled === undefined &&
+    config.intervalMs === undefined &&
+    config.minContextTokens === undefined
+  ) {
+    return undefined;
+  }
   try {
-    const { merged } = readSettingsSnapshot(runtime.workspaceCwd, {
-      environment,
-      workspaceTrusted: runtime.trusted,
-    });
-    return merged.experimental?.swarm === true;
+    normalizeKvCacheWarmingConfig(config);
+    return config;
   } catch {
-    return false;
+    return { enabled: false };
   }
 }
 
@@ -153,6 +181,190 @@ function readJsonBody(req: Request): Record<string, unknown> {
     !Array.isArray(req.body)
     ? (req.body as Record<string, unknown>)
     : {};
+}
+
+const ALLOWED_ACTIVATE_BUDGET_KEYS = new Set(['maxTokens', 'maxCostUsd']);
+const ALLOWED_KV_WARMING_KEYS = new Set([
+  'enabled',
+  'intervalMs',
+  'minContextTokens',
+]);
+const ALLOWED_DREAM_CONSOLIDATION_KEYS = new Set(['enabled', 'maxEntries']);
+
+function parseActivateDreamConsolidation(
+  raw: unknown,
+):
+  | { ok: true; dreamConsolidation?: SwarmDreamConsolidationConfig }
+  | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return {
+      ok: false,
+      error:
+        '`dreamConsolidation` must be an object with optional `enabled` and `maxEntries`.',
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_DREAM_CONSOLIDATION_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: `Unknown \`dreamConsolidation\` field "${key}". Allowed fields: enabled, maxEntries.`,
+      };
+    }
+  }
+  const parsed: SwarmDreamConsolidationConfig = {};
+  if (obj['enabled'] !== undefined) {
+    if (typeof obj['enabled'] !== 'boolean') {
+      return {
+        ok: false,
+        error: '`dreamConsolidation.enabled` must be a boolean.',
+      };
+    }
+    parsed.enabled = obj['enabled'];
+  }
+  if (obj['maxEntries'] !== undefined) {
+    if (typeof obj['maxEntries'] !== 'number') {
+      return {
+        ok: false,
+        error: '`dreamConsolidation.maxEntries` must be an integer.',
+      };
+    }
+    parsed.maxEntries = obj['maxEntries'];
+  }
+  try {
+    normalizeSwarmDreamConfig(parsed);
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  return {
+    ok: true,
+    ...(Object.keys(parsed).length > 0 ? { dreamConsolidation: parsed } : {}),
+  };
+}
+
+function parseActivateKvCacheWarming(
+  raw: unknown,
+):
+  | { ok: true; kvCacheWarming?: SwarmKvCacheWarmingConfig }
+  | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return {
+      ok: false,
+      error:
+        '`kvCacheWarming` must be an object with optional `enabled`, `intervalMs`, and `minContextTokens`.',
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_KV_WARMING_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: `Unknown \`kvCacheWarming\` field "${key}". Allowed fields: enabled, intervalMs, minContextTokens.`,
+      };
+    }
+  }
+  const parsed: SwarmKvCacheWarmingConfig = {};
+  if (obj['enabled'] !== undefined) {
+    if (typeof obj['enabled'] !== 'boolean') {
+      return {
+        ok: false,
+        error: '`kvCacheWarming.enabled` must be a boolean.',
+      };
+    }
+    parsed.enabled = obj['enabled'];
+  }
+  if (obj['intervalMs'] !== undefined) {
+    if (typeof obj['intervalMs'] !== 'number') {
+      return {
+        ok: false,
+        error: '`kvCacheWarming.intervalMs` must be an integer.',
+      };
+    }
+    parsed.intervalMs = obj['intervalMs'];
+  }
+  if (obj['minContextTokens'] !== undefined) {
+    if (typeof obj['minContextTokens'] !== 'number') {
+      return {
+        ok: false,
+        error: '`kvCacheWarming.minContextTokens` must be an integer.',
+      };
+    }
+    parsed.minContextTokens = obj['minContextTokens'];
+  }
+  try {
+    normalizeKvCacheWarmingConfig(parsed);
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  return {
+    ok: true,
+    ...(Object.keys(parsed).length > 0 ? { kvCacheWarming: parsed } : {}),
+  };
+}
+
+function parseActivateBudget(
+  raw: unknown,
+):
+  | { ok: true; budget?: SwarmActivateBudgetInput }
+  | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return {
+      ok: false,
+      error:
+        '`budget` must be an object with optional positive `maxTokens` / `maxCostUsd`.',
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_ACTIVATE_BUDGET_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: `Unknown \`budget\` field "${key}". Allowed fields: maxTokens, maxCostUsd.`,
+      };
+    }
+  }
+  const budget: SwarmActivateBudgetInput = {};
+  if (obj['maxTokens'] !== undefined) {
+    if (
+      typeof obj['maxTokens'] !== 'number' ||
+      !Number.isFinite(obj['maxTokens']) ||
+      obj['maxTokens'] <= 0
+    ) {
+      return {
+        ok: false,
+        error: '`budget.maxTokens` must be a positive number.',
+      };
+    }
+    budget.maxTokens = obj['maxTokens'];
+  }
+  if (obj['maxCostUsd'] !== undefined) {
+    if (
+      typeof obj['maxCostUsd'] !== 'number' ||
+      !Number.isFinite(obj['maxCostUsd']) ||
+      obj['maxCostUsd'] <= 0
+    ) {
+      return {
+        ok: false,
+        error: '`budget.maxCostUsd` must be a positive number.',
+      };
+    }
+    budget.maxCostUsd = obj['maxCostUsd'];
+  }
+  return {
+    ok: true,
+    ...(budget.maxTokens !== undefined || budget.maxCostUsd !== undefined
+      ? { budget }
+      : {}),
+  };
 }
 
 export function registerSessionSwarmRoutes(
@@ -310,7 +522,11 @@ export function registerSessionSwarmRoutes(
         return undefined;
       }
     }
-    return { sessionId: resolved.sessionId, orchestrator };
+    return {
+      sessionId: resolved.sessionId,
+      runtime: resolved.runtime,
+      orchestrator,
+    };
   }
 
   app.post(
@@ -340,6 +556,54 @@ export function registerSessionSwarmRoutes(
         });
         return;
       }
+      const parsedBudget = parseActivateBudget(body['budget']);
+      if (!parsedBudget.ok) {
+        res.status(400).json({
+          error: parsedBudget.error,
+          code: 'invalid_swarm_budget',
+        });
+        return;
+      }
+      let budgetTokens: number | null | undefined;
+      if (body['budgetTokens'] !== undefined) {
+        try {
+          budgetTokens = validateBudgetTokens(body['budgetTokens']);
+        } catch (error) {
+          res.status(400).json({
+            error: error instanceof Error ? error.message : String(error),
+            code: 'invalid_budget_tokens',
+          });
+          return;
+        }
+      }
+      const parsedKvWarming = parseActivateKvCacheWarming(
+        body['kvCacheWarming'],
+      );
+      if (!parsedKvWarming.ok) {
+        res.status(400).json({
+          error: parsedKvWarming.error,
+          code: 'invalid_kv_cache_warming',
+        });
+        return;
+      }
+      const parsedDreamConsolidation = parseActivateDreamConsolidation(
+        body['dreamConsolidation'],
+      );
+      if (!parsedDreamConsolidation.ok) {
+        res.status(400).json({
+          error: parsedDreamConsolidation.error,
+          code: 'invalid_dream_consolidation',
+        });
+        return;
+      }
+      const settingsKvWarming = readSwarmKvCacheWarmingConfig(resolved.runtime);
+      const effectiveKvWarming =
+        settingsKvWarming || parsedKvWarming.kvCacheWarming
+          ? {
+              ...settingsKvWarming,
+              ...parsedKvWarming.kvCacheWarming,
+            }
+          : undefined;
 
       try {
         const orchestrator = getSwarmOrchestrator(resolved.runtime);
@@ -347,6 +611,14 @@ export function registerSessionSwarmRoutes(
           ...(title ? { title } : {}),
           ...(goal ? { goal } : {}),
           ...(swarmId ? { swarmId } : {}),
+          ...(parsedBudget.budget ? { budget: parsedBudget.budget } : {}),
+          ...(budgetTokens !== undefined ? { budgetTokens } : {}),
+          ...(effectiveKvWarming ? { kvCacheWarming: effectiveKvWarming } : {}),
+          ...(parsedDreamConsolidation.dreamConsolidation
+            ? {
+                dreamConsolidation: parsedDreamConsolidation.dreamConsolidation,
+              }
+            : {}),
         });
         res.status(200).json(snapshot);
       } catch (error) {
@@ -372,6 +644,9 @@ export function registerSessionSwarmRoutes(
       try {
         const result = await resolved.orchestrator.stopSwarm(
           resolved.sessionId,
+          {
+            dreamPolicy: readSwarmDreamStopPolicy(resolved.runtime),
+          },
         );
         res.status(200).json(result);
       } catch (error) {

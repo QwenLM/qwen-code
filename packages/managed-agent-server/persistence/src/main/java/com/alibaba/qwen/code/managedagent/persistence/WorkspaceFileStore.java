@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceGit;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SshWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
@@ -14,6 +15,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -60,7 +62,15 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     @Autowired
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
 
-    private final JdbcManagedWorkspaceRegistry registry;
+    ExternalWorkspaceGit externalGit;
+    @Autowired(required = false)
+    public void configureExternalGit(ExternalWorkspaceGit value) { externalGit = value; }
+
+    ExternalStorageRegistry externalStorage;
+    @Autowired(required = false)
+    public void configureExternalStorage(ExternalStorageRegistry value) { externalStorage = value; }
+
+    final JdbcManagedWorkspaceRegistry registry;
     final WorkspaceStorageGuard guard;
     final SshWorkspaceFiles ssh;
     final ManagedAgentSettings properties;
@@ -475,49 +485,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     }
 
     public Map<String, Object> git(String tenant, String actor, Locator locator, Map<String, Object> query) {
-        var git = WorkspaceGitProtocol.request(query);
-        if ("capabilities".equals(git.get("operation"))) {
-            return new WorkspaceGitInspector(this).discoverCapabilities(tenant, actor, locator);
-        }
-        Scope before = gitScope(tenant, actor, locator);
-        if (!reads.tryAcquire()) {
-            throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
-        }
-        try {
-            Map<String, Object> result;
-            if ("SSH_LOCAL".equals(before.kind())) {
-                verifySshGitWorktree(tenant, actor, locator, before);
-                result = ssh.git(before.binding(), before.sessionFileScope(), git);
-            } else if ("LOCAL".equals(before.kind())) {
-                var root = guard.fileRoot(before.binding());
-                var request = localProbe(root, before.binding(), before.sessionFileScope());
-                request.put("git", git);
-                result = localFiles.readGit(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request);
-                if (!root.equals(fileRootAfter(before.binding()))) {
-                    throw changed();
-                }
-            } else {
-                throw WorkspaceGitProtocol.unsupported();
-            }
-            Scope after = gitScope(tenant, actor, locator);
-            if (!before.equals(after)) {
-                throw changed();
-            }
-            if ("SSH_LOCAL".equals(after.kind())) {
-                verifySshGitWorktree(tenant, actor, locator, after);
-            }
-            return WorkspaceGitProtocol.result(git, result);
-        } catch (RuntimeBrokerException failure) {
-            if (failure.getStatusCode() == 400 && "invalid_request".equals(failure.getCode())) {
-                throw WorkspaceGitProtocol.invalid();
-            }
-            throw "workspace_files_unsupported".equals(failure.getCode())
-                    ? WorkspaceGitProtocol.unsupported() : WorkspaceGitProtocol.unavailable();
-        } catch (IllegalArgumentException failure) {
-            throw WorkspaceGitProtocol.invalid();
-        } finally {
-            reads.release();
-        }
+        return new WorkspaceGitInspector(this).read(tenant, actor, locator, query);
     }
 
     Scope gitScope(String tenant, String actor, Locator locator) {
@@ -761,7 +729,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     private ContextBinding sessionBinding(String tenant, String actor, String sessionId, boolean lock) {
         var bindings = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION.columns()
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ?"
-                        + " AND status <> 'DELETED' AND (owner_only = 0 OR COALESCE(owner_actor_key, creator_actor_key) = ?)"
+                        + " AND status NOT IN ('DELETED', 'IMPORTING') AND (owner_only = 0 OR COALESCE(owner_actor_key, creator_actor_key) = ?)"
                         + (lock ? " FOR UPDATE" : ""), (result, row) -> ManagedAgentStore.readBinding(result), tenant, sessionId, actor);
         if (bindings.size() != 1 || bindings.getFirst() == null
                 || !registry.accessOf(tenant, actor, bindings.getFirst().getWorkspaceId()).canCreate()) {

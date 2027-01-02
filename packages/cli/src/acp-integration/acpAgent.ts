@@ -621,6 +621,7 @@ import {
   loadTrustedFolders,
 } from '../config/trustedFolders.js';
 import { createParentWorkflowAncestorTrustProvider } from './workflow-ancestor-trust.js';
+import { buildSavedWorkflowPreview } from './acp-agent-workflow-preview.js';
 import {
   ACP_PREFLIGHT_KINDS,
   STATUS_SCHEMA_VERSION,
@@ -3056,7 +3057,8 @@ export function createManagedExternalToolGuard(
     if (context.signal.aborted) onAbort();
     try {
       const response = await Promise.race([
-        connection.extMethod(
+        requestDaemon(
+          connection,
           SERVE_CONTROL_EXT_METHODS.externalToolGuardPrepare,
           {
             sessionId,
@@ -10687,13 +10689,15 @@ class QwenAgent implements Agent {
     }
     if (!resolved.source) return envelope(null);
     const { script } = resolved;
-    let meta: ServeSessionSavedWorkflowDetail['meta'] = null;
+    let definition: ReturnType<typeof extractAndStripMeta> | undefined;
     let metaError: string | undefined;
     try {
-      meta = extractAndStripMeta(script).meta;
+      definition = extractAndStripMeta(script);
     } catch (error) {
       metaError = error instanceof Error ? error.message : String(error);
     }
+    const preview =
+      definition && buildSavedWorkflowPreview(definition.stripped, config);
     return envelope({
       v: STATUS_SCHEMA_VERSION,
       sessionId,
@@ -10701,7 +10705,11 @@ class QwenAgent implements Agent {
       source: resolved.source,
       scriptPath: resolved.scriptPath,
       script,
-      meta,
+      meta: definition?.meta ?? null,
+      ...(definition?.inputs !== undefined
+        ? { inputs: definition.inputs }
+        : {}),
+      ...(preview ? { preview } : {}),
       ...(metaError !== undefined ? { metaError } : {}),
     });
   }
@@ -11045,7 +11053,7 @@ class QwenAgent implements Agent {
           const registry = owner.getConfig().getBackgroundShellRegistry();
           registry.abortAll('daemon_shutdown');
         }
-        return {};
+        return childResult(PREPARE_SHUTDOWN_EXT_METHOD, {});
       }
       const sessionId = normalizedParams['sessionId'];
       const session =
@@ -11076,7 +11084,7 @@ class QwenAgent implements Agent {
             error,
           );
         }
-        return {
+        return childResult(method, {
           stateError:
             error instanceof GeneratedUiStateError
               ? { code: error.code, message: error.message }
@@ -11084,7 +11092,7 @@ class QwenAgent implements Agent {
                   code: 'state_unavailable',
                   message: 'View state operation failed',
                 },
-        };
+        });
       }
       if (Object.values<string>(SESSION_SOURCES_METHODS).includes(method)) {
         if (!(error instanceof SessionSourceError)) {
@@ -13303,14 +13311,15 @@ class QwenAgent implements Agent {
             'View state is unavailable without chat recording',
           );
         if (method === GENERATED_UI_STATE_GET_METHOD)
-          return { ...(await service.get(params['cardId'])) };
-        return {
-          ...(await service.set(
+          return childResult(method, await service.get(params['cardId']));
+        return childResult(
+          method,
+          await service.set(
             params['cardId'],
             params['baseRevision'],
             params['value'],
-          )),
-        };
+          ),
+        );
       }
       case SESSION_SOURCES_METHODS.list:
       case SESSION_SOURCES_METHODS.upsert:
@@ -13651,14 +13660,8 @@ class QwenAgent implements Agent {
         });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionLiveConversation: {
-        const sessionId = params['sessionId'];
+        const sessionId = sessionIdOf(params);
         const active = params['active'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
         if (typeof active !== 'boolean') {
           throw RequestError.invalidParams(
             undefined,
@@ -13666,16 +13669,19 @@ class QwenAgent implements Agent {
           );
         }
         await this.sessionOrThrow(sessionId).setLiveConversationActive(active);
-        return { sessionId, active };
+        return childResult(method, { sessionId, active });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionLiveTranscript: {
-        return handleSessionLiveTranscript(
-          params,
-          (sessionId, transcript, model) =>
-            this.sessionOrThrow(sessionId).appendLiveConversationTranscript(
-              transcript,
-              model,
-            ),
+        return childResult(
+          method,
+          await handleSessionLiveTranscript(
+            params,
+            (sessionId, transcript, model) =>
+              this.sessionOrThrow(sessionId).appendLiveConversationTranscript(
+                transcript,
+                model,
+              ),
+          ),
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
@@ -15013,16 +15019,13 @@ class QwenAgent implements Agent {
         });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionModRow: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        return await this.sessionOrThrow(sessionId).askModRow(
-          params['component'],
-          params['props'],
+        const sessionId = sessionIdOf(params);
+        return childResult(
+          method,
+          await this.sessionOrThrow(sessionId).askModRow(
+            params['component'],
+            params['props'],
+          ),
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionShellHistory: {
@@ -15701,7 +15704,7 @@ class QwenAgent implements Agent {
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered: {
-        return {
+        return childResult(method, {
           flushed: await flushRecoveredShellReports(
             params['sessionId'],
             params['taskIds'],
@@ -15710,7 +15713,7 @@ class QwenAgent implements Agent {
                 .get(normalizeSessionIdForLookup(sessionId))
                 ?.getConfig(),
           ),
-        };
+        });
       }
       case SERVE_CONTROL_EXT_METHODS.sessionFeedback: {
         const sessionId = sessionIdOf(params);
@@ -18307,6 +18310,10 @@ class QwenAgent implements Agent {
       settings.user.path,
     );
     sandboxGuards.assertSandboxSessionConfigPreserved(this.config, config);
+    // /clear rotates the recording ID while the ACP transport keeps its ID.
+    const transportSessionId = normalizeSessionIdForLookup(
+      config.getSessionId(),
+    );
     if (
       this.isTrustedManagedParent() &&
       process.env[QWEN_CODE_SERVE_ENV] === '1' &&
@@ -18316,12 +18323,21 @@ class QwenAgent implements Agent {
       config.bindProjectMemoryToWorkspace(
         this.config.getProjectMemoryOwner().memoryBaseDir,
       );
+      if (
+        executionEngine !== 'managed' &&
+        this.hostExecutionEngine !== 'managed' &&
+        !this.conversationsRuntimeProvenance
+      ) {
+        config.restoreSessionImages = async (history) => {
+          const { restoreSessionImages } = await import(
+            './session/restore-session-images.js'
+          );
+          await restoreSessionImages(config, history, transportSessionId);
+        };
+      }
     }
     workflowAncestorTrustSession.config = config;
-    // /clear rotates the recording ID while the ACP transport keeps its ID.
-    workflowAncestorTrustSession.sessionId = normalizeSessionIdForLookup(
-      config.getSessionId(),
-    );
+    workflowAncestorTrustSession.sessionId = transportSessionId;
     if (sessionSource) {
       config.setSessionSource(sessionSource.sourceType, sessionSource.sourceId);
     }

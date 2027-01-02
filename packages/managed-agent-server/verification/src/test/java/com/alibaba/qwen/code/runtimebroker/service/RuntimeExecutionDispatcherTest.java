@@ -25,6 +25,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 
@@ -780,6 +781,27 @@ class RuntimeExecutionDispatcherTest {
     }
 
     @Test
+    void onlyAdmissionDenialDuringHandoffIsSettledNotStarted() {
+        var fixture = new Fixture();
+        var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
+        var evidence = new DeploymentEvidence(target, Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        evidence.replace(1, new DeploymentEvidence.Snapshot(target, Instant.MAX, Instant.MAX));
+        when(fixture.registry.deploymentEvidence()).thenReturn(evidence);
+        when(fixture.executions.claimDispatch("execution", "broker", Fixture.LEASE))
+                .thenReturn(fixture.prepared)
+                .thenThrow(new RuntimeBrokerException(503, "runtime_repository_unavailable",
+                        "Repository unavailable", true));
+
+        var failure = assertThrows(RuntimeBrokerException.class,
+                () -> fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared));
+
+        assertEquals("runtime_repository_unavailable", failure.getCode());
+        verify(fixture.state, never()).settleExecution(any(), any());
+        verify(fixture.state).markUnknown(fixture.executing);
+        verifyNoInteractions(fixture.transport);
+    }
+
+    @Test
     void evidenceExpiresDuringDispatchClaimCheck() {
         var fixture = new Fixture();
         var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
@@ -876,10 +898,10 @@ class RuntimeExecutionDispatcherTest {
     // broker. The next tick must re-drive it: completing the wait there would
     // report a call that never ran as successful.
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
+    @CsvSource({"false,provision", "true,provision", "false,retry", "false,denied"})
     @Timeout(15)
     @SuppressWarnings("unchecked")
-    void aClaimWhoseDispatchFailedRetryablyIsRedrivenInsteadOfCompleted(boolean withdraw)
+    void aClaimWhoseDispatchFailedRetryablyIsRedrivenInsteadOfCompleted(boolean withdraw, String fault)
             throws Exception {
         var registry = mock(RuntimeBindingRegistry.class);
         var target = new DeploymentEvidence.Scope("provider", "pool", "build", "policy", "trust");
@@ -932,18 +954,29 @@ class RuntimeExecutionDispatcherTest {
         when(executing.sameAuthorization(any())).thenReturn(true);
         // First the slot is occupied; the first tick takes it and its dispatch
         // fails retryably; the next tick re-reads the DISPATCHING row.
-        when(executions.findByExecutionCallId("execution")).thenReturn(prepared, claimed, executing, claimed);
+        var reads = when(executions.findByExecutionCallId("execution"));
+        if (!"provision".equals(fault)) {
+            reads.thenReturn(prepared, claimed, claimed, executing);
+        } else {
+            reads.thenReturn(prepared, claimed, executing, claimed);
+        }
         when(executions.claimDispatch("execution", "broker", Duration.ofSeconds(60))).thenReturn(executing);
         when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
                 .thenReturn(null, claimed);
-        when(bindings.authorizeDispatch(sessions, executions, claimed, "broker", 7L))
-                .thenReturn(executing);
-        // The first dispatch cannot even read the provisioner: a transient
-        // store failure after the claim committed. The second tick, re-driving
-        // the same claim, succeeds.
-        org.mockito.Mockito.doThrow(new com.alibaba.qwen.code.runtimebroker.StoreFailureException(
-                        "connection reset", new java.sql.SQLException("reset")))
-                .doReturn(true).when(provisioner).isUsable(any());
+        var transientFailure = new com.alibaba.qwen.code.runtimebroker.StoreFailureException(
+                "connection reset", new java.sql.SQLException("reset"));
+        var authorize = when(bindings.authorizeDispatch(sessions, executions, claimed, "broker", 7L));
+        if (!"provision".equals(fault)) {
+            if ("denied".equals(fault)) {
+                authorize.thenThrow(new RuntimeBrokerException(409, "runtime_admission_closed", "closed", false));
+            } else {
+                authorize.thenThrow(transientFailure).thenReturn(executing);
+            }
+            when(provisioner.isUsable(any())).thenReturn(true);
+        } else {
+            authorize.thenReturn(executing);
+            org.mockito.Mockito.doThrow(transientFailure).doReturn(true).when(provisioner).isUsable(any());
+        }
         Map<String, Object> result = Map.of("executionStatus", "success");
         Map<String, Object> payload = Map.of("toolName", "read_file", "input", Map.of());
         when(transport.execute(any(), any(), any(), eq(payload)))
@@ -972,8 +1005,19 @@ class RuntimeExecutionDispatcherTest {
         // Tick 1 claims, then the dispatch fails retryably: the row stays
         // DISPATCHING under this broker and the wait reschedules.
         ticks.getFirst().run();
+        if ("denied".equals(fault)) {
+            assertTrue(queued.isCompletedExceptionally());
+            assertEquals(1, ticks.size());
+            verifyNoInteractions(transport);
+            verify(state).settleFailedReadClaim(eq(claimed), any());
+            return;
+        }
         assertFalse(queued.isDone());
         assertEquals(2, ticks.size());
+
+        verify(bindings).authorizeDispatch(sessions, executions, claimed, "broker", 7L);
+        verify(state, never()).settleFailedReadClaim(any(), any());
+        verifyNoInteractions(transport);
 
         // Tick 2 re-reads the claim this wait owns and drives it, instead of
         // treating "not PREPARED" as another attempt's success.
@@ -982,6 +1026,7 @@ class RuntimeExecutionDispatcherTest {
         }
         ticks.get(1).run();
         queued.get(1, TimeUnit.SECONDS);
+        verify(bindings, times(2)).authorizeDispatch(sessions, executions, claimed, "broker", 7L);
         if (withdraw) {
             verifyNoInteractions(transport);
             verify(state).settleExecution(eq(executing), argThat(r -> "not_started".equals(r.get("executionStatus"))));
@@ -1927,7 +1972,8 @@ class RuntimeExecutionDispatcherTest {
         when(fixture.transport.execute(fixture.lease, fixture.session, reference, payload))
                 .thenReturn(CompletableFuture.completedFuture(result));
 
-        var admitted = new RuntimeDispatchPayloadAdmission(fixture.verifier, fixture.executions, Clock.systemUTC())
+        var admitted = new RuntimeDispatchPayloadAdmission(fixture.verifier, fixture.executions,
+                mock(ExternalBackgroundRuns.class), Clock.systemUTC())
                 .admit(fixture.context, fixture.prepared, false, new String(bytes, StandardCharsets.UTF_8));
         when(fixture.executions.claimValidatedDispatch("execution", "broker", Fixture.LEASE, admitted.verified()))
                 .thenReturn(fixture.prepared);

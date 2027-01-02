@@ -75,7 +75,10 @@ afterEach(() => {
   previewProps.current = undefined;
 });
 
-function renderPanel(currentSessionId: string, workspaceCwd: string) {
+function renderPanel(
+  currentSessionId: string | undefined,
+  workspaceCwd: string,
+) {
   return (
     <I18nProvider language="en">
       <ArtifactPanel
@@ -127,5 +130,24 @@ describe('ArtifactPanel preview selection scope', () => {
     expect(previewProps.current?.selectionScope).toBe(
       JSON.stringify(['/secondary', 'second']),
     );
+  });
+
+  it('keeps the draft scope when the draft materializes into its first session', () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    act(() => root!.render(renderPanel(undefined, '/primary')));
+    const draftScope = previewProps.current?.selectionScope;
+    expect(draftScope).toBe(JSON.stringify(['/primary', null]));
+
+    act(() => root!.render(renderPanel('s1', '/primary')));
+    expect(previewProps.current?.selectionScope).toBe(draftScope);
+
+    act(() => root!.render(renderPanel('s2', '/primary')));
+    expect(previewProps.current?.selectionScope).not.toBe(draftScope);
+
+    act(() => root!.render(renderPanel('s2', '/secondary')));
+    expect(previewProps.current?.selectionScope).not.toBe(draftScope);
   });
 });

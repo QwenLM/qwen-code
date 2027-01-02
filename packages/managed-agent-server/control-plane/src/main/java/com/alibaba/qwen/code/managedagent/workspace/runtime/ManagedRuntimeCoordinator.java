@@ -1020,6 +1020,11 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
     }
 
     @Override
+    public boolean isWarm(String sessionId) {
+        return !retired.contains(sessionId) && service.isWarm(sessionId);
+    }
+
+    @Override
     public CompletionStage<Void> drain(String sessionId) {
         // drain() runs while the row still reads CLOSING/DELETING; the
         // admission resolve fences every lifecycle status durably, so only

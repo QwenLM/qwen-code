@@ -1706,7 +1706,7 @@ ${v.url}`
 
 メインセッションは、上記の質問に私が答えるのを待っています。答える前に詳細を理解したいです。まず関連するコードとコンテキストを読んでください。すべての主張は検証した事実に基づき、未検証のものは明示してください。
 
-説明は、単一ファイルで完結する HTML（インライン CSS、外部リソースなし）として書いてください。言語要件: ページ全体を英語で書くこと — すべての見出し、本文の文、リスト項目、ラベルは英語でなければなりません。他の言語を混在させないでください。ASD-STE100 管理言語の文規則に従ってください: 1 文に 1 つの概念、能動態、短い文（最大約 20 語）、1 つの概念に 1 つの用語、条件を動作の前に置く、3 つ以上の項目はリストにする、比喩や感嘆表現は使わない。コード、コマンド、パス、設定キーは原文のまま保持してください。各質問の背景、すべての選択肢の意味、違い、影響とリスク、理由付きの推奨事項を網羅してください。私の代わりに質問に答えたり、メインセッションを変更したりしないでください。ファイルを .qwen/tmp/ 配下（例: .qwen/tmp/ask-details.html）に保存し、そのパスと 1 文の要約を返信してください。`,
+説明は、単一ファイルで完結する HTML（インライン CSS、外部リソースなし）として書いてください。言語要件: ページ全体を英語で書くこと — すべての見出し、本文の文、リスト項目、ラベルは英語でなければなりません。他の言語を混在させないでください。ASD-STE100 管理言語の文規則に従ってください: 1 文に 1 つの概念、能動態、短い文（最大約 20 語）、1 つの概念に 1 つの用語、条件を動作の前に置く、3 つ以上の項目はリストにする、比喩や感嘆表現は使わない。コード、コマンド、パス、設定キーは原文のまま保持してください。各質問の背景、すべての選択肢の意味、違い、影響とリスク、理由付きの推奨事項を網羅してください。私の代わりに質問に答えたり、メインセッションを変更したりしないでください。ファイルを .qwen/tmp/ 配下（例: .qwen/tmp/ask-details.html）に保存してください。.qwen/tmp/ 配下のファイルは自動的にセッション成果物として登録されないため、保存後に record_artifact ツールを呼び出してください（title は短い見出し、kind は html、workspacePath は保存したファイル）。そうするとページが turn-output カードとして Preview 操作付きで表示されます。最後にファイルパスと 1 文の要約を返信してください。`,
   'askUser.multiHint': '複数選択',
   'askUser.recommended': '推奨',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} 件の質問`,
@@ -2406,7 +2406,21 @@ ${v.url}`
   'workflowRuns.starting': '開始しています…',
   'workflowRuns.runNamed': (v) => `実行 ${v?.['name'] ?? ''}`,
   'workflowRuns.startFailed':
-    '保存されたワークフローを開始できませんでした。更新して再試行してください。',
+    '開始を確認できません。保存済み一覧を更新し、ワークスペースの信頼設定と実行記録を確認してください。',
+  'workflowRuns.startInvalid':
+    '検証に失敗しました。ワークフローの定義と入力を確認してください。',
+  'workflowRuns.startBusy':
+    'セッションまたはサービスがビジーです。処理が終わってから更新してください。',
+  'workflowRuns.startAccess':
+    'アクセスが拒否されました。ログイン状態とワークスペースの権限を確認してください。',
+  'workflowRuns.startSession':
+    'セッションを利用できません。再接続するか、このプロジェクトでセッションを開いてください。',
+  'workflowRuns.startTimeout':
+    '開始要求がタイムアウトしました。すでに開始された可能性があります。再度開始する前に更新し、「実行中」と「履歴」を確認してください。',
+  'workflowRuns.startUnknown':
+    '開始を確認できません。接続を確認し、再度開始する前に更新して「実行中」と「履歴」を確認してください。',
+  'workflowRuns.startUnsupported':
+    'このセッションはワークフローの引数に対応していません。再接続してから再試行してください。',
   'scheduledTasks.reference.extension': '拡張機能',
   'scheduledTasks.reference.skill': 'スキル',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -2866,11 +2880,6 @@ ${v.url}`
   'webPreview.entryAddress':
     '初期 URL · ページ内の移動は追跡されません。プレビューが空白のままなら、埋め込みが拒否されている可能性があります。外部で開いてください。',
   'webPreview.currentAddress': '現在の URL · 戻る・進むと再読み込みします。',
-  'webPreview.services.heading': 'このセッションのプレビューを開く',
-  'webPreview.services.monitor': 'タスク出力',
-  'webPreview.services.published': '公開済み',
-  'webPreview.services.local':
-    'localhost と 127.0.0.1 はリモートワークスペースではなく、このブラウザーのデバイスを指します。',
   'webPreview.open': '開く',
   'webPreview.refresh': 'プレビューを更新',
   ...(import.meta.env.MODE === 'transcript'
@@ -2914,6 +2923,13 @@ ${v.url}`
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'webPreview.reuse': '空のプレビューを再利用',
+        'webPreview.new': '新しい Web プレビュー',
+        'webPreview.services.heading': 'このセッションのプレビューを開く',
+        'webPreview.services.monitor': 'タスク出力',
+        'webPreview.services.published': '公開済み',
+        'webPreview.services.local':
+          'localhost と 127.0.0.1 はこのブラウザの端末を指し、リモートワークスペースではありません。',
         'webPreview.inspect': '要素を選択',
         'webPreview.inspectHint':
           'プレビュー内の要素を選択し、確認してから下書きに追加します',
@@ -2923,6 +2939,8 @@ ${v.url}`
           'プレビュー要素はスラッシュコマンドではなく通常のメッセージ下書きでのみ使用できます。',
         'webPreview.addBlocked':
           '現在この下書きにプレビュー要素を追加できません。',
+        'webPreview.draftFull':
+          '下書きのプレビュー要素が上限に達しました。追加する前に削除してください。',
         'webPreview.diagnostics': 'コンソール',
         'webPreview.diagnosticsHint':
           'このプレビューのコンソールエラーと実行時例外をキャプチャします',
@@ -3373,6 +3391,12 @@ ${v.url}`
   'update.restarting': '再起動中…',
   'update.readyTitle': (v) => `更新: v${v?.version} して再起動`,
   'update.manualTitle': (v) => `更新: v${v?.version} (手動)`,
+  'update.adoptTitle': (v) => `更新: v${v?.version} (承認が必要)`,
+  'update.retryTitle': (v) =>
+    v?.version ? `更新: v${v.version} を再試行` : '更新を再試行',
+  'update.adoptButton': '許可して更新を準備',
+  'update.adoptHint':
+    '更新後、Local Managed は Qwen がバージョンごとにキャッシュしたランタイムを使用します。元のランタイムは変更されません。',
   'update.manualHint':
     'このインストールは Web Shell から更新できません。更新手順:',
   'update.failed':
@@ -3888,11 +3912,11 @@ ${v.url}`
   'localCommand.prsUnsupported':
     'このデーモンはプルリクエストの一覧表示に対応していません。',
   'prCommand.usage':
-    '使い方: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    '使い方: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': 'このセッションに紐付けられた PR はありません。',
   'prCommand.boundList': (v) => `紐付け済み PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    'PR の参照が不正です。使用法: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `PR を解決できませんでした: PR #${v?.number ?? ''} gh 経由。代わりに完全な PR URL を指定してください。`,
   'prCommand.ghUnavailable':
@@ -5442,7 +5466,8 @@ ${v.url}`
   'tasks.kind.mcpEvents': 'MCP イベント',
   'tasks.kind.workflow': 'ワークフロー',
   'workflow.graph.waiting': '最初のエージェントのディスパッチを待っています…',
-  'workflow.graph.notRecorded': 'この実行の実行グラフは保存されていません。',
+  'workflow.graph.notRecorded':
+    'エージェントのディスパッチの詳細はありません。',
   'workflow.inline.loading': 'ワークフローのライブ実行を読み込み中…',
   'workflow.inline.unavailable':
     'このワークフロー実行は現在のセッションでは利用できなくなりました。',

@@ -30,20 +30,27 @@ export interface WorkerWorkspaceMessages {
   readonly moreAllowedRoots: (count: number) => string;
   readonly localBadge: string;
   readonly remoteWorkerBadge: string;
-  readonly remoteNodeStatusSuffix: (
-    nodeName: string,
-    statusLabel: string,
-  ) => string;
   readonly statusOnline: string;
   readonly statusDraining: string;
   readonly statusOffline: string;
   readonly statusRevoked: string;
+  readonly statusBusy: string;
+  readonly badgeStatusSuffix: (statusLabel: string) => string;
+  readonly capacitySessions: (
+    active: number | null | undefined,
+    max: number,
+  ) => string;
+  readonly capacityTurns: (
+    active: number | null | undefined,
+    max: number,
+  ) => string;
   readonly tooltipLocal: (label: string) => string;
   readonly tooltipRemote: (
     label: string,
     nodeName: string | undefined,
     statusLabel: string | undefined,
     remotePath: string | undefined,
+    capacityLabel?: string,
   ) => string;
   readonly ariaRemoteWorkspace: (
     label: string,
@@ -54,6 +61,10 @@ export interface WorkerWorkspaceMessages {
   readonly standaloneRemoteHostLabel: string;
   readonly standaloneRemotePathLabel: string;
   readonly standaloneLocalHostLabel: string;
+  readonly workerEnvironment: string;
+  readonly executionEnvironment: string;
+  readonly modelShell: string;
+  readonly approvalRequired: string;
 }
 
 const EN_MESSAGES: WorkerWorkspaceMessages = {
@@ -83,22 +94,25 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `+${count} more`,
   localBadge: 'This machine',
   remoteWorkerBadge: 'Remote worker',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName} (${statusLabel})`,
   statusOnline: 'Online',
   statusDraining: 'Draining',
   statusOffline: 'Offline',
   statusRevoked: 'Revoked',
+  statusBusy: 'Busy',
+  badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} sessions`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} turns`,
   tooltipLocal: (label) => `${label} · This machine (Local)`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `Remote worker: ${nodeName} (${statusLabel})`
         : `Remote worker: ${nodeName}`
       : 'Remote worker';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -110,6 +124,10 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: 'Remote worker',
   standaloneRemotePathLabel: 'Remote path',
   standaloneLocalHostLabel: 'This machine',
+  workerEnvironment: 'Worker environment',
+  executionEnvironment: 'Execution environment',
+  modelShell: 'Model Shell',
+  approvalRequired: 'Approval required',
 };
 
 const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
@@ -138,22 +156,25 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `另有 ${count} 个`,
   localBadge: '本机',
   remoteWorkerBadge: '远程节点',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName}（${statusLabel}）`,
   statusOnline: '在线',
   statusDraining: '排空中',
   statusOffline: '离线',
   statusRevoked: '已吊销',
+  statusBusy: '忙碌',
+  badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} 会话`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} 轮次`,
   tooltipLocal: (label) => `${label} · 本机`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `远程节点：${nodeName}（${statusLabel}）`
         : `远程节点：${nodeName}`
       : '远程节点';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -164,6 +185,10 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: '远程节点',
   standaloneRemotePathLabel: '远程路径',
   standaloneLocalHostLabel: '本机',
+  workerEnvironment: 'Worker 环境',
+  executionEnvironment: '执行环境',
+  modelShell: '模型 Shell',
+  approvalRequired: '需要审批',
 };
 
 const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
@@ -192,22 +217,25 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `另有 ${count} 個`,
   localBadge: '本機',
   remoteWorkerBadge: '遠端節點',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName}（${statusLabel}）`,
   statusOnline: '線上',
   statusDraining: '排空中',
   statusOffline: '離線',
   statusRevoked: '已撤銷',
+  statusBusy: '忙碌',
+  badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} 會話`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} 輪次`,
   tooltipLocal: (label) => `${label} · 本機`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `遠端節點：${nodeName}（${statusLabel}）`
         : `遠端節點：${nodeName}`
       : '遠端節點';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -218,6 +246,10 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: '遠端節點',
   standaloneRemotePathLabel: '遠端路徑',
   standaloneLocalHostLabel: '本機',
+  workerEnvironment: 'Worker 環境',
+  executionEnvironment: '執行環境',
+  modelShell: '模型 Shell',
+  approvalRequired: '需要核准',
 };
 
 const JA_MESSAGES: WorkerWorkspaceMessages = {
@@ -247,22 +279,25 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `他 ${count} 件`,
   localBadge: 'このマシン',
   remoteWorkerBadge: 'リモート Worker',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName}（${statusLabel}）`,
   statusOnline: 'オンライン',
   statusDraining: 'ドレイン中',
   statusOffline: 'オフライン',
   statusRevoked: '失効済み',
+  statusBusy: 'ビジー',
+  badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} セッション`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} ターン`,
   tooltipLocal: (label) => `${label} · このマシン（ローカル）`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `リモート Worker: ${nodeName}（${statusLabel}）`
         : `リモート Worker: ${nodeName}`
       : 'リモート Worker';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -274,6 +309,10 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: 'リモート Worker',
   standaloneRemotePathLabel: 'リモートパス',
   standaloneLocalHostLabel: 'このマシン',
+  workerEnvironment: 'Worker 環境',
+  executionEnvironment: '実行環境',
+  modelShell: 'モデルの Shell',
+  approvalRequired: '承認が必要',
 };
 
 const RU_MESSAGES: WorkerWorkspaceMessages = {
@@ -303,22 +342,25 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `и ещё ${count}`,
   localBadge: 'Этот компьютер',
   remoteWorkerBadge: 'Удалённый узел',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName} (${statusLabel})`,
   statusOnline: 'В сети',
   statusDraining: 'Освобождается',
   statusOffline: 'Не в сети',
   statusRevoked: 'Отозван',
+  statusBusy: 'Занят',
+  badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} сеансов`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} ходов`,
   tooltipLocal: (label) => `${label} · Этот компьютер (локально)`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `Удалённый Worker: ${nodeName} (${statusLabel})`
         : `Удалённый Worker: ${nodeName}`
       : 'Удалённый Worker';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -331,6 +373,10 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: 'Удалённый Worker',
   standaloneRemotePathLabel: 'Удалённый путь',
   standaloneLocalHostLabel: 'Этот компьютер',
+  workerEnvironment: 'Среда Worker',
+  executionEnvironment: 'Среда выполнения',
+  modelShell: 'Shell модели',
+  approvalRequired: 'Требуется одобрение',
 };
 
 const AR_MESSAGES: WorkerWorkspaceMessages = {
@@ -360,22 +406,25 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `+${count} إضافية`,
   localBadge: 'هذا الجهاز',
   remoteWorkerBadge: 'عقدة بعيدة',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName} (${statusLabel})`,
   statusOnline: 'متصل',
   statusDraining: 'جارٍ التفريغ',
   statusOffline: 'غير متصل',
   statusRevoked: 'ملغى',
+  statusBusy: 'مشغول',
+  badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} جلسات`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} أدوار`,
   tooltipLocal: (label) => `${label} · هذا الجهاز (محلي)`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `Worker بعيد: ${nodeName} (${statusLabel})`
         : `Worker بعيد: ${nodeName}`
       : 'Worker بعيد';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -387,6 +436,10 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   standaloneRemoteHostLabel: 'Worker بعيد',
   standaloneRemotePathLabel: 'المسار البعيد',
   standaloneLocalHostLabel: 'هذا الجهاز',
+  workerEnvironment: 'بيئة Worker',
+  executionEnvironment: 'بيئة التنفيذ',
+  modelShell: 'Shell النموذج',
+  approvalRequired: 'تتطلب موافقة',
 };
 
 export function getWorkerWorkspaceMessages(

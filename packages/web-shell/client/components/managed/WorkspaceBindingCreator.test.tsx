@@ -2532,10 +2532,13 @@ describe('WorkspaceBindingCreator', () => {
     provider.workspaceBinding = {
       ...provider.workspaceBinding!,
       directories,
+      listRemovedWorkspaces: vi.fn().mockResolvedValue({ data: [] }),
+      restoreWorkspace: vi.fn(),
       list: vi.fn().mockResolvedValue({
         data: [],
         supported: true,
         canImportLocalDirectory: true,
+        canRestoreWorkspace: true,
       }),
     };
     await render();

@@ -8,7 +8,14 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { collectStackCandidates, isDelivery, prRepoKey } from './session-stack';
+import {
+  collectStackCandidates,
+  exactDeclaredDependency,
+  hasConflictingStackSnapshots,
+  isDelivery,
+  prBindingIdentity,
+  prRepoKey,
+} from './session-stack';
 
 /**
  * Stack lifecycle derivation for sibling sessions whose delivery units form a
@@ -84,8 +91,9 @@ function shortBranchName(value: string): string {
   return value.startsWith('origin/') ? value.slice('origin/'.length) : value;
 }
 
-function nonEmpty(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
+function nonEmpty(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
 }
 
@@ -96,7 +104,7 @@ function nonEmpty(value: string | undefined): string | undefined {
  * outrank terminal ones, matching every other PR summary surface.
  */
 function stackPr(session: StackSession): StackPrInfo | undefined {
-  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (isDelivery(pr) && isActivePr(pr)) return pr;
@@ -131,8 +139,9 @@ function baseCommit(session: StackSession): string | undefined {
   );
 }
 
-function normalizeSha(value: string | undefined): string | undefined {
-  const trimmed = value?.trim().toLowerCase();
+function normalizeSha(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().toLowerCase();
   return trimmed && SHA_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
@@ -157,6 +166,46 @@ function branchBaseMatches(
   );
 }
 
+interface MatchedBinding {
+  pr?: StackPrInfo;
+  ambiguous: boolean;
+}
+
+function selectMatchedBinding(matched: StackPrInfo[]): MatchedBinding {
+  const byIdentity = new Map<string, StackPrInfo[]>();
+  for (const pr of matched) {
+    const key = prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+    const list = byIdentity.get(key) ?? [];
+    list.push(pr);
+    byIdentity.set(key, list);
+  }
+  const candidates: StackPrInfo[] = [];
+  for (const list of byIdentity.values()) {
+    if (hasConflictingStackSnapshots(list)) {
+      return { ambiguous: true };
+    }
+    candidates.push(list[0]!);
+  }
+  return {
+    pr: candidates.find(isActivePr) ?? candidates[0],
+    ambiguous: false,
+  };
+}
+
+function hasConflictingDeliverySnapshots(session: StackSession): boolean {
+  const byIdentity = new Map<string, StackPrInfo[]>();
+  for (const pr of deliveryPrs(session)) {
+    const key = prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+    const list = byIdentity.get(key) ?? [];
+    list.push(pr);
+    byIdentity.set(key, list);
+  }
+  for (const list of byIdentity.values()) {
+    if (hasConflictingStackSnapshots(list)) return true;
+  }
+  return false;
+}
+
 /**
  * The delivered binding of `candidate` whose head branch is `targetBase`. A
  * session may hold several delivered PRs — a merged one plus a newer open one —
@@ -168,33 +217,51 @@ function matchingUpstreamPr(
   candidate: StackSession,
   targetBase: string,
   targetRepo: string,
-): StackPrInfo | undefined {
-  const prs = (candidate.prs ?? []) as readonly StackPrInfo[];
+): MatchedBinding {
+  const prs = sessionPrs(candidate);
+  const matched: StackPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    const head = pr.headRefName?.trim();
+    const head = nonEmpty(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
     if (prRepoKey(pr) !== targetRepo) continue;
-    return pr;
+    matched.push(pr);
   }
-  return undefined;
+  return selectMatchedBinding(matched);
 }
 
 interface UpstreamEdge {
   upstream: StackSession;
   matchedPr?: StackPrInfo;
+  targetPr?: StackPrInfo;
   dependencyOnly?: boolean;
   dependencyAmbiguous?: boolean;
 }
 
+function isStackSession(value: unknown): value is StackSession {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      typeof (value as { sessionId?: unknown }).sessionId === 'string',
+  );
+}
+
+function sessionPrs(session: StackSession): readonly StackPrInfo[] {
+  return (
+    Array.isArray(session?.prs) ? session.prs : []
+  ) as readonly StackPrInfo[];
+}
+
 function isActivePr(pr: StackPrInfo): boolean {
-  return pr.state === undefined || pr.state === 'open';
+  const state: unknown = pr.state;
+  return state === undefined || state === 'open' || state === 'draft';
 }
 
 function deliveryPrs(session: StackSession): StackPrInfo[] {
-  return ((session.prs ?? []) as readonly StackPrInfo[]).filter(isDelivery);
+  return sessionPrs(session).filter(isDelivery);
 }
 
 function pickDeliveryPr(session: StackSession): StackPrInfo | undefined {
@@ -233,16 +300,17 @@ function dependencyPr(
 function bindingForBranch(
   session: StackSession,
   branch: string,
-): StackPrInfo | undefined {
-  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+): MatchedBinding {
+  const prs = sessionPrs(session);
+  const matched: StackPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    const head = pr.headRefName?.trim();
+    const head = nonEmpty(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
-    if (shortBranchName(head) === branch) return pr;
+    if (shortBranchName(head) === branch) matched.push(pr);
   }
-  return undefined;
+  return selectMatchedBinding(matched);
 }
 
 /**
@@ -253,15 +321,145 @@ function bindingForBranch(
  * binding — the pill would show a stack the sync card cannot see.
  */
 function baseNamingPr(session: StackSession): StackPrInfo | undefined {
-  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    if (!pr.baseRefName?.trim()) continue;
+    if (!nonEmpty(pr.baseRefName)) continue;
     if (!prRepoKey(pr)) return undefined;
     return pr;
   }
   return undefined;
+}
+
+function explicitEdgeHasGitEvidence(
+  targetPr: StackPrInfo,
+  upstreamPr: StackPrInfo,
+): boolean {
+  const targetRepo = prRepoKey(targetPr);
+  if (!targetRepo || targetRepo !== prRepoKey(upstreamPr)) return false;
+  const base = nonEmpty(targetPr.baseRefName);
+  const head = nonEmpty(upstreamPr.headRefName);
+  if (!base || !head) return false;
+  const shortBase = shortBranchName(base);
+  const shortHead = shortBranchName(head);
+  return (
+    !isTrunkBranch(shortBase) &&
+    !isTrunkBranch(shortHead) &&
+    shortBase === shortHead
+  );
+}
+
+function explicitPrDependency(
+  candidates: readonly StackSession[],
+  target: StackSession,
+): UpstreamEdge | null | undefined {
+  if (hasConflictingDeliverySnapshots(target)) return null;
+  const allDeclaring = deliveryPrs(target).filter(
+    (pr) =>
+      pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined,
+  );
+  if (allDeclaring.length === 0) return undefined;
+  if (!target.workspaceCwd) return null;
+  const activeDeclaring = allDeclaring.filter(isActivePr);
+  const terminalDeclaring = allDeclaring.filter((pr) => !isActivePr(pr));
+  const hasActiveDeclaration = activeDeclaring.length > 0;
+  const declaring = hasActiveDeclaration ? activeDeclaring : terminalDeclaring;
+  const validEntries: Array<{ pr: StackPrInfo; refKey: string }> = [];
+  for (const declaringPr of declaring) {
+    const declared = exactDeclaredDependency(declaringPr);
+    if (declared)
+      validEntries.push({ pr: declaringPr, refKey: declared.refKey });
+  }
+  if (validEntries.length === 0) {
+    return null;
+  }
+  const targetOwnedRefs = new Set(
+    deliveryPrs(target)
+      .map((pr) => prBindingIdentity(pr)?.url)
+      .filter((url): url is string => Boolean(url)),
+  );
+  const remainingEntries = validEntries.filter(
+    (entry) => !targetOwnedRefs.has(entry.refKey),
+  );
+  if (remainingEntries.length === 0) {
+    return null;
+  }
+  const refs = remainingEntries.map((entry) => entry.refKey);
+  const validDeclaring = remainingEntries.map((entry) => entry.pr);
+  const uniqueRefs = new Set(refs);
+  if (uniqueRefs.size !== 1) {
+    const owners = new Map<string, StackSession>();
+    for (const upstream of candidates) {
+      for (const pr of deliveryPrs(upstream)) {
+        const identity = prBindingIdentity(pr);
+        if (identity && uniqueRefs.has(identity.url)) {
+          owners.set(upstream.sessionId, upstream);
+        }
+      }
+    }
+    if (owners.size === 0) return null;
+    return {
+      upstream: lowestId([...owners.values()]),
+      targetPr: pickDeliveryPr(target),
+      dependencyOnly: true,
+      dependencyAmbiguous: true,
+    };
+  }
+  const refUrl = [...uniqueRefs][0]!;
+  const declaringTargetPr =
+    [...validDeclaring].reverse().find(isActivePr) ??
+    validDeclaring[validDeclaring.length - 1]!;
+  const ownerGroups = new Map<
+    string,
+    { upstream: StackSession; prs: StackPrInfo[] }
+  >();
+  for (const upstream of candidates) {
+    for (const pr of deliveryPrs(upstream)) {
+      const identity = prBindingIdentity(pr);
+      if (identity?.url !== refUrl) continue;
+      const key = `${upstream.sessionId}\u0000${identity.url}`;
+      const group = ownerGroups.get(key) ?? { upstream, prs: [] };
+      group.prs.push(pr);
+      ownerGroups.set(key, group);
+    }
+  }
+  const groups = [...ownerGroups.values()];
+  if (groups.length === 0) return null;
+  if (groups.some((group) => hasConflictingStackSnapshots(group.prs))) {
+    return {
+      upstream: lowestId(groups.map((group) => group.upstream)),
+      targetPr: pickDeliveryPr(target),
+      dependencyOnly: true,
+      dependencyAmbiguous: true,
+    };
+  }
+  const matches = groups.map((group) => ({
+    upstream: group.upstream,
+    matchedPr: group.prs[0]!,
+  }));
+  if (matches.length === 1) {
+    const matchedPr = matches[0]!.matchedPr;
+    const targetPr =
+      [...deliveryPrs(target)]
+        .reverse()
+        .find(
+          (pr) => isActivePr(pr) && explicitEdgeHasGitEvidence(pr, matchedPr),
+        ) ?? declaringTargetPr;
+    return {
+      ...matches[0],
+      targetPr,
+      ...(explicitEdgeHasGitEvidence(targetPr, matchedPr)
+        ? {}
+        : { dependencyOnly: true }),
+    };
+  }
+  return {
+    upstream: lowestId(matches.map((match) => match.upstream)),
+    targetPr: pickDeliveryPr(target),
+    dependencyOnly: true,
+    dependencyAmbiguous: true,
+  };
 }
 
 function declaredDependencyIds(session: StackSession): string[] {
@@ -288,45 +486,65 @@ function resolveUpstreamEdge(
   target: StackSession,
 ): UpstreamEdge | undefined {
   const targetPr = baseNamingPr(target);
-  const targetBase = targetPr?.baseRefName?.trim();
+  const targetBase = nonEmpty(targetPr?.baseRefName);
   const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
-  const candidates = sessions.filter(
-    (session) =>
-      session.sessionId !== target.sessionId &&
-      session.workspaceCwd === target.workspaceCwd,
-  );
+  const candidates = sessions
+    .filter(isStackSession)
+    .filter(
+      (session) =>
+        session.sessionId !== target.sessionId &&
+        session.workspaceCwd === target.workspaceCwd,
+    );
 
-  if (targetBase && !isTrunkBranch(shortBranchName(targetBase)) && targetRepo) {
+  const explicitPr = explicitPrDependency(candidates, target);
+  const suppressInferred = explicitPr === null;
+  if (explicitPr) return explicitPr;
+
+  if (
+    !suppressInferred &&
+    targetBase &&
+    !isTrunkBranch(shortBranchName(targetBase)) &&
+    targetRepo
+  ) {
     const shortBase = shortBranchName(targetBase);
     const byRef = candidates
-      .map((session) => ({
-        upstream: session,
-        matchedPr: matchingUpstreamPr(session, shortBase, targetRepo),
-      }))
-      .filter((edge) => edge.matchedPr !== undefined);
+      .map((session) => {
+        const match = matchingUpstreamPr(session, shortBase, targetRepo);
+        return {
+          upstream: session,
+          matchedPr: match.pr,
+          ambiguous: match.ambiguous,
+        };
+      })
+      .filter((edge) => edge.matchedPr !== undefined || edge.ambiguous);
     if (byRef.length > 0) {
-      return byRef.reduce((best, edge) =>
+      const selected = byRef.reduce((best, edge) =>
         edge.upstream.sessionId < best.upstream.sessionId ? edge : best,
       );
+      return selected.ambiguous
+        ? { upstream: selected.upstream, dependencyAmbiguous: true }
+        : { upstream: selected.upstream, matchedPr: selected.matchedPr };
     }
   }
 
-  const byBranch = candidates.filter((session) =>
-    branchBaseMatches(target, session),
-  );
-  if (byBranch.length > 0) {
-    const upstream = lowestId(byBranch);
-    // A Git edge names a branch, not a PR. Attach a binding only when its head
-    // actually names that branch; otherwise `upstreamPr` stays absent and the
-    // verdict degrades to `unknown` rather than borrowing the upstream's newest
-    // open PR, which may sit on unrelated work.
-    const base = baseBranch(target);
-    return {
-      upstream,
-      matchedPr: base
+  if (!suppressInferred) {
+    const byBranch = candidates.filter((session) =>
+      branchBaseMatches(target, session),
+    );
+    if (byBranch.length > 0) {
+      const upstream = lowestId(byBranch);
+      // A Git edge names a branch, not a PR. Attach a binding only when its head
+      // actually names that branch; otherwise `upstreamPr` stays absent and the
+      // verdict degrades to `unknown` rather than borrowing the upstream's newest
+      // open PR, which may sit on unrelated work.
+      const base = baseBranch(target);
+      const match: MatchedBinding = base
         ? bindingForBranch(upstream, shortBranchName(base))
-        : undefined,
-    };
+        : { ambiguous: false };
+      return match.ambiguous
+        ? { upstream, dependencyAmbiguous: true }
+        : { upstream, matchedPr: match.pr };
+    }
   }
 
   const dependsOn = declaredDependencyIds(target);
@@ -402,9 +620,9 @@ export function deriveStackLifecycle(
   // newest open PR would drive the verdict, the blockers and the rebase prompt
   // from a branch that has nothing to do with this chain.
   const upstreamPr = edge.matchedPr;
-  const targetPr = edge.dependencyOnly
-    ? pickDeliveryPr(target)
-    : stackPr(target);
+  const targetPr =
+    edge.targetPr ??
+    (edge.dependencyOnly ? pickDeliveryPr(target) : stackPr(target));
   const upstreamHeadSha = normalizeSha(upstreamPr?.activity?.headSha);
   const targetBaseCommit = normalizeSha(baseCommit(target));
   const reasons = edge.dependencyAmbiguous
@@ -439,8 +657,8 @@ export function deriveStackLifecycle(
   // A retarget request is satisfied once the downstream PR no longer targets
   // the upstream branch. Without this the merged prompt keeps asking for a
   // retarget the operator already performed.
-  const downstreamBase = targetPr?.baseRefName?.trim();
-  const upstreamHead = upstreamPr?.headRefName?.trim();
+  const downstreamBase = nonEmpty(targetPr?.baseRefName);
+  const upstreamHead = nonEmpty(upstreamPr?.headRefName);
   // An absent upstream head removes this evidence tier; it must not make the
   // request permanent. A merged binding never re-enters the refresh sweep, so
   // its head ref can stay absent forever.
@@ -493,9 +711,9 @@ export function collectStackDownstream(
   sessions: readonly StackSession[],
   anchor: StackSession,
 ): StackDownstream[] {
-  const workspace = sessions.filter(
-    (session) => session.workspaceCwd === anchor.workspaceCwd,
-  );
+  const workspace = sessions
+    .filter(isStackSession)
+    .filter((session) => session.workspaceCwd === anchor.workspaceCwd);
   // Display order drops one edge per cycle. Exclusion needs every path,
   // including weaker evidence and the header's own snapshot of the anchor.
   const { edges } = collectStackCandidates(
@@ -532,11 +750,9 @@ export function collectStackDownstream(
 }
 
 /** Strip control characters and backticks, collapse whitespace. */
-function cleanToken(value: string | undefined): string {
-  return (value ?? '')
-    .replace(CONTROL_OR_BACKTICK, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+function cleanToken(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(CONTROL_OR_BACKTICK, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function promptToken(value: string | undefined): string {
@@ -565,12 +781,12 @@ function refToken(value: string | undefined): string {
  * reads `origin/origin/main`.
  */
 function branchRefToken(value: string | undefined): string {
-  const trimmed = value?.trim();
+  const trimmed = nonEmpty(value);
   return trimmed ? refToken(shortBranchName(trimmed)) : '';
 }
 
-function shortId(sessionId: string): string {
-  return sessionId.slice(0, 8);
+function shortId(sessionId: unknown): string {
+  return typeof sessionId === 'string' ? sessionId.slice(0, 8) : '';
 }
 
 function describeSession(session: StackSession): string {

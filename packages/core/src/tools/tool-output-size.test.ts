@@ -3,12 +3,18 @@
  * Copyright 2026 Qwen
  * SPDX-License-Identifier: Apache-2.0
  */
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Part } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { estimatePartChars } from '../services/compactionInputSlimming.js';
+import type { ShellResultDisplay } from '../utils/shell-result.js';
 import {
   attachToolOutputProvenance,
+  getShellReadKey,
   getToolOutputProvenance,
   measureToolOutput,
 } from './tool-output-size.js';
@@ -124,4 +130,44 @@ it('uses the same configured image estimate as compaction', () => {
   } as unknown as Config;
   const part = { inlineData: { mimeType: 'image/png', data: 'base64' } };
   expect(measureToolOutput([part], config).estimatedTokens).toBe(800);
+});
+
+describe('getShellReadKey', () => {
+  function completedRead(directory: string): ShellResultDisplay {
+    return {
+      type: 'shell_result',
+      version: 1,
+      text: 'ready',
+      output: 'ready',
+      directory,
+      exitCode: 0,
+      signal: null,
+      pid: 7,
+      error: null,
+      outcome: 'completed',
+      notices: [],
+      truncated: false,
+      outputFiles: [],
+    };
+  }
+
+  it('asks the directory that ran the command whether it is read-only', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'shell-read-key-'));
+    const result = { returnDisplay: completedRead(dir) };
+    try {
+      execFileSync('git', ['init', '-q', dir]);
+      execFileSync('git', ['-C', dir, 'config', 'diff.external', './driver']);
+      // The ladder forces compaction and then a tool-free answer on the
+      // premise that the command had no effects, and here git diff runs the
+      // external driver. A command no local git config can reach stays eligible.
+      await expect(
+        getShellReadKey({ command: 'git diff' }, result),
+      ).resolves.toBeUndefined();
+      await expect(
+        getShellReadKey({ command: 'cat fixture.txt' }, result),
+      ).resolves.toBeDefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

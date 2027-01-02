@@ -396,6 +396,11 @@ class ExternalShellTakeoverTest {
                         envelope((String) result.get("executionStatus"), "control-plane-manifest"));
                 return CompletableFuture.completedFuture(null);
             }
+
+            public CompletionStage<Void> discard(RuntimeLease lease, RuntimeBindingRecord binding,
+                    ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+                return CompletableFuture.completedFuture(null);
+            }
         };
         return new RuntimePublicationVerifier() {
             public RuntimePublicationGrant verify(ToolExecutionRecord execution, String publicationId, String token) {

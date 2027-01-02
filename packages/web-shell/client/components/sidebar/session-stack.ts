@@ -8,20 +8,187 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { canonicalDependencyBindingUrl } from '../../utils/pr-command';
+
+function isPrShape(value: unknown): value is DaemonSessionPrInfo {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const pr = value as Partial<DaemonSessionPrInfo>;
+  return (
+    typeof pr.number === 'number' &&
+    Number.isSafeInteger(pr.number) &&
+    pr.number > 0 &&
+    typeof pr.url === 'string' &&
+    pr.url.length > 0
+  );
+}
 
 export function isDelivery(pr: DaemonSessionPrInfo): boolean {
+  if (!isPrShape(pr)) return false;
   return pr.source !== 'review' && pr.role !== 'review' && pr.role !== 'verify';
 }
 
-function dependencyKey(
+function isSessionRow(value: unknown): value is DaemonSessionSummary {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      typeof (value as { sessionId?: unknown }).sessionId === 'string',
+  );
+}
+
+function sessionPrs(
   session: DaemonSessionSummary,
-  pr: Pick<DaemonSessionPrInfo, 'url' | 'number'>,
-): string | undefined {
-  if (!session.workspaceCwd || typeof pr?.url !== 'string') return undefined;
-  const identity = canonicalDependencyBindingUrl(pr.url);
-  if (!identity || !identity.endsWith(`/pull/${pr.number}`)) return undefined;
-  return `${session.workspaceCwd}\u0000${identity}`;
+): readonly DaemonSessionPrInfo[] {
+  if (!session || !Array.isArray(session.prs)) return [];
+  return session.prs.filter(isPrShape);
+}
+
+function canonicalPrHost(host: string): string {
+  const normalized = host.toLowerCase();
+  return normalized === 'www.github.com' ? 'github.com' : normalized;
+}
+
+const EXACT_DECLARATION_URL =
+  /^https:\/\/[\w.-]+(?::\d+)?\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)$/;
+
+function isValidDeclarationHostname(hostname: string): boolean {
+  return (
+    hostname.length <= 253 &&
+    hostname
+      .split('.')
+      .every(
+        (label) =>
+          label.length > 0 &&
+          label.length <= 63 &&
+          /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+      )
+  );
+}
+
+export function isExactDeclarationRef(
+  value: unknown,
+): value is { number: number; url: string } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  const candidate = value as { number?: unknown; url?: unknown };
+  return (
+    keys.length === 2 &&
+    keys.includes('number') &&
+    keys.includes('url') &&
+    typeof candidate.number === 'number' &&
+    typeof candidate.url === 'string'
+  );
+}
+
+export function exactPrDeclarationKey(pr: {
+  number: number;
+  url: string;
+}): string | undefined {
+  if (typeof pr?.url !== 'string' || pr.url.length > 2048) return undefined;
+  const match = EXACT_DECLARATION_URL.exec(pr.url);
+  if (!match) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(pr.url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.href !== pr.url || !isValidDeclarationHostname(parsed.hostname)) {
+    return undefined;
+  }
+  const number = Number(match[1]);
+  if (!Number.isSafeInteger(number) || number !== pr.number) return undefined;
+  return `https://${canonicalPrHost(parsed.host)}${parsed.pathname.toLowerCase()}`;
+}
+
+function hasValidDeclarationTimestamp(pr: DaemonSessionPrInfo): boolean {
+  const updatedAt = pr.dependsOnPrsUpdatedAt;
+  return (
+    updatedAt === undefined ||
+    (typeof updatedAt === 'string' &&
+      updatedAt.length <= 64 &&
+      Number.isFinite(Date.parse(updatedAt)))
+  );
+}
+
+export function exactDeclaredDependency(
+  pr: DaemonSessionPrInfo,
+): { ownKey: string; refKey: string } | undefined {
+  if (!pr || typeof pr !== 'object') return undefined;
+  if (
+    (pr.source !== 'create' && pr.source !== 'worktree') ||
+    pr.role === 'review' ||
+    pr.role === 'verify'
+  ) {
+    return undefined;
+  }
+  if (!hasValidDeclarationTimestamp(pr)) return undefined;
+  const raw = pr.dependsOnPrs;
+  if (!Array.isArray(raw) || raw.length !== 1) return undefined;
+  const ref = raw[0];
+  if (!isExactDeclarationRef(ref)) return undefined;
+  const ownKey = exactPrDeclarationKey(pr);
+  const refKey = exactPrDeclarationKey(ref);
+  if (!ownKey || !refKey || ownKey === refKey) return undefined;
+  return { ownKey, refKey };
+}
+
+/** Canonical browser-safe PR identity for stored binding and compare matching. */
+export function prBindingIdentity(pr: { number: number; url: string }) {
+  const raw = pr?.url;
+  if (
+    typeof raw !== 'string' ||
+    !raw ||
+    raw.includes('\\') ||
+    // eslint-disable-next-line no-control-regex -- reject control characters in stored URLs
+    /[\u0000-\u001f\u007f]/.test(raw)
+  ) {
+    return;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return;
+  }
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return;
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  // Mirror canonicalDependencyBindingUrl's suffix rule (any `/…` tail or
+  // `.diff`/`.patch`) while keeping the stricter segment, number and credential
+  // guards for browser-safe link construction.
+  const match =
+    /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/.*|\.(?:diff|patch))?$/i.exec(
+      pathname,
+    );
+  if (!match) return;
+  const [, owner, repo, numberText] = match;
+  if (
+    !owner ||
+    !repo ||
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..'
+  ) {
+    return;
+  }
+  const number = Number(numberText);
+  if (!Number.isSafeInteger(number) || number < 1 || number !== pr.number) {
+    return;
+  }
+  const host = canonicalPrHost(parsed.host);
+  const path = `/${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  return {
+    url: `https://${host}${path}/pull/${number}`,
+    repoSlug: `${host}${path}`,
+  };
 }
 
 /**
@@ -76,6 +243,7 @@ interface StackEdge {
 }
 
 export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
+  if (typeof url !== 'string') return '';
   const match =
     /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([/?#].*)?$/i.exec(
       url.trim(),
@@ -100,15 +268,166 @@ export function prRepoKey(pr: DaemonSessionPrInfo): string | undefined {
   if (parsed.username || parsed.password) return undefined;
   const path = parsed.pathname.replace(/\/+$/, '');
   const match =
-    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/(?:files|commits))?$/i.exec(
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d{0,9})(?:\/(?:files|commits)|\.(?:diff|patch))?$/i.exec(
       path,
     );
   if (!match || Number(match[3]) !== pr.number) return undefined;
-  return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
+  return `${canonicalPrHost(parsed.host)}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`;
 }
 
 function isBranchName(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+function trimmedBranch(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return isBranchName(trimmed) ? trimmed : undefined;
+}
+
+function isActivePrState(pr: DaemonSessionPrInfo): boolean {
+  const state: unknown = pr.state;
+  return state === undefined || state === 'open' || state === 'draft';
+}
+
+function rawDeclarationSnapshotKey(pr: DaemonSessionPrInfo): string {
+  return `${pr.source ?? ''}|${pr.dependsOnPrsUpdatedAt ?? ''}|${
+    pr.dependsOnPrs === undefined ? '' : JSON.stringify(pr.dependsOnPrs)
+  }`;
+}
+
+function sameDeclarationSnapshot(
+  first: DaemonSessionPrInfo,
+  second: DaemonSessionPrInfo,
+): boolean {
+  const firstExact = exactDeclaredDependency(first);
+  const secondExact = exactDeclaredDependency(second);
+  if (firstExact && secondExact) {
+    return (
+      firstExact.ownKey === secondExact.ownKey &&
+      firstExact.refKey === secondExact.refKey
+    );
+  }
+  return rawDeclarationSnapshotKey(first) === rawDeclarationSnapshotKey(second);
+}
+
+function normalizedSnapshotBranch(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed ? trimmed.replace(/^origin\//, '') : '';
+}
+
+function normalizedSnapshotSha(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().toLowerCase();
+  return /^[a-f0-9]{7,64}$/.test(trimmed) ? trimmed : undefined;
+}
+
+export function sameStackPrSnapshot(
+  first: DaemonSessionPrInfo,
+  second: DaemonSessionPrInfo,
+): boolean {
+  if (!first || !second) return false;
+  const firstUrl = prBindingIdentity(first)?.url ?? first.url;
+  const secondUrl = prBindingIdentity(second)?.url ?? second.url;
+  if (
+    first.number !== second.number ||
+    firstUrl !== secondUrl ||
+    first.source !== second.source ||
+    !sameDeclarationSnapshot(first, second) ||
+    (first.state ?? 'open') !== (second.state ?? 'open') ||
+    normalizedSnapshotBranch(first.headRefName) !==
+      normalizedSnapshotBranch(second.headRefName) ||
+    normalizedSnapshotBranch(first.baseRefName) !==
+      normalizedSnapshotBranch(second.baseRefName)
+  ) {
+    return false;
+  }
+  const firstActivity = first.activity;
+  const secondActivity = second.activity;
+  if (!firstActivity && !secondActivity) return true;
+  if (!firstActivity || !secondActivity) return false;
+  const firstSha = normalizedSnapshotSha(firstActivity.headSha);
+  const secondSha = normalizedSnapshotSha(secondActivity.headSha);
+  const firstRawSha =
+    typeof firstActivity.headSha === 'string'
+      ? firstActivity.headSha.trim().toLowerCase()
+      : '';
+  const secondRawSha =
+    typeof secondActivity.headSha === 'string'
+      ? secondActivity.headSha.trim().toLowerCase()
+      : '';
+  const sameHead =
+    firstSha && secondSha
+      ? firstSha.startsWith(secondSha) || secondSha.startsWith(firstSha)
+      : firstSha === undefined && secondSha === undefined
+        ? firstRawSha === secondRawSha
+        : false;
+  return (
+    sameHead &&
+    firstActivity.checks === secondActivity.checks &&
+    firstActivity.reviewDecision === secondActivity.reviewDecision &&
+    firstActivity.mergeable === secondActivity.mergeable
+  );
+}
+
+export function hasConflictingStackSnapshots(
+  snapshots: readonly DaemonSessionPrInfo[],
+): boolean {
+  for (let i = 0; i < snapshots.length; i += 1) {
+    for (let j = i + 1; j < snapshots.length; j += 1) {
+      if (!sameStackPrSnapshot(snapshots[i]!, snapshots[j]!)) return true;
+    }
+  }
+  return false;
+}
+
+function hasConflictingDeliverySnapshots(
+  session: DaemonSessionSummary,
+): boolean {
+  const byIdentity = new Map<string, DaemonSessionPrInfo[]>();
+  for (const pr of sessionPrs(session).filter(isDelivery)) {
+    const key = prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+    const list = byIdentity.get(key) ?? [];
+    list.push(pr);
+    byIdentity.set(key, list);
+  }
+  for (const list of byIdentity.values()) {
+    if (hasConflictingStackSnapshots(list)) return true;
+  }
+  return false;
+}
+
+function explicitDeclarationPlan(session: DaemonSessionSummary): {
+  suppressBranch: boolean;
+  validPrs: DaemonSessionPrInfo[];
+} {
+  if (hasConflictingDeliverySnapshots(session)) {
+    return { suppressBranch: true, validPrs: [] };
+  }
+  const declaring = sessionPrs(session).filter(
+    (pr) =>
+      isDelivery(pr) &&
+      (pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined),
+  );
+  if (declaring.length === 0) {
+    return { suppressBranch: false, validPrs: [] };
+  }
+  const active = declaring.filter(isActivePrState);
+  if (active.length > 0) {
+    return {
+      suppressBranch: true,
+      validPrs: active.filter(
+        (pr) => exactDeclaredDependency(pr) !== undefined,
+      ),
+    };
+  }
+  return {
+    suppressBranch: true,
+    validPrs: declaring.filter(
+      (pr) => exactDeclaredDependency(pr) !== undefined,
+    ),
+  };
 }
 
 /**
@@ -126,18 +445,18 @@ function shortBranchName(value: string): string {
  * Both spellings name the same thing, so one index covers every pairing.
  */
 function sessionBranchName(session: DaemonSessionSummary): string | undefined {
-  const worktree = session.worktree?.branch?.trim();
-  if (isBranchName(worktree)) return worktree;
-  const branch = session.branch?.name?.trim();
-  return isBranchName(branch) ? branch : undefined;
+  return (
+    trimmedBranch(session.worktree?.branch) ??
+    trimmedBranch(session.branch?.name)
+  );
 }
 
 /** The branch a session was cut from, worktree isolation or plain branch. */
 function sessionBaseBranch(session: DaemonSessionSummary): string | undefined {
-  const worktree = session.worktree?.baseBranch?.trim();
-  if (isBranchName(worktree)) return worktree;
-  const branch = session.branch?.baseBranch?.trim();
-  return isBranchName(branch) ? branch : undefined;
+  return (
+    trimmedBranch(session.worktree?.baseBranch) ??
+    trimmedBranch(session.branch?.baseBranch)
+  );
 }
 
 /**
@@ -150,13 +469,12 @@ function sessionBaseBranch(session: DaemonSessionSummary): string | undefined {
 function latestPrBaseRef(
   session: DaemonSessionSummary,
 ): { repo: string; base: string } | undefined {
-  const prs = session.prs;
-  if (!prs) return undefined;
+  const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
     if (!isDelivery(pr)) continue;
-    const base = pr.baseRefName?.trim();
-    if (!isBranchName(base)) continue;
+    const base = trimmedBranch(pr.baseRefName);
+    if (!base) continue;
     const repo = prRepoKey(pr);
     if (repo === undefined) return undefined;
     return { repo, base };
@@ -239,10 +557,11 @@ function topologicalOrder(
 export function collectStackCandidates(
   sessions: readonly DaemonSessionSummary[],
 ) {
+  const rows = sessions.filter(isSessionRow);
   // Count all PR owners, but the ID-keyed graph cannot represent a reused ID
   // that belongs to different workspaces.
   const byId = new Map<string, DaemonSessionSummary | undefined>();
-  for (const session of sessions) {
+  for (const session of rows) {
     const id = session.sessionId;
     if (!byId.has(id)) {
       byId.set(id, session);
@@ -267,7 +586,7 @@ export function collectStackCandidates(
     if (!owners) map.set(key, [sessionId]);
     else if (!owners.includes(sessionId)) owners.push(sessionId);
   };
-  for (const session of sessions) {
+  for (const session of rows) {
     const branch = sessionBranchName(session);
     // Trunk is decided on the short name: `origin/HEAD` and any other
     // remote-qualified trunk spelling must be excluded too, or every session
@@ -285,10 +604,10 @@ export function collectStackCandidates(
         session.sessionId,
       );
     }
-    for (const pr of session.prs ?? []) {
+    for (const pr of sessionPrs(session)) {
       if (!isDelivery(pr)) continue;
-      const head = pr.headRefName?.trim();
-      if (!isBranchName(head)) continue;
+      const head = trimmedBranch(pr.headRefName);
+      if (!head) continue;
       const repo = prRepoKey(pr);
       if (repo === undefined) continue;
       index(
@@ -298,11 +617,18 @@ export function collectStackCandidates(
       );
     }
   }
-  for (const session of sessions) {
-    for (const pr of session.prs ?? []) {
+  for (const session of rows) {
+    if (!session.workspaceCwd) continue;
+    for (const pr of sessionPrs(session)) {
       if (!isDelivery(pr)) continue;
-      const key = dependencyKey(session, pr);
-      if (key) index(prOwners, key, session.sessionId);
+      const identity = prBindingIdentity(pr);
+      if (identity) {
+        index(
+          prOwners,
+          `${session.workspaceCwd}\u0000${identity.url}`,
+          session.sessionId,
+        );
+      }
     }
   }
 
@@ -318,41 +644,40 @@ export function collectStackCandidates(
       candidates.set(key, edge);
     }
   };
-  for (const session of sessions) {
+  for (const session of rows) {
     const downstream = session.sessionId;
-    const prBase = latestPrBaseRef(session);
-    if (
-      prBase !== undefined &&
-      !TRUNK_BRANCH_NAMES.has(shortBranchName(prBase.base))
-    ) {
-      for (const upstream of headRefOwners.get(
-        `${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
-      ) ?? []) {
-        offer({ upstream, downstream, source: 'pr-branch' });
-      }
-    }
-    const baseBranch = sessionBaseBranch(session);
-    // No trunk check here: the index above already refuses to own a trunk
-    // branch, so a trunk base can never find an upstream.
-    if (baseBranch !== undefined) {
-      for (const upstream of branchOwners.get(
-        `${session.workspaceCwd ?? ''}\u0000${shortBranchName(baseBranch)}`,
-      ) ?? []) {
-        offer({ upstream, downstream, source: 'worktree-branch' });
-      }
-    }
-    for (const pr of session.prs ?? []) {
+    const declaration = explicitDeclarationPlan(session);
+    if (!declaration.suppressBranch) {
+      const prBase = latestPrBaseRef(session);
       if (
-        !isDelivery(pr) ||
-        !Array.isArray(pr.dependsOnPrs) ||
-        pr.dependsOnPrs.length !== 1 ||
-        !dependencyKey(session, pr)
-      )
-        continue;
-      const key = dependencyKey(session, pr.dependsOnPrs[0]!);
-      const owners = key && prOwners.get(key);
-      if (owners && owners.length === 1)
-        offer({ upstream: owners[0]!, downstream, source: 'explicit' });
+        prBase !== undefined &&
+        !TRUNK_BRANCH_NAMES.has(shortBranchName(prBase.base))
+      ) {
+        for (const upstream of headRefOwners.get(
+          `${prBase.repo}\u0000${shortBranchName(prBase.base)}`,
+        ) ?? []) {
+          offer({ upstream, downstream, source: 'pr-branch' });
+        }
+      }
+      const baseBranch = sessionBaseBranch(session);
+      // No trunk check here: the index above already refuses to own a trunk
+      // branch, so a trunk base can never find an upstream.
+      if (baseBranch !== undefined) {
+        for (const upstream of branchOwners.get(
+          `${session.workspaceCwd ?? ''}\u0000${shortBranchName(baseBranch)}`,
+        ) ?? []) {
+          offer({ upstream, downstream, source: 'worktree-branch' });
+        }
+      }
+    }
+    for (const pr of declaration.validPrs) {
+      if (!isDelivery(pr) || !session.workspaceCwd) continue;
+      const declared = exactDeclaredDependency(pr);
+      if (!declared) continue;
+      const key = `${session.workspaceCwd}\u0000${declared.refKey}`;
+      const owners = prOwners.get(key);
+      if (owners && owners.length === 1 && owners[0] !== downstream)
+        offer({ upstream: owners[0]!, source: 'explicit', downstream });
     }
     for (const upstream of explicitUpstreamIds(session)) {
       // A declared dependency is only a stack edge inside one workspace, the
@@ -380,7 +705,8 @@ export function collectStackCandidates(
 export function deriveSessionStacks(
   sessions: readonly DaemonSessionSummary[],
 ): Map<string, SessionStackInfo> {
-  const { byId, edges } = collectStackCandidates(sessions);
+  const rows = sessions.filter(isSessionRow);
+  const { byId, edges } = collectStackCandidates(rows);
   const upstreamOf = new Map<string, string[]>();
   const downstreamOf = new Map<string, string[]>();
   // Equal-strength edges break ties by session id, not by catalog position:
@@ -427,7 +753,7 @@ export function deriveSessionStacks(
 
   const stacks = new Map<string, SessionStackInfo>();
   const visited = new Set<string>();
-  for (const session of sessions) {
+  for (const session of rows) {
     const start = session.sessionId;
     if (visited.has(start) || !neighbours.has(start)) continue;
     const members: string[] = [];
@@ -448,7 +774,7 @@ export function deriveSessionStacks(
     const memberSet = new Set(members);
     const ordered: string[] = [];
     const orderedIds = new Set<string>();
-    for (const s of sessions) {
+    for (const s of rows) {
       if (!memberSet.has(s.sessionId) || orderedIds.has(s.sessionId)) continue;
       orderedIds.add(s.sessionId);
       ordered.push(s.sessionId);

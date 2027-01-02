@@ -69,6 +69,7 @@ final class JournalResourceWrites {
         String prefix = switch (kind) {
             case InstructionTexts.WORKSPACE_KIND -> "workspace-instructions-";
             case InstructionTexts.USER_KIND -> "user-instructions-";
+            case InstructionTexts.HOST_KIND -> "host-instructions-";
             default -> throw JournalStoreRows.invalid("Unknown instruction resource kind.");
         };
         if (InstructionTexts.requireText(text).isEmpty()) {

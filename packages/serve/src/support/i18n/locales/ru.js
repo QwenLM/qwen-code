@@ -1224,12 +1224,12 @@ export default {
     'Не найдено совпадающих записей автопамяти: {{query}}',
   'Bind a GitHub pull request to this session':
     'Привязать pull request GitHub к этой сессии',
-  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'К этой сессии не привязан ни один PR.',
   'Bound PRs: {{list}}': 'Привязанные PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Не удалось определить PR #{{number}} через gh. Укажите полный URL PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3433,5 +3433,7 @@ export default {
     'Нескольким привязкам соответствует PR #{{number}}; нельзя выбрать цель зависимости.',
   'Failed to update PR dependency: {{message}}':
     'Не удалось обновить зависимость PR: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'Конфликт зависимостей PR. Обновите список с помощью /pr и повторите попытку.',
   'Failed to update PR dependency.': 'Не удалось обновить зависимость PR.',
 };

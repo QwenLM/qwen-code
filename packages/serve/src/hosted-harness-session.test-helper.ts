@@ -27,6 +27,7 @@ import {
 import { resetManagedRuntimeDispatchGatesForTest } from '@qwen-code/qwen-code-core/managed-runtime/managed-runtime-dispatch-gate.js';
 import type { ManagedQueuedUserMessage } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import type { ManagedTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import type {
@@ -219,8 +220,9 @@ const state = vi.hoisted(() => ({
   memory: vi.fn(),
   authorizeLifecycle: vi.fn(async () => undefined),
   authorizeOrdinary: vi.fn(async (_kind?: 'legacy-close') => undefined),
+  delegationsDispatch: vi.fn(),
   /** What the Store answers for a Turn the Harness started, by input. */
-  shellEnvironments: new Map<string, Record<string, string | null>>(),
+  turnSettings: new Map<string, ManagedTurnSettings>(),
   approvalSelections: new Map<
     string,
     { mode: 'default' | 'auto-edit' | 'yolo'; revision: number }
@@ -260,6 +262,7 @@ const state = vi.hoisted(() => ({
       maxRounds?: number;
       textDeltas?: import('./hosted-text-deltas.js').HostedTextDeltaStream;
       workspaceContext?: { read(): string | undefined };
+      hostInstructions?: string;
       modelSelection?: { modelId: string; revision: number };
       modelConfig?: import('./hosted-model-config.js').HostedModelConfigReader;
       memory?: import('./hosted-memory-session.js').HostedMemorySession;
@@ -456,13 +459,14 @@ vi.mock(
         modelConfig: state.modelConfig,
         memory: state.memory,
         authorizeOrdinary: state.authorizeOrdinary,
+        delegationsDispatch: state.delegationsDispatch,
         authorizeLifecycle: state.authorizeLifecycle,
         approvalSelection: async () => {
           state.approvalQueries.push(options.sessionKey.sessionId);
           return state.approvalSelections.get(options.sessionKey.sessionId);
         },
-        shellEnvironment: async (inputId: string) =>
-          state.shellEnvironments.get(inputId),
+        turnSettings: async (inputId: string) =>
+          state.turnSettings.get(inputId) ?? {},
         skillGrants: async () => {
           state.skillGrantQueries.push(options.sessionKey.sessionId);
           return state.skillGrantAuthorizations.get(
@@ -686,7 +690,7 @@ beforeEach(({ task }) => {
     HostedWorkspaceBroker.prototype,
     'resolveCapabilities',
   ).mockResolvedValue();
-  state.shellEnvironments.clear();
+  state.turnSettings.clear();
   state.approvalSelections.clear();
   state.actionParkIdleMs = undefined;
   state.approvalQueries.length = 0;
@@ -1221,6 +1225,7 @@ async function setupHostedTextSession() {
   state.authorizeLifecycle.mockReset();
   state.authorizeLifecycle.mockResolvedValue(undefined);
   state.setLifecycleAuthority.mockReset();
+  state.delegationsDispatch.mockReset();
   state.authorizeOrdinary.mockReset();
   state.authorizeOrdinary.mockResolvedValue(undefined);
   state.model.mockReset();

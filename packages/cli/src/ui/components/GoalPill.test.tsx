@@ -109,7 +109,7 @@ describe('GoalPill', () => {
       '○\uFE0E /goal checking',
     ],
     ['paused', snapshot('paused'), '! /goal paused'],
-    ['blocked', snapshot('blocked'), '✖\uFE0E /goal blocked'],
+    ['blocked', snapshot('blocked'), '× /goal blocked'],
     ['usage limited', snapshot('usage_limited'), '! /goal usage limited'],
     ['complete', snapshot('complete'), ''],
   ])('renders accessible lifecycle text for %s', (_name, value, expected) => {

@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.evidenceUnavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isDetachedCapture;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.notFound;
@@ -515,7 +516,8 @@ final class RuntimeExecutionReconciler {
         Map<String, Object> result = status.result();
         // A worker's settled envelope only identifies local bytes. Only a
         // durable Broker publication or a no-start receipt can settle this lane.
-        if (drainProofLane && !externalShellNoStartAnswer(result)) {
+        // The start of a background process has no output of its own.
+        if (drainProofLane && !externalShellNoStartAnswer(result) && !isDetachedCapture(result)) {
             if (takeover) {
                 return new ExecutionReconciliation(unknown,
                         ExecutionReconciliation.Outcome.UNRESOLVED, null);

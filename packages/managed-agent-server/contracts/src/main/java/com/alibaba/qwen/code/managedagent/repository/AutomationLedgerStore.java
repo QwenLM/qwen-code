@@ -6,7 +6,9 @@ import org.apache.commons.codec.digest.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 public interface AutomationLedgerStore {
     public static final String STATE_LIVE = "live";
@@ -39,7 +41,7 @@ public interface AutomationLedgerStore {
             String definitionDigest, String goal, String cron, String timezone,
             String sessionMode, String overlap, String catchUp,
             Long catchUpLimit, boolean enabled, String state,
-            String blockedReason, long armedAt, Long watermarkSlot,
+            String blockedReason, long armedAt, Long nextFireAt, Long watermarkSlot,
             String leaseOwner, Long leaseUntil, long fence, long createdAt,
             long updatedAt, String gate, String gateLastOutcome,
             Long gateLastAt, int gateQuietSinceDelivery, int gateFailures,
@@ -105,6 +107,20 @@ public interface AutomationLedgerStore {
 
     public List<ScheduleRow> findArmed(int limit);
 
+    default List<ScheduleRow> findArmed(long now, int limit) {
+        return findArmed(now, limit, Set.of(), Set.of(), false, null);
+    }
+
+    public record DueCursor(long at, String scheduleId, String tenantId) {}
+
+    public record DeliveryBacklog(long pending, long oldestCreatedAt,
+            long readyPressure, Map<String, Long> byTenant) {}
+
+    List<ScheduleRow> findArmed(long now, int limit, Set<String> excludedKeys,
+            Set<String> saturatedTenants, boolean initializeFirst, DueCursor after);
+
+    DeliveryBacklog deliveryBacklog(long now, long capacity);
+
     public List<ScheduleRow> findFiringSchedules(long now, int limit);
 
     public long claim(String tenantId, String scheduleId, String owner,
@@ -116,8 +132,11 @@ public interface AutomationLedgerStore {
     public boolean advanceWatermark(String tenantId, String scheduleId,
             String owner, long fence, long slot, long now);
 
-    public void block(String tenantId, String scheduleId, String owner,
-            long fence, String reason, long now);
+    boolean advanceWatermark(String tenantId, String scheduleId, String owner,
+            long fence, long revision, long slot, long nextFireAt, long now);
+
+    void block(String tenantId, String scheduleId, String owner, long fence,
+            long revision, String reason, long now);
 
     public void retire(String tenantId, String scheduleId, long now);
 

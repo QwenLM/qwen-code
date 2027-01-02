@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.DisabledSkillsStore.SessionDisabledSkills;
+import com.alibaba.qwen.code.managedagent.contracts.session.HostInstructionsStore.SessionInstructions;
 import com.alibaba.qwen.code.managedagent.contracts.session.ShellEnvironmentStore.SessionEnvironment;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -10,6 +12,8 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.CreateSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.ExternalReattachResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicContextCompressionOperation;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicDisabledSkills;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicHostInstructions;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
@@ -20,6 +24,8 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.RecoveryRecheckRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.SessionEventRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.SessionRecovery;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.UpdateDisabledSkillsRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.UpdateHostInstructionsRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.UpdateSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.UpdateShellEnvironmentRequest;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
@@ -32,6 +38,8 @@ import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.SessionMut
 import com.alibaba.qwen.code.managedagent.session.ManagedEventStreamService;
 import com.alibaba.qwen.code.managedagent.session.ManagedTaskCancelService;
 import com.alibaba.qwen.code.managedagent.session.ManagedTaskService;
+import com.alibaba.qwen.code.managedagent.session.SessionDisabledSkillsService;
+import com.alibaba.qwen.code.managedagent.session.SessionHostInstructionsService;
 import com.alibaba.qwen.code.managedagent.session.SessionLifecycleService;
 import com.alibaba.qwen.code.managedagent.session.SessionRecoveryService;
 import com.alibaba.qwen.code.managedagent.session.SessionShellEnvironmentService;
@@ -70,10 +78,22 @@ public class PublicAgentController {
     private ContextCompressionService compressions;
     private ExternalOwnerRecoveryService externalOwnerRecovery;
     private SessionShellEnvironmentService shellEnvironments;
+    private SessionHostInstructionsService hostInstructions;
+    private SessionDisabledSkillsService disabledSkills;
 
     @Autowired
     void setShellEnvironments(SessionShellEnvironmentService shellEnvironments) {
         this.shellEnvironments = shellEnvironments;
+    }
+
+    @Autowired
+    void setHostInstructions(SessionHostInstructionsService hostInstructions) {
+        this.hostInstructions = hostInstructions;
+    }
+
+    @Autowired
+    void setDisabledSkills(SessionDisabledSkillsService disabledSkills) {
+        this.disabledSkills = disabledSkills;
     }
 
     @Autowired(required = false)
@@ -141,13 +161,15 @@ public class PublicAgentController {
                         idempotencyKey, request.agentId(),
                         request.agentRevision(), null, request.metadata(),
                         request.input(), SessionModelConfig.parse(request.modelConfig()),
-                        request.memoryStoreId(), request.askUserQuestionEnabled())
+                        request.memoryStoreId(), request.askUserQuestionEnabled(), request.additionalInstructions(),
+                        request.disabledSkills())
                 : service.createWorkspaceSession(tenant.tenantId(), tenant.requireActorId(), idempotencyKey,
                         request.agentId(), request.agentRevision(), null, request.metadata(), request.input(),
                         selection, null, null, request.skills(), null, request.extensionPins(), worktree,
                         SessionModelConfig.parse(request.modelConfig()),
                         request.memoryStoreId(), request.toolProfile(), null, null,
-                        request.askUserQuestionEnabled(), request.environment());
+                        request.askUserQuestionEnabled(), request.environment(), request.additionalInstructions(),
+                        request.disabledSkills());
         PublicSession session = service.getPublicSession(tenant.tenantId(),
                 tenant.actorId(), admission.sessionId());
         return ResponseEntity.status(HttpStatus.ACCEPTED)
@@ -192,6 +214,48 @@ public class PublicAgentController {
             SessionEnvironment environment) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new PublicShellEnvironment(
                 "agent.session.environment", sessionId, environment.revision(), environment.values()));
+    }
+
+    @GetMapping("/{sessionId}/instructions")
+    public ResponseEntity<PublicHostInstructions> hostInstructions(TenantContext tenant,
+            @PathVariable String sessionId) {
+        return hostInstructions(sessionId, hostInstructions.get(tenant.tenantId(), tenant.actorId(), sessionId));
+    }
+
+    @PutMapping("/{sessionId}/instructions")
+    public ResponseEntity<PublicHostInstructions> replaceHostInstructions(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody UpdateHostInstructionsRequest request) {
+        return hostInstructions(sessionId, hostInstructions.replace(tenant.tenantId(), tenant.requireActorId(),
+                sessionId, idempotencyKey, request.expectedRevision(), request.additionalInstructions()));
+    }
+
+    private static ResponseEntity<PublicHostInstructions> hostInstructions(String sessionId,
+            SessionInstructions instructions) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new PublicHostInstructions(
+                "agent.session.instructions", sessionId, instructions.revision(), instructions.text()));
+    }
+
+    @GetMapping("/{sessionId}/disabled-skills")
+    public ResponseEntity<PublicDisabledSkills> disabledSkills(TenantContext tenant,
+            @PathVariable String sessionId) {
+        return disabledSkills(sessionId, disabledSkills.get(tenant.tenantId(), tenant.actorId(), sessionId));
+    }
+
+    @PutMapping("/{sessionId}/disabled-skills")
+    public ResponseEntity<PublicDisabledSkills> replaceDisabledSkills(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody UpdateDisabledSkillsRequest request) {
+        return disabledSkills(sessionId, disabledSkills.replace(tenant.tenantId(), tenant.requireActorId(),
+                sessionId, idempotencyKey, request.expectedRevision(), request.disabledSkills()));
+    }
+
+    private static ResponseEntity<PublicDisabledSkills> disabledSkills(String sessionId,
+            SessionDisabledSkills skills) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new PublicDisabledSkills(
+                "agent.session.disabled_skills", sessionId, skills.revision(), skills.names()));
     }
 
     @GetMapping("/{sessionId}/recovery")
@@ -300,10 +364,17 @@ public class PublicAgentController {
         CommandAdmission admission;
         if ("agent.session.input.message".equals(request.type())) {
             admission = service.submitTurn(tenant.tenantId(), tenant.actorId(),
-                    idempotencyKey, sessionId, request.input(), request.environment());
+                    idempotencyKey, sessionId, request.input(), request.environment(), request.additionalInstructions(),
+                    request.disabledSkills());
         } else if (request.environment() != null) {
             throw new ManagedAgentException(400, "invalid_request",
                     "Only an input message accepts Shell environment variables.");
+        } else if (request.additionalInstructions() != null) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    "Only an input message accepts additional instructions.");
+        } else if (request.disabledSkills() != null) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    "Only an input message accepts disabled Skills.");
         } else if ("agent.session.cancel".equals(request.type())) {
             if (request.turnId() == null || request.turnId().isBlank()) {
                 throw new ManagedAgentException(400,

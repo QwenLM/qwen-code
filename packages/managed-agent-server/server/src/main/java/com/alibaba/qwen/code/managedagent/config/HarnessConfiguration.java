@@ -22,6 +22,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.binder.MeterBinder;
 import org.springframework.beans.factory.ObjectProvider;
@@ -56,6 +57,7 @@ public class HarnessConfiguration {
             JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
             HarnessRequestStore requests,
             JdbcManagedSessionSkills skills, JdbcManagedSessionInstructions instructions,
+            SessionDelegationStore delegations,
             @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             JdbcManagedExtensionRecordStore extensionRecords, ObjectProvider<ToolPublicationObjectStore> objects,
             ObjectProvider<ManagedTracer> tracerProvider,
@@ -67,6 +69,7 @@ public class HarnessConfiguration {
                             actions, definitions, resources, ssh);
                     connector.configureExtensionResources(extensionRecords, json);
                     connector.configureSessionInstructions(instructions);
+                    connector.configureSessionDelegations(delegations);
                     return connector;
                 }, skills);
         pooled.configureTracer(tracerProvider.getIfAvailable(() -> ManagedTracer.NOOP));

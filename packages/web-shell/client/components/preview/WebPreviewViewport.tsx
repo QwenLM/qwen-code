@@ -95,9 +95,10 @@ export function WebPreviewViewport({
   const [draftWidth, setDraftWidth] = useState(
     fixed?.width === undefined ? '' : String(fixed.width),
   );
+  const [popoverOpen, setPopoverOpen] = useState(false);
   useEffect(() => {
     setDraftWidth(fixed?.width === undefined ? '' : String(fixed.width));
-  }, [fixed?.width]);
+  }, [fixed?.width, fixed?.height, fixed?.zoom]);
   return (
     <>
       {(['desktop', 'mobile'] as const).map((mode) => {
@@ -114,14 +115,19 @@ export function WebPreviewViewport({
             aria-pressed={selected}
             title={t(`webPreview.${mode}`)}
             aria-label={t(`webPreview.${mode}`)}
-            onClick={() => onChange(mode)}
+            onClick={() => {
+              setDraftWidth(mode === 'desktop' ? '' : '390');
+              onChange(mode);
+            }}
           >
             {mode === 'desktop' ? <MonitorIcon /> : <SmartphoneIcon />}
           </Button>
         );
       })}
       <Popover
+        open={popoverOpen}
         onOpenChange={(open) => {
+          setPopoverOpen(open);
           if (open) {
             setDraftWidth(
               fixed?.width === undefined ? '' : String(fixed.width),
@@ -144,83 +150,94 @@ export function WebPreviewViewport({
             <ChevronDownIcon />
           </Button>
         </PopoverTrigger>
-        <PopoverContent
-          aria-label={text.viewport}
-          collisionPadding={8}
-          className="max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-auto"
-        >
-          <div className="grid grid-cols-3 gap-1">
-            {presets.map(([width, height]) => {
-              const selected =
-                fixed?.width === width && fixed.height === height;
-              return (
-                <Button
-                  key={width}
-                  size="sm"
-                  variant={selected ? 'secondary' : 'outline'}
-                  aria-pressed={selected}
-                  onClick={() => onChange({ width, height, zoom })}
-                >
-                  {width} px
-                </Button>
-              );
-            })}
-          </div>
-          <form
-            className="flex items-end gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const width = Number(
-                new FormData(event.currentTarget).get('width'),
-              );
-              onChange({ width, height: fixed?.height ?? 900, zoom });
-            }}
+        {/* Unmount on close so a closing Radix layer cannot consume the next Escape. */}
+        {popoverOpen && (
+          <PopoverContent
+            aria-label={text.viewport}
+            collisionPadding={8}
+            className="max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-auto"
           >
-            <label className="min-w-0 flex-1">
-              {text.width}
-              <Input
-                name="width"
-                type="number"
-                required
-                min={MIN_DIMENSION}
-                max={MAX_DIMENSION}
-                placeholder={`${MIN_DIMENSION}–${MAX_DIMENSION}`}
-                value={draftWidth}
-                onChange={(event) => setDraftWidth(event.target.value)}
-              />
-            </label>
-            <Button type="submit" size="sm">
-              {text.apply}
-            </Button>
-          </form>
-          <div className="flex flex-wrap gap-1">
-            <fieldset disabled={!fixed} className="flex flex-wrap gap-1">
-              <legend>{text.zoom}</legend>
-              {(['fit', 50, 75, 100] as const).map((value) => (
-                <Button
-                  key={value}
-                  size="sm"
-                  variant={fixed && zoom === value ? 'secondary' : 'outline'}
-                  aria-pressed={!!fixed && zoom === value}
-                  onClick={() => fixed && onChange({ ...fixed, zoom: value })}
-                >
-                  {value === 'fit' ? text.fit : `${value}%`}
-                </Button>
-              ))}
-            </fieldset>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={!fixed}
-              onClick={() =>
-                fixed &&
-                onChange({ width: fixed.height, height: fixed.width, zoom })
-              }
+            <div className="grid grid-cols-3 gap-1">
+              {presets.map(([width, height]) => {
+                const selected =
+                  fixed?.width === width && fixed.height === height;
+                return (
+                  <Button
+                    key={width}
+                    size="sm"
+                    variant={selected ? 'secondary' : 'outline'}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setDraftWidth(String(width));
+                      onChange({ width, height, zoom });
+                    }}
+                  >
+                    {width} px
+                  </Button>
+                );
+              })}
+            </div>
+            <form
+              className="flex items-end gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const width = Number(
+                  new FormData(event.currentTarget).get('width'),
+                );
+                onChange({ width, height: fixed?.height ?? 900, zoom });
+              }}
             >
-              {text.rotate}
-            </Button>
-          </div>
-        </PopoverContent>
+              <label className="min-w-0 flex-1">
+                {text.width}
+                <Input
+                  name="width"
+                  type="number"
+                  required
+                  min={MIN_DIMENSION}
+                  max={MAX_DIMENSION}
+                  placeholder={`${MIN_DIMENSION}–${MAX_DIMENSION}`}
+                  value={draftWidth}
+                  onChange={(event) => setDraftWidth(event.target.value)}
+                />
+              </label>
+              <Button type="submit" size="sm">
+                {text.apply}
+              </Button>
+            </form>
+            <div className="flex flex-wrap gap-1">
+              <fieldset disabled={!fixed} className="flex flex-wrap gap-1">
+                <legend>{text.zoom}</legend>
+                {(['fit', 50, 75, 100] as const).map((value) => (
+                  <Button
+                    key={value}
+                    size="sm"
+                    variant={fixed && zoom === value ? 'secondary' : 'outline'}
+                    aria-pressed={!!fixed && zoom === value}
+                    onClick={() => {
+                      if (!fixed) return;
+                      setDraftWidth(String(fixed.width));
+                      onChange({ ...fixed, zoom: value });
+                    }}
+                  >
+                    {value === 'fit' ? text.fit : `${value}%`}
+                  </Button>
+                ))}
+              </fieldset>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!fixed}
+                onClick={() => {
+                  if (!fixed) return;
+                  setDraftWidth(String(fixed.height));
+                  onChange({ width: fixed.height, height: fixed.width, zoom });
+                }}
+              >
+                {text.rotate}
+              </Button>
+            </div>
+          </PopoverContent>
+        )}
       </Popover>
     </>
   );

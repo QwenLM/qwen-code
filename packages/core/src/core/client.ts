@@ -1032,6 +1032,7 @@ export class LlmClient {
       for (const event of restoreRuntime.uiTelemetryEvents) {
         uiTelemetryService.addReplayedEvent(event, sessionId);
       }
+      await this.config.restoreSessionImages?.(restoreRuntime.apiHistory);
       this.seedRecentCompletedToolNamesFromHistory(restoreRuntime.apiHistory);
       await this.startChat(
         restoreRuntime.apiHistory,
@@ -1062,6 +1063,7 @@ export class LlmClient {
         resumedSessionData.conversation,
       );
       const resumedHistory = restored.apiHistory;
+      await this.config.restoreSessionImages?.(resumedHistory);
       this.seedRecentCompletedToolNamesFromHistory(resumedHistory);
       await this.startChat(
         resumedHistory,

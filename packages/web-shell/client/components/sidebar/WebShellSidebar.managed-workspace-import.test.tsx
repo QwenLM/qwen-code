@@ -390,4 +390,28 @@ describe('WebShellSidebar managed workspace import wiring', () => {
     await act(async () => click(menuItem!));
     expect(openInManaged).toHaveBeenCalledWith('/tmp/project');
   });
+
+  it('clears a matching managed workspace filter when notified of removal', async () => {
+    window.localStorage.setItem(
+      `web-shell:workspace-filter:${window.location.origin}`,
+      'managed:ws-a',
+    );
+    let latest: ManagedSidebarHostFilters | undefined;
+    renderSidebar({
+      managedWorkspaces: <nav />,
+      managedSidebarSnapshot: {
+        workspaces: [{ workspaceId: 'ws-a', label: 'alpha' }],
+        searchCandidates: [],
+      },
+      onManagedHostFiltersChange: (filters) => {
+        latest = filters;
+      },
+    });
+    await act(async () => {});
+    expect(latest?.workspaceFilter).toBe('managed:ws-a');
+    await act(async () => latest?.onWorkspaceRemoved?.('ws-other'));
+    expect(latest?.workspaceFilter).toBe('managed:ws-a');
+    await act(async () => latest?.onWorkspaceRemoved?.('ws-a'));
+    expect(latest?.workspaceFilter).toBe('all');
+  });
 });

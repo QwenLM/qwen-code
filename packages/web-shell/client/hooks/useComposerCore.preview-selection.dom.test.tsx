@@ -33,14 +33,23 @@ const previewTag = {
 
 let latest: UseComposerCoreReturn;
 
-async function mount(options: { shellModeEnabled?: boolean } = {}) {
+async function mount(
+  options: {
+    coarse?: boolean;
+    persistFileReferences?: boolean;
+    shellModeEnabled?: boolean;
+    commands?: Array<{ name: string; description: string }>;
+  } = {},
+) {
   const onSubmit = vi.fn();
   const notices: Array<{ tone: 'warning' | 'error'; message: string }> = [];
   const mounted = await mountComposerHarness({
-    coarse: false,
+    coarse: options.coarse ?? false,
+    persistFileReferences: options.persistFileReferences,
     sessionId: 'session-a',
     atWorkspaceCwd: workspace,
     shellModeEnabled: options.shellModeEnabled,
+    commands: options.commands,
     onSubmit,
     onImageIngestionNotice: (tone, message) => notices.push({ tone, message }),
     onComposer: (composer) => {
@@ -48,6 +57,23 @@ async function mount(options: { shellModeEnabled?: boolean } = {}) {
     },
   });
   return { ...mounted, onSubmit, notices };
+}
+
+function restoredPreviewBlock(block: string) {
+  return {
+    type: 'reference' as const,
+    start: 0,
+    end: block.length,
+    text: block,
+    reference: {
+      id: 'preview:cta',
+      kind: 'preview-selection',
+      label: '<button> Save changes',
+      value: '#save',
+      serialized: block,
+      removable: true,
+    },
+  } as never;
 }
 
 function pressHistoryKey(container: HTMLElement, key: 'ArrowUp' | 'ArrowDown') {
@@ -80,7 +106,9 @@ it('preserves preview-selection tags through ArrowUp recall and blocks recalled 
     getPromptHistoryStorageKey(workspace),
     JSON.stringify(['/model']),
   );
-  const { container, onSubmit, notices } = await mount();
+  const { container, onSubmit, notices } = await mount({
+    commands: [{ name: 'model', description: 'Model' }],
+  });
   act(() => {
     latest.setText('Make it green');
     latest.addTags([previewTag], { placement: 'top' });
@@ -106,7 +134,9 @@ it('preserves preview-selection tags when history search recalls a slash command
     getPromptHistoryStorageKey(workspace),
     JSON.stringify(['/model --fast']),
   );
-  const { onSubmit, notices } = await mount();
+  const { onSubmit, notices } = await mount({
+    commands: [{ name: 'model', description: 'Model' }],
+  });
   act(() => {
     latest.setText('Make it green');
     latest.addTags([previewTag], { placement: 'top' });
@@ -163,6 +193,68 @@ it('does not resurrect a preview chip removed while browsing history', async () 
   expect(latest.composerTags).toEqual([]);
 });
 
+it.each(['add', 'remove', 'replace'] as const)(
+  'persists a preview tag change while browsing history without saving the recalled text (%s)',
+  async (change) => {
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspace),
+      JSON.stringify(['Older prompt']),
+    );
+    const file = { id: 'file:notes', kind: 'file' as const, value: 'notes.md' };
+    const options = { persistFileReferences: true };
+    const { container } = await mount(options);
+    act(() => {
+      latest.setText('Original draft');
+      latest.addTags(change === 'add' ? [file] : [file, previewTag]);
+    });
+    act(() => pressHistoryKey(container, 'ArrowUp'));
+    expect(latest.getText()).toBe('Older prompt');
+    const updated = {
+      ...previewTag,
+      serialized: '[Web Preview Element]\n#save v2',
+    };
+    act(() => {
+      if (change === 'remove') latest.removeTopTag(previewTag.id);
+      else latest.addTags([updated]);
+    });
+    expect(latest.composerTags).toEqual(change === 'remove' ? [] : [updated]);
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    unmountComposerMount();
+    await mount(options);
+    expect(latest.getText()).toBe('Original draft');
+    expect(latest.composerTags).toEqual(
+      change === 'remove' ? [file] : [file, updated],
+    );
+  },
+);
+
+it.each([false, true])(
+  'saves the edited message when a preview request is appended during history recall (coarse=%s)',
+  async (coarse) => {
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspace),
+      JSON.stringify(['Older prompt']),
+    );
+    const { container } = await mount({ coarse });
+    act(() => latest.setText('Original draft'));
+    act(() => {
+      if (coarse) latest.pressEditingKey('up');
+      else pressHistoryKey(container, 'ArrowUp');
+    });
+    expect(latest.getText()).toBe('Older prompt');
+    act(() => {
+      latest.addTags([previewTag]);
+      latest.insertText('\nMake it green', { position: 'end' });
+    });
+    expect(latest.getText()).toBe('Older prompt\nMake it green');
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    unmountComposerMount();
+    await mount({ coarse });
+    expect(latest.getText()).toBe('Older prompt\nMake it green');
+    expect(latest.composerTags).toEqual([previewTag]);
+  },
+);
+
 it('keeps serialized preview blocks out of prompt history', async () => {
   const { onSubmit } = await mount();
   act(() => {
@@ -178,32 +270,101 @@ it('keeps serialized preview blocks out of prompt history', async () => {
   expect(stored.join('\n')).not.toContain('[Web Preview Element]');
 });
 
-it('blocks shell commands when a preview selection is restored as an annotation', async () => {
+it('blocks shell commands when a preview selection is restored as an annotation only', async () => {
   const { onSubmit, notices } = await mount({ shellModeEnabled: true });
-  const block = '[Web Preview Element]\n#save\n';
+  const text = 'selected preview element';
   act(() => {
-    latest.setText(block);
-    latest.handle.restoreInputAnnotations?.([
-      {
-        type: 'reference',
-        start: 0,
-        end: block.length,
-        text: block,
-        reference: {
-          id: 'preview:cta',
-          kind: 'preview-selection',
-          label: '<button> Save changes',
-          value: '#save',
-          serialized: block,
-          removable: true,
-        },
-      } as never,
-    ]);
+    latest.setText(text);
+    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(text)]);
     latest.setShellMode(true);
   });
   act(() => latest.submitText());
   expect(onSubmit).not.toHaveBeenCalled();
-  expect(latest.getText()).toContain('[Web Preview Element]');
+  expect(latest.getText()).toBe(text);
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+});
+
+it('blocks a plain-text preview block in shell mode after its annotation is edited away', async () => {
+  const { onSubmit, notices } = await mount({ shellModeEnabled: true });
+  const block =
+    '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32';
+  const text = `${block}\n\nMake it green`;
+  act(() => {
+    latest.setText(text);
+    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(block)]);
+  });
+  act(() => latest.setText(text.replace('#save', '#savf')));
+  act(() => latest.setShellMode(true));
+  act(() => latest.submitText());
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+});
+
+it('blocks a preview snapshot in shell mode when the marker line itself is edited', async () => {
+  const { onSubmit, notices } = await mount({ shellModeEnabled: true });
+  const block =
+    '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32';
+  const text = `${block}\n\nMake it green`;
+  act(() => {
+    latest.setText(text);
+    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(block)]);
+  });
+  act(() =>
+    latest.setText(
+      text.replace('[Web Preview Element]', '[Web Preview Elemen]'),
+    ),
+  );
+  act(() => latest.setShellMode(true));
+  act(() => latest.submitText());
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+});
+
+it('preserves quoted preview-format prose in prompt history without selection evidence', async () => {
+  const { onSubmit } = await mount();
+  const text =
+    'Bug report: the composer keeps this block as plain text.\n\n[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32\n\nWhy is it stripped?';
+  act(() => latest.setText(text));
+  act(() => latest.submitText());
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  const stored = JSON.parse(
+    localStorage.getItem(getPromptHistoryStorageKey(workspace)) ?? '[]',
+  );
+  expect(stored).toContain(text);
+  expect(stored.join('\n')).toContain('[Web Preview Element]');
+});
+
+it('allows ordinary slash-prefixed messages but blocks real slash commands with preview tags', async () => {
+  const { onSubmit, notices } = await mount({
+    commands: [{ name: 'model', description: 'Model' }],
+  });
+  act(() => {
+    latest.setText('/api/login returns 401 in production');
+    latest.addTags([previewTag], { placement: 'top' });
+  });
+  act(() => latest.submitText());
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit.mock.calls[0]![0]).toContain(
+    '/api/login returns 401 in production',
+  );
+  act(() => {
+    latest.setText('/model');
+    latest.addTags([previewTag], { placement: 'top' });
+  });
+  act(() => latest.submitText());
+  expect(onSubmit).toHaveBeenCalledTimes(1);
   expect(
     notices.some(({ message }) =>
       message.includes('Preview elements require a regular message draft'),

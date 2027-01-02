@@ -97,8 +97,9 @@ import {
 import { buildWakeRepaint } from './utils/terminal-resize-reflow.js';
 import { loadLowlight } from './utils/lowlightLoader.js';
 import {
-  getStickyTodos,
+  getHistoryStickyTodos,
   getStickyTodosRenderKey,
+  hasPendingTodoSnapshot,
 } from './utils/todoSnapshot.js';
 import type { TodoItem } from './components/TodoDisplay.js';
 import { loadHierarchicalMemory } from '../config/config.js';
@@ -230,7 +231,10 @@ import {
   type QueuedUserSubmission,
   type UseMessageQueueReturn,
 } from './hooks/useMessageQueue.js';
-import { useAutoAcceptIndicator } from './hooks/useAutoAcceptIndicator.js';
+import {
+  cycleApprovalModeOnce,
+  useAutoAcceptIndicator,
+} from './hooks/useAutoAcceptIndicator.js';
 import { useSessionStats } from './contexts/SessionContext.js';
 import { useGitBranchName } from './hooks/useGitBranchName.js';
 import { useWorktreeSession } from './hooks/useWorktreeSession.js';
@@ -2845,6 +2849,15 @@ export const AppContainer = (props: AppContainerProps) => {
     disabled: agentViewState.activeView !== 'main',
   });
 
+  const cycleApprovalMode = useCallback(() => {
+    cycleApprovalModeOnce({
+      config,
+      settings,
+      addItem: historyManager.addItem,
+      onApprovalModeChange: handleApprovalModeChange,
+    });
+  }, [config, settings, historyManager.addItem, handleApprovalModeChange]);
+
   const getActiveGoalTarget = useCallback(
     () => activeGoalTarget(config),
     [config],
@@ -3821,9 +3834,14 @@ export const AppContainer = (props: AppContainerProps) => {
     () => [...pendingSlashCommandHistoryItems, ...pendingLlmHistoryItems],
     [pendingSlashCommandHistoryItems, pendingLlmHistoryItems],
   );
+  const historyStickyTodos = useMemo(
+    () => getHistoryStickyTodos(historyManager.history),
+    [historyManager.history],
+  );
   const rawStickyTodos = useMemo(
-    () => getStickyTodos(historyManager.history, pendingHistoryItems),
-    [historyManager.history, pendingHistoryItems],
+    () =>
+      hasPendingTodoSnapshot(pendingHistoryItems) ? null : historyStickyTodos,
+    [historyStickyTodos, pendingHistoryItems],
   );
   const stickyTodos = useStableStickyTodos(rawStickyTodos);
   const hasExecutingTool = isToolExecuting(pendingHistoryItems);
@@ -5747,6 +5765,7 @@ export const AppContainer = (props: AppContainerProps) => {
       handleThemeSelect,
       handleThemeHighlight,
       handleApprovalModeSelect,
+      cycleApprovalMode,
       handleEffortSelect,
       handleOutputStyleSelect,
       auth: authActions,
@@ -5846,6 +5865,7 @@ export const AppContainer = (props: AppContainerProps) => {
       handleThemeSelect,
       handleThemeHighlight,
       handleApprovalModeSelect,
+      cycleApprovalMode,
       handleEffortSelect,
       handleOutputStyleSelect,
       authActions,

@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedLocalResources;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
@@ -56,6 +57,37 @@ public class ManagedLocalResourcesController {
             }
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("items", items));
+    }
+
+    boolean supportsPersonalFilesDrain() {
+        return broker != null && !tenantId.isBlank();
+    }
+
+    @PostMapping("/drain-personal-files")
+    public ResponseEntity<Map<String, Boolean>> drainPersonalFiles(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody Map<String, Object> body) {
+        authenticate(authorization);
+        if (body.size() != 3 || !(body.get("storageId") instanceof String storage) || storage.isBlank()
+                || !(body.get("leaseId") instanceof String lease) || lease.isBlank()
+                || !(body.get("runtimeInstanceId") instanceof String runtime) || runtime.isBlank()) {
+            throw new ManagedAgentException(400, "invalid_resources", "Expected a personal worker lease identity.");
+        }
+        try {
+            boolean released = broker != null && broker.drainPersonalFiles(tenantId, storage, lease, runtime)
+                    .toCompletableFuture().get(8, TimeUnit.SECONDS);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("released", released));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new ManagedAgentException(503, "personal_drain_interrupted", "Personal worker drain was interrupted.");
+        } catch (TimeoutException timeout) {
+            throw new ManagedAgentException(504, "personal_drain_timeout", "Personal worker drain timed out.");
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof RuntimeBrokerException cause) {
+                throw cause;
+            }
+            throw new ManagedAgentException(503, "personal_drain_failed", "Personal worker drain failed.", failure);
+        }
     }
 
     @PostMapping("/release")

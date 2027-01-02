@@ -616,6 +616,8 @@ public class SurfaceAdmissionAcceptanceTest {
                     expectAdmitted(entry, OWNER_RANK);
                 } else if (entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
                         || entry.capabilities().contains(Capability.SESSION_ENVIRONMENT_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_INSTRUCTIONS_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_DISABLED_SKILLS_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)) {
                     expect(entry, OPERATOR, 409, "unsupported_feature");
                     expect(entry, OWNER_RANK, 409, "unsupported_feature");
@@ -628,6 +630,8 @@ public class SurfaceAdmissionAcceptanceTest {
                 boolean actorRequired = entry.capabilities().contains(Capability.MCP_MANAGEMENT)
                         || entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
                         || entry.capabilities().contains(Capability.SESSION_ENVIRONMENT_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_INSTRUCTIONS_REPLACE)
+                        || entry.capabilities().contains(Capability.SESSION_DISABLED_SKILLS_REPLACE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)
                         || entry.capabilities().contains(Capability.USER_MESSAGE_QUERY)
                         || entry.capabilities().contains(Capability.SESSION_RUNTIME_RETRY)
@@ -668,6 +672,16 @@ public class SurfaceAdmissionAcceptanceTest {
                     case WORKSPACE_GIT_INSPECT -> expect(entry, STRANGER, 404, "session_not_found");
                     case WORKSPACE_FILES_UPLOAD_QUERY -> expect(entry, STRANGER, 404, "workspace_upload_not_found");
                     default -> expect(entry, STRANGER, 404, "workspace_not_found");
+                }
+            }
+            case WORKSPACE_OWNER -> {
+                expect(entry, null, 401, "actor_required");
+                if (entry.capabilities().contains(Capability.WORKSPACE_REMOVED_QUERY)) {
+                    var result = JSON.readTree(expect(entry, STRANGER, 200, null)
+                            .getResponse().getContentAsString());
+                    assertThat(result).isEqualTo(JSON.readTree("{\"data\":[]}"));
+                } else {
+                    expect(entry, STRANGER, 404, "workspace_not_found");
                 }
             }
             case WORKSPACE_ALLOCATION -> {
@@ -2154,6 +2168,8 @@ public class SurfaceAdmissionAcceptanceTest {
                     : "{\"sessionId\":\"" + session + "\",\"title\":\"probe\","
                             + "\"idempotencyKey\":\"" + nextKey() + "\"}";
             case SESSION_ENVIRONMENT_REPLACE -> "{\"expected_revision\":0,\"environment\":{}}";
+            case SESSION_DISABLED_SKILLS_REPLACE -> "{\"expected_revision\":0,\"disabled_skills\":[]}";
+            case SESSION_INSTRUCTIONS_REPLACE -> "{\"expected_revision\":0,\"additional_instructions\":\"\"}";
             case SESSION_TERMINAL_TICKET -> "{\"sessionId\":\"" + session
                     + "\",\"terminalId\":\"terminal-probe\"}";
             case SESSION_USER_SHELL -> "{\"sessionId\":\"" + session
@@ -2279,7 +2295,9 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_MODEL_CHANGE -> "{\"sessionId\":\"" + session
                     + "\",\"idempotencyKey\":\"model-change\",\"modelId\":\"model-a\",\"expectedRevision\":0}";
             case WORKSPACE_LIST -> "{}";
-            case WORKSPACE_GET -> "{\"workspaceId\":\"ws\"}";
+            case WORKSPACE_RENAME -> "{\"workspaceId\":\"ws\",\"displayName\":\"Renamed\"}";
+            case WORKSPACE_REMOVED_QUERY -> "{}";
+            case WORKSPACE_GET, WORKSPACE_REMOVE, WORKSPACE_RESTORE -> "{\"workspaceId\":\"ws\"}";
             case RUNTIME_NODE_LIST -> "{}";
             case WORKSPACE_DIRECTORY_CHECK ->
                 "{\"nodeId\":\"node-probe\",\"path\":\"/work/project\"}";

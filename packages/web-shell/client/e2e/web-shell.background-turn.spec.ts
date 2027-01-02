@@ -347,9 +347,13 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
     .toBeGreaterThan(0);
   const row = marker.locator('xpath=ancestor::*[@role="button"][1]');
   const title = row.locator('[data-web-shell-session-title]');
-  const dotBox = await marker.boundingBox();
+  await expect(marker).toHaveText('BG');
+  await expect(
+    row.locator('[data-web-shell-session-status-icon="background"]'),
+  ).toHaveCount(0);
+  const tagBox = await marker.boundingBox();
   const titleBox = await title.boundingBox();
-  expect(dotBox!.x + dotBox!.width).toBeLessThanOrEqual(titleBox!.x);
+  expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(tagBox!.x);
   await expect(marker).toHaveCSS('animation-name', 'none');
   await expect(marker.locator('svg')).toHaveCSS('animation-name', 'none');
   await expect(
@@ -372,6 +376,24 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
     .toBeGreaterThan(0);
   await expect(actions).toHaveCSS('opacity', '0');
   await expect(actions).toHaveCSS('pointer-events', 'none');
+
+  await marker.click();
+  await expect(row).toBeFocused();
+  await page.keyboard.press('Tab');
+  const more = actions.getByRole('button', { name: 'More actions' });
+  await expect(more).toBeFocused();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await expect(actions).toHaveCSS('pointer-events', 'auto');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('menu', { name: 'More actions' })).toBeVisible();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Shift+Tab');
+  await expect(row).toBeFocused();
+  await expect(actions).toHaveCSS('opacity', '0');
+
   await row.locator('[data-web-shell-session-title]').hover();
   await expect(actions).toHaveCSS('opacity', '1');
   await expect
@@ -383,6 +405,18 @@ test('keeps the background task sidebar indicator visible on hover and prioritiz
     path: testInfo.outputPath('background-sidebar-hover.png'),
     fullPage: true,
   });
+
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 700, height: desktop.height });
+  await page.getByRole('button', { name: 'Toggle menu' }).click();
+  await expect(marker).toHaveAttribute(
+    'data-web-shell-session-status-icon',
+    'background',
+  );
+  await marker.hover();
+  await expect(actions).toHaveCSS('opacity', '1');
+  await expect(actions).toHaveCSS('pointer-events', 'auto');
+  await page.setViewportSize(desktop);
 
   hasActivePrompt = true;
   updateSession();

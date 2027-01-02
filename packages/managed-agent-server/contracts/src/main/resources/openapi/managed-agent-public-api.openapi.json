@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.187.0",
+    "version": "1.194.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -1368,6 +1368,179 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PublicShellEnvironment"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/disabled-skills": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionDisabledSkills",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Read the names of the Skills that the host disabled for this Session. Requires read access to the Session. A Session that never had any answers revision 0 and an empty list.",
+        "responses": {
+          "200": {
+            "description": "Current list and revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDisabledSkills"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": ["Public Sessions"],
+        "operationId": "replaceSessionDisabledSkills",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replace the whole list of disabled Skills of this Session. An empty list clears it. Turns that were already admitted keep the list of their admission. A stale expected_revision returns 409 disabled_skills_revision_conflict. Child Sessions, a deployment without qwen.managed-agent.skill-disabling-enabled and an unsupported Hosted Harness return 409 unsupported_feature. No Session event is written.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDisabledSkillsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved list and revision; a replay of the same key returns the original result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicDisabledSkills"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/instructions": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Read the additional instructions that the host supplies to the main conversation of this Session. Requires read access to the Session. A Session that never had any answers revision 0 and an empty text.",
+        "responses": {
+          "200": {
+            "description": "Current text and revision.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicHostInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "put": {
+        "tags": ["Public Sessions"],
+        "operationId": "replaceSessionInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replace the whole text of the additional instructions of this Session. An empty text clears them. Turns that were already admitted keep the text of their admission. A stale expected_revision returns 409 additional_instructions_revision_conflict. A text above 65,536 UTF-8 bytes returns 413 instructions_too_large; it is never truncated. Child Sessions, a deployment without qwen.managed-agent.host-instructions-enabled and an unsupported Hosted Harness return 409 unsupported_feature. No Session event is written.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateHostInstructionsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved text and revision; a replay of the same key returns the original result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicHostInstructions"
                 }
               }
             }
@@ -4683,6 +4856,151 @@
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/Conflict" },
           "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/remove": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellRemoveWorkspace",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Retire an owned Workspace registration without deleting files or Session history. The server rechecks ownership, state and conflicts before removal.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceRemoveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace registration removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceActionResult"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/removed/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellQueryRemovedWorkspaces",
+        "x-qwen-implementation-status": "implemented",
+        "description": "List only the current actor's removed Workspace registrations, optionally filtered by local path. No match returns an empty list.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceRemovedQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Removed Workspace identities without storage paths.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceRemovedQueryResult"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/rename": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellRenameWorkspace",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Change the display name of an owned Workspace without changing its ID or directory.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceRenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Workspace renamed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceActionResult"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/restore": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellRestoreWorkspace",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Explicitly restore an owned, removed registration by its original Workspace ID. A foreign registration is indistinguishable from a missing one.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceRestoreRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Restored Workspace.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WebShellWorkspace" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     },
@@ -9869,6 +10187,102 @@
           }
         }
       },
+      "DisabledSkills": {
+        "type": "array",
+        "maxItems": 128,
+        "x-qwen-max-utf8-bytes": 8192,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[\\p{L}\\p{N}_:.-]+$",
+          "x-qwen-max-utf8-bytes": 128
+        },
+        "description": "Names of Skills that the model and the user cannot use. Each name has at most 128 UTF-8 bytes, and all names together have at most 8,192. A name is matched without regard to case against the Skill's name; the name of an Extension Skill or Extension command, such as data-tools:export, also matches without its Extension prefix. A name that matches nothing is accepted. The server sorts the names and removes duplicates. This controls what the Agent may use; it does not protect the files of a Skill."
+      },
+      "PublicDisabledSkills": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["object", "session_id", "revision", "disabled_skills"],
+        "properties": {
+          "object": {
+            "const": "agent.session.disabled_skills"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "disabled_skills": {
+            "$ref": "#/components/schemas/DisabledSkills"
+          }
+        }
+      },
+      "UpdateDisabledSkillsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expected_revision", "disabled_skills"],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "disabled_skills": {
+            "$ref": "#/components/schemas/DisabledSkills"
+          }
+        }
+      },
+      "HostInstructions": {
+        "type": "string",
+        "maxLength": 65536,
+        "x-qwen-max-utf8-bytes": 65536,
+        "description": "Additional instructions that the host supplies for the main conversation. At most 65,536 UTF-8 bytes of well-formed Unicode without NUL (maxLength is the ASCII/code-point ceiling; multi-byte UTF-8 sequences count toward the 65,536-byte limit and over-limit payloads return 413 instructions_too_large, never truncated). Plain host context, not credentials: the model can repeat it, and callers with read access to the Session can read it."
+      },
+      "PublicHostInstructions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "object",
+          "session_id",
+          "revision",
+          "additional_instructions"
+        ],
+        "properties": {
+          "object": {
+            "const": "agent.session.instructions"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "additional_instructions": {
+            "$ref": "#/components/schemas/HostInstructions"
+          }
+        }
+      },
+      "UpdateHostInstructionsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expected_revision", "additional_instructions"],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "additional_instructions": {
+            "$ref": "#/components/schemas/HostInstructions"
+          }
+        }
+      },
       "ChannelConnectionState": {
         "type": "string",
         "enum": ["connected", "disconnected"],
@@ -10097,6 +10511,14 @@
             "$ref": "#/components/schemas/ShellEnvironment",
             "description": "Optional environment for the Shell children of every Turn of this Session. Requires a bound Workspace with a Shell tool profile and, in the Hosted Harness, shell-environment/1. An empty object is the same as omission. Creation idempotency includes this field."
           },
+          "additional_instructions": {
+            "$ref": "#/components/schemas/HostInstructions",
+            "description": "Optional additional instructions for every Turn of this Session. Needs qwen.managed-agent.host-instructions-enabled and, in the Hosted Harness, host-instructions/1; needs neither a Workspace nor a Shell tool profile. An empty text is the same as omission. Creation idempotency includes this field."
+          },
+          "disabled_skills": {
+            "$ref": "#/components/schemas/DisabledSkills",
+            "description": "Optional Skills that no Turn of this Session may use. Needs qwen.managed-agent.skill-disabling-enabled and, in the Hosted Harness, disabled-skills/1; needs no Workspace. An empty list is the same as omission. Creation idempotency includes this field."
+          },
           "tool_profile": {
             "type": "string",
             "maxLength": 128,
@@ -10149,6 +10571,11 @@
               "field": {
                 "type": "string",
                 "description": "Names the definition field that cannot take effect on 409 agent_definition_unsupported; other errors may omit this field."
+              },
+              "removedWorkspaceId": {
+                "type": "string",
+                "maxLength": 128,
+                "description": "Present on 409 workspace_storage_removed refusals: the removed workspace that still owns the parent storage; omitted on other errors."
               },
               "availableApprovalModes": {
                 "type": "array",
@@ -10247,6 +10674,14 @@
           "type": { "const": "agent.session.input.message" },
           "environment": {
             "$ref": "#/components/schemas/ShellEnvironmentOverride"
+          },
+          "additional_instructions": {
+            "$ref": "#/components/schemas/HostInstructions",
+            "description": "Additional instructions for this Turn only, in place of the whole Session text. Omission inherits the Session text; an empty text means none for this Turn. The text is frozen when the Turn is admitted. Request idempotency includes this field when it is present."
+          },
+          "disabled_skills": {
+            "$ref": "#/components/schemas/DisabledSkills",
+            "description": "Optional Skills that this Turn may not use; the list replaces the Session's list, and an empty list disables none. Omission uses the Session's current list. Turn idempotency includes this field."
           },
           "input": {
             "description": "Text has a 4,000,000-character aggregate budget and per-block 1,000,000-character cap, counted in code points. Hosted also enforces its 64 KiB durable-record limit for text-only inputs and a 32 MiB prepared-snapshot ceiling. A complete canonical input containing file/image attachments must fit within 8 MiB and requires input-attachments/1.",
@@ -18488,8 +18923,8 @@
           "modelId": { "type": "string", "minLength": 1, "maxLength": 512 },
           "reasoningEffort": {
             "type": ["string", "null"],
-            "enum": ["low", "medium", "high", "xhigh", "max", null],
-            "description": "Optional reasoning effort tier for later Turns. Must be listed in the target model's reasoningEfforts. Omit or pass null to use the model/provider default."
+            "enum": ["none", "low", "medium", "high", "xhigh", "max", null],
+            "description": "Optional reasoning effort for later Turns. A tier must be listed in the target model's reasoningEfforts. \"none\" turns thinking off and requires reasoning.canDisable on the target model. Omit or pass null to use the model/provider default."
           },
           "expectedRevision": {
             "type": "integer",
@@ -19091,8 +19526,8 @@
           },
           "reasoningEffort": {
             "type": "string",
-            "enum": ["low", "medium", "high", "xhigh", "max"],
-            "description": "Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest."
+            "enum": ["none", "low", "medium", "high", "xhigh", "max"],
+            "description": "Optional initial reasoning effort for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that lists this tier or, for \"none\" (thinking off), has reasoning.canDisable; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest."
           },
           "modelConfig": { "$ref": "#/components/schemas/SessionModelConfig" },
           "title": {
@@ -20023,8 +20458,31 @@
               "enum": ["low", "medium", "high", "xhigh", "max"]
             },
             "description": "Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection."
+          },
+          "reasoning": {
+            "$ref": "#/components/schemas/WebShellModelReasoning"
           }
         }
+      },
+      "WebShellModelReasoning": {
+        "type": "object",
+        "required": ["canDisable", "toggleOnly"],
+        "properties": {
+          "canDisable": {
+            "type": "boolean",
+            "description": "Whether reasoningEffort \"none\" can be selected to turn thinking off."
+          },
+          "toggleOnly": {
+            "type": "boolean",
+            "description": "Whether thinking is only on or off, without effort tiers."
+          },
+          "defaultEffort": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "xhigh", "max"],
+            "description": "The tier used when no reasoningEffort is selected. Omitted when toggleOnly is true."
+          }
+        },
+        "description": "How thinking can be controlled for this model. Present only when the host declared it. Thinking is then on unless \"none\" is selected."
       },
       "WebShellModelSelection": {
         "type": "object",
@@ -20039,8 +20497,8 @@
           },
           "reasoningEffort": {
             "type": "string",
-            "enum": ["low", "medium", "high", "xhigh", "max"],
-            "description": "Optional selected reasoning effort tier for later Turns. Omitted when using model/provider defaults."
+            "enum": ["none", "low", "medium", "high", "xhigh", "max"],
+            "description": "Optional selected reasoning effort for later Turns. Omitted when using model/provider defaults. \"none\" means that thinking is turned off."
           }
         }
       },
@@ -22640,12 +23098,88 @@
           "gitOperations": {
             "$ref": "#/components/schemas/WebShellGitOperations"
           },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Per-Workspace hints for the current actor. Missing or false means unsupported. The server rechecks permission and availability on each action.",
+            "properties": {
+              "rename": { "type": "boolean" },
+              "remove": { "type": "boolean" },
+              "sharedStorage": { "type": "boolean" },
+              "blocked": { "type": "boolean" }
+            }
+          },
           "canSelectDirectory": {
             "type": "boolean",
             "description": "Current actor owns this active root Workspace; directory discovery rechecks authorization and native storage."
           }
         },
         "x-qwen-implementation-status": "partial"
+      },
+      "WebShellWorkspaceActionResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ok"],
+        "properties": {
+          "ok": { "type": "boolean", "const": true }
+        }
+      },
+      "WebShellWorkspaceRemoveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId"],
+        "properties": {
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 }
+        }
+      },
+      "WebShellWorkspaceRemovedQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "localPath": { "type": "string", "minLength": 1 }
+        }
+      },
+      "WebShellWorkspaceRemovedQueryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["data"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceId", "displayName"],
+              "properties": {
+                "workspaceId": { "type": "string" },
+                "displayName": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "WebShellWorkspaceRestoreRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId"],
+        "properties": {
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "localPath": { "type": "string", "minLength": 1 }
+        }
+      },
+      "WebShellWorkspaceRenameRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceId", "displayName"],
+        "properties": {
+          "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "displayName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Trimmed display name, without control characters. The server validates the normalized name."
+          }
+        }
       },
       "WebShellWorkspaceArtifactQueryRequest": {
         "type": "object",
@@ -24569,6 +25103,10 @@
               "workspaceBinding": {
                 "type": "boolean",
                 "description": "Supports authorized Workspace discovery, Session creation, and saved binding read-back. This capability does not advertise execution readiness. Deployments may separately opt in to an initial Workspace Turn at creation: Read/Write/Edit under hosted-workspace-files/1, or file tools plus mandatory-approval foreground Shell under hosted-workspace-shell/1 when the Shell opt-in is enabled. Qualified new public Shell Sessions expose agent by default under the public-child deployment switch and runtime/Harness admission; existing Sessions retain their original tool scope. Callers holding the OPERATOR role may submit later Turns or rename under the same opt-in while the registry row stays ACTIVE and still backs the Session's binding and the actor recorded by the Workspace create command keeps OPERATOR or above, and may cancel a running Turn (its delivery re-checks no grants). Shell fresh sending also requires foregroundShell=true. Public Shell close and active delete require lifecycle v2 and reliable original-Worker stop support; archive and unarchive require completed close proof, while close of other profiles follows its separate capability and lifecycle admission; archive, delete and unarchive follow their separate retention capabilities after reliable Workspace close."
+              },
+              "workspaceRestore": {
+                "type": "boolean",
+                "description": "Supports querying and explicitly restoring owned removed Workspaces. Missing or false means unsupported."
               },
               "workspaceCreation": {
                 "type": "boolean",

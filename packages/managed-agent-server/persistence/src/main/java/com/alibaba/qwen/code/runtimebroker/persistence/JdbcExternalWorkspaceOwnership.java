@@ -554,6 +554,16 @@ public final class JdbcExternalWorkspaceOwnership {
 
     public static void releaseMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
+        if (session.getState() == RuntimeSessionRecord.State.RELEASING
+                && !owner.empty() && !binding.getBindingId().equals(owner.bindingId())
+                && !member(connection, binding, session, owner.registration().ownerKey(), false)) {
+            var saved = JdbcRuntimeSessionRepository.selectSession(connection, binding.getRequest().getScope(),
+                    session.getRuntimeSessionId(), true);
+            if (saved != null && saved.sameIdentity(session) && saved.getState() == RuntimeSessionRecord.State.RELEASING) {
+                // A denied acquisition has no member to release. The other binding keeps its owner.
+                return;
+            }
+        }
         held(connection, owner, binding, session, false);
         try (var statement = connection.prepareStatement("UPDATE ma_runtime_session SET execution_storage_id = NULL,"
                 + " is_rewind_pending = FALSE WHERE execution_storage_id = ? AND binding_id = ?"

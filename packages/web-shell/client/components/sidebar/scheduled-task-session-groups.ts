@@ -1,15 +1,20 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { SessionTreeControllers } from './useSessionTree';
 
 // Mirrors `SCHEDULED_TASK_RUN_SOURCE_ID_PREFIX` in
 // acp-bridge/session-source.ts. The client cannot import that package.
 const SCHEDULED_TASK_RUN_SOURCE_ID_PREFIX = 'scheduled_task_run:';
 // Mirrors the time suffix appended by scheduledTaskRunSessionName in
 // serve/src/support/runtime/scheduled-task-run.ts; change both together.
+// Shared with SessionTitle suffix matching so the run stamp grammar has one
+// web-shell definition.
 // Known limit: a user rename ending in this same shape is indistinguishable
 // from a generated run name here, so it is classified as generated (outranks
 // other renames, suffix stripped). Carrying the task title structurally —
 // persisted alongside the run — would remove the guesswork.
-const SCHEDULED_TASK_RUN_TIME_SUFFIX = / · \d{2}-\d{2} \d{2}:\d{2}$/u;
+export const SCHEDULED_TASK_RUN_TIME_SUFFIX = / · (\d{2}-\d{2} \d{2}:\d{2})$/u;
+
+export const SCHEDULED_TASK_SECTION_ID_PREFIX = 'scheduled-task:';
 
 export interface ScheduledTaskSessionGroupIdentity {
   id: string;
@@ -51,12 +56,111 @@ export function getScheduledTaskSessionGroup(
   // tasks keep the producer's truncation and its trailing `…` here.
   const label = displayName?.replace(SCHEDULED_TASK_RUN_TIME_SUFFIX, '').trim();
   return {
-    id: `scheduled-task:${taskId}`,
+    id: `${SCHEDULED_TASK_SECTION_ID_PREFIX}${taskId}`,
     label: label || taskId,
   };
 }
 
-export function collectScheduledTaskSession(
+export function isScheduledTaskSession(session: DaemonSessionSummary): boolean {
+  return (
+    session.sourceType === 'scheduled_task' ||
+    getScheduledTaskSessionGroup(session) !== undefined
+  );
+}
+
+export function withScheduledTaskRoots(
+  tree: SessionTreeControllers,
+  continuationByRun?: ReadonlyMap<string, number>,
+): SessionTreeControllers {
+  return {
+    ...tree,
+    buildRows(sessions) {
+      // The controller lives outside the group. Treat its runs as roots here
+      // while keeping the original parent link for actions and details.
+      const runs = new Map<string, DaemonSessionSummary>();
+      const groupSessions = sessions.map((session) => {
+        if (
+          !session.parentSessionId ||
+          !getScheduledTaskSessionGroup(session)
+        ) {
+          return session;
+        }
+        runs.set(session.sessionId, session);
+        return { ...session, parentSessionId: undefined };
+      });
+      return tree
+        .buildRows(groupSessions, { revealEditingParent: true })
+        .map((row) => {
+          const run = runs.get(row.session.sessionId);
+          const result = run ? { ...row, session: run } : row;
+          const count = continuationByRun?.get(row.session.sessionId);
+          if (
+            count &&
+            row.childStatus !== 'approval' &&
+            row.childStatus !== 'input'
+          ) {
+            return {
+              ...result,
+              childStatus: 'continuation' as const,
+              childStatusCount: count,
+            };
+          }
+          return result;
+        });
+    },
+  };
+}
+
+/**
+ * Titles a row listed under its task's header with the run time alone; the
+ * task name stays available to screen readers. Any other name (a renamed run,
+ * a run from before the task was retitled) is shown in full.
+ */
+export function getScheduledTaskRunTitle(
+  name: string,
+  taskLabel: string | undefined,
+): { label: string; srPrefix?: string } {
+  const suffix = SCHEDULED_TASK_RUN_TIME_SUFFIX.exec(name)?.[0];
+  if (!suffix || name !== `${taskLabel}${suffix}`) return { label: name };
+  const srPrefix = `${taskLabel} · `;
+  return { label: name.slice(srPrefix.length), srPrefix };
+}
+
+/**
+ * Splits scheduled-task runs from the other sessions. A sub-session goes with
+ * the run that started it, into the task's section or into the one of
+ * `organizedSections` (colors and named groups) that holds the run: anywhere
+ * else it would be listed as a top-level session.
+ */
+export function partitionScheduledTaskSessions(
+  sessions: readonly DaemonSessionSummary[],
+  organizedSections: ReadonlyArray<{ sessions: DaemonSessionSummary[] }> = [],
+): {
+  scheduledSections: ScheduledTaskSessionSection[];
+  otherSessions: DaemonSessionSummary[];
+} {
+  const sections = new Map<string, ScheduledTaskSessionSection>();
+  const notRuns = sessions.filter(
+    (session) => !collectScheduledTaskSession(sections, session),
+  );
+  const scheduledSections = [...sections.values()];
+  const sectionByRunId = new Map(
+    [...organizedSections, ...scheduledSections].flatMap((section) =>
+      section.sessions
+        .filter((session) => getScheduledTaskSessionGroup(session))
+        .map((run) => [run.sessionId, section] as const),
+    ),
+  );
+  const otherSessions = notRuns.filter((session) => {
+    const section =
+      session.parentSessionId && sectionByRunId.get(session.parentSessionId);
+    if (section) section.sessions.push(session);
+    return !section;
+  });
+  return { scheduledSections, otherSessions };
+}
+
+function collectScheduledTaskSession(
   sections: Map<string, ScheduledTaskSessionSection>,
   session: DaemonSessionSummary,
 ): boolean {

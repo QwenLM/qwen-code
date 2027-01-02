@@ -19,7 +19,9 @@ public interface ManagedWorkspaceRegistry {
     public static void requireSessionVisibility(
             StoreModels.SessionRecord session,
             String actorId, ManagedWorkspaceRegistry workspaces) {
-        if (session.ownerOnly() && !workspaces.isSessionOwner(session.tenantId(), actorId, session.sessionId())) {
+        if ("IMPORTING".equals(session.status())
+                || (session.ownerOnly()
+                        && !workspaces.isSessionOwner(session.tenantId(), actorId, session.sessionId()))) {
             throw new ManagedAgentException(
                     404, "session_not_found", "The Session was not found.");
         }
@@ -37,6 +39,11 @@ public interface ManagedWorkspaceRegistry {
 
     public List<WorkspaceSummary> listReadable(String tenantId,
             String actorId, String afterId, int limit);
+
+    default List<WorkspaceSummary> listReadable(String tenantId,
+            String actorId, String afterId, int limit, boolean includeRemoved) {
+        return listReadable(tenantId, actorId, afterId, limit);
+    }
 
     public WorkspaceSummary findReadable(String tenantId, String actorId,
             String workspaceId);

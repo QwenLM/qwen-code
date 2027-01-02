@@ -63,6 +63,62 @@ function fixture(options: { baseURI?: string; fetchValue?: unknown } = {}) {
   return { page, port, original, enable, response, handlers };
 }
 
+it('normalizes bare Firefox/WebKit error stacks before reporting diagnostics', () => {
+  const origin = 'http://localhost:55123';
+  const parent = { postMessage: vi.fn() };
+  const handlers = new Map<string, (e: unknown) => void>();
+  const page = {
+    self: {},
+    top: {},
+    parent,
+    location: { origin },
+    addEventListener: handlers.set.bind(handlers),
+    removeEventListener: handlers.delete.bind(handlers),
+  };
+  const consoleObj = { error: vi.fn(), warn: vi.fn() };
+  new Function(
+    'window',
+    'location',
+    'document',
+    'console',
+    'history',
+    buildPreviewBridgeScript('http://localhost:3000', 'test'),
+  )(page, page.location, { baseURI: origin }, consoleObj, {});
+
+  const firefox = new Error('A');
+  firefox.stack =
+    '@moz-nullprincipal:{uuid}:2:39\n@moz-nullprincipal:{uuid}:3:8';
+  const webkit = new Error('B');
+  webkit.stack =
+    'render@http://localhost:3000/app.js:4:13\n@http://localhost:3000/app.js:5:2';
+  const v8 = new Error('C');
+  v8.stack = 'Error: C\n    at http://localhost:3000/app.js:6:3';
+  const blank = new Error();
+  blank.stack = 'Error\n    at http://localhost:3000/app.js:7:3';
+  consoleObj.error(firefox);
+  consoleObj.error(webkit);
+  consoleObj.error(v8);
+  consoleObj.error(blank);
+  handlers.get('error')!({ error: firefox, message: 'Uncaught Error: A' });
+  handlers.get('unhandledrejection')!({ reason: webkit });
+
+  const events = parent.postMessage.mock.calls
+    .map((call) => call[0] as { type: string; payload: unknown })
+    .filter((message) => message.type === 'diagnostic-event')
+    .map((message) => message.payload as { message: string; stack?: string });
+  expect(events).toHaveLength(6);
+  expect(events[0]!.message).toContain('Error: A');
+  expect(events[0]!.stack).toContain('Error: A\n@moz-nullprincipal');
+  expect(events[1]!.message).toContain('Error: B');
+  expect(events[1]!.stack).toContain('Error: B\nrender@');
+  expect(events[2]!.message).toBe(v8.stack);
+  expect(events[1]!.message).not.toBe(events[0]!.message);
+  expect(events[3]!.stack).toBe(blank.stack);
+  expect(events[3]!.stack!.match(/^Error\b/gm)).toHaveLength(1);
+  expect(events[4]!.stack).toContain('Error: A\n@moz-nullprincipal');
+  expect(events[5]!.stack).toContain('Error: B\nrender@');
+});
+
 it('requires host opt-in and reports only masked direct HTTP failures', async () => {
   const { page, port, original, enable, response } = fixture();
   enable('wrong');

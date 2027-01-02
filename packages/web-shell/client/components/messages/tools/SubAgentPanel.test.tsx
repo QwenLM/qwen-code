@@ -138,6 +138,19 @@ describe('SubAgentPanel sub-tool timestamps', () => {
     expect(container.textContent).toContain(formatTimestamp(startTime));
   });
 
+  it('shows the replay observation time when a child has no execution start', () => {
+    const subToolTimestamp = new Date('2020-01-02T03:04:05').getTime();
+    const container = renderPanel(
+      makeAgentWithSubTool({
+        callId: 'sub-1',
+        toolName: 'Read',
+        status: 'completed',
+        subToolTimestamp,
+      }),
+    );
+    expect(container.textContent).toContain(formatTimestamp(subToolTimestamp));
+  });
+
   it('renders a sub-tool without a start time unchanged (no time shown)', () => {
     const reference = new Date('2020-01-02T03:04:05').getTime();
     const container = renderPanel(

@@ -62,20 +62,13 @@ final class RuntimeDrainCoordinator {
     private final AtomicBoolean closed;
     private final Function<RuntimeBindingRecord, BindingRenewal> renewals;
 
-    RuntimeDrainCoordinator(RuntimeBindingRegistry bindingRegistry,
-            RuntimeBindingRepository bindingRepository,
-            RuntimeSessionRepository sessionRepository,
-            ToolExecutionRepository executionRepository,
-            RuntimeProvisioner provisioner,
-            RuntimeTransport transport,
-            RuntimeBindingProvisioning bindingProvisioning,
-            RuntimeExecutionRecovery executionRecovery,
-            RuntimeExecutionDispatcher executionDispatcher,
-            RuntimeSessionRelease sessionRelease,
-            String brokerOwnerId,
-            Duration operationLeaseDuration,
-            Clock clock,
-            AtomicBoolean closed,
+    RuntimeDrainCoordinator(RuntimeBindingRegistry bindingRegistry, RuntimeBindingRepository bindingRepository,
+            RuntimeSessionRepository sessionRepository, ToolExecutionRepository executionRepository,
+            RuntimeProvisioner provisioner, RuntimeTransport transport,
+            RuntimeBindingProvisioning bindingProvisioning, RuntimeExecutionRecovery executionRecovery,
+            RuntimeExecutionDispatcher executionDispatcher, RuntimeSessionRelease sessionRelease,
+            String brokerOwnerId, Duration operationLeaseDuration,
+            Clock clock, AtomicBoolean closed,
             Function<RuntimeBindingRecord, BindingRenewal> renewals) {
         this.bindingRegistry = bindingRegistry;
         this.bindingRepository = bindingRepository;
@@ -337,7 +330,7 @@ final class RuntimeDrainCoordinator {
         }
         CompletableFuture<BindingContext> reservation = new CompletableFuture<>();
         if (bindingRegistry.reserveBinding(saved.getBindingId(), reservation) != null) {
-            return failed(unavailable("runtime_close_claim_pending", "Original binding is still in use"));
+            return failed(claimRefused(saved, idleOnly, "Original binding is still in use"));
         }
         return bindingProvisioning.tracing().traceLifecycle("managed_agent.runtime.drain", saved,
                 () -> claimAndDrainBinding(saved, absence, authority, resume ? requireDrainFence : null, idleOnly))
@@ -345,6 +338,12 @@ final class RuntimeDrainCoordinator {
                     bindingRegistry.finishBindingOperation(saved.getBindingId(), reservation);
                     reservation.completeExceptionally(unavailable("runtime_admission_closed", "Session is draining"));
                 });
+    }
+
+    // Only a refusal before the idle CAS is a clean skip. Later fence loss must reach the launcher.
+    private static RuntimeBrokerException claimRefused(RuntimeBindingRecord saved, boolean idleOnly, String message) {
+        return unavailable(idleOnly && WorkspaceExecutionProfile.isSessionFilesRequest(saved.getRequest())
+                ? "runtime_idle_drain_refused" : "runtime_close_claim_pending", message);
     }
 
     private static boolean canResumeProvision(RuntimeBindingRecord binding) {
@@ -359,7 +358,7 @@ final class RuntimeDrainCoordinator {
         Executor inDrain = bindingProvisioning.tracing().tracer().inCurrentContext();
         var claimed = bindingRepository.claimOperation(saved.getBindingId(), brokerOwnerId, operationLeaseDuration);
         if (claimed == null) {
-            return failed(unavailable("runtime_close_claim_pending", "Original binding is still claimed"));
+            return failed(claimRefused(saved, idleOnly, "Original binding is still claimed"));
         }
         try {
             if (!claimed.sameIdentity(saved) || claimed.getState() == RuntimeBindingRecord.State.OPERATOR_RECOVERY) {
@@ -421,7 +420,7 @@ final class RuntimeDrainCoordinator {
         }
         if (draining == null) {
             bindingRegistry.releaseOperationQuietly(claimed.getBindingId(), claimed.getOperationGeneration());
-            return failed(unavailable("runtime_close_claim_pending", "Drain claim changed"));
+            return failed(claimRefused(saved, idleOnly, "Drain claim changed"));
         }
         var renewal = renewals.apply(draining);
         renewal.start();

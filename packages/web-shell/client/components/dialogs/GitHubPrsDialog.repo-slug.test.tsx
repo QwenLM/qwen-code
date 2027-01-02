@@ -254,4 +254,21 @@ describe('GitHubPrsContent repo selector endpoint spelling', () => {
       expect.any(Object),
     );
   });
+
+  it('folds www.github.com in the repo selector', async () => {
+    await openTarget(42, 'https://www.github.com/o/r/pull/42');
+
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
+      42,
+      undefined,
+      undefined,
+      'github.com/o/r',
+    );
+    expect(workspaceJsonRequest).toHaveBeenCalledWith(
+      encodeURIComponent('/repo'),
+      decisionPath(42, 'github.com%2Fo%2Fr'),
+      'GET /workspaces/:workspace/github/prs/:number/decision',
+      expect.any(Object),
+    );
+  });
 });

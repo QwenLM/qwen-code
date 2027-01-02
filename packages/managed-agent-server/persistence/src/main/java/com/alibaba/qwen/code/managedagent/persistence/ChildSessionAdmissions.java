@@ -286,10 +286,11 @@ final class ChildSessionAdmissions {
             String childReasoningEfforts = null;
             int childHostCatalog = 0;
             String childReasoningEffort = null;
+            String childReasoning = null;
             if (parent.modelConfigDigest() == null) {
                 String sourcePromptId = snapshot.path("sourcePromptId").asText();
                 var sourceRows = jdbc.query("SELECT model_id, model_context_window, model_reasoning_efforts,"
-                        + " is_host_catalog_model, reasoning_effort FROM ma_turn"
+                        + " is_host_catalog_model, reasoning_effort, model_reasoning FROM ma_turn"
                         + " WHERE tenant_id = ? AND session_id = ? AND prompt_id = ?",
                         (row, index) -> {
                             long window = row.getLong("model_context_window");
@@ -299,12 +300,13 @@ final class ChildSessionAdmissions {
                                 contextWindow,
                                 row.getString("model_reasoning_efforts"),
                                 row.getInt("is_host_catalog_model"),
-                                row.getString("reasoning_effort")
+                                row.getString("reasoning_effort"),
+                                row.getString("model_reasoning")
                             };
                         }, tenantId, parentSessionId, sourcePromptId);
                 if (sourceRows.isEmpty()) {
                     sourceRows = jdbc.query("SELECT model_id, model_context_window, model_reasoning_efforts,"
-                            + " is_host_catalog_model, reasoning_effort FROM ma_session"
+                            + " is_host_catalog_model, reasoning_effort, model_reasoning FROM ma_session"
                             + " WHERE tenant_id = ? AND session_id = ?",
                             (row, index) -> {
                                 long window = row.getLong("model_context_window");
@@ -314,7 +316,8 @@ final class ChildSessionAdmissions {
                                     contextWindow,
                                     row.getString("model_reasoning_efforts"),
                                     row.getInt("is_host_catalog_model"),
-                                    row.getString("reasoning_effort")
+                                    row.getString("reasoning_effort"),
+                                    row.getString("model_reasoning")
                                 };
                             }, tenantId, parentSessionId);
                 }
@@ -326,20 +329,21 @@ final class ChildSessionAdmissions {
                         childReasoningEfforts = (String) sourceRows.getFirst()[2];
                         childHostCatalog = (Integer) sourceRows.getFirst()[3];
                     }
-                    // The child's provider pin was captured with the source Turn's effort applied.
+                    // The child's provider pin was captured with the source Turn's effort and declaration applied.
                     childReasoningEffort = (String) sourceRows.getFirst()[4];
+                    childReasoning = (String) sourceRows.getFirst()[5];
                 }
             }
             jdbc.update("UPDATE ma_session SET public_child_agents_version=1, external_package_child_proof_json=?,"
                             + " approval_mode=?, selected_approval_mode=?,"
                             + " approval_revision=?, permission_rules_json=?, model_id=?, model_revision=1,"
                             + " model_context_window=?, model_reasoning_efforts=?, is_host_catalog_model=?,"
-                            + " reasoning_effort=?"
+                            + " reasoning_effort=?, model_reasoning=?"
                             + " WHERE tenant_id=? AND session_id=?",
                     external ? externalPackageProof.toJson() : null, mode, inheritedRules == null ? null : mode,
                     inheritedRules == null ? 0 : 1, inheritedRules,
                     childModelId, childContextWindow, childReasoningEfforts, childHostCatalog, childReasoningEffort,
-                    tenantId, sessionId);
+                    childReasoning, tenantId, sessionId);
         }
         if (turnId != null) {
             sessionCommands.insertTurn(tenantId, sessionId, turnId, promptId, input,

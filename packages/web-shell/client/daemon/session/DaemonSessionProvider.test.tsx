@@ -19875,6 +19875,36 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
+  it('parks a retained worktree on the requested workspace without retrying', async () => {
+    const target = { sessionId: 'session-b', workspaceCwd: '/secondary' };
+    sdkMocks.MockDaemonSessionClient.load.mockRejectedValueOnce(
+      new DaemonHttpError(
+        409,
+        { code: 'worktree_restore_unavailable', sessionId: target.sessionId },
+        'retained',
+      ),
+    );
+    let connection: DaemonConnectionState | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+    await renderWithProvider(<Harness />, {
+      ...target,
+      baseUrl: 'https://retained.invalid',
+      autoConnect: true,
+      reconnectDelayMs: 1,
+      maxReconnectDelayMs: 1,
+    });
+    await act(async () => wait(50));
+    expect(sdkMocks.MockDaemonSessionClient.load).toHaveBeenCalledOnce();
+    expect(connection).toMatchObject({
+      ...target,
+      status: 'error',
+      retainedWorktree: target,
+    });
+  });
+
   it('parks an archived session on its 409 session_archived error instead of retrying', async () => {
     sdkMocks.capabilities.mockResolvedValue({
       v: 1,

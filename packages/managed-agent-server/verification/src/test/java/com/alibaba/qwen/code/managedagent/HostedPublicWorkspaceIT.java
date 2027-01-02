@@ -4926,7 +4926,8 @@ class HostedPublicWorkspaceIT {
             } else if (confined) {
                 assertThat(tools).containsExactly("run_shell_command");
             } else if (shell) {
-                var expectedTools = new ArrayList<>(List.of("read_file", "write_file", "edit", "web_fetch", "run_shell_command", "glob", "todo_write", "ask_user_question"));
+                var expectedTools = new ArrayList<>(List.of("read_file", "write_file", "edit", "web_fetch",
+                        "run_shell_command", "glob", "todo_write", "ask_user_question", "get_worker_info"));
                 if (shellLifecycleV2) {
                     expectedTools.add("monitor");
                 }
@@ -4937,7 +4938,8 @@ class HostedPublicWorkspaceIT {
                     }
                 });
             } else {
-                assertThat(tools).containsExactlyInAnyOrder("read_file", "write_file", "edit", "web_fetch", "glob", "ask_user_question");
+                assertThat(tools).containsExactlyInAnyOrder("read_file", "write_file", "edit", "web_fetch", "glob",
+                        "ask_user_question", "get_worker_info");
             }
             // Count only this Turn's tool results, after the latest fixture prompt, so a later
             // Turn in the same Session runs the same write, edit and read sequence. Other user

@@ -3297,6 +3297,7 @@
 
 .sendBtnRunning,
 .sendBtnRunning:not(:disabled) {
+  position: relative;
   border: none;
   background: var(--agent-gray-800);
   box-shadow: none;
@@ -3319,6 +3320,46 @@
   height: 10px;
   border-radius: 3px;
   background: currentColor;
+}
+
+.sendBtnRunning .stopIconRing {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  pointer-events: none;
+  stroke-width: 1.5px;
+  animation: sendBtnLoadingSpin 2.2s linear infinite;
+}
+
+.sendBtnRunning .stopIconRing > * {
+  vector-effect: non-scaling-stroke;
+}
+
+.editorShell[data-web-shell-compact-composer]
+  .toolbarRight
+  .sendBtnRunning
+  .stopIconRing {
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+}
+
+.sendBtnArmed .stopIconRing,
+.editorShell[data-web-shell-cancel-armed] .stopIconRing {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sendBtnRunning .stopIconRing {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .sendBtnRunning .stopIcon {
+    forced-color-adjust: none;
+    color: ButtonText;
+  }
 }
 
 .loadingIcon {

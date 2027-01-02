@@ -113,6 +113,18 @@ export async function managerFixture(t) {
         return '';
       }
       if (listFailure) throw listFailure();
+      if (/\/actions\/runners\/\d+$/.test(path)) {
+        const id = Number(path.split('/').pop());
+        const found = [...runners, ...extraRunners].find(
+          (entry) => entry.id === id,
+        );
+        if (!found) {
+          const error = new Error('gh failed (exit 1, HTTP 404)');
+          error.status = 404;
+          throw error;
+        }
+        return JSON.stringify({ ...found, status: found.status ?? 'online' });
+      }
       const listed = [...runners, ...extraRunners];
       return JSON.stringify({ total_count: listed.length, runners: listed });
     }

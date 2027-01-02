@@ -40,7 +40,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -262,23 +261,33 @@ class HostedAutomationSpringCrashIT {
         builder.environment().putAll(extraEnv);
         Process process = builder.redirectErrorStream(true)
                 .redirectOutput(log.toFile()).start();
-        await("fixture ready", 90, () -> {
-            if (!process.isAlive()) {
-                return new IllegalStateException("fixture exited:\n"
-                        + HostedChannelGateSupport.safeRead(log));
+        try {
+            await("fixture ready", 90, () -> {
+                if (!process.isAlive()) {
+                    return new IllegalStateException("fixture exited:\n"
+                            + HostedChannelGateSupport.safeRead(log));
+                }
+                return Files.exists(root.resolve("ready.json")) ? true : null;
+            });
+            JsonNode ready = json.readTree(
+                    Files.readString(root.resolve("ready.json")));
+            String childControlUrl = ready.path("controlUrl").asText();
+            if (!"publisher".equals(role) && internalPort != 0
+                    && harness != null && harness.isAlive()) {
+                await("harness contract ready", 60,
+                        () -> harnessContractReady(childControlUrl) ? true : null);
             }
-            return Files.exists(root.resolve("ready.json")) ? true : null;
-        });
-        JsonNode ready = json.readTree(
-                Files.readString(root.resolve("ready.json")));
-        String childControlUrl = ready.path("controlUrl").asText();
-        if (!"publisher".equals(role) && internalPort != 0
-                && harness != null && harness.isAlive()) {
-            await("harness contract ready", 60,
-                    () -> harnessContractReady(childControlUrl) ? true : null);
+            return new Child(process, childControlUrl,
+                    ready.path("publicUrl").asText());
+        } catch (Exception | AssertionError failure) {
+            process.destroyForcibly();
+            if (!process.waitFor(15, TimeUnit.SECONDS)) {
+                failure.addSuppressed(new IllegalStateException("fixture did not exit"));
+            }
+            failure.addSuppressed(new IllegalStateException("fixture log:\n"
+                    + HostedChannelGateSupport.safeRead(log)));
+            throw failure;
         }
-        return new Child(process, childControlUrl,
-                ready.path("publicUrl").asText());
     }
 
     private void startFixture(Path root, String tenant) throws Exception {
@@ -576,17 +585,6 @@ class HostedAutomationSpringCrashIT {
                 scheduleId);
     }
 
-    private void triggerScanAsync() {
-        Thread.ofPlatform().daemon().start(() -> {
-            try {
-                control("scan", "");
-            } catch (Exception parked) {
-                // The scanner thread is parked on the watermark row; the
-                // kill ends it, so the control answer never arrives.
-            }
-        });
-    }
-
     @Test
     @Timeout(600)
     void fg11c2SpringKillBeforeWatermarkNeverFiresTwice() throws Exception {
@@ -614,13 +612,12 @@ class HostedAutomationSpringCrashIT {
                 definition(session, "FG11C2_KILL_WATERMARK"),
                 "fg11c2-kw-def", 202).path("id").asText();
         control("arm-watermark", "");
-        triggerScanAsync();
-        await("the occurrence settled before the watermark move", 120,
-                () -> "fired".equals(occurrenceOutcome(definition))
-                        ? true : null);
-        await("the watermark advance reached the hold", 60,
+        control("scan", "");
+        await("the watermark advance reached the hold", 120,
                 () -> watermarkReached() ? true : null);
-        // The answer landed; the covered marker has not moved yet.
+        assertThat(occurrenceOutcome(definition)).isEqualTo("firing");
+        assertThat(committedRuns(session)).isZero();
+        Long before = watermarkSlot(definition);
         killFixture();
         startFixture(root, tenantName);
         await("the watermark catches up without a second fire", 240, () -> {
@@ -629,8 +626,9 @@ class HostedAutomationSpringCrashIT {
                             + " WHERE tenant_id = ? AND schedule_id = ?"
                             + " AND outcome = 'fired'",
                     Integer.class, tenant, definition);
-            return watermarkSlot(definition) != null && chains != null
-                    && chains == 1 ? true : null;
+            Long after = watermarkSlot(definition);
+            return after != null && (before == null || after > before)
+                    && chains != null && chains == 1 ? true : null;
         });
         String runId = runIdOf(definition);
         assertThat(committedRuns(session))
@@ -861,11 +859,8 @@ class HostedAutomationSpringCrashIT {
     // Scanner A claims the schedule lease (fence 1) and parks right before
     // recordOccurrence. Once its lease expires, scanner B claims the schedule
     // under a higher fence (fence 2) and also parks before recordOccurrence.
-    // Releasing scanner A first proves that all three stale writes
-    // (recordOccurrence, advanceWatermark, release) are fenced by
-    // (lease_owner, fence): scanner A inserts no occurrence, leaves scanner B's
-    // lease and NULL watermark untouched, and never calls the Harness. Releasing
-    // scanner B then fires and settles the single slot once under fence 2.
+    // A's fenced insert fails, so it skips the watermark and cannot clear
+    // B's lease. B records the slot and delivers it once under a fresh lease.
     @Test
     @Timeout(600)
     void fg11c2StaleLeaseTakeoverFencesFirstScannerOnMySql() throws Exception {
@@ -910,9 +905,9 @@ class HostedAutomationSpringCrashIT {
                     definition);
 
             controlAt(controlUrl, "arm-record", "");
-            CompletableFuture<Integer> scanA = triggerScanAsyncAt(controlUrl);
+            controlAt(controlUrl, "scan", "");
             await("scanner A claimed the lease and reached recordOccurrence",
-                    60, () -> recordReached(controlUrl) ? true : null);
+                    60, () -> recordStatus(controlUrl, "reached"));
             Map<String, Object> leaseA = jdbc.queryForMap(
                     "SELECT lease_owner, fence, lease_until FROM ma_schedule"
                             + " WHERE tenant_id = ? AND schedule_id = ?",
@@ -937,10 +932,9 @@ class HostedAutomationSpringCrashIT {
                         Integer.class, tenant, definition);
                 return expired != null && expired == 1 ? true : null;
             });
-            CompletableFuture<Integer> scanB =
-                    triggerScanAsyncAt(second.controlUrl());
+            controlAt(second.controlUrl(), "scan", "");
             await("scanner B took over the lease and reached recordOccurrence",
-                    60, () -> recordReached(second.controlUrl()) ? true : null);
+                    60, () -> recordStatus(second.controlUrl(), "reached"));
             Map<String, Object> leaseB = jdbc.queryForMap(
                     "SELECT lease_owner, fence FROM ma_schedule"
                             + " WHERE tenant_id = ? AND schedule_id = ?",
@@ -952,14 +946,10 @@ class HostedAutomationSpringCrashIT {
             assertThat(fenceB).as("scanner B moved the fence")
                     .isGreaterThan(fenceA);
 
-            // Release stale scanner A while scanner B still holds fence B and
-            // before any occurrence row exists: only the (lease_owner, fence)
-            // SQL predicates stop A's recordOccurrence, advanceWatermark, and
-            // release writes.
+            // Keep B parked until A has tried both its insert and its release.
             controlAt(controlUrl, "release-record", "");
-            assertThat(scanA.get(60, TimeUnit.SECONDS))
-                    .as("stale scanner A completed its fenced tick")
-                    .isEqualTo(204);
+            await("stale scanner A attempted to release its fence", 60,
+                    () -> recordStatus(controlUrl, "finished"));
             assertThat(occurrences(tenant))
                     .as("stale scanner A inserted no occurrence").isZero();
             Map<String, Object> afterStale = jdbc.queryForMap(
@@ -980,12 +970,13 @@ class HostedAutomationSpringCrashIT {
                     .contains("FG11C2_TAKEOVER"))
                     .as("stale scanner A started no model Turn").isEmpty();
 
-            // Release scanner B: the valid lease holder records, fires, settles,
-            // advances the watermark, and releases cleanly once.
+            // Delivery takes a new lease after the decision is durable.
             controlAt(second.controlUrl(), "release-record", "");
-            assertThat(scanB.get(120, TimeUnit.SECONDS))
-                    .as("taking-over scanner B completed its tick")
-                    .isEqualTo(204);
+            await("scanner B settled the occurrence and released delivery", 120,
+                    () -> "fired".equals(occurrenceOutcome(definition))
+                            && jdbc.queryForObject("SELECT lease_owner FROM ma_schedule"
+                                    + " WHERE tenant_id = ? AND schedule_id = ?",
+                                    String.class, tenant, definition) == null);
             List<Map<String, Object>> rows = jdbc.queryForList(
                     "SELECT outcome, fence, run_id FROM ma_schedule_occurrence"
                             + " WHERE tenant_id = ? AND schedule_id = ?",
@@ -1031,34 +1022,18 @@ class HostedAutomationSpringCrashIT {
         }
     }
 
-    private boolean recordReached(String base) {
+    private boolean recordStatus(String base, String field) {
         try {
             HttpRequest request = HttpRequest.newBuilder(
-                            URI.create(base + "/control/record-reached"))
+                            URI.create(base + "/control/record-status"))
                     .timeout(Duration.ofSeconds(5)).GET().build();
             HttpResponse<String> response = HttpClient.newHttpClient()
                     .send(request, HttpResponse.BodyHandlers.ofString());
             return response.statusCode() == 200
-                    && response.body().contains("\"reached\":true");
+                    && json.readTree(response.body()).path(field).asBoolean();
         } catch (Exception unavailable) {
             return false;
         }
-    }
-
-    private CompletableFuture<Integer> triggerScanAsyncAt(String base) {
-        return CompletableFuture.supplyAsync(() -> {
-            try {
-                HttpRequest request = HttpRequest.newBuilder(
-                                URI.create(base + "/control/scan"))
-                        .timeout(Duration.ofSeconds(180))
-                        .POST(HttpRequest.BodyPublishers.noBody()).build();
-                HttpResponse<String> response = HttpClient.newHttpClient()
-                        .send(request, HttpResponse.BodyHandlers.ofString());
-                return response.statusCode();
-            } catch (Exception failure) {
-                throw new IllegalStateException(failure);
-            }
-        });
     }
 
     // FG11f slice 2 (docs/design/2026-10-19-automation-publication-fault-gates.md):

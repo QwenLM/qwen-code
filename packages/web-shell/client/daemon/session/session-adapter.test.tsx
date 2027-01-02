@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DaemonClient,
+  DaemonHttpError,
   DaemonSessionClient,
   type DaemonEvent,
 } from '@qwen-code/sdk/daemon';
@@ -221,6 +222,54 @@ describe('WebShellSessionAdapter provider lifecycle', () => {
         String(input).includes('/detach'),
       ),
     ).toHaveLength(0);
+  });
+
+  it('stops reconnecting when a workspace adapter reports a retained worktree', async () => {
+    const baseUrl = 'http://host.example';
+    const client = new FakeAdapterClient({ baseUrl });
+    const cwd = '/registered';
+    const sessionId = 'existing';
+    const adapter: WebShellWorkspaceSessionAdapter = {
+      supportsWorkspace: true,
+      createClient: () => client,
+      create: vi.fn(),
+      submitPrompt: vi.fn(),
+      load: vi
+        .fn()
+        .mockRejectedValue(
+          new DaemonHttpError(
+            409,
+            { code: 'worktree_restore_unavailable', sessionId },
+            'retained',
+          ),
+        ),
+    };
+    let session: DaemonSessionContextValue | undefined;
+    function Harness() {
+      session = useDaemonSession();
+      return null;
+    }
+    root = createRoot(document.createElement('div'));
+    await act(async () =>
+      root!.render(
+        <DaemonWorkspaceProvider baseUrl={baseUrl} sessionAdapter={adapter}>
+          <DaemonSessionProvider
+            sessionContext={{ kind: 'workspace', cwd }}
+            sessionId={sessionId}
+            sessionAdapter={adapter}
+            prefetchSkills={false}
+            prefetchGitBranch={false}
+          >
+            <Harness />
+          </DaemonSessionProvider>
+        </DaemonWorkspaceProvider>,
+      ),
+    );
+    expect(session?.connection.retainedWorktree).toEqual({
+      sessionId,
+      workspaceCwd: cwd,
+    });
+    expect(adapter.load).toHaveBeenCalledOnce();
   });
 
   it('routes workspace restore, prompt, cancel and create through one adapter client', async () => {

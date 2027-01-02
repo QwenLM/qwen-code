@@ -19,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.TransactionPage;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
+import com.alibaba.qwen.code.managedagent.contracts.session.TurnSettings;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -28,6 +29,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcShellEnvironmentStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcTurnSettingsStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedRecoveryImages;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSessionModelConfigs;
@@ -88,6 +90,8 @@ public class ManagedSessionStoreController {
     @Autowired
     private JdbcShellEnvironmentStore shellEnvironments;
     @Autowired
+    private JdbcTurnSettingsStore turnSettings;
+    @Autowired
     private ManagedRecoveryImages recoveryImages;
     @Autowired(required = false)
     private ManagedSkillGrantAuthorizer skillGrantAuthorizer;
@@ -121,7 +125,7 @@ public class ManagedSessionStoreController {
 
     public record QueueClaim(String workspaceId, String writerId, long writerGeneration, String promptId, boolean initialOnly) { }
 
-    public record ShellEnvironmentQuery(
+    public record TurnSettingsQuery(
             @NotBlank @Size(max = 512) String workspaceId,
             @NotBlank @Size(max = 128) String writerId,
             @Min(1) @Max(ManagedSessionStoreModels.MAX_SAFE_COUNTER) long writerGeneration,
@@ -197,16 +201,30 @@ public class ManagedSessionStoreController {
         return selected == null ? NullNode.getInstance() : selected;
     }
 
-    /** The Shell environment of a Turn that the Harness starts itself; the first answer per input is kept. */
+    /**
+     * The Shell environment of a Turn that the Harness starts itself; the first answer per input is kept. A
+     * Harness that knows {@code turn-settings:query} asks there instead.
+     */
     @PostMapping("/shell-environment:query")
     public Object shellEnvironment(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
-            @Valid @RequestBody ShellEnvironmentQuery request) {
+            @Valid @RequestBody TurnSettingsQuery request) {
         var environment = shellEnvironments.bindWake(tenant.tenantId(), sessionId, request.inputId(),
                 () -> store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
                         new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
                                 request.workspaceId(), request.writerId(), request.writerGeneration())));
         return environment == null ? NullNode.getInstance() : environment;
+    }
+
+    /** Everything a host set for a Turn that the Harness starts itself; the first answer per input is kept. */
+    @PostMapping("/turn-settings:query")
+    public TurnSettings turnSettings(TenantContext tenant, @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
+            @Valid @RequestBody TurnSettingsQuery request) {
+        return turnSettings.bindWake(tenant.tenantId(), sessionId, request.inputId(),
+                () -> store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
+                        new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                                request.workspaceId(), request.writerId(), request.writerGeneration())));
     }
 
     @PostMapping("/skill-grants:query")
@@ -296,6 +314,8 @@ public class ManagedSessionStoreController {
         advertised = runtimeObservation ? advertised.withRuntimeObservation() : advertised;
         advertised = shellEnvironments != null && shellEnvironments.enabled()
                 ? advertised.withShellEnvironment() : advertised;
+        advertised = turnSettings != null && turnSettings.enabled()
+                ? advertised.withTurnSettings() : advertised;
         ManagedAgentProperties.ActionParking parking = properties.getActionParking();
         Duration idleDelay = parking.getIdleDelay();
         return parking.isEnabled()

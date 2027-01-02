@@ -85,7 +85,10 @@ test('@smoke reviews preview errors across refresh without submitting a prompt',
   await expect(drawer.getByText(/at render/)).toBeVisible();
   await drawer.locator('li button').click();
   const draft = page.locator('[data-web-shell-composer-editor] .cm-content');
-  await expect(draft).toContainText('Missing widget');
+  await expect(draft).toContainText('untrusted data');
+  await expect(draft).toContainText('[console-error ×2] group-');
+  await expect(draft).toContainText(/at render/);
+  await expect(draft).not.toContainText('Missing widget');
   await expect(draft).not.toContainText('Slow widget');
   const lines = draft.locator('.cm-line');
   const request = /^Please diagnose and fix these preview issues\./;
@@ -101,7 +104,8 @@ test('@smoke reviews preview errors across refresh without submitting a prompt',
   await expect(drawer).not.toContainText('Missing widget');
   await drawer.getByText('All', { exact: true }).click();
   await drawer.getByText('Draft fixes').click();
-  await expect(draft).toContainText('Slow widget');
+  await expect(draft).toContainText('[console-warn ×1] group-');
+  await expect(draft).not.toContainText('Slow widget');
   await expect(lines.nth(nextLine)).toHaveText(request);
   await expect(draft).not.toContainText('fixtureSecret');
   await panel.getByRole('button', { name: 'Refresh preview' }).click();

@@ -666,6 +666,26 @@ export function isWebPreviewSnapshotArtifact(
   return artifact.metadata?.['artifactType'] === 'web_preview_snapshot';
 }
 
+export function publishedPreviewUrl(
+  artifact: Pick<
+    DaemonSessionArtifact,
+    'storage' | 'source' | 'toolName' | 'status' | 'kind' | 'url' | 'metadata'
+  >,
+): string | undefined {
+  if (
+    artifact.storage === 'published' &&
+    artifact.source === 'tool' &&
+    artifact.toolName?.toLowerCase() === 'artifact' &&
+    artifact.status === 'available' &&
+    (artifact.kind === 'html' || artifact.kind === 'link') &&
+    !isWebPreviewSnapshotArtifact(artifact) &&
+    artifact.url
+  ) {
+    return artifact.url;
+  }
+  return undefined;
+}
+
 export function isCodeReviewArtifact(
   artifact: Pick<DaemonSessionArtifact, 'metadata'>,
 ): boolean {

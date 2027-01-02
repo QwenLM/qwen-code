@@ -224,6 +224,11 @@ export interface HostedSession {
    * describes the host and counts only beside it.
    */
   childSnapshots?: boolean;
+  /**
+   * #22906: the control plane lets this Session delegate work to another
+   * Workspace. Every create or load restates it and nothing persists it.
+   */
+  crossWorkspaceDelegation?: boolean;
   /** Depth of this Session in its child tree; absent or 0 is the root. */
   childDepth?: number;
   /** Tool-arm results answered by a turn; flushed at that turn's settle. */
@@ -257,6 +262,8 @@ export interface HostedSession {
   workspaceContext?: string;
   /** The user instructions the Session pinned at creation, if any. */
   userInstructions?: string;
+  /** The last host instructions a Turn read; each Turn names its own text. */
+  hostInstructions?: { readonly digest: string; readonly text: string };
   monitorWake?: HostedMonitorWakeScheduler;
   /** The shared aftermath of a wake turn that died inside its attempt:
    * settles its run, its parked Runtime executions and the consume write,

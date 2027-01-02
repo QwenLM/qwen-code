@@ -972,6 +972,7 @@ export interface DaemonWorkspaceActions
     }>;
     partial: boolean;
     bindingsPartial?: boolean;
+    linksPartial?: boolean;
     journal?: DaemonChannelEventsSnapshot;
   }>;
 

@@ -146,11 +146,9 @@ describe('gemini import boundary', () => {
       /await import\(\s*['"]\.\/acp-integration\/acpAgent\.js['"]\s*\)/,
     );
     expect(source).toMatch(
-      /await import\(\s*['"]\.\/validateNonInterActiveAuth\.js['"]\s*\)/,
+      /import\(\s*['"]\.\/validateNonInterActiveAuth\.js['"]\s*\)/,
     );
-    expect(source).toMatch(
-      /await import\(\s*['"]\.\/core\/initializer\.js['"]\s*\)/,
-    );
+    expect(source).toMatch(/import\(\s*['"]\.\/core\/initializer\.js['"]\s*\)/);
   });
 });
 
@@ -4970,6 +4968,7 @@ describe('startInteractiveUI', () => {
       exitOnCtrlC: false,
       isScreenReaderEnabled: false,
       alternateScreen: true,
+      incrementalRendering: true,
       maxFps: 60,
     });
 

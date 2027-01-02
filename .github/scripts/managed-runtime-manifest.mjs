@@ -1261,6 +1261,24 @@ export function verifyPinnedManagedRuntimeBundle({
     );
   }
 
+  const distPackagePath = path.join(distDir, 'package.json');
+  if (!existsSync(distPackagePath)) {
+    throw new Error(`Dist package metadata ${distPackagePath} is missing.`);
+  }
+  const distPackage = JSON.parse(readFileSync(distPackagePath, 'utf8'));
+  if (
+    !distPackage ||
+    typeof distPackage !== 'object' ||
+    Array.isArray(distPackage) ||
+    distPackage['managedRuntimeAdoption'] !== 1 ||
+    distPackage['managedRuntimeVersion'] !== expectedRuntimeVersion ||
+    distPackage['managedRuntimeServerSha256'] !== expectedServerSha256
+  ) {
+    throw new Error(
+      `Dist package metadata ${distPackagePath} does not match the pinned Managed runtime (${expectedRuntimeVersion} / ${expectedServerSha256}).`,
+    );
+  }
+
   const jsFiles = collectBundleJsFiles(distDir);
   if (jsFiles.length === 0) {
     throw new Error(`No bundled JavaScript files found under ${distDir}.`);

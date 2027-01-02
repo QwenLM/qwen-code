@@ -7,9 +7,16 @@ import {
   createMockSession,
 } from '../../test/daemon-session-actions';
 
-it.each(['sendPrompt', 'submitPrompt', 'sendDetachedPrompt'] as const)(
-  'keeps table snapshots in the %s payload but out of workspace history',
-  async (method) => {
+it.each([
+  ['sendPrompt', 'table-selection'],
+  ['submitPrompt', 'table-selection'],
+  ['sendDetachedPrompt', 'table-selection'],
+  ['sendPrompt', 'preview-selection'],
+  ['submitPrompt', 'preview-selection'],
+  ['sendDetachedPrompt', 'preview-selection'],
+] as const)(
+  '%s keeps %s snapshots in the payload but out of workspace history',
+  async (method, kind) => {
     const session = createMockSession('session-a');
     const { actions } = createActionsHarness({ session });
     const text = 'sample';
@@ -19,7 +26,7 @@ it.each(['sendPrompt', 'submitPrompt', 'sendDetachedPrompt'] as const)(
         text,
         start: 0,
         end: text.length,
-        reference: { id: 'selection', kind: 'table-selection' },
+        reference: { id: 'selection', kind },
       },
     ];
     const options = { submittedPrompt: text, inputAnnotations };

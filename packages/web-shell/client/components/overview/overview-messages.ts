@@ -415,6 +415,8 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
     plural(v?.['count'], 'Monitor'),
   'sessionsOverview.fleet.tasks.workflows': (v) =>
     plural(v?.['count'], 'Workflow'),
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    plural(v?.['count'], 'Delegation'),
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     plural(v?.['count'], 'Automation run'),
   'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
@@ -426,6 +428,7 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': 'Hide tasks',
   'sessionsOverview.fleet.tasks.stopRequested': 'Stopping',
   'sessionsOverview.fleet.tasks.openChild': 'View child',
+  'sessionsOverview.fleet.tasks.openTarget': 'View delegated',
   'sessionsOverview.fleet.tasks.more': (v) =>
     `+${plural(v?.['count'], 'more task')}`,
   'sessionsOverview.fleet.tasksUnknown': 'Tasks not checked',
@@ -898,6 +901,8 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} モニター`,
   'sessionsOverview.fleet.tasks.workflows': (v) =>
     `${v?.['count'] ?? 0} ワークフロー`,
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    `${v?.['count'] ?? 0} 件の委任`,
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     `${v?.['count'] ?? 0} 自動化の実行`,
   'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
@@ -909,6 +914,7 @@ export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': 'タスクを非表示',
   'sessionsOverview.fleet.tasks.stopRequested': '停止中',
   'sessionsOverview.fleet.tasks.openChild': '子を表示',
+  'sessionsOverview.fleet.tasks.openTarget': '委任先を表示',
   'sessionsOverview.fleet.tasks.more': (v) =>
     `+${`${v?.['count'] ?? 0} 件の追加タスク`}`,
   'sessionsOverview.fleet.tasksUnknown': 'タスクは未確認です',
@@ -1343,6 +1349,8 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.monitors': (v) => `${v?.['count'] ?? 0} 个监视`,
   'sessionsOverview.fleet.tasks.workflows': (v) =>
     `${v?.['count'] ?? 0} 个工作流`,
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    `${v?.['count'] ?? 0} 个委派`,
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     `${v?.['count'] ?? 0} 个自动化运行`,
   'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
@@ -1354,6 +1362,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': '收起任务',
   'sessionsOverview.fleet.tasks.stopRequested': '停止中',
   'sessionsOverview.fleet.tasks.openChild': '查看子会话',
+  'sessionsOverview.fleet.tasks.openTarget': '查看受委派会话',
   'sessionsOverview.fleet.tasks.more': (v) => `另有 ${v?.['count'] ?? 0} 个`,
   'sessionsOverview.fleet.tasksUnknown': '任务未检查',
   'sessionsOverview.fleet.tasksTruncated': '还有更多任务未加载',
@@ -1790,6 +1799,8 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.monitors': (v) => `${v?.['count'] ?? 0} 個監視`,
   'sessionsOverview.fleet.tasks.workflows': (v) =>
     `${v?.['count'] ?? 0} 個工作流`,
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    `${v?.['count'] ?? 0} 個委派`,
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     `${v?.['count'] ?? 0} 個自動化執行`,
   'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
@@ -1801,6 +1812,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': '收合任務',
   'sessionsOverview.fleet.tasks.stopRequested': '停止中',
   'sessionsOverview.fleet.tasks.openChild': '檢視子會話',
+  'sessionsOverview.fleet.tasks.openTarget': '檢視受委派會話',
   'sessionsOverview.fleet.tasks.more': (v) => `另有 ${v?.['count'] ?? 0} 個`,
   'sessionsOverview.fleet.tasksUnknown': '任務未檢查',
   'sessionsOverview.fleet.tasksTruncated': '還有更多任務未載入',
@@ -2264,6 +2276,8 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'Монитор', 'Монитора', 'Мониторов')}`,
   'sessionsOverview.fleet.tasks.workflows': (v) =>
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'Workflow', 'Workflow', 'Workflow')}`,
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'Делегирование', 'Делегирования', 'Делегирований')}`,
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     `${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'Запуск автоматизации', 'Запуска автоматизации', 'Запусков автоматизации')}`,
   'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
@@ -2277,6 +2291,7 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': 'Скрыть задачи',
   'sessionsOverview.fleet.tasks.stopRequested': 'Остановка',
   'sessionsOverview.fleet.tasks.openChild': 'Открыть дочернюю',
+  'sessionsOverview.fleet.tasks.openTarget': 'Открыть делегированную',
   'sessionsOverview.fleet.tasks.more': (v) =>
     `ещё ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'задача', 'задачи', 'задач')}`,
   'sessionsOverview.fleet.tasksUnknown': 'Задачи не проверены',
@@ -2819,6 +2834,16 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
       `${v?.['count'] ?? 0} سير عمل`,
       `${v?.['count'] ?? 0} سير عمل`,
     ),
+  'sessionsOverview.fleet.tasks.delegations': (v) =>
+    arPlural(
+      v?.['count'],
+      '0 تفويضات',
+      'تفويض واحد',
+      'تفويضان',
+      `${v?.['count'] ?? 0} تفويضات`,
+      `${v?.['count'] ?? 0} تفويضًا`,
+      `${v?.['count'] ?? 0} تفويض`,
+    ),
   'sessionsOverview.fleet.tasks.automationRuns': (v) =>
     arPlural(
       v?.['count'],
@@ -2864,6 +2889,7 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.collapse': 'إخفاء المهام',
   'sessionsOverview.fleet.tasks.stopRequested': 'جارٍ الإيقاف',
   'sessionsOverview.fleet.tasks.openChild': 'فتح الجلسة الفرعية',
+  'sessionsOverview.fleet.tasks.openTarget': 'فتح الجلسة المفوَّضة',
   'sessionsOverview.fleet.tasks.more': (v) =>
     arPlural(
       v?.['count'],

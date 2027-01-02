@@ -6,6 +6,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   deriveSessionStacks,
+  sameStackPrSnapshot,
   sortSessionStackSiblings,
   stackDeliveryUrl,
   type SessionStackInfo,
@@ -43,6 +44,29 @@ function session(
 
 const chainOf = (stacks: Map<string, SessionStackInfo>, id: string) =>
   stacks.get(id)?.stackChain;
+
+describe('sameStackPrSnapshot', () => {
+  const base: DaemonSessionPrInfo = {
+    number: 2,
+    url: `${REPO}/pull/2`,
+    source: 'create',
+    activity: { observedAt: '2026-01-01T00:00:00.000Z', headSha: 'not-a-sha' },
+  };
+  it('compares invalid head observations verbatim instead of collapsing them', () => {
+    expect(
+      sameStackPrSnapshot(base, {
+        ...base,
+        activity: { ...base.activity!, headSha: 'still-not-a-sha' },
+      }),
+    ).toBe(false);
+    expect(
+      sameStackPrSnapshot(base, {
+        ...base,
+        activity: { ...base.activity!, headSha: 'NOT-A-SHA' },
+      }),
+    ).toBe(true);
+  });
+});
 
 describe('stackDeliveryUrl', () => {
   it.each([
@@ -145,6 +169,31 @@ describe('exact PR dependencies', () => {
       session('parent', {
         prs: [upstream, { ...upstream, url: `${upstream.url}/?view=1` }],
       }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it('keeps an edge when the child repeats its binding with an equivalent spelling', () => {
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [upstream] }),
+      session('child', {
+        prs: [downstream, { ...downstream, url: `${downstream.url}/?view=1` }],
+      }),
+    ]);
+    expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
+  });
+  it('deduplicates exact declarations whose upstream URL spellings are equivalent', () => {
+    const variant = {
+      ...downstream,
+      dependsOnPrs: [
+        {
+          number: 3,
+          url: 'https://www.github.com/O/R/pull/3',
+        },
+      ],
+    };
+    const stacks = deriveSessionStacks([
+      session('parent', { prs: [upstream] }),
+      session('child', { prs: [downstream, variant] }),
     ]);
     expect(stacks.get('child')?.upstreamSessionIds).toEqual(['parent']);
   });

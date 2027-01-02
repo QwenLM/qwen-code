@@ -185,6 +185,33 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     await expect(run('list', '--from', uri, ...flags())).resolves.toEqual([]);
   });
 
+  it('queries status without fetching blocks or exposing OSS errors', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    const { snapshotId } = await run('create', '--to', uri, ...flags());
+    const transport = vi.mocked(fetch);
+    transport.mockClear();
+    const status = () => run('status', '--from', uri, ...flags());
+    expect(await status()).toMatchObject({
+      targets: [{ status: 'available', latest: { snapshotId } }],
+    });
+    for (const [url, init] of transport.mock.calls) {
+      expect(init?.method ?? 'GET').toBe('GET');
+      expect(String(url)).not.toContain('/objects/');
+    }
+    transport.mockRejectedValue(new Error(sts.securityToken));
+    const previous = process.exitCode;
+    try {
+      expect(await status()).toEqual({
+        verification: 'manifests-only',
+        targets: [{ status: 'unavailable' }],
+      });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = previous;
+    }
+  });
+
   it('checks OSS with GET only and discards a failed listing', async () => {
     mockOss();
     await run('init', '--to', uri, ...flags());

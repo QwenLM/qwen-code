@@ -29,6 +29,7 @@ import {
   type WorkerWorkspaceBindDialogProps,
 } from './compute-nodes/WorkerWorkspaceBindDialog';
 import {
+  formatPersonalWorkerBadgeParts,
   formatPersonalWorkerBadgeText,
   formatPersonalWorkerTooltip,
 } from './compute-nodes/personal-worker-workspace-meta';
@@ -154,6 +155,10 @@ export function useWorkspaceBindingWorkerSupport({
     items.map((item) => {
       const workerMeta = catalog.getWorkspaceMeta(item.workspaceId);
       if (workerMeta) {
+        const { host, status } = formatPersonalWorkerBadgeParts(
+          workerMeta,
+          workerCopy,
+        );
         return {
           id: item.workspaceId,
           cwd: item.workspaceId,
@@ -161,7 +166,8 @@ export function useWorkspaceBindingWorkerSupport({
           primary: false,
           trusted: supported && item.canCreateSession,
           remoteWorker: true,
-          executionBadge: formatPersonalWorkerBadgeText(workerMeta, workerCopy),
+          executionBadge: host,
+          executionStatus: status,
           tooltip: formatPersonalWorkerTooltip(
             item.displayName,
             workerMeta,
@@ -199,7 +205,10 @@ export function useWorkspaceBindingWorkerSupport({
         {isRemoteHost ? (
           remoteHostLabel
         ) : item.executionBadge ? (
-          <WorkspaceExecutionPill className="ms-auto">
+          <WorkspaceExecutionPill
+            className="ms-auto"
+            status={item.executionStatus}
+          >
             {item.executionBadge}
           </WorkspaceExecutionPill>
         ) : null}

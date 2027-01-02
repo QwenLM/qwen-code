@@ -157,9 +157,16 @@ describe('SessionAttachmentStore', () => {
         store.createUpload({
           name: 'large.bin',
           mimeType: 'application/octet-stream',
-          size: SESSION_ATTACHMENT_MAX_ITEM_BYTES + 1,
+          size: 50 * 1024 * 1024 + 1,
         }),
-      ).toThrow(RangeError);
+      ).toThrow(/50 MiB/);
+      expect(() =>
+        store.createUpload({
+          name: 'large.png',
+          mimeType: 'image/png',
+          size: 8 * 1024 * 1024 + 1,
+        }),
+      ).toThrow(/8 MiB/);
       for (let i = 0; i < 8; i++) {
         expect(() =>
           store.createUpload({

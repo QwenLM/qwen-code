@@ -3748,11 +3748,13 @@ printf '%s' "$RELEASE_CHECKSUMS" > "$dir/SHA256SUMS"
       "startsWith(github.event.release.tag_name, 'v')",
     );
     expect(workflow).toContain('github.event.release.prerelease == false');
+    // The mutable ref resolves only in `prepare`, which pins `release_sha`;
+    // `build` checks out that pin and `publish` has no checkout at all.
     expect(
       workflow.match(
         /github\.event\.release\.tag_name \|\| github\.event\.inputs\.ref \|\| github\.sha/g,
       ) || [],
-    ).toHaveLength(3);
+    ).toHaveLength(1);
   });
 
   it('does not whitelist internal planning documents in gitignore', () => {

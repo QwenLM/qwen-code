@@ -550,13 +550,13 @@ describe('WebPreviewPanel route recovery', () => {
         href: `http://localhost:55101/${route}`,
       });
     }
-    await act(async () =>
-      container!
-        .querySelector<HTMLButtonElement>(
-          '[aria-label="Reload previous preview address"]',
-        )!
-        .click(),
-    );
+    const previous = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Reload previous preview address"]',
+    )!;
+    previous.focus();
+    await act(async () => previous.click());
+    expect(previous.isConnected).toBe(true);
+    expect(document.activeElement).toBe(previous);
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/b');
     contentWindow = fakeBridgeWindow();
     await finishReplay(contentWindow, 'http://localhost:4000/b');
@@ -589,6 +589,39 @@ describe('WebPreviewPanel route recovery', () => {
     expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/d');
   });
 
+  it('steps through routes and keeps arrow focus while a replay is loading', async () => {
+    const fetchMock = mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    let contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
+    for (const route of ['a', 'b']) {
+      await dispatchBridgeMessage(contentWindow, 'navigation-changed', {
+        href: `http://localhost:55101/${route}`,
+      });
+    }
+    const previous = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Reload previous preview address"]',
+    )!;
+    previous.focus();
+    await act(async () => previous.click());
+    expect(previous.isConnected).toBe(true);
+    expect(document.activeElement).toBe(previous);
+    expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/a');
+    await act(async () => previous.click());
+    expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/');
+    contentWindow = fakeBridgeWindow();
+    await finishReplay(contentWindow, 'http://localhost:4000/');
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Reload next preview address"]',
+    )!;
+    expect(next.disabled).toBe(false);
+    await act(async () => next.click());
+    expect(lastTargetUrl(fetchMock)).toBe('http://localhost:4000/a');
+  });
+
   it('ignores route reports that arrive before bridge-ready', async () => {
     mockBridgeFetch();
     await mountPanel();
@@ -616,6 +649,62 @@ describe('WebPreviewPanel route recovery', () => {
     ).toBeNull();
   });
 
+  it('keeps inspection armed when a closer document-capture handler consumes Escape', async () => {
+    mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    const contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
+    await act(async () => findButton('Inspect')!.click());
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    const consumeEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') event.preventDefault();
+    };
+    document.addEventListener('keydown', consumeEscape, true);
+    try {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        document.body.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(true);
+      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      document.removeEventListener('keydown', consumeEscape, true);
+    }
+  });
+
+  it('clears the capture failure alert when refreshing the direct fallback', async () => {
+    vi.useFakeTimers();
+    try {
+      mockBridgeFetch();
+      await mountPanel();
+      await act(async () => findButton('Console')!.click());
+      fakeBridgeWindow();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+        'Could not start',
+      );
+      expect(findButton('Retry capture')).toBeDefined();
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
+          .click();
+      });
+      expect(container!.querySelector('[role="alert"]')).toBeNull();
+      expect(findButton('Retry capture')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('caps tracked routes at 50 entries', async () => {
     const fetchMock = mockBridgeFetch();
     await mountPanel();
@@ -635,8 +724,10 @@ describe('WebPreviewPanel route recovery', () => {
       )!;
       expect(previous.disabled).toBe(false);
       await act(async () => previous.click());
+      const expectedRoute = `http://localhost:4000/r${50 - step}`;
+      expect(lastTargetUrl(fetchMock)).toBe(expectedRoute);
       contentWindow = fakeBridgeWindow();
-      await finishReplay(contentWindow, lastTargetUrl(fetchMock));
+      await finishReplay(contentWindow, expectedRoute);
     }
     expect(
       container!.querySelector<HTMLButtonElement>(

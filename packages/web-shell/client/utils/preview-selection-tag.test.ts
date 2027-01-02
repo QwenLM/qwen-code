@@ -1,0 +1,96 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, it, vi } from 'vitest';
+import type { WebShellComposerTag } from '../customization';
+import { formatPickedElementForComposer } from '../components/preview/preview-bridge';
+import {
+  addPreviewSelectionTags,
+  stripPreviewSelectionBlocks,
+} from './preview-selection-tag';
+
+function previewBlock(overrides: {
+  textPreview?: string;
+  outerHtmlSnippet?: string;
+}): string {
+  return formatPickedElementForComposer(
+    {
+      url: 'http://localhost:4000/',
+      selector: '#save',
+      tagName: 'button',
+      role: 'button',
+      accessibleName: 'Save',
+      textPreview: overrides.textPreview ?? 'Save',
+      outerHtmlSnippet:
+        overrides.outerHtmlSnippet ?? '<button id="save">Save</button>',
+      bounds: { x: 1, y: 2, width: 80, height: 32 },
+    },
+    'http://localhost:4000/',
+  );
+}
+
+it.each([
+  [
+    'backtick fence line inside the snippet',
+    '```js\nconst a = 1;\n```</code></pre>',
+    '<pre><code>```js\nconst a = 1;\n```</code></pre>',
+  ],
+  [
+    'fence line in the middle of the snippet',
+    '<div>before</div>\n```\n<span>after</span>',
+    '<div>before</div>\n```\n<span>after</span>',
+  ],
+  [
+    'multi-line picked text',
+    'Save\n and continue',
+    '<button id="save">Save\n and continue</button>',
+  ],
+])(
+  'strips the formatted preview block without losing the trailing question (%s)',
+  (_name, textPreview, outerHtmlSnippet) => {
+    const text = `${previewBlock({ textPreview, outerHtmlSnippet })}\nwhy does this fail?`;
+    const stripped = stripPreviewSelectionBlocks(text);
+    expect(stripped).toBe('why does this fail?');
+    expect(stripped).not.toContain('[Web Preview Element]');
+    expect(stripped).not.toContain('```');
+    expect(stripped).not.toContain('<div>');
+  },
+);
+
+it('keeps same-selector preview tags from different routes at the composer boundary', () => {
+  const createTag = (url: string, id: string): WebShellComposerTag => ({
+    id,
+    kind: 'preview-selection',
+    label: '<button> Save',
+    value: '#save',
+    metadata: { previewUrl: url },
+    serialized: `[Web Preview Element]\n- URL: ${url}\n- Selector: \`#save\`\n- Element: <button> · bounds=1,2 80x32\n`,
+    removable: true,
+  });
+  const editor = {
+    getTags: () => [],
+    addTags: vi.fn(),
+  };
+  expect(
+    addPreviewSelectionTags(editor, [
+      createTag('http://localhost:4000/home', 'preview:home'),
+      createTag('http://localhost:4000/about', 'preview:about'),
+    ]),
+  ).toBe(true);
+  expect(editor.addTags).toHaveBeenCalledWith(
+    [
+      expect.objectContaining({
+        id: 'preview:home',
+        metadata: { previewUrl: 'http://localhost:4000/home' },
+      }),
+      expect.objectContaining({
+        id: 'preview:about',
+        metadata: { previewUrl: 'http://localhost:4000/about' },
+      }),
+    ],
+    { placement: 'top' },
+  );
+});

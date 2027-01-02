@@ -1201,6 +1201,26 @@ it('keeps a background stream healthy across more idle partial flushes than the 
   ).toEqual([envelope.capture!.manifest!.resourceId]);
 });
 
+it('saves the output of a command that never pauses (#23129)', async () => {
+  vi.useFakeTimers();
+  const run = new BackgroundDeliveryRun('execution-busy', '1', 'child_run');
+  const sink = new WorkerBackgroundCaptureSink(
+    workerIdentity('execution-busy'),
+    run,
+  );
+  sink.setStarted(7);
+  try {
+    for (let ms = 0; ms < 12_000; ms += 200) {
+      await sink.write('stdout', Buffer.from(`${ms}\n`));
+      await vi.advanceTimersByTimeAsync(200);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  await vi.waitFor(() => expect(run.pendingCount).toBe(2));
+  await sink.close();
+});
+
 it('keeps capture output out of monitor observation entries', async () => {
   const run = new BackgroundDeliveryRun(
     'execution-mon-out',

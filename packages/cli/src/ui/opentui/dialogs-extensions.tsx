@@ -727,22 +727,34 @@ export function OpenTuiExtensionsDialog(props: OpenTuiExtensionsDialogProps) {
       <box
         visible={!acquisition.permission}
         flexDirection="column"
-        borderStyle="single"
-        borderColor={C.dim}
+        borderStyle="rounded"
+        borderColor={C.borderDefault}
         paddingX={1}
       >
         <box flexDirection="row">
           {EXTENSIONS_TAB_ORDER.map((tab) => {
             const isActive = tab === activeTab;
+            const activeTabBg =
+              C.text === '' ? undefined : C.bg ? '#ECEAF8' : '#252236';
             return (
-              <box key={tab} marginRight={2}>
-                <text
-                  fg={isActive ? C.hover : C.dim}
-                  bg={isActive ? C.accent : undefined}
-                  attributes={isActive ? 1 : undefined}
-                >
-                  {` ${extensionsTabLabel(tab)} `}
-                </text>
+              <box
+                key={tab}
+                marginRight={2}
+                backgroundColor={isActive ? activeTabBg : undefined}
+                onMouseUp={() => {
+                  if (!tabLocked && view === 'list') setActiveTab(tab);
+                }}
+              >
+                {isActive ? (
+                  <box flexDirection="row">
+                    <text fg={C.accent}>{'▏'}</text>
+                    <text fg={C.text} attributes={1}>
+                      {` ${extensionsTabLabel(tab)} `}
+                    </text>
+                  </box>
+                ) : (
+                  <text fg={C.dim}>{` ${extensionsTabLabel(tab)} `}</text>
+                )}
               </box>
             );
           })}

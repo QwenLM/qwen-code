@@ -47,6 +47,8 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsLiveApprovalSelection() { return false; }
 
+    public default boolean supportsCrossWorkspaceDelegation() { return false; }
+
     public default boolean supportsAutoApproval() { return false; }
 
     public default boolean supportsPermissionRules() { return false; }
@@ -59,7 +61,13 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsReasoningEffort() { return false; }
 
+    public default boolean supportsModelReasoning() { return false; }
+
     public default boolean supportsShellEnvironment() { return false; }
+
+    public default boolean supportsHostInstructions() { return false; }
+
+    public default boolean supportsDisabledSkills() { return false; }
 
     public default boolean supportsPersonalMemory() { return false; }
 

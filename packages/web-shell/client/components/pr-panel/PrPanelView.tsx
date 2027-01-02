@@ -83,6 +83,7 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { PrDiscussionTimeline } from './PrDiscussionTimeline';
+import { PrDependencyCandidate } from './PrDependencyCandidate';
 import { PrReviewGuideSection } from './PrReviewGuideSection';
 import type { PrPanelSection } from './pr-link';
 import {
@@ -559,6 +560,7 @@ export function PrPanelView({
   const [refreshing, setRefreshing] = useState(false);
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [discussion, setDiscussion] = useState<PrDiscussionData | null>(null);
+  const [discussionWorkspace, setDiscussionWorkspace] = useState<string>();
   const [conversationTarget, setConversationTarget] = useState('');
   const [discussionLoading, setDiscussionLoading] = useState(false);
   const [discussionError, setDiscussionError] = useState<string | null>(null);
@@ -591,6 +593,7 @@ export function PrPanelView({
     () => new Set(),
   );
 
+  const summaryTabRef = useRef<HTMLButtonElement>(null);
   const decisionGenRef = useRef(0);
   const decisionAbortRef = useRef<AbortController | null>(null);
   const decisionResponseRef = useRef<DaemonGitHubPrDecisionResponse | null>(
@@ -985,6 +988,7 @@ export function PrPanelView({
         );
         discussionActionLedgerRef.current = reconciled.nextLedger;
         discussionRef.current = reconciled.discussion;
+        setDiscussionWorkspace(res.workspaceCwd);
         setDiscussion(reconciled.discussion);
         if (!decisionSupported) resumeFilesAfterTargetConfirmed();
         if (invalidatedDecision && decisionSupported) {
@@ -2262,6 +2266,7 @@ export function PrPanelView({
           aria-label={t('prPanel.tabs.ariaLabel')}
         >
           <button
+            ref={summaryTabRef}
             type="button"
             role="tab"
             aria-selected={activeSection === 'summary'}
@@ -2876,6 +2881,32 @@ export function PrPanelView({
           </>
         )}
 
+        {activeSection === 'summary' &&
+          discussionSupported &&
+          discussion &&
+          !discussionLoading &&
+          !discussionError &&
+          !decisionLoading &&
+          !decisionError &&
+          !refreshing &&
+          discussionWorkspace === workspaceCwd &&
+          decisionResponse?.workspaceCwd === workspaceCwd &&
+          decision?.number === prNumber &&
+          decision.url === discussion.url &&
+          decision.headSha &&
+          decision.headSha === discussion.headSha &&
+          (decision.state === 'open' || decision.state === 'draft') && (
+            <PrDependencyCandidate
+              {...{
+                discussion,
+                workspaceCwd,
+                prUrl,
+                prNumber,
+                repo,
+                onUnmountFocus: () => summaryTabRef.current?.focus(),
+              }}
+            />
+          )}
         {(discussionSupported || decision !== undefined) && (
           <PrDiscussionTimeline
             key={`${prNumber}:${conversationTarget}`}

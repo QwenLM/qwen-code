@@ -190,8 +190,8 @@ import { selectionMessages } from '../components/table-selection/messages';
 import { useAssetReference, type AssetSource } from './use-asset-reference';
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import {
-  hasTableSnapshot,
   mapRestoredInputAnnotationsAfterTextChange,
+  previewSubmitGuard,
   resolveSlashCommandForSubmission,
   sameComposerTags,
   sameInputAnnotations,
@@ -604,6 +604,7 @@ class ComposerTagWidget extends WidgetType {
     if (tagLabel) {
       const label = document.createElement('span');
       label.style.cssText = `min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px ${tagValue ? '0' : rightInset} 3px 7px;color:var(--agent-blue-500);`;
+      if (this.tag.kind === 'preview-selection') label.dir = 'auto';
       label.textContent = tagLabel;
       chip.appendChild(label);
     }
@@ -611,6 +612,8 @@ class ComposerTagWidget extends WidgetType {
     if (tagValue) {
       const value = document.createElement('span');
       value.style.cssText = `max-width:32ch;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px ${rightInset} 3px 0.5ch;color:var(--foreground, #e4e4e4);`;
+      if (this.tag.kind === 'file' || this.tag.kind === 'preview-selection')
+        value.dir = 'ltr';
       value.textContent = tagValue;
       chip.appendChild(value);
     } else if (!tagLabel) {
@@ -1022,6 +1025,7 @@ export interface UseComposerCoreOptions {
   oneShotShellMode?: boolean;
   attachmentsEnabled?: boolean;
   textAttachmentsEnabled?: boolean;
+  maxFileAttachmentBytes?: number;
   onTablePaste?: (paste: TablePaste) => void;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
@@ -1349,6 +1353,7 @@ export function useComposerCore(
     oneShotShellMode = false,
     attachmentsEnabled = true,
     textAttachmentsEnabled = attachmentsEnabled,
+    maxFileAttachmentBytes = MAX_FILE_ATTACHMENT_DATA_BYTES,
     onTablePaste,
     workspaceFeaturesEnabled = true,
     fileReferenceActions,
@@ -1818,8 +1823,8 @@ export function useComposerCore(
         persistFileReferences,
       ),
   );
-  const hadPersistedCodexTagRef = useRef(false);
-  const hadPersistedPreviewSelectionRef = useRef(false);
+  const hadCodexTagRef = useRef(false);
+  const hadPreviewTagRef = useRef(false);
   const composerTagsRef = useRef<WebShellComposerTag[]>([]);
   composerTagsRef.current = composerTags;
   const setComposerTags = useCallback<typeof setComposerTagsState>((update) => {
@@ -2380,7 +2385,7 @@ export function useComposerCore(
               });
           if (imageIngestionLaneRef.current !== lane) return;
           const fileResult = await readFileTransfer(transfer.fileCandidates, {
-            maxBytes: MAX_FILE_ATTACHMENT_DATA_BYTES,
+            maxBytes: maxFileAttachmentBytes,
           });
           if (imageIngestionLaneRef.current !== lane) return;
           if (imageResult.accepted.length > 0) {
@@ -2460,7 +2465,7 @@ export function useComposerCore(
         });
       return true;
     },
-    [emitImageIngestionNotice, syncDraftAttachments],
+    [emitImageIngestionNotice, maxFileAttachmentBytes, syncDraftAttachments],
   );
   const enqueueImageTransfer = useCallback(
     (dataTransfer: DataTransfer, source: 'paste' | 'drop') =>
@@ -2705,35 +2710,25 @@ export function useComposerCore(
     };
   }, [resetImageIngestion]);
   function referenceDraft(
-    view: EditorView | null,
+    draft: ComposerDraftContent = readDraftContentRef.current(),
   ): Omit<StoredComposerReferenceDraft, 'text'> | undefined {
     const persistFiles = persistFileReferencesRef.current;
-    const persistCustom = view && parseUserMessageContentRef.current;
-    const suppressSessionSuggestion = suppressSuggestionRef.current;
-    const valueIndices = previewValueIndices(
-      view?.state.doc.toString() ?? mobileTextRef.current,
-      previewTextsRef.current,
-    );
-    const inlineTags = view ? getInlineComposerTagPlacements(view) : [];
-    const tags = composerTagsRef.current;
+    const persistCustom = viewRef.current && parseUserMessageContentRef.current;
+    const { inlineTags, tags, pendingCustomReferences: pending } = draft;
     if (
       !persistFiles &&
       !persistCustom &&
-      !suppressSessionSuggestion &&
-      !valueIndices &&
-      !codexDraft.hasCodexReference({ tags, inlineTags }) &&
+      !draft.suppressSessionSuggestion &&
+      !draft.previewValueIndices &&
+      !codexDraft.hasCodexReference(draft) &&
       !codexDraft.hasPreviewTag(tags)
     )
       return undefined;
-    const pending =
-      sharedDraftRef.current?.session.content.pendingCustomReferences;
-    const pendingText = pending?.changes
-      ? (view?.state.doc.toString() ?? '')
-      : '';
+    const pendingText = pending?.changes ? draft.text : '';
     return {
-      suppressSessionSuggestion: suppressSessionSuggestion || undefined,
-      previewValueIndices: valueIndices,
-      ...codexDraft.normalizeDraftTags({ inlineTags, tags }, persistFiles),
+      suppressSessionSuggestion: draft.suppressSessionSuggestion || undefined,
+      previewValueIndices: draft.previewValueIndices,
+      ...codexDraft.normalizeDraftTags(draft, persistFiles),
       customInlineRanges:
         persistCustom && (!pending || pending.draft.customInlineRanges)
           ? [
@@ -3027,14 +3022,11 @@ export function useComposerCore(
       if (historyBrowseActiveRef.current || searchModeRef.current) {
         return false;
       }
-      const currentView = viewRef.current;
-      const text = currentView
-        ? currentView.state.doc.toString()
-        : mobileTextRef.current;
+      const draft = readDraftContentRef.current();
       saveComposerDraft(
         draftIdentityRef.current.storageKey,
-        text,
-        referenceDraft(currentView),
+        draft.text,
+        referenceDraft(draft),
       );
       qRef.current.persistReplyQuotes();
       return true;
@@ -3086,15 +3078,11 @@ export function useComposerCore(
   useEffect(() => {
     const hasCodex = composerTags.some(codexDraft.isCodexTag);
     const hasPreviewSelection = codexDraft.hasPreviewTag(composerTags);
-    const shouldSave =
-      persistFileReferences ||
-      hasCodex ||
-      hasPreviewSelection ||
-      hadPersistedCodexTagRef.current ||
-      hadPersistedPreviewSelectionRef.current;
-    if (shouldSave) scheduleDraftSaveRef.current();
-    hadPersistedCodexTagRef.current = hasCodex;
-    hadPersistedPreviewSelectionRef.current = hasPreviewSelection;
+    const persisted = hadCodexTagRef.current || hadPreviewTagRef.current;
+    if (persistFileReferences || hasCodex || hasPreviewSelection || persisted)
+      scheduleDraftSaveRef.current();
+    hadCodexTagRef.current = hasCodex;
+    hadPreviewTagRef.current = hasPreviewSelection;
   }, [composerTags, persistFileReferences]);
 
   const setSlashMenu = useCallback((next: SlashMenuState | null) => {
@@ -3524,25 +3512,34 @@ export function useComposerCore(
       tags: composerTagsRef.current,
       replyQuotes: quoteState.replyQuotesRef.current,
       inputAnnotations: restoredInputAnnotationsRef.current,
+      pendingCustomReferences:
+        sharedDraftRef.current?.session.content.pendingCustomReferences,
     };
   };
   publishDraftContentRef.current = () => {
     const shared = sharedDraftRef.current;
     if (
       applyingSharedDraftRef.current ||
-      historyBrowseActiveRef.current ||
       !shared ||
       shared.session.key !== draftIdentityRef.current.storageKey
     )
       return;
+    if (historyBrowseActiveRef.current) {
+      // Preview tags stay editable while the editor shows a recalled message.
+      const parked = shared.session.content;
+      const previews = codexDraft.keepPreviewTags(composerTagsRef.current);
+      if (sameComposerTags(codexDraft.keepPreviewTags(parked.tags), previews))
+        return;
+      const draft = {
+        ...parked,
+        tags: [...codexDraft.withoutPreviewTags(parked.tags), ...previews],
+      };
+      shared.session.setContent(draft, shared.listener);
+      saveComposerDraft(shared.session.key, draft.text, referenceDraft(draft));
+      return;
+    }
     shared.showingMigratedHistory = false;
-    shared.session.setContent(
-      {
-        ...readDraftContentRef.current(),
-        pendingCustomReferences: shared.session.content.pendingCustomReferences,
-      },
-      shared.listener,
-    );
+    shared.session.setContent(readDraftContentRef.current(), shared.listener);
   };
   publishDraftIngestionRef.current = () => {
     const shared = sharedDraftRef.current;
@@ -4148,17 +4145,25 @@ export function useComposerCore(
     const restored =
       textOverride === undefined ? restoredInputAnnotationsRef.current : [];
     const isShellMode = !forceSlash && shellModeRef.current;
-    const command =
-      shellModeRef.current || shellModeInput.isCommandPrefix(rawText);
-    const hasSnapshot = hasTableSnapshot(tags, restored, rawText);
-    const hasPreviewSelection = codexDraft.hasPreviewSource(tags, restored);
-    if (command && (hasSnapshot || hasPreviewSelection)) {
-      emitImageIngestionNotice(
-        'warning',
-        hasSnapshot
-          ? selectionMessages[language].blocked
-          : t('webPreview.commandBlocked'),
-      );
+    const handledSlashCommandNames = new Set([
+      ...commandsRef.current.map((command) => command.name.toLowerCase()),
+      ...(reservedSlashCommandNamesRef.current ?? []).map((name) =>
+        name.toLowerCase(),
+      ),
+    ]);
+    const { notice, command, hasSnapshot, hasPreviewEvidence } =
+      previewSubmitGuard({
+        tags,
+        restored,
+        rawText,
+        shellMode: shellModeRef.current,
+        shellCommandEnabled: shellModeEnabledRef.current,
+        knownNames: handledSlashCommandNames,
+        tableMessage: selectionMessages[language]?.blocked ?? '',
+        previewMessage: t('webPreview.commandBlocked'),
+      });
+    if (notice) {
+      emitImageIngestionNotice('warning', notice);
       return true;
     }
     const assetAtSubmit = assetRef.current;
@@ -4199,12 +4204,6 @@ export function useComposerCore(
       tagsOverride === undefined
         ? replaceInlineTagPlacements(rawText, normalizedInlineTags)
         : rawText;
-    const handledSlashCommandNames = new Set([
-      ...commandsRef.current.map((command) => command.name.toLowerCase()),
-      ...(reservedSlashCommandNamesRef.current ?? []).map((name) =>
-        name.toLowerCase(),
-      ),
-    ]);
     const { resolved: slashCommandResolved, handled: slashCommandHandled } =
       resolveSlashCommandForSubmission({
         basePromptText: buildComposerPrompt(text, tags),
@@ -4239,7 +4238,7 @@ export function useComposerCore(
       draftReplyQuotes,
       quotesExpanded,
     } = submitted;
-    const historyOnly = Boolean(asset) || hasSnapshot || hasPreviewSelection;
+    const historyOnly = Boolean(asset) || hasSnapshot || hasPreviewEvidence;
     const historyText = historyOnly
       ? quoteState.encodeHistory(
           withoutRestoredSnapshots(
@@ -5452,7 +5451,7 @@ export function useComposerCore(
       })
     )
       setShellMode(false);
-    const previousReferences = referenceDraft(view);
+    const previousReferences = referenceDraft();
     const keepUploads = sharedDraftRef.current?.session.isShared;
     if (draftStorageChanged) {
       cancelDeferredDraftReferences();
@@ -5680,7 +5679,7 @@ export function useComposerCore(
         adoptUnscopedInMemoryDraft ||
           suppressSuggestionRef.current ||
           previousReferences?.previewValueIndices
-          ? referenceDraft(view)
+          ? referenceDraft()
           : undefined,
       );
     }
@@ -5946,9 +5945,7 @@ export function useComposerCore(
     const handler = (event: KeyboardEvent) => {
       if (disabledRef.current || searchMode || dialogOpen) return;
       if (event.defaultPrevented) return;
-      // Only capture keystrokes if the target is within the web-shell container
-      // or if no specific element has focus (document.body is active). A
-      // marked focus region (the managed page's non-interactive tabindex=-1
+      // A marked focus region (the managed page's non-interactive tabindex=-1
       // wrapper) parks focus without intent to interact, so it counts as
       // body focus too — otherwise clicking the pane silences "type anywhere".
       const target = event.target as Node;
@@ -5970,7 +5967,13 @@ export function useComposerCore(
         document.activeElement === document.body ||
         (activeRegion?.hasAttribute('data-web-shell-focus-region') === true &&
           activeRegion.contains(editor));
-      if (!isWithinContainer && !isBodyFocused) return;
+      // The transcript keeps focus for native arrow scrolling. Only route
+      // typed characters to the composer in the same chat surface.
+      const isTranscriptTyping =
+        event.key.length === 1 &&
+        activeRegion?.hasAttribute('data-web-shell-message-list') &&
+        activeRegion.closest('[data-web-shell-chat-surface]')?.contains(editor);
+      if (!isWithinContainer && !isBodyFocused && !isTranscriptTyping) return;
       const view = viewRef.current;
       if (
         event.key === 'Escape' ||
@@ -6184,6 +6187,7 @@ export function useComposerCore(
         }
       }
       if (!skipInsert) {
+        historyBrowseActiveRef.current = false;
         view.dispatch({
           changes: { from: insertFrom, to: insertTo, insert },
           selection: { anchor: insertFrom + insert.length },
@@ -7196,7 +7200,7 @@ export function useComposerCore(
       const annotations = restoredInputAnnotationsRef.current;
       if (
         shellModeRef.current &&
-        codexDraft.hasPreviewSource(composerTagsRef.current, annotations)
+        codexDraft.hasPreviewSource(composerTagsRef.current, annotations, match)
       ) {
         emitImageIngestionNotice('warning', t('webPreview.commandBlocked'));
         return;

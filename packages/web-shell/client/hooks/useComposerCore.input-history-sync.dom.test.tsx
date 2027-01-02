@@ -232,9 +232,14 @@ describe('useComposerCore cross-device input history sync', () => {
     expect(latest!.searchState.searchMatches).toEqual([]);
   });
 
-  it.each(['tag', 'restored range'])(
-    'keeps only the question across remote revisions after a table send with a %s',
-    async (mode) => {
+  it.each([
+    ['table-selection', 'tag'],
+    ['table-selection', 'restored range'],
+    ['preview-selection', 'tag'],
+    ['preview-selection', 'restored range'],
+  ])(
+    'keeps only the question across remote revisions after sending a %s as a %s',
+    async (kind, mode) => {
       const onSubmit = vi.fn();
       let revision = 0;
       const loadInputHistory = vi.fn(async () => ({
@@ -251,8 +256,8 @@ describe('useComposerCore cross-device input history sync', () => {
       };
       await mount({ onSubmit });
       const tag = {
-        id: 'table-selection:a',
-        kind: 'table-selection',
+        id: `${kind}:a`,
+        kind,
         serialized: 'PREVIEW',
       };
       const text = 'PREVIEW\n\ncompare';
@@ -275,6 +280,8 @@ describe('useComposerCore cross-device input history sync', () => {
         act(() => latest!.searchState.closeSearch(true));
       }
       expect(loadInputHistory).toHaveBeenCalledTimes(4);
+      await act(async () => latest!.pressEditingKey('up'));
+      expect(latest!.handle.getText()).toBe('compare');
     },
   );
 

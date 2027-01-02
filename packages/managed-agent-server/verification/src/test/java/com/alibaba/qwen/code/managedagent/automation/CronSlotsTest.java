@@ -67,6 +67,48 @@ class CronSlotsTest {
     }
 
     @Test
+    void nextSlotMatchesMinuteScanAcrossSharedWindows() throws IOException {
+        for (JsonNode slotCase : fixtures().required("cases")) {
+            CronSlots.Matcher matcher = CronSlots.compile(slotCase.required("cron").asText());
+            ZoneId zone = ZoneId.of(slotCase.required("timezone").asText());
+            long cursor = at(slotCase.required("after").asText());
+            long until = at(slotCase.required("until").asText());
+            String label = slotCase.required("id").asText();
+            for (long slot : CronSlots.between(matcher, zone, cursor, until,
+                    Integer.MAX_VALUE).slots()) {
+                assertThat(CronSlots.nextSlotAfter(matcher, zone, cursor))
+                        .as(label).hasValue(slot);
+                cursor = slot;
+            }
+            assertThat(CronSlots.nextSlotAfter(matcher, zone, cursor)
+                    .orElse(Long.MAX_VALUE)).as(label).isGreaterThan(until);
+        }
+    }
+
+    @Test
+    void jumpsOverShortMonthsAndTheNonLeapCentury() {
+        assertThat(CronSlots.nextSlotAfter(CronSlots.compile("0 0 29 2 */7"),
+                ZoneOffset.UTC, at("2032-02-29T00:00:00Z")))
+                .hasValue(at("2060-02-29T00:00:00Z"));
+        assertThat(CronSlots.nextSlotAfter(CronSlots.compile("0 0 29 2 *"),
+                ZoneOffset.UTC, at("2096-02-29T00:00:00Z")))
+                .hasValue(at("2104-02-29T00:00:00Z"));
+        assertThat(CronSlots.nextSlotAfter(CronSlots.compile("5 0 31 * *"),
+                ZoneId.of("Asia/Kathmandu"), at("2026-04-01T01:23:45.678Z")))
+                .hasValue(at("2026-05-30T18:20:00Z"));
+        assertThat(CronSlots.nextSlotAfter(CronSlots.compile("0 0 31 2 *"),
+                ZoneId.of("America/New_York"), at("2026-01-01T00:00:00Z")))
+                .isEmpty();
+    }
+
+    @Test
+    void keepsUtcMinuteAlignmentAcrossSubMinuteOffsetChange() {
+        assertThat(CronSlots.nextSlotAfter(CronSlots.compile("20 0 * * *"),
+                ZoneId.of("Africa/Monrovia"), at("1972-01-06T23:00:00Z")))
+                .hasValue(at("1972-01-07T00:45:00Z"));
+    }
+
+    @Test
     void replaysEverySharedWallClock() throws IOException {
         for (JsonNode wall : fixtures().required("wallClocks")) {
             ZoneId zone = ZoneId.of(wall.required("timezone").asText());
@@ -111,6 +153,10 @@ class CronSlotsTest {
         assertThat(CronSlots.isSlot(fold, newYork, at("2026-11-01T05:30:00Z"))).isTrue();
         assertThat(CronSlots.isSlot(fold, newYork, at("2026-11-01T06:30:00Z"))).isFalse();
         assertThat(CronSlots.isSlot(fold, newYork, at("2026-11-02T06:30:00Z"))).isTrue();
+        assertThat(CronSlots.nextSlotAfter(gap, newYork,
+                at("2026-03-08T06:59:00Z"))).hasValue(at("2026-03-08T07:00:00Z"));
+        assertThat(CronSlots.nextSlotAfter(fold, newYork,
+                at("2026-11-01T05:30:00Z"))).hasValue(at("2026-11-02T06:30:00Z"));
         assertThat(CronSlots.occurrenceKey(at("2026-03-08T07:00:00Z")))
                 .isEqualTo("schedule:2026-03-08T07:00:00Z");
         assertThatThrownBy(() -> CronSlots.occurrenceKey(at("2026-03-08T07:00:30Z")))

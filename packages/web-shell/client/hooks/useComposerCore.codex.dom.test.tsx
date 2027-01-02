@@ -40,6 +40,7 @@ async function mount(coarse = false, sessionId = 's') {
     coarse,
     sessionId,
     atWorkspaceCwd: '/w',
+    commands: [{ name: 'model', description: 'Model' }],
     onSubmit,
     onComposer: (c) => {
       latest = c;

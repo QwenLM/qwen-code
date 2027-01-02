@@ -73,6 +73,11 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     }
 
     @Override
+    public CompletionStage<Map<String, String>> observeWorkerEnvironment(RuntimeBindingRecord runtime) {
+        return delegate(runtime).observeWorkerEnvironment(runtime);
+    }
+
+    @Override
     public void configureExtensionPreparation(ExtensionPreparation preparation) {
         primary.configureExtensionPreparation(preparation);
         external.configureExtensionPreparation(preparation);
@@ -145,6 +150,11 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     public CompletionStage<Map<String, Object>> statusV3(RuntimeLease lease,
             RuntimeSession session, Map<String, Object> reference, long afterSequence) {
         return delegate(lease).statusV3(lease, session, reference, afterSequence);
+    }
+
+    @Override
+    public boolean supportsBackgroundWork(RuntimeLease lease) {
+        return delegate(lease).supportsBackgroundWork(lease);
     }
 
     @Override
@@ -303,6 +313,14 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
             String channelId, long expiresAt) {
         return delegate(request, lease).externalPublicationRenew(
                 lease, request, seed, registrationRevision, channelId, expiresAt);
+    }
+
+    @Override
+    public CompletionStage<Void> externalPublicationDiscard(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,
+            String executionCallId) {
+        return delegate(request, lease).externalPublicationDiscard(
+                lease, request, seed, registrationRevision, executionCallId);
     }
 
     @Override

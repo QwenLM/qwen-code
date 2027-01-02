@@ -8,6 +8,7 @@ import type {
   DaemonSessionArtifact,
   DaemonSessionTaskWithWorkflowStatus,
 } from '@qwen-code/sdk/daemon';
+import { publishedPreviewUrl } from '../artifacts/artifactUtils';
 import { parseWebPreviewUrl } from './web-preview';
 
 export interface PreviewSources {
@@ -48,16 +49,9 @@ export function webPreviewServices(
     }
   }
   for (const artifact of artifacts) {
-    if (
-      artifact.storage === 'published' &&
-      artifact.source === 'tool' &&
-      artifact.toolName?.toLowerCase() === 'artifact' &&
-      artifact.status === 'available' &&
-      (artifact.kind === 'html' || artifact.kind === 'link') &&
-      artifact.metadata?.['artifactType'] !== 'web_preview_snapshot' &&
-      artifact.url
-    ) {
-      add(artifact.url, 'published');
+    const url = publishedPreviewUrl(artifact);
+    if (url) {
+      add(url, 'published');
       if (services.size === 5) break;
     }
   }

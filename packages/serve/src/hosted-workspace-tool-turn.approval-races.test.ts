@@ -26,8 +26,8 @@ import {
   HOSTED_SEND_MESSAGE_TO_CHILD_TOOL,
   HOSTED_SEND_MESSAGE_TO_PARENT_TOOL,
   HOSTED_AGENT_TOOL,
-  HOSTED_WORKFLOW_TOOL,
 } from './hosted-workspace-tool-turn.js';
+import { HOSTED_WORKFLOW_TOOL } from './hosted-workflow-launch.js';
 import { ManagedSessionConflictError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import type { HostedApprovalWaiters } from './hosted-tool-approval.js';
 import {
@@ -36,6 +36,7 @@ import {
   resolveHostedAction,
 } from './hosted-tool-approval.js';
 import { HOSTED_MEMORY_TOOLS } from './hosted-memory-session.js';
+import { HOSTED_DELEGATION_TOOL } from './hosted-session-delegation.js';
 import {
   calls,
   parts,
@@ -602,6 +603,7 @@ it('admits exactly the declared native tools to the version 3 input preview', ()
     'task_create',
     'task_update',
     'workflow',
+    'create_sub_session',
     'request_shutdown',
     'exit_plan_mode',
     'team_plan_approval',
@@ -621,6 +623,7 @@ it('admits exactly the declared native tools to the version 3 input preview', ()
     HOSTED_MEMBER_PLAN_TOOL.name,
     HOSTED_TEAM_PLAN_TOOL.name,
     HOSTED_WORKFLOW_TOOL.name,
+    HOSTED_DELEGATION_TOOL.name,
   ];
   for (const name of HOSTED_INPUT_PREVIEW_TOOLS)
     expect(declared).toContain(name);

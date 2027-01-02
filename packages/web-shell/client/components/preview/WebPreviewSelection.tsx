@@ -13,6 +13,7 @@ import { randomUUID } from '../../utils/random-uuid';
 import {
   MAX_PREVIEW_SELECTION_TAGS,
   previewSelectionMetadata,
+  type PreviewSelectionAddReason,
 } from '../../utils/preview-selection-tag';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
@@ -26,7 +27,7 @@ export const MAX_SELECTION = MAX_PREVIEW_SELECTION_TAGS;
 export type AddPreviewSelection = (
   tags: WebShellComposerTag[],
   request: string,
-) => boolean;
+) => true | false | PreviewSelectionAddReason;
 
 export function previewElementTag(element: PickedElementPayload, url: string) {
   const name = (element.accessibleName || element.textPreview).trim();

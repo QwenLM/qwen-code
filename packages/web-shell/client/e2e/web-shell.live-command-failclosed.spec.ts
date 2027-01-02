@@ -92,6 +92,15 @@ test('collapsed live command rows never render terminal output or a line count @
   expect(text).toContain('npm run build');
   expect(text).not.toContain('sleep 30');
   expect(text).toContain('Wait briefly');
+  await expect(summary).toHaveAccessibleName(/Waiting.*Wait briefly/);
+  const wait = summary.locator('[data-waiting]');
+  const reason = wait.getByText('Wait briefly', { exact: true });
+  await expect(reason).toBeVisible();
+  // The accessible name also passes with a redundant visible prefix.
+  expect((await reason.boundingBox())!.x).toBeCloseTo(
+    (await wait.boundingBox())!.x,
+    0,
+  );
   await expect(
     summary.locator('time'),
     'Elapsed times should reflect the server timestamps after replay',
@@ -113,6 +122,9 @@ test('collapsed live command rows never render terminal output or a line count @
   await expect(liveChevron).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    summary.locator('[data-waiting] [class*="track"]'),
+  ).toBeVisible();
   await expect
     .poll(() =>
       page.evaluate(
@@ -125,7 +137,7 @@ test('collapsed live command rows never render terminal output or a line count @
   // collapsed assertions above are not passing on a fixture that never
   // delivered any output.
   await page.setViewportSize({ width: 1280, height: 800 });
-  await summary.click();
+  await summary.press('Enter');
   await expect(summary).toHaveAttribute('aria-expanded', 'true');
   // Expanding the group reveals the per-tool rows; the card body lives one
   // level deeper.
@@ -134,4 +146,45 @@ test('collapsed live command rows never render terminal output or a line count @
   await expect(
     page.locator('[class*="shellDetails"] > pre').first(),
   ).toContainText('supersecret');
+});
+
+test('a restored wait resolves a completed shell outside the transcript window @smoke', async ({
+  page,
+}) => {
+  const now = Date.now();
+  const sessionId = 'test-session';
+  await page.clock.setFixedTime(now);
+  const scenario = createWebShellDaemonScenario({
+    sessionId,
+    events: [
+      call('wait', 'Wait for bg_1a2b3c4d', 'sleep 30', '', now - 5_000, 1),
+      { ...replayCompleteEvent({ sessionId }), id: 2 },
+    ],
+    workflowTasks: [
+      {
+        kind: 'shell',
+        id: 'bg_1a2b3c4d',
+        isBackgrounded: true,
+        command: 'npm run build',
+        label: 'Build',
+        description: 'Build',
+        cwd: '/workspace',
+        status: 'completed',
+        startTime: now - 20_000,
+        endTime: now - 1_000,
+        runtimeMs: 19_000,
+      },
+    ],
+  });
+  const daemon = await installMockDaemon(page, scenario);
+  await page.route(`**/session/${sessionId}/status`, (route) =>
+    route.fulfill({
+      json: { ...scenario.sessions[0], hasRunningBackgroundTasks: false },
+    }),
+  );
+  await page.goto(`/session/${sessionId}?language=en&theme=light`);
+  await daemon.sse.waitForConnection(sessionId);
+  const wait = page.locator('button [data-waiting]');
+  await expect(wait).toContainText('0:25 left in wait');
+  await expect(wait).toContainText('npm run build · Completed');
 });

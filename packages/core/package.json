@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/qwen-code-core",
   "private": true,
-  "version": "0.35.0",
+  "version": "0.35.1",
   "description": "Qwen Code Core",
   "repository": {
     "type": "git",
@@ -176,7 +176,7 @@
     "undici": "^7.30.2",
     "uuid": "^11.1.1",
     "web-tree-sitter": "^0.24.7",
-    "ws": "^8.23.0",
+    "ws": "^8.23.4",
     "yaml": "^2.8.1",
     "yauzl": "^2.10.0",
     "zod": "^4.6.6"

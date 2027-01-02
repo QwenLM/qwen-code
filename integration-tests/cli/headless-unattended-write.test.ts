@@ -5,7 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -32,6 +32,7 @@ describe('Unattended writes in a one-shot run', () => {
   let refusals: number;
   let subagentAsked: boolean;
   let command: string | undefined;
+  let toolResults: string;
   const file = (...parts: string[]): string =>
     join(realpathSync(rig.testDir!), ...parts);
 
@@ -41,6 +42,7 @@ describe('Unattended writes in a one-shot run', () => {
     refusals = 0;
     subagentAsked = false;
     command = undefined;
+    toolResults = '';
     const noProxy = IS_CONTAINER_SANDBOX
       ? CONTAINER_SANDBOX_NO_PROXY
       : '127.0.0.1,localhost';
@@ -90,7 +92,8 @@ describe('Unattended writes in a one-shot run', () => {
         content?: unknown;
       }>;
       const results = messages.filter(({ role }) => role === 'tool');
-      if (JSON.stringify(results).includes(refusal)) refusals += 1;
+      toolResults = JSON.stringify(results);
+      if (toolResults.includes(refusal)) refusals += 1;
       const inSubagent = messages.some(
         ({ role, content }) =>
           role === 'user' && JSON.stringify(content).includes(DELEGATED),
@@ -193,6 +196,42 @@ describe('Unattended writes in a one-shot run', () => {
       expect(existsSync(file('src.txt'))).toBe(false);
     },
   );
+
+  describe.skipIf(IS_CONTAINER_SANDBOX)('Shell reads', () => {
+    let outside: string;
+
+    beforeEach(() => {
+      outside = mkdtempSync(join(tmpdir(), 'qwen-e2e-outside-'));
+      writeFileSync(join(outside, 'secret.txt'), 'OUTSIDE CONTENT');
+    });
+
+    afterEach(() => removeScratchDir(outside));
+
+    it.each([
+      ['cat FILE', 'Shell(node *)', false],
+      ['wc -l < FILE', 'Shell(node *)', false],
+      ['cd "OUTSIDE" && cat secret.txt', 'Shell(node *)', false],
+      ['node -v && cat FILE', 'Shell(node *)', false],
+      ["bash -c 'ls' && cat FILE", 'Shell(node *)', false],
+      ['cat FILE', 'Shell(cat *)', true],
+    ])('decides about %s with the rule %s', async (template, rule, runs) => {
+      command = template
+        .replace('FILE', join(outside, 'secret.txt'))
+        .replace('OUTSIDE', outside);
+      await run('default', [], undefined, { permissions: { allow: [rule] } });
+      expect(refusals > 0).toBe(!runs);
+      expect(toolResults.includes('OUTSIDE CONTENT')).toBe(runs);
+    });
+
+    it('runs a read inside the workspace next to a command with a rule', async () => {
+      command = 'node -v 2>&1 | head -1; cat .qwen/settings.json';
+      await run('default', [], undefined, {
+        permissions: { allow: ['Shell(node *)'] },
+      });
+      expect(refusals).toBe(0);
+      expect(toolResults).toContain('folderTrust');
+    });
+  });
 
   describe.skipIf(IS_CONTAINER_SANDBOX)('with a PermissionRequest hook', () => {
     let home: string;

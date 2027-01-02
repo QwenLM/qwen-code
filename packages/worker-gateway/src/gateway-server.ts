@@ -1095,6 +1095,11 @@ export async function createWorkerGateway(
       writeJson(res, 200, response);
       return;
     }
+    if (pathname === '/workspace-git') {
+      const response = await providerService.workspaceGit(body);
+      writeJson(res, 200, response);
+      return;
+    }
 
     throw new GatewayError(404, 'not_found', 'Provider endpoint not found.');
   };

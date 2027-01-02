@@ -34,6 +34,7 @@ import {
   handleManagedRuntimeJsonError,
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
+  MANAGED_BACKGROUND_WORK_HEADER,
 } from './managed-runtime-attestation-contract.js';
 import {
   checkManagedContextAttestation,
@@ -42,6 +43,7 @@ import {
   parseManagedContextBoot,
   type ManagedContextBoot,
   type ManagedContextOutcome,
+  type WorkerEnvironment,
 } from './managed-context-envelope.js';
 import { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -93,6 +95,7 @@ import type {
   ManagedMcpManifest,
   ManagedMcpRuntime,
 } from './managed-mcp-runtime.js';
+import { ManagedProcessGroupSupervisor } from './managed-process-group-supervisor.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
 import { ManagedShellRuntime } from './managed-shell-runtime.js';
 import { registerManagedShellRoutes } from './managed-shell-routes.js';
@@ -459,6 +462,7 @@ function isHostAbsolute(mountRoot: string): boolean {
 export function selectShellCapturePublisher(
   remotePublishers: ManagedShellPublisherRegistry,
   remotePublisher: RemoteShellResultPublisher,
+  brokerPullsBackground = false,
 ): ManagedShellCapturePublisher {
   return {
     // The retirement gate reads this flag — the selector owns both funnels'
@@ -474,8 +478,12 @@ export function selectShellCapturePublisher(
         // The detached handle carries no result manifest, so an
         // unregistered Session funnel is the one place the record could
         // never settle — admission refuses it instead of silently parking
-        // the capture on the publication.
-        if (!remotePublishers.hasSession(request.reference.sessionId))
+        // the capture on the publication. An external worker has no such
+        // funnel: the Broker pulls the run.
+        if (
+          !brokerPullsBackground &&
+          !remotePublishers.hasSession(request.reference.sessionId)
+        )
           throw new Error(
             'Background captures require their Session publisher.',
           );
@@ -579,6 +587,7 @@ export function registerManagedContextRoutes(
   runtimeOptions?: {
     readonly passthroughEnv?: readonly string[];
     readonly disableShell?: boolean;
+    readonly executionEnvironment?: 'container' | 'local';
   },
 ): ManagedToolExecutor {
   const boot = parseManagedContextBoot(bootDocument);
@@ -699,6 +708,20 @@ export function registerManagedContextRoutes(
     capturePublisher: capturePublisher !== undefined,
     remotePublishers: remotePublishers !== undefined,
   });
+  // Without a cgroup, a restarted worker must be able to prove from the ledger
+  // that the background commands of this one are gone.
+  const processGroups =
+    restartable &&
+    !foregroundOnly &&
+    extensionConfiguration?.mode === 'developer-process-group' &&
+    ledger?.accountable &&
+    remotePublishers?.ownsBackgroundCaptures
+      ? new ManagedProcessGroupSupervisor(ledger)
+      : undefined;
+  const declareBackgroundWork: express.RequestHandler = (_req, res, next) => {
+    if (processGroups) res.setHeader(MANAGED_BACKGROUND_WORK_HEADER, '1');
+    next();
+  };
   const resident = publisherMode.resident;
   if (resident && boot.isolationClass !== 'workspace')
     throw new Error('Resident Workspace requires Workspace isolation.');
@@ -711,7 +734,11 @@ export function registerManagedContextRoutes(
   const basePublisher: ManagedShellCapturePublisher | undefined =
     capturePublisher ??
     (remotePublishers && remotePublisher
-      ? selectShellCapturePublisher(remotePublishers, remotePublisher)
+      ? selectShellCapturePublisher(
+          remotePublishers,
+          remotePublisher,
+          processGroups !== undefined,
+        )
       : (remotePublishers ?? remotePublisher));
   const publisher: ManagedShellCapturePublisher | undefined =
     externalPublication && basePublisher !== externalPublication
@@ -720,15 +747,35 @@ export function registerManagedContextRoutes(
   remotePublisher?.registerInstallRoute(app, boot, admissionOpen);
   const [attestRoute, contextRoute] = MANAGED_CONTEXT_ROUTES;
 
+  const observeEnvironment = () =>
+    readWorkerEnvironment(
+      transport ?? runtimeOptions?.executionEnvironment ?? 'local',
+      boot.privateRoot
+        ? 'sh'
+        : shellDisabled || resident
+          ? 'none'
+          : 'configured',
+    );
+
   app.post(
     attestRoute.path,
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot),
+    declareBackgroundWork,
     managedRuntimeJsonBody(attestRoute.requestBodyLimitBytes),
-    (req: express.Request, res: express.Response) => {
+    async (req: express.Request, res: express.Response) => {
       const outcome = checkManagedContextAttestation(req.body, boot);
       if (outcome.status === 200 && boot.privateRoot && !confinementQualified) {
         res.status(409).json({ code: CONFINEMENT_UNAVAILABLE });
+        return;
+      }
+      if (
+        outcome.status === 200 &&
+        req.get('X-Qwen-Managed-Worker-Environment') === '1' &&
+        admissionOpen()
+      ) {
+        const workerEnvironment = await observeEnvironment();
+        res.json({ ...outcome.body, workerEnvironment });
         return;
       }
       send(res, outcome);
@@ -743,6 +790,7 @@ export function registerManagedContextRoutes(
     contextRoute.path,
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot),
+    declareBackgroundWork,
     managedRuntimeJsonBody(contextRoute.requestBodyLimitBytes),
     async (req: express.Request, res: express.Response) => {
       if (
@@ -765,12 +813,18 @@ export function registerManagedContextRoutes(
               : await mount.resolve(binding.cwdRelative)) !== undefined,
           admissionOpen,
         );
-      send(
-        res,
-        await (allowMissingInstallDirectory
-          ? executor.serializeContextInstall(install)
-          : install()),
-      );
+      const outcome = await (allowMissingInstallDirectory
+        ? executor.serializeContextInstall(install)
+        : install());
+      if (
+        outcome.status !== 200 ||
+        req.get('X-Qwen-Managed-Worker-Environment') !== '1'
+      ) {
+        send(res, outcome);
+        return;
+      }
+      const workerEnvironment = await observeEnvironment();
+      res.json({ ...outcome.body, workerEnvironment });
     },
     handleManagedRuntimeJsonError,
   );
@@ -911,7 +965,7 @@ export function registerManagedContextRoutes(
   const backgroundSupervisor =
     !foregroundOnly && cgroupRoot
       ? ManagedChildRunSupervisor.create({ cgroupRoot })
-      : undefined;
+      : processGroups;
   const backgroundRegistry = new ManagedBackgroundShellRegistry();
   // One monitor registry shared by executor and maintenance routes: a
   // private second instance could only ever answer unknown.
@@ -1290,6 +1344,43 @@ async function settlePredecessors(
 function runtimeSessionKey(runtimeInstanceId: string, sessionId: string) {
   const digest = createHash('sha256').update(sessionId).digest('hex');
   return `${runtimeInstanceId}.${digest.slice(0, 32)}`;
+}
+
+async function readWorkerEnvironment(
+  executionEnvironment: string,
+  shellMode: 'configured' | 'sh' | 'none',
+): Promise<WorkerEnvironment> {
+  let osVersion: string | undefined;
+  try {
+    const version = `${os.type()} ${os.release()}`;
+    if (/^[A-Za-z_]{1,32} [0-9][A-Za-z0-9._+-]{0,95}$/.test(version))
+      osVersion = version;
+  } catch {
+    // A failed OS lookup must not fail an already recorded installation.
+  }
+  let shell = shellMode === 'sh' ? 'sh' : undefined;
+  if (shellMode === 'configured') {
+    try {
+      const { getShellConfiguration } = await import(
+        '@qwen-code/qwen-code-core/utils/shell-utils.js'
+      );
+      const name = path
+        .basename(getShellConfiguration().executable)
+        .toLowerCase()
+        .replace(/\.exe$/, '');
+      if (['bash', 'sh', 'cmd', 'powershell', 'pwsh'].includes(name))
+        shell = name;
+    } catch {
+      // Shell configuration is optional and loaded lazily by the executor.
+    }
+  }
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    osVersion,
+    shell,
+    executionEnvironment,
+  };
 }
 
 function send<Body>(res: Response, outcome: ManagedContextOutcome<Body>): void {

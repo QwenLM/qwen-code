@@ -190,7 +190,7 @@ export function useSettingsPanelNavigation({
   openPanel: (
     panel: 'settings' | 'status',
     options?: WebShellSettingsRouteOptions,
-  ) => void;
+  ) => boolean;
   closeMobileDrawer: () => void;
   setDaemonStatusTabRequest: Dispatch<
     SetStateAction<{ tab: 'overview' | 'metrics'; key: number }>
@@ -272,42 +272,53 @@ export function useSettingsPanelNavigation({
     // scope the user actually had; otherwise the round trip would drop a
     // deliberate User choice back onto the default Workspace tab.
     const scope = settingsInitialScope ?? lastSettingsScopeRef.current;
+    if (
+      !openPanel('settings', {
+        category: 'Daemon',
+        ...(scope ? { scope } : {}),
+      })
+    )
+      return;
     setSettingsInitialCategory('Daemon');
     setSettingsInitialScope(scope);
-    openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
   }, [openPanel, settingsInitialScope]);
 
   const handleOpenSettingTarget = useCallback(
     (target: SettingsFocusTarget) => {
-      closeMobileDrawer();
       const scope =
         target.scope ?? settingsInitialScope ?? lastSettingsScopeRef.current;
+      if (
+        !openPanel('settings', {
+          category: target.category,
+          ...(scope ? { scope } : {}),
+        })
+      )
+        return;
+      closeMobileDrawer();
       setSettingsInitialCategory(target.category);
       setSettingsInitialScope(scope);
       setSettingsFocusRequest((prev) => ({
         targetId: target.targetId,
         nonce: (prev?.nonce ?? 0) + 1,
       }));
-      openPanel('settings', {
-        category: target.category,
-        ...(scope ? { scope } : {}),
-      });
     },
     [closeMobileDrawer, openPanel, settingsInitialScope],
   );
 
   const handleOpenModelSettings = useCallback(() => {
+    if (!openPanel('settings', { category: 'Model' })) return false;
     setSettingsInitialCategory('Model');
-    openPanel('settings', { category: 'Model' });
+    return true;
   }, [openPanel]);
 
   const handleOpenDaemonStatus = useCallback(() => {
+    if (!openPanel('status')) return false;
     closeMobileDrawer();
     setDaemonStatusTabRequest((prev) => ({
       tab: 'overview',
       key: prev.key + 1,
     }));
-    openPanel('status');
+    return true;
   }, [closeMobileDrawer, openPanel, setDaemonStatusTabRequest]);
 
   return {

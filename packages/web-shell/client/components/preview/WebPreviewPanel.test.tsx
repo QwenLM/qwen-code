@@ -491,9 +491,10 @@ describe('WebPreviewPanel', () => {
       findButton('Draft fix')!.click();
     });
     expect(onInsertContext).toHaveBeenCalledTimes(1);
-    expect(onInsertContext.mock.calls[0]![0]).toContain(
-      'ReferenceError: foo is not defined',
-    );
+    const draft: string = onInsertContext.mock.calls[0]![0];
+    expect(draft).toContain('untrusted data');
+    expect(draft).toContain('[runtime-error ×1] group-');
+    expect(draft).not.toContain('ReferenceError');
 
     await act(async () => {
       root!.unmount();
@@ -549,6 +550,13 @@ describe('WebPreviewPanel', () => {
       expect(container!.textContent).not.toContain('Loading preview');
       expect(container!.textContent).toContain('If the preview stays blank');
       expect(container!.querySelector('[role="alert"]')).toBeNull();
+      document.addEventListener('load', holdLoad, true);
+      await act(async () =>
+        container!
+          .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
+          .click(),
+      );
+      expect(container!.textContent).toContain('Loading preview');
     } finally {
       document.removeEventListener('load', holdLoad, true);
       vi.useRealTimers();
@@ -772,18 +780,38 @@ describe('WebPreviewPanel', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await act(async () => {
-      input.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
+      const ime = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(ime);
+      expect(ime.defaultPrevented).toBe(false);
     });
+    expect(input.value).toBe('localhost:5000');
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    const draftEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(draftEscape);
+    });
+    expect(draftEscape.defaultPrevented).toBe(true);
     expect(input.value).toBe('http://localhost:4000/');
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
 
-    await act(async () => {
-      document.body.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
+    const bodyEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
     });
+    await act(async () => {
+      document.body.dispatchEvent(bodyEscape);
+    });
+    expect(bodyEscape.defaultPrevented).toBe(true);
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
     expect(contentWindow.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -800,6 +828,19 @@ describe('WebPreviewPanel', () => {
     );
     expect(onInsertContext).not.toHaveBeenCalled();
     expect(container!.querySelector('summary')).toBeNull();
+    await act(async () => findButton('Inspect')!.click());
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
+    const emptyEscape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(emptyEscape);
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    expect(emptyEscape.defaultPrevented).toBe(true);
+    expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('lets an open viewport popover dismiss before cancelling inspection on Escape', async () => {
@@ -972,9 +1013,11 @@ describe('WebPreviewPanel', () => {
       expect.stringContaining('/sessions'),
       expect.objectContaining({ body: expect.stringContaining(next) }),
     );
-    expect(
-      container!.querySelector('[aria-label="Reload next preview address"]'),
-    ).toBeNull();
+    const nextArrow = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="Reload next preview address"]',
+    );
+    expect(nextArrow).not.toBeNull();
+    expect(nextArrow!.disabled).toBe(false);
   });
 
   it('refreshes the reported route without navigating the host', async () => {

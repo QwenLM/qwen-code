@@ -721,7 +721,20 @@ class RuntimeExternalWorkspaceDrainTest {
         verifySharedExternalRetirementWithDeletedSession(newDataSource(), extensionProfile);
     }
 
+    @Test
+    void deniedAcquisitionReleasesOnlyItsOwnSession() {
+        verifyDeniedAcquisitionRelease(newDataSource());
+    }
+
+    static void verifyDeniedAcquisitionRelease(DataSource source) {
+        verifyExternalRelease(source, false, false);
+    }
+
     static void verifySharedExternalRetirementWithDeletedSession(DataSource source, boolean extensionProfile) {
+        verifyExternalRelease(source, extensionProfile, true);
+    }
+
+    private static void verifyExternalRelease(DataSource source, boolean extensionProfile, boolean shared) {
         String digest = extensionProfile
                 ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                 : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
@@ -731,7 +744,7 @@ class RuntimeExternalWorkspaceDrainTest {
         var clock = new MutableClock();
         ManagedSchema.initialize(source);
         DataSource clocked = fakeClockDataSource(source, clock);
-        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace", digest, "workspace");
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace", digest, shared ? "workspace" : "session");
         var bindings = new JdbcRuntimeBindingRepository(clocked, new AesGcmSecretProtector("test", new byte[32]));
         var sessions = new JdbcRuntimeSessionRepository(clocked);
         var executions = new JdbcToolExecutionRepository(clocked);
@@ -888,6 +901,18 @@ class RuntimeExternalWorkspaceDrainTest {
                 // 1. S1 attaches and records settled persisted tool executions (v2, plus v4 on extension profile).
                 var rs1 = service.acquire("s1", "rs-1", "bootstrap").toCompletableFuture().join();
                 var binding = bindings.findById(rs1.getBindingId());
+                if (!shared) {
+                    assertTrue(service.release("s1", "rs-1").toCompletableFuture().join());
+                    assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-1").getState());
+                    var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+                    assertTrue(ownership.hasHolder(binding));
+                    assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-2", "bootstrap")));
+                    assertEquals(RuntimeSessionRecord.State.ACQUIRING, sessions.findById(scope, "rs-2").getState());
+                    assertTrue(service.release("s2", "rs-2").toCompletableFuture().join());
+                    assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-2").getState());
+                    assertEquals(owner, jdbc.queryForMap("SELECT * FROM ma_storage_owner"));
+                    return;
+                }
                 String writePayload = "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"a.txt\",\"content\":\"hi\"}}";
                 String readPayload = "{\"toolName\":\"read_file\",\"input\":{\"file_path\":\"a.txt\"}}";
                 Map<String, Object> writeRef = Map.of("sessionId", "rs-1", "promptId", "turn-1", "callId", "call-write",

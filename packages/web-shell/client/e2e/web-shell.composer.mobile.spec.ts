@@ -296,18 +296,14 @@ test('simple mobile add drawer keeps advanced controls in advanced mode @smoke',
   ).toEqual([
     'Photos',
     'Take photo',
-    'Attach files',
-    'Upload to workspace',
-    'Reference file',
+    'Add file',
     'Extensions',
     'MCP',
     'Skills',
   ]);
   await expect(
-    drawer
-      .getByTestId('composer-add-menu-reference-file')
-      .getByText('Reference file', { exact: true }),
-  ).toBeVisible();
+    drawer.getByTestId('composer-add-menu-reference-file'),
+  ).toHaveCount(0);
   await drawer.getByRole('button', { name: /^close$/i }).tap();
   await composer.locator('[data-web-shell-composer-expand]').tap();
   await expect(composer).toHaveAttribute(
@@ -1897,7 +1893,7 @@ test('mobile drawer inserts commands without replacing or submitting the draft',
   await expect(textarea).toHaveValue('/goal keep my instructions');
 });
 
-test('mobile stop remains reachable with a queued draft', async ({
+test('mobile stop remains reachable with a queued draft @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1910,6 +1906,21 @@ test('mobile stop remains reachable with a queued draft', async ({
   await textarea.fill('keep this follow-up');
   const stop = page.locator('[data-web-shell-composer-stop]');
   await expect(stop).toBeVisible();
+  const square = stop.locator('span');
+  const ring = square.locator('svg');
+  const ringAnimation = () =>
+    ring.evaluate((el) => getComputedStyle(el).animationName);
+  await expect(square).toHaveCSS('animation-name', 'none');
+  await expect(ring).toBeVisible();
+  expect(await ringAnimation()).not.toBe('none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(ringAnimation).toBe('none');
+  const squareColor = await square.evaluate(
+    (icon) => getComputedStyle(icon).backgroundColor,
+  );
+  expect(
+    await ring.locator('path').evaluate((el) => getComputedStyle(el).stroke),
+  ).toBe(squareColor);
   await expect(page.locator('[data-web-shell-composer-submit]')).toBeEnabled();
   await stop.tap();
   await expect

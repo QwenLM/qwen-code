@@ -174,8 +174,17 @@ export function buildPreviewBridgeScript(
     return str.length > max ? str.slice(0, max - 1) + '\\u2026' : str;
   };
 
+  const normalizeStack = (err) => {
+    if (!err) return undefined;
+    const name = err.name || 'Error';
+    const header = err.message ? name + ': ' + err.message : name;
+    const raw = typeof err.stack === 'string' ? err.stack : '';
+    if (!raw) return header;
+    return raw.startsWith(header) ? raw : header + '\\n' + raw;
+  };
+
   const formatArg = (arg) => {
-    if (arg instanceof Error) return arg.stack || arg.message || String(arg);
+    if (arg instanceof Error) return normalizeStack(arg);
     if (typeof arg === 'string') return arg;
     try { return JSON.stringify(arg); } catch { return String(arg); }
   };
@@ -200,7 +209,7 @@ export function buildPreviewBridgeScript(
           emitDiagnostic(
             level === 'error' ? 'console-error' : 'console-warn',
             text,
-            errArg ? errArg.stack : undefined,
+            errArg ? normalizeStack(errArg) : undefined,
           );
         } catch {}
         return orig.apply(this, args);
@@ -213,7 +222,7 @@ export function buildPreviewBridgeScript(
     emitDiagnostic(
       'runtime-error',
       event.message || (err && err.message) || 'Runtime error',
-      err && err.stack ? err.stack : undefined,
+      err && err.stack ? normalizeStack(err) : undefined,
     );
   });
 
@@ -222,7 +231,7 @@ export function buildPreviewBridgeScript(
     emitDiagnostic(
       'unhandled-rejection',
       reason instanceof Error ? reason.message : formatArg(reason),
-      reason instanceof Error ? reason.stack : undefined,
+      reason instanceof Error ? normalizeStack(reason) : undefined,
     );
   });
 

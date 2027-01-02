@@ -93,6 +93,7 @@ import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 
 import {
   HostedModelUnavailableError,
+  hostInstructionsSection,
   type HostedAgentDefinition,
 } from './hosted-agent-definition.js';
 import {
@@ -805,6 +806,7 @@ export async function runHostedHarnessTextTurn(input: {
         | 'setChildModelResolver'
         | 'planModeInstructions'
         | 'todoInstructions'
+        | 'workerInstructions'
         | 'diagnosticMcpToolNames'
       >
     >;
@@ -818,6 +820,8 @@ export async function runHostedHarnessTextTurn(input: {
   agentInstructions?: string;
   /** The user instructions the Session pinned; they precede the Workspace's. */
   userInstructions?: string;
+  /** The text the host set for this Turn; it is the last layer. */
+  hostInstructions?: string;
   extensionInstructions?: string;
   skills?: HostedSkillCatalog;
   textDeltas?: HostedHarnessTextDeltas;
@@ -972,7 +976,9 @@ async function runPreparedHostedHarnessTextTurn(
     input.history,
     input.excludedPromptIds,
   );
+  let workerContext: string | undefined;
   let todoContext = await input.toolTurn?.todoInstructions?.();
+  const hostInstructions = hostInstructionsSection(input.hostInstructions);
   const contextWithInstructions = (context: string | undefined) =>
     [
       input.agentInstructions
@@ -981,11 +987,13 @@ async function runPreparedHostedHarnessTextTurn(
       input.extensionInstructions,
       input.skills?.instructions(),
       input.toolTurn?.planModeInstructions?.(),
+      workerContext,
       todoContext,
       input.userInstructions
         ? `# User instructions\n\n${input.userInstructions}`
         : undefined,
       context,
+      hostInstructions,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -1936,6 +1944,10 @@ async function runPreparedHostedHarnessTextTurn(
             .map(({ name }) => name)
             .filter((name): name is string => Boolean(name)),
         );
+        const facts = await input.toolTurn?.workerInstructions?.(input.signal);
+        workerContext = facts
+          ? `${facts}\nModel Shell tool: ${toolNames.has('run_shell_command') ? 'declared; subject to policy' : 'not declared this round'}.`
+          : undefined;
         const previousTools = injectedTools;
         const toolsChanged =
           !previousTools ||
@@ -2036,6 +2048,11 @@ async function runPreparedHostedHarnessTextTurn(
                   category: 'instructionFiles',
                   name: 'Workspace instructions',
                   text: input.workspaceContext?.read(),
+                },
+                {
+                  category: 'instructionFiles',
+                  name: 'Additional instructions',
+                  text: hostInstructions,
                 },
                 {
                   category: 'skills',

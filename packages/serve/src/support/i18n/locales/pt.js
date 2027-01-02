@@ -1175,12 +1175,12 @@ export default {
     'Nenhuma entrada de memória automática gerenciada correspondeu: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincular um pull request do GitHub a esta sessão',
-  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'Uso: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Uso: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'Nenhum PR vinculado a esta sessão.',
   'Bound PRs: {{list}}': 'PRs vinculados: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'Referência de PR inválida. Uso: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Referência de PR inválida. Uso: /pr [número | url | ~número | unbind <número | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Não foi possível resolver o PR #{{number}} via gh. Informe a URL completa do PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2632,5 +2632,7 @@ export default {
     'Várias vinculações correspondem à PR #{{number}}; não é possível escolher uma dependência.',
   'Failed to update PR dependency: {{message}}':
     'Falha ao atualizar a dependência de PR: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'Conflito de dependência de PR. Atualize a lista com /pr antes de tentar novamente.',
   'Failed to update PR dependency.': 'Falha ao atualizar a dependência de PR.',
 };

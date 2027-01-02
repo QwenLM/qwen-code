@@ -38,8 +38,9 @@ class RuntimeDispatchPayloadAdmissionTest {
 
     private final RuntimePublicationVerifier verifier = mock(RuntimePublicationVerifier.class);
     private final ToolExecutionRepository executions = mock(ToolExecutionRepository.class);
+    private final ExternalBackgroundRuns externalRuns = mock(ExternalBackgroundRuns.class);
     private final RuntimeDispatchPayloadAdmission admission =
-            new RuntimeDispatchPayloadAdmission(verifier, executions, Clock.fixed(
+            new RuntimeDispatchPayloadAdmission(verifier, executions, externalRuns, Clock.fixed(
                     Instant.parse("2026-11-20T00:00:00Z"), java.time.ZoneOffset.UTC));
 
     @Test
@@ -141,7 +142,7 @@ class RuntimeDispatchPayloadAdmissionTest {
         // foreground Tool v3 Shell observable after admission. A broker with
         // no verifier cannot prove that channel, so the row must settle as
         // unsupported instead of dispatching an unaccountable command.
-        var unverified = new RuntimeDispatchPayloadAdmission(null, executions, Clock.fixed(
+        var unverified = new RuntimeDispatchPayloadAdmission(null, executions, externalRuns, Clock.fixed(
                 Instant.parse("2026-11-20T00:00:00Z"), java.time.ZoneOffset.UTC));
         String payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"pwd\",\"is_background\":false}}";
         var record = record(payload);
@@ -189,6 +190,23 @@ class RuntimeDispatchPayloadAdmissionTest {
         RuntimeBrokerException noProducer = assertThrows(RuntimeBrokerException.class,
                 () -> admission.admit(context, noProducerRecord, true, foreground));
         assertEquals("runtime_payload_invalid", noProducer.getCode());
+    }
+
+    @Test
+    void aWorkerThatDeclaredItTakesBackgroundShellAndMonitorOnV3() {
+        var context = extensionContext();
+        when(externalRuns.admits(context.binding())).thenReturn(true);
+        String background = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"sleep 60\",\"is_background\":true}}";
+        String monitor = "{\"toolName\":\"monitor\",\"input\":{\"command\":\"tail -f app.log\"}}";
+        for (String accepted : List.of(background, monitor)) {
+            assertEquals(accepted.contains("monitor") ? "monitor" : "run_shell_command",
+                    admission.admit(context, record(accepted), true, accepted).payload().get("toolName"));
+        }
+        verify(executions, never()).settlePrepared(any(), any(), any());
+
+        String other = "{\"toolName\":\"write_file\",\"input\":{\"is_background\":true}}";
+        assertEquals("runtime_payload_invalid", assertThrows(RuntimeBrokerException.class,
+                () -> admission.admit(context, record(other), true, other)).getCode());
     }
 
     private SessionContext extensionContext() {

@@ -870,6 +870,67 @@ class WorkspaceProfileLifecycleTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"recorded", "without_receipt", "still_running", "not_given_up", "other_generation"})
+    void aRunThatWasLostWithItsWorkerOwesNoOutputButItsRecordMustSayThatItEnded(String mode) throws Exception {
+        var f = fixture();
+        var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
+        var ledger = new JdbcToolExecutionRepository(f.jdbc.getDataSource());
+        String digest = "sha256:" + "a".repeat(64);
+        Map<String, Object> reference = Map.of("sessionId", "owner", "promptId", "turn-1", "callId", "runtime-call",
+                "argsDigest", digest, "dispatchMode", "deferred_v3", "payloadDigest", digest);
+        ledger.findOrCreate(ToolExecutionRecord.prepared("call-1", "call-1", binding.getBindingId(),
+                binding.getGeneration(), f.session, "owner", "turn-1", "runtime-call", digest, reference));
+        var start = ledger.claimDispatch("call-1", "dispatcher", Duration.ofSeconds(30));
+        ledger.compareAndSet(start, start.withResult(Map.of("executionStatus", "success"), 0, java.time.Instant.now()),
+                "dispatcher", start.getDispatchGeneration());
+        var hold = new java.util.HashMap<>(reference);
+        hold.remove("payloadDigest");
+        hold.put("dispatchMode", "background_v3_process");
+        hold.put("processOf", "call-1");
+        ledger.findOrCreate(ToolExecutionRecord.prepared("call-1:process", "call-1:process", binding.getBindingId(),
+                binding.getGeneration(), f.session, "owner", "turn-1", "runtime-call", digest, hold));
+        if (!"not_given_up".equals(mode)) {
+            f.jdbc.update("UPDATE ma_tool_execution SET execution_state = 'ABANDONED', abandoned_at = 1,"
+                    + " loss_evidence_id = 'evidence' WHERE execution_call_id = 'call-1:process'");
+        }
+        var shell = (com.fasterxml.jackson.databind.node.ObjectNode) f.json.readTree(VerificationFixtures.moduleRoot()
+                .resolve("../core/src/managed-runtime/contracts/managed-child-run-record-v1.fixtures.json").toFile())
+                .path("templates").path("child_run").deepCopy();
+        var run = shell.withObject("/run");
+        run.putObject("runtime").put("runtimeBindingId", binding.getBindingId())
+                .put("generation", "other_generation".equals(mode) ? "2" : "1");
+        if (!"without_receipt".equals(mode)) {
+            shell.set("startReceiptRef", f.resource("receipt", "managed-runtime-receipt", f.json.createObjectNode()
+                    .put("executionCallId", "call-1").put("runtimeCallId", "runtime-call").put("bindingGeneration", "1")));
+        }
+        if ("still_running".equals(mode)) {
+            run.put("state", "running").put("execution", "running_attached");
+        } else if ("without_receipt".equals(mode)) {
+            run.put("state", "admitted").put("execution", "dispatch_started");
+        } else {
+            shell.put("stopReason", "process_failed");
+            run.put("state", "failed").put("execution", "settled");
+        }
+        ManagedExtensionRecords.requireChildRun(shell);
+        var ref = f.resource("background-record", "managed-child_run", shell);
+        f.jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id,"
+                + " domain, record_id, operation_id, revision, record_resource_id, task_kind, task_state, gmt_create)"
+                + " VALUES ('tenant', 'workspace', ?, 'child_run', 'shell-1', ?, 1, ?, 'background_shell', ?, 1)",
+                f.session, "o".repeat(64), ref.path("resourceId").asText(), run.path("state").asText());
+        var operation = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.CLOSE);
+        var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+        var verifier = new WorkspaceProfileLifecycleVerifier(f.jdbc, beans.getBeanProvider(ToolPublicationDataStore.class),
+                beans.getBeanProvider(JdbcManagedToolResultStore.class));
+        Runnable verify = () -> f.transactions.executeWithoutResult(ignored -> verifier.verifyResources(operation,
+                java.util.List.of(binding), WorkspaceToolProfiles.SHELL));
+        if (java.util.List.of("recorded", "without_receipt").contains(mode)) {
+            verify.run();
+        } else {
+            assertThatThrownBy(verify::run).isInstanceOf(ManagedAgentException.class);
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void queuedNotificationIsCleanupWorkButAnActivatedNotificationIsATurn(boolean activated) throws Exception {
         var f = fixture();

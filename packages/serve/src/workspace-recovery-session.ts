@@ -200,6 +200,7 @@ const RESOURCE_KINDS = new Set([
   'managed-agent-instructions',
   'managed-workspace-instructions',
   'managed-user-instructions',
+  'managed-host-instructions',
   'managed-agent-skills',
   'managed-root',
   'managed-input',
@@ -1136,7 +1137,8 @@ export async function verifyRecoverySession(
     } else if (
       ref.kind === 'managed-agent-instructions' ||
       ref.kind === 'managed-workspace-instructions' ||
-      ref.kind === 'managed-user-instructions'
+      ref.kind === 'managed-user-instructions' ||
+      ref.kind === 'managed-host-instructions'
     ) {
       requireValue(bytes.byteLength <= 64 * 1024, 'instructions exceed 64 KiB');
       new TextDecoder('utf-8', { fatal: true }).decode(bytes);

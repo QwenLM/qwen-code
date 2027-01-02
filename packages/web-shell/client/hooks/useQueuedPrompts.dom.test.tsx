@@ -1762,8 +1762,11 @@ describe('useQueuedPrompts default mid-turn insertion', () => {
     );
   });
 
-  it('restores queued input annotations when submission never starts', async () => {
+  it('restores file annotations when mid-turn and pending submission both fail', async () => {
     const { actions, pendingSubmit } = createActions();
+    vi.mocked(actions.enqueueMidTurnMessage).mockResolvedValue({
+      accepted: false,
+    });
     const { editor } = mount('responding', actions);
     const inputAnnotations = [
       {
@@ -1784,6 +1787,12 @@ describe('useQueuedPrompts default mid-turn insertion', () => {
         inputAnnotations,
       ),
     );
+    await act(async () => {});
+    expect(actions.enqueueMidTurnMessage).toHaveBeenCalledWith(
+      '@file.ts\n\nfix it',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(actions.submitPrompt).toHaveBeenCalledOnce();
     await act(async () => {
       pendingSubmit.reject(new TypeError('response lost'));
       await Promise.resolve();

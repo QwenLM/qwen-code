@@ -179,6 +179,70 @@ function createDetailedBackgroundScenario() {
   });
 }
 
+test('compact background row separates the PR and its signals only when space permits', async ({
+  page,
+}, testInfo) => {
+  const scenario = createDetailedBackgroundScenario();
+  scenario.sessions = [scenario.sessions[0]!];
+  const session = scenario.sessions[0]!;
+  session.displayName = LONG_SESSION_TITLE;
+  session.prs = [
+    {
+      number: 23377,
+      url: 'https://github.com/QwenLM/qwen-code/pull/23377',
+      state: 'open',
+      activity: {
+        observedAt: new Date().toISOString(),
+        checks: 'failing',
+        failingChecks: ['CI'],
+        reviewDecision: 'changes_requested',
+      },
+    },
+  ];
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  const tag = sidebar.locator('[data-web-shell-session-background-tag]');
+  const badge = sidebar.locator('[data-web-shell-pr-badge]');
+  const signals = badge.locator('[data-web-shell-pr-attention]');
+  await expect(signals).toBeVisible();
+  const expectSpacing = async (direction: 'ltr' | 'rtl', width: number) => {
+    await sidebar.evaluate((el, px) => {
+      el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
+    }, width);
+    await expect(sidebar).toHaveCSS('width', `${width}px`);
+    const tagBox = (await tag.boundingBox())!;
+    const badgeBox = (await badge.boundingBox())!;
+    const gap =
+      direction === 'ltr'
+        ? badgeBox.x - tagBox.x - tagBox.width
+        : tagBox.x - badgeBox.x - badgeBox.width;
+    const extra = Math.min(2, Math.max(0, width - 320));
+    expect(gap).toBeCloseTo((direction === 'ltr' ? 4 : 8) + extra);
+    await expect(signals).toHaveCSS('padding-inline-start', `${3 + extra}px`);
+  };
+  for (const width of [360, 321, 320, 260]) {
+    await expectSpacing('ltr', width);
+  }
+  await page.evaluate(() => {
+    document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'rtl');
+    document.documentElement.dir = 'rtl';
+  });
+  await expect(page.locator('[data-web-shell-root]').first()).toHaveAttribute(
+    'dir',
+    'rtl',
+  );
+  for (const width of [360, 321, 320, 260]) {
+    await expectSpacing('rtl', width);
+  }
+});
+
 async function expectDetailedBackgroundRowLayout(
   page: import('@playwright/test').Page,
   minHeight: number,

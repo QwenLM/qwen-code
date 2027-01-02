@@ -77,7 +77,12 @@ import {
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
-import { isToolOutputTruncated } from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
+import {
+  getShellReadKey,
+  getToolOutputProvenance,
+  isToolOutputTruncated,
+  recordShellFailure,
+} from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
 import type { ToolInvocation } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import {
@@ -2243,7 +2248,7 @@ export class Session implements SessionContext {
   private readonly channelTaskCaptures = new Set<ChannelTaskResponseCapture>();
   private readonly channelDeliveries = new SessionChannelDeliveries({
     submit: (params) =>
-      this.client.extMethod(SERVE_CONTROL_EXT_METHODS.channelDelivery, {
+      requestDaemon(this.client, SERVE_CONTROL_EXT_METHODS.channelDelivery, {
         sessionId: this.sessionId,
         ...params,
       }),
@@ -3794,14 +3799,12 @@ export class Session implements SessionContext {
     }
     if (!this.liveScreenContextTool) {
       const tool = new CaptureScreenContextTool(async () => {
-        const response = await this.client.extMethod(
-          SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext,
-          { callerSessionId: this.sessionId },
-        );
-        const appName = response['appName'];
-        const windowTitle = response['windowTitle'];
-        const accessibilityText = response['accessibilityText'];
-        const screenshotPath = response['screenshotPath'];
+        const { appName, windowTitle, accessibilityText, screenshotPath } =
+          await requestDaemon(
+            this.client,
+            SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext,
+            { callerSessionId: this.sessionId },
+          );
         if (
           typeof appName !== 'string' ||
           !appName ||
@@ -3830,7 +3833,7 @@ export class Session implements SessionContext {
 
     if (this.liveTaskTools.length === 0) {
       const tools = createLiveTaskTools(async (name, args) =>
-        this.client.extMethod(SERVE_CONTROL_EXT_METHODS.liveTaskTool, {
+        requestDaemon(this.client, SERVE_CONTROL_EXT_METHODS.liveTaskTool, {
           callerSessionId: this.sessionId,
           name,
           arguments: args,
@@ -3866,14 +3869,15 @@ export class Session implements SessionContext {
     if (!this.liveSpeakToUserTool) {
       const tool = new SpeakToUserTool(async (message) => {
         if (!this.liveConversationActive) return false;
-        const result = await this.client.extMethod(
+        const result = await requestDaemon(
+          this.client,
           SERVE_CONTROL_EXT_METHODS.liveSpeakToUser,
           {
             callerSessionId: this.sessionId,
             message,
           },
         );
-        return result['accepted'] !== false;
+        return result.accepted !== false;
       });
       registry.registerTool(tool);
       if (registry.getTool(SPEAK_TO_USER_TOOL_NAME) !== tool) {
@@ -11219,17 +11223,15 @@ export class Session implements SessionContext {
     this.config
       .getSessionService()
       .setSessionPrBoundCallback((sessionId, pr) => {
-        void this.client
-          .extNotification(CHILD_NOTIFICATIONS.prBinding, {
-            v: 1,
-            sessionId,
-            pr: { number: pr.number, url: pr.url },
-            ...(pr.action === 'unbind' ? { action: 'unbind' } : {}),
-          })
-          .catch(() => {
-            // Best-effort: a dropped notification only delays the badge
-            // until the client's next catalog refresh.
-          });
+        void notifyDaemon(this.client, CHILD_NOTIFICATIONS.prBinding, {
+          v: 1,
+          sessionId,
+          pr: { number: pr.number, url: pr.url },
+          ...(pr.action === 'unbind' ? { action: 'unbind' } : {}),
+        }).catch(() => {
+          // Best-effort: a dropped notification only delays the badge
+          // until the client's next catalog refresh.
+        });
       });
 
     // Goal transitions persist the goal sidecar in the child's journal
@@ -17686,6 +17688,19 @@ export class Session implements SessionContext {
             }
           }
 
+          if (
+            status === 'success' &&
+            policyToolName === ToolNames.SHELL &&
+            responseParts[0]
+          ) {
+            const source = getToolOutputProvenance(responseParts[0]);
+            if (source?.truncated === false) {
+              source.shellReadKey = await getShellReadKey(
+                invocation.params,
+                toolResult,
+              );
+            }
+          }
           const interruptedBeforeCompletion =
             toolResult.interruptedBeforeCompletion === true;
           const forUserMessage =
@@ -17796,6 +17811,16 @@ export class Session implements SessionContext {
             mcpServerName,
           });
 
+          if (
+            status === 'error' &&
+            executionErrorType === ToolErrorType.SHELL_EXECUTE_ERROR
+          ) {
+            recordShellFailure(
+              responseParts,
+              invocation.params,
+              toolResult.returnDisplay,
+            );
+          }
           const modelResponseParts = withHookContext(responseParts, status);
           queueToolResultRecord?.(fc, {
             callId,

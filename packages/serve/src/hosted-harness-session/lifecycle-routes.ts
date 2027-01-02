@@ -387,7 +387,7 @@ export function registerHostedLifecycleRoutes({
           cwd: session.cwd,
           sources: [
             ...(session.monitors ? ['monitor'] : []),
-            ...(session.childAgents ? ['child_agent'] : []),
+            ...(session.childAgents ? CHILD_NOTIFICATION_SOURCES : []),
             ...(session.messages ? [SESSION_MESSAGE_INPUT_SOURCE] : []),
             ...(session.automations ? [AUTOMATION_INPUT_SOURCE] : []),
             ...(session.channels ? [CHANNEL_INPUT_SOURCE] : []),
@@ -491,6 +491,7 @@ export function registerHostedLifecycleRoutes({
           for (const loop of session.backgroundLane?.monitorLoops?.values() ??
             [])
             await loop.stop(stopSettle);
+          await session.backgroundLane?.publisher?.readStaged();
           await session.shell?.publisher?.close();
           await session.backgroundLane?.publisher?.close();
           // Terminal on a close as on a delete; HostedMcpSession.closeResources
@@ -1102,7 +1103,8 @@ export function registerHostedCloseRoutes({
           throw new Error('Runtime cleanup remains owed after drain.');
         // The drains above stopped the Session's background Shells and
         // watches, and their exits settled through this publisher; it
-        // closes last.
+        // closes last. An external Worker left them with the Broker.
+        await session.backgroundLane?.publisher?.readStaged();
         await session.shell?.publisher?.close();
         await session.backgroundLane?.publisher?.close();
         const mcpLease = session.runtimeLeaseHeld;

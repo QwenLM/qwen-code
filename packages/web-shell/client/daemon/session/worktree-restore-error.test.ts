@@ -10,6 +10,7 @@ import { getTranslator, loadLanguage } from '../../i18n.js';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs.js';
 import {
   getWorktreeRestoreIntegrityError,
+  isRetainedWorktreeLoadError,
   isWorktreeRestoreIntegrityCode,
 } from './httpErrors.js';
 import {
@@ -24,6 +25,21 @@ import {
   WORKTREE_LOCK_MESSAGES_ZH,
   WORKTREE_LOCK_MESSAGES_ZH_TW,
 } from '../../components/dialogs/worktree-lock-messages.js';
+
+it.each([
+  [409, 'worktree_restore_unavailable', 'a', true],
+  [409, 'restore_in_progress', 'a', false],
+  [409, 'worktree_checkout_missing', 'a', false],
+  [409, 'worktree_restore_unavailable', 'b', false],
+  [409, 'worktree_restore_unavailable', undefined, false],
+  [500, 'worktree_restore_unavailable', 'a', false],
+] as const)(
+  'matches retained load %s %s %s',
+  (status, code, sessionId, expected) => {
+    const error = new DaemonHttpError(status, { code, sessionId }, 'retained');
+    expect(isRetainedWorktreeLoadError(error, 'a')).toBe(expected);
+  },
+);
 
 const CODES = [
   'worktree_checkout_missing',

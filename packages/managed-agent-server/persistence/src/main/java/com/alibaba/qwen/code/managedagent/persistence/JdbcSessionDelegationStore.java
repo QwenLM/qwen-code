@@ -1,0 +1,307 @@
+package com.alibaba.qwen.code.managedagent.persistence;
+
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
+import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Supplier;
+
+/**
+ * The delegation ledger as {@code ma_operation} rows of the kind that child
+ * creation uses, so the readers that wait for unfinished children wait for
+ * unfinished delegations too. {@code target_kind} tells them apart.
+ */
+@Repository
+public class JdbcSessionDelegationStore implements SessionDelegationStore {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String KIND = OperationKind.CHILD_SESSION_START.name();
+    /** The target is a Session that the delegation created. */
+    private static final String TARGETED = "DELEGATED_SESSION";
+    /** The target is a Turn in a Session that existed before. */
+    private static final String TARGETED_TURN = "DELEGATED_TURN";
+    private static final String UNTARGETED = "DELEGATION";
+    private static final String REQUEST = "{\"version\":1}";
+    private static final String ENDED = "('done', 'orphaned', 'unknown')";
+    /** The Harness that dispatched commits the target first; the relay looks after it. */
+    private static final long FIRST_LOOK_MILLIS = 5_000;
+    /** The prompt of the Turn that a delegation's own result starts. */
+    private static final String RESULT_PROMPT_SUFFIX = ":accept:notify";
+
+    private static final String DUE = " AND o.available_at <= " + ManagedSchemaTime.SQL_NOW
+            + " AND (o.claim_until IS NULL OR o.claim_until <= " + ManagedSchemaTime.SQL_NOW + " OR o.claim_owner = ?)";
+    // Every look puts available_at off, so this order lets the rows take turns.
+    private static final String RUNNING_SQL = "SELECT o.tenant_id, o.session_id, o.operation_id AS record_id,"
+            + " 1 AS recorded, o.gmt_create, o.id, " + ManagedSchemaTime.SQL_NOW + " AS db_now FROM ma_operation o"
+            + " WHERE o.operation_kind = '" + KIND + "' AND o.state IN ('watching', 'delivering')"
+            + " AND o.target_kind IN ('" + TARGETED + "', '" + TARGETED_TURN + "')" + DUE
+            + " ORDER BY o.available_at, o.operation_ref LIMIT ?";
+    // Reads the records instead: these have no ledger row, or one that is
+    // already ended and only has to reach the record.
+    private static final String UNSTARTED_SQL = "SELECT r.tenant_id, r.session_id, r.record_id,"
+            + " CASE WHEN o.operation_ref IS NULL THEN 0 ELSE 1 END AS recorded, r.gmt_create, r.id, "
+            + ManagedSchemaTime.SQL_NOW + " AS db_now"
+            + " FROM ma_session_record r LEFT JOIN ma_operation o ON o.operation_kind = '" + KIND + "'"
+            + " AND o.tenant_id = r.tenant_id AND o.session_id = r.session_id AND o.operation_id = r.record_id"
+            + " WHERE r.domain = 'child_run' AND r.delivery_state = 'planned'"
+            + " AND r.task_kind = '" + ManagedDelegationRecords.KIND + "'"
+            + " AND (o.operation_ref IS NULL OR (o.target_kind = '" + UNTARGETED + "'" + DUE + "))"
+            + " AND r.gmt_create >= ? AND (r.gmt_create > ? OR r.id > ?)"
+            + " ORDER BY r.gmt_create, r.id LIMIT ?";
+
+    private static final RowMapper<Pending> PENDING_ROW = (row, index) -> new Pending(row.getString("tenant_id"),
+            row.getString("session_id"), row.getString("record_id"), row.getInt("recorded") == 1,
+            row.getLong("gmt_create"), row.getLong("id"), row.getLong("db_now") - row.getLong("gmt_create"));
+
+    private final JdbcTemplate jdbc;
+
+    public JdbcSessionDelegationStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /**
+     * Records the target inside the transaction that creates it. A taken key
+     * means the delegation already has an answer, so the creation must roll back.
+     */
+    static void recordTarget(JdbcTemplate jdbc, String tenantId, DelegationOrigin origin, String actorId,
+            String targetSessionId, String targetTurnId) {
+        recordTarget(jdbc, tenantId, origin, actorId, TARGETED, targetSessionId, "targetTurnId", targetTurnId);
+    }
+
+    private static void recordTarget(JdbcTemplate jdbc, String tenantId, DelegationOrigin origin, String actorId,
+            String targetKind, String targetId, String otherName, String otherId) {
+        try {
+            insert(jdbc, tenantId, origin.sessionId(), origin.childRunId(), targetKind, targetId, actorId,
+                    MAPPER.createObjectNode().put("version", 1).put(otherName, otherId), "watching", null);
+        } catch (DuplicateKeyException taken) {
+            // Not a duplicate of the admission's own keys, which its caller would replay.
+            throw new ManagedAgentException(409, ALREADY_RECORDED, "The delegation already has an answer.", taken);
+        }
+    }
+
+    private static void insert(JdbcTemplate jdbc, String tenantId, String sessionId, String childRunId,
+            String targetKind, String targetId, String actorId, ObjectNode result, String state, String failureCode) {
+        BrokerValues.requireOperationId(childRunId, "childRunId");
+        boolean ended = "done".equals(state);
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id,"
+                        + " tenant_id, session_id, target_kind, target_id, actor_id, request_digest, request_json,"
+                        + " result_json, state, phase, failure_code, available_at, gmt_create, gmt_modified, completed_at)"
+                        + " VALUES (?, 'SESSION', ?, '" + KIND + "', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STARTING', ?, "
+                        + ManagedSchemaTime.SQL_NOW + " + ?, " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW
+                        + ", " + (ended ? ManagedSchemaTime.SQL_NOW : "NULL") + ")",
+                ref(tenantId, sessionId, childRunId), ManagedSchemaKeys.identity(sessionId), childRunId, tenantId,
+                sessionId, targetKind, ManagedSchemaKeys.identity(targetId), actorId, ManagedSchemaKeys.key(REQUEST),
+                REQUEST, result.toString(), state, failureCode, ended ? 0 : FIRST_LOOK_MILLIS);
+    }
+
+    private static byte[] ref(String tenantId, String sessionId, String childRunId) {
+        return ManagedSchemaKeys.identity(ManagedIdentityRefs.operationRef(
+                KIND, tenantId, "SESSION", sessionId, childRunId, childRunId));
+    }
+
+    private static byte[] ref(Row row) {
+        return ref(row.tenantId(), row.sessionId(), row.childRunId());
+    }
+
+    @Override
+    @Transactional
+    public Admission admitTurn(String tenantId, DelegationOrigin origin, String actorId,
+            Supplier<Admission> admission) {
+        Admission admitted = admission.get();
+        recordTarget(jdbc, tenantId, origin, actorId, TARGETED_TURN, admitted.turnId(), "targetSessionId",
+                admitted.sessionId());
+        return admitted;
+    }
+
+    @Override
+    public Row find(String tenantId, String sessionId, String childRunId) {
+        return jdbc.query("SELECT target_kind, target_id, actor_id, result_json, state, failure_code, attempt_count,"
+                        + " claim_generation FROM ma_operation WHERE operation_ref = ? AND target_kind IN ('"
+                        + TARGETED + "', '" + TARGETED_TURN + "', '" + UNTARGETED + "')",
+                (row, index) -> {
+                    JsonNode result = JdbcManagedToolResultStore.parse(row.getString("result_json"));
+                    String kind = row.getString("target_kind");
+                    String target = ManagedSchemaRows.identity(row, "target_id");
+                    return new Row(tenantId, sessionId, childRunId, row.getString("actor_id"),
+                            TARGETED.equals(kind) ? target : result.path("targetSessionId").textValue(),
+                            TARGETED_TURN.equals(kind) ? target : result.path("targetTurnId").textValue(),
+                            row.getString("state"),
+                            row.getString("failure_code"), result.path("message").textValue(),
+                            row.getInt("attempt_count"), row.getLong("claim_generation"));
+                }, (Object) ref(tenantId, sessionId, childRunId)).stream().findFirst().orElse(null);
+    }
+
+    @Override
+    public boolean recordWithoutTarget(String tenantId, String sessionId, String childRunId, String failureCode,
+            String message) {
+        ObjectNode result = MAPPER.createObjectNode().put("version", 1);
+        if (message != null) {
+            result.put("message", StringUtils.truncate(message, 1024));
+        }
+        try {
+            insert(jdbc, tenantId, sessionId, childRunId, UNTARGETED, childRunId, null, result, "done", failureCode);
+            return true;
+        } catch (DuplicateKeyException taken) {
+            return false;
+        }
+    }
+
+    @Override
+    public List<Pending> findRunning(String worker, int limit) {
+        return jdbc.query(RUNNING_SQL, PENDING_ROW, worker, limit);
+    }
+
+    @Override
+    public List<Pending> findUnstarted(String worker, int limit, Pending after) {
+        long createdAt = after == null ? 0 : after.createdAt();
+        return jdbc.query(UNSTARTED_SQL, PENDING_ROW, worker, createdAt, createdAt, after == null ? 0 : after.id(),
+                limit);
+    }
+
+    @Override
+    public List<String> findLive(String tenantId, String sessionId) {
+        return jdbc.queryForList("SELECT record_id FROM ma_session_record WHERE tenant_id = ? AND session_id = ?"
+                        + " AND domain = 'child_run' AND task_kind = '" + ManagedDelegationRecords.KIND + "'"
+                        + " AND task_state NOT IN ('completed', 'failed', 'cancelled') ORDER BY gmt_create, record_id",
+                String.class, tenantId, sessionId);
+    }
+
+    @Override
+    public Row claim(String tenantId, String sessionId, String childRunId, String worker, long leaseMillis) {
+        // A row without a target is written ended, yet A's record still has to
+        // be settled from it, so it can be claimed all the same.
+        int claimed = jdbc.update("UPDATE ma_operation o SET claim_owner = ?, claim_until = " + ManagedSchemaTime.SQL_NOW
+                        + " + ?, claim_generation = claim_generation + 1, gmt_modified = " + ManagedSchemaTime.SQL_NOW
+                        + " WHERE o.operation_ref = ? AND (o.state NOT IN " + ENDED + " OR o.target_kind = '"
+                        + UNTARGETED + "')" + DUE,
+                worker, leaseMillis, ref(tenantId, sessionId, childRunId), worker);
+        return claimed == 1 ? find(tenantId, sessionId, childRunId) : null;
+    }
+
+    @Override
+    public boolean renew(Row row, String worker, long leaseMillis) {
+        return update(row, worker, "claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?", leaseMillis) == 1;
+    }
+
+    @Override
+    public void markDelivering(Row row, String worker) {
+        update(row, worker, "state = 'delivering'");
+    }
+
+    @Override
+    public void park(Row row, String worker, long delayMillis) {
+        update(row, worker, "claim_owner = NULL, claim_until = NULL, available_at = " + ManagedSchemaTime.SQL_NOW
+                + " + ?", delayMillis);
+    }
+
+    @Override
+    public void defer(Row row, String worker, long delayMillis) {
+        update(row, worker, "claim_owner = NULL, claim_until = NULL, attempt_count = attempt_count + 1, available_at = "
+                + ManagedSchemaTime.SQL_NOW + " + ?", delayMillis);
+    }
+
+    @Override
+    public void finish(Row row, String worker, String state) {
+        if (!Set.of("done", "orphaned", "unknown").contains(state)) {
+            throw new IllegalArgumentException("Unknown delegation end " + state);
+        }
+        update(row, worker, "state = ?, claim_owner = NULL, claim_until = NULL, completed_at = COALESCE(completed_at, "
+                + ManagedSchemaTime.SQL_NOW + ")", state);
+    }
+
+    private int update(Row row, String worker, String assignments, Object... values) {
+        Object[] arguments = new Object[values.length + 3];
+        System.arraycopy(values, 0, arguments, 0, values.length);
+        arguments[values.length] = ref(row);
+        arguments[values.length + 1] = worker;
+        arguments[values.length + 2] = row.claimGeneration();
+        return jdbc.update("UPDATE ma_operation SET " + assignments + ", gmt_modified = " + ManagedSchemaTime.SQL_NOW
+                + " WHERE operation_ref = ? AND claim_owner = ? AND claim_generation = ?", arguments);
+    }
+
+    @Override
+    public Source source(String tenantId, String sessionId) {
+        return jdbc.query("SELECT s.status, s.workspace_id, s.tool_profile, s.owner_only, s.parent_session_id,"
+                        + " COALESCE(s.owner_actor_key, s.creator_actor_key) AS owner_id,"
+                        + " EXISTS (SELECT 1 FROM ma_operation o WHERE o.operation_kind = '" + KIND + "'"
+                        + " AND o.target_id = ? AND o.target_kind = '" + TARGETED + "' AND o.tenant_id = s.tenant_id)"
+                        + " AS is_delegated FROM ma_session s WHERE s.tenant_id = ? AND s.session_id = ?"
+                        + " AND s.session_kind = 'PUBLIC'",
+                (row, index) -> new Source(row.getString("status"), row.getString("workspace_id"),
+                        row.getString("tool_profile"), row.getBoolean("owner_only"),
+                        row.getString("parent_session_id") != null, row.getBoolean("is_delegated"),
+                        row.getString("owner_id")),
+                ManagedSchemaKeys.identity(sessionId), tenantId, sessionId).stream().findFirst().orElse(null);
+    }
+
+    @Override
+    public List<String> actors(String tenantId, String sessionId, String promptId) {
+        Set<String> people = new LinkedHashSet<>();
+        List<String> turns = jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE prompt_id = ? AND tenant_id = ?"
+                + " AND session_id = ?", String.class, promptId, tenantId, sessionId);
+        if (turns.isEmpty()) {
+            Row cause = promptId.endsWith(RESULT_PROMPT_SUFFIX) ? find(tenantId, sessionId,
+                    StringUtils.removeEnd(promptId, RESULT_PROMPT_SUFFIX)) : null;
+            people.add(cause == null || !cause.hasTarget() ? null : cause.actorId());
+        } else {
+            String turnId = turns.getFirst();
+            // A cancel's receipt names the same Turn, but not the person behind its words.
+            List<String> submitters = jdbc.queryForList("SELECT actor_id FROM ma_request_receipt"
+                            + " WHERE namespace IN ('SESSION_COMMAND', 'SESSION_CREATE_ACTOR') AND tenant_id = ?"
+                            + " AND session_id = ? AND turn_id = ?"
+                            + " AND (namespace = 'SESSION_CREATE_ACTOR' OR operation = 'SUBMIT_TURN')",
+                    String.class, tenantId, sessionId, ManagedSchemaKeys.identity(turnId));
+            people.add(submitters.size() == 1 ? submitters.getFirst() : null);
+            people.addAll(jdbc.queryForList("SELECT DISTINCT actor_id FROM ma_user_message WHERE tenant_id = ?"
+                    + " AND session_id = ? AND turn_id = ?", String.class, tenantId, sessionId, turnId));
+        }
+        return people.stream().allMatch(StringUtils::isNotBlank) ? List.copyOf(people) : List.of();
+    }
+
+    @Override
+    public boolean isDelegatedTurn(String tenantId, String sessionId, String promptId) {
+        // Two reads: a join would compare a binary identity with a text column.
+        return jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE prompt_id = ? AND tenant_id = ?"
+                        + " AND session_id = ?", String.class, promptId, tenantId, sessionId).stream()
+                .anyMatch(turnId -> !jdbc.queryForList("SELECT 1 FROM ma_operation WHERE operation_kind = '" + KIND
+                        + "' AND target_id = ? AND target_kind = '" + TARGETED_TURN + "' AND tenant_id = ? LIMIT 1",
+                        Integer.class, ManagedSchemaKeys.identity(turnId), tenantId).isEmpty());
+    }
+
+    @Override
+    public TargetTurn targetTurn(String tenantId, String sessionId, String turnId) {
+        return jdbc.query("SELECT status, completed_at FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                        + " AND turn_id = ?",
+                (row, index) -> new TargetTurn(row.getString("status"), row.getObject("completed_at", Long.class)),
+                tenantId, sessionId, turnId).stream().findFirst().orElse(null);
+    }
+
+    @Override
+    public boolean awaitsAnswer(String tenantId, String sessionId, String turnId) {
+        return !jdbc.queryForList("SELECT 1 FROM ma_turn t JOIN ma_session_record a ON a.tenant_id = t.tenant_id"
+                        + " AND a.session_id = t.session_id AND a.record_kind = 'ACTION' AND a.state = 'requested'"
+                        + " AND a.prompt_id = t.prompt_id WHERE t.tenant_id = ? AND t.session_id = ?"
+                        + " AND t.turn_id = ? LIMIT 1",
+                Integer.class, tenantId, sessionId, turnId).isEmpty();
+    }
+}

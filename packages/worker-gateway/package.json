@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/worker-gateway",
   "private": true,
-  "version": "0.35.0",
+  "version": "0.35.1",
   "description": "Standalone NAT Worker Gateway bridging Managed Agent Server external runtime contracts with Personal NAT Workers over WSS and HTTPS long-poll",
   "repository": {
     "type": "git",
@@ -34,7 +34,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json"
   },
   "dependencies": {
-    "ws": "^8.23.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "20.19.1",

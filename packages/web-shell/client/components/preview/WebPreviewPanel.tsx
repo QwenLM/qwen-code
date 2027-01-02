@@ -19,7 +19,18 @@ import {
 } from './WebPreviewSelection';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
-import { samePreviewSelection } from '../../utils/preview-selection-tag';
+import {
+  samePreviewSelection,
+  type PreviewSelectionAddReason,
+} from '../../utils/preview-selection-tag';
+import {
+  dispatchOverlayEscape,
+  hasOpenOverlay,
+  isImeComposingEscape,
+  useOverlayLayer,
+} from '../overlays/overlay-stack';
+import { useWebShellPortalRoot } from '../../portalRoot';
+import { hasOpenOverlaySurface, isEditableTarget } from '../../utils/dom';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
 import { WebPreviewCapture } from './WebPreviewCapture';
@@ -85,6 +96,28 @@ function mapProxyHrefToTarget(
 
 const emptyHistory = { routes: [] as string[], index: -1 };
 
+function previewEscapeTarget(event: KeyboardEvent): EventTarget | null {
+  return event.composedPath?.()[0] ?? event.target;
+}
+
+function isPreviewAddressDraftTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLInputElement &&
+    target.dataset.webPreviewAddress === 'true' &&
+    target.dataset.webPreviewDraft === 'true'
+  );
+}
+
+function panelEscapeAvailable(panel: HTMLElement | null): boolean {
+  return Boolean(panel && !panel.closest('[hidden]'));
+}
+
+function panelInOpenDrawer(panel: HTMLElement): boolean {
+  return (
+    panel.closest('[data-slot="drawer-content"][data-state="open"]') !== null
+  );
+}
+
 function recordRoute(history: typeof emptyHistory, href: string) {
   if (history.routes[history.index] === href) return history;
   const routes = [...history.routes.slice(0, history.index + 1), href].slice(
@@ -117,7 +150,10 @@ export function WebPreviewPanel({
     Array<ReturnType<typeof previewElementTag>>
   >([]);
   const [request, setRequest] = useState('');
-  const [addBlockAttempt, setAddBlockAttempt] = useState(0);
+  const [addBlock, setAddBlock] = useState<{
+    reason: PreviewSelectionAddReason;
+    attempt: number;
+  } | null>(null);
   const full = selection.length >= MAX_SELECTION;
   const { baseUrl, token } = useWorkspace();
   const openExternal = useExternalLinkOpener();
@@ -197,13 +233,8 @@ export function WebPreviewPanel({
     setDirectLoaded(false);
     if (bridgeEnabled) {
       const route = history.routes[index];
-      if (bridgeReady) {
-        setHistory({
-          ...history,
-          index: route !== undefined ? index : history.index,
-        });
-      }
       if (route !== undefined) {
+        setHistory({ ...history, index });
         setReplayHref(route);
         if (route !== currentRouteHref) {
           setDiagnostics({ current: [] });
@@ -213,6 +244,8 @@ export function WebPreviewPanel({
       }
       setBridgeSession(undefined);
       setReadySession(undefined);
+    } else {
+      setBridgeFailed(false);
     }
     setRevision((value) => value + 1);
   }
@@ -345,29 +378,95 @@ export function WebPreviewPanel({
 
   // The frame's own Escape handler only fires while the frame holds focus, and
   // focus leaves it on every pick and on a toolbar click, so the host cancels
-  // here too; the effect above re-syncs the frame.
+  // here too; the effect above re-syncs the frame. This listens on window
+  // bubble so closer Escape consumers run first, and defers editable targets a
+  // macrotask for delayed keyboard-scope listeners.
+  const panelRef = useRef<HTMLElement | null>(null);
+  const portalRoot = useWebShellPortalRoot();
+  const [panelVisible, setPanelVisible] = useState(true);
+  const canPanelHandleEscape = useCallback(
+    (event: KeyboardEvent) => {
+      const panel = panelRef.current;
+      if (!panelEscapeAvailable(panel)) return false;
+      if (hasOpenOverlay('popup') || hasOpenOverlay('modal')) return false;
+      const target = previewEscapeTarget(event);
+      if (isPreviewAddressDraftTarget(target)) return false;
+      if (hasOpenOverlaySurface(portalRoot, target, panel)) return false;
+      if (isEditableTarget(target) && !panelInOpenDrawer(panel!)) return false;
+      return true;
+    },
+    [portalRoot],
+  );
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return undefined;
+    const updateVisibility = () => setPanelVisible(!panel.closest('[hidden]'));
+    updateVisibility();
+    if (typeof MutationObserver === 'undefined') return undefined;
+    const observer = new MutationObserver(updateVisibility);
+    let current: Element | null = panel;
+    while (current) {
+      observer.observe(current, {
+        attributes: true,
+        attributeFilter: ['hidden'],
+      });
+      current = current.parentElement;
+    }
+    return () => observer.disconnect();
+  }, []);
+
+  useOverlayLayer({
+    band: 'drawer',
+    active: inspecting && panelVisible,
+    canHandleEscape: canPanelHandleEscape,
+    onEscape: () => setInspecting(false),
+  });
+
   useEffect(() => {
     if (!inspecting) return undefined;
+    let disposed = false;
+    const cancelTimers = new Set<number>();
     const onKeyDown = (event: KeyboardEvent) => {
+      const panel = panelRef.current;
+      const target = previewEscapeTarget(event);
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement ||
-        (event.target instanceof Element &&
-          event.target.closest('[data-slot="popover-content"]')) ||
-        document.querySelector(
-          '[data-slot="popover-content"], [data-slot="dialog-content"][data-state="open"]',
-        )
+        isImeComposingEscape(event) ||
+        isPreviewAddressDraftTarget(target) ||
+        !panelEscapeAvailable(panel)
       ) {
         return;
       }
-      event.preventDefault();
-      setInspecting(false);
+      if (hasOpenOverlaySurface(portalRoot, target, panel)) return;
+      const cancelInspect = () => {
+        if (disposed || event.defaultPrevented) return;
+        event.preventDefault();
+        setInspecting(false);
+      };
+      if (isEditableTarget(target) && !panelInOpenDrawer(panel!)) {
+        const timer = window.setTimeout(() => {
+          cancelTimers.delete(timer);
+          cancelInspect();
+        }, 0);
+        cancelTimers.add(timer);
+        return;
+      }
+      if (hasOpenOverlay()) {
+        if (dispatchOverlayEscape(event)) return;
+        if (!canPanelHandleEscape(event)) return;
+      }
+      cancelInspect();
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [inspecting]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      disposed = true;
+      for (const timer of cancelTimers) window.clearTimeout(timer);
+      cancelTimers.clear();
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [inspecting, portalRoot, canPanelHandleEscape]);
 
   useEffect(() => {
     if (!bridgeSession || !targetOrigin) return;
@@ -445,25 +544,25 @@ export function WebPreviewPanel({
   useEffect(() => {
     setSelection([]);
     setRequest('');
-    setAddBlockAttempt(0);
+    setAddBlock(null);
   }, [bridgeSession]);
 
   useEffect(() => {
     setSelection([]);
     setRequest('');
-    setAddBlockAttempt(0);
+    setAddBlock(null);
     setInspecting(false);
     focusInspectAfterRemoveRef.current = false;
   }, [selectionScope]);
 
   useEffect(() => {
-    if (addBlockAttempt === 0) return undefined;
+    if (!addBlock) return undefined;
     const timer = window.setTimeout(
-      () => setAddBlockAttempt(0),
+      () => setAddBlock(null),
       ADD_BLOCKED_NOTICE_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [addBlockAttempt]);
+  }, [addBlock]);
 
   useEffect(() => {
     if (selection.length > 0 || !focusInspectAfterRemoveRef.current) return;
@@ -475,7 +574,7 @@ export function WebPreviewPanel({
 
   useEffect(() => {
     if (full || !onAddSelection) setInspecting(false);
-    if (!onAddSelection) setAddBlockAttempt(0);
+    if (!onAddSelection) setAddBlock(null);
   }, [full, onAddSelection]);
 
   const errorCount = diagnostics.current.reduce(
@@ -486,6 +585,7 @@ export function WebPreviewPanel({
 
   return (
     <section
+      ref={panelRef}
       className="flex h-full min-h-0 flex-col gap-3 bg-background text-foreground"
       data-web-shell-web-preview
       aria-label={t('webPreview.title')}
@@ -509,7 +609,7 @@ export function WebPreviewPanel({
         }}
       />
       <div className="flex shrink-0 flex-wrap items-center gap-1">
-        {bridgeReady && history.routes.length > 1 && (
+        {bridgeEnabled && history.routes.length > 1 && (
           <PreviewHistory
             index={history.index}
             count={history.routes.length}
@@ -727,26 +827,40 @@ export function WebPreviewPanel({
           request={request}
           onRequestChange={(value) => {
             setRequest(value);
-            setAddBlockAttempt(0);
+            setAddBlock(null);
           }}
           onRemove={(id) => {
-            setAddBlockAttempt(0);
+            setAddBlock(null);
             const next = selection.filter((item) => item.id !== id);
             if (next.length === 0 && selection.length > 0) {
               focusInspectAfterRemoveRef.current = true;
             }
             setSelection(next);
           }}
-          error={addBlockAttempt > 0 ? t('webPreview.addBlocked') : undefined}
-          errorKey={addBlockAttempt}
+          error={
+            !addBlock
+              ? undefined
+              : addBlock.reason === 'draft-full'
+                ? t('webPreview.draftFull')
+                : addBlock.reason === 'command'
+                  ? t('webPreview.commandBlocked')
+                  : t('webPreview.addBlocked')
+          }
+          errorKey={addBlock?.attempt}
           onAdd={
             onAddSelection &&
             ((requestText) => {
-              if (!onAddSelection(selection, requestText)) {
-                setAddBlockAttempt((attempt) => attempt + 1);
+              const result = onAddSelection(selection, requestText);
+              if (result !== true) {
+                const reason: PreviewSelectionAddReason =
+                  typeof result === 'string' ? result : 'unavailable';
+                setAddBlock((current) => ({
+                  reason,
+                  attempt: (current?.attempt ?? 0) + 1,
+                }));
                 return;
               }
-              setAddBlockAttempt(0);
+              setAddBlock(null);
               setInspecting(false);
               setSelection([]);
               setRequest('');

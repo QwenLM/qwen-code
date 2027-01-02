@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useContext } from 'react';
+import { useContext, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import type {
   ManagedAgentProvider,
@@ -16,6 +16,7 @@ import { ManagedLocalOpsContext } from './ManagedStandaloneSidebar';
 import { ManagedStandalonePrimaryNav } from './ManagedStandalonePrimaryNav';
 
 export function ManagedGatewayNavigation({
+  workersEntry,
   provider,
   clientId,
   sessionId,
@@ -29,6 +30,7 @@ export function ManagedGatewayNavigation({
   onFocusInboxItem,
   onOpenArtifactLibrary,
 }: {
+  workersEntry?: ReactNode;
   provider: ManagedAgentProvider;
   clientId: string;
   sessionId?: string;
@@ -68,6 +70,7 @@ export function ManagedGatewayNavigation({
 
   return (
     <ManagedStandalonePrimaryNav
+      workersEntry={workersEntry}
       pendingInbox={
         provider.actions ? (
           <ManagedPendingInbox

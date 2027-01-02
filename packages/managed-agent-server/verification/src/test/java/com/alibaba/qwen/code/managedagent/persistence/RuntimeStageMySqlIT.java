@@ -218,6 +218,60 @@ class RuntimeStageMySqlIT {
     }
 
     @Test
+    void aLastEntryAndALossExcludeEachOtherOnMySql() throws Exception {
+        PullerClaim claim = stageStore.claimBindingPuller(
+                bindingId, 1L, "broker-1", Duration.ofSeconds(60));
+        List<String> givenUp = new java.util.ArrayList<>();
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            for (int round = 0; round < 12; round++) {
+                String callId = "call-my-race-" + round;
+                seedPreparedProcess(callId, Map.of("dispatchMode", "background_v3_process"));
+                var last = new StageBatchRequest(claim, TENANT, WORKSPACE, session, callId,
+                        List.of(terminalEntry(callId, 1L, "race-" + round, "success", false)));
+                var start = new java.util.concurrent.CountDownLatch(1);
+                var staged = pool.submit(() -> {
+                    start.await();
+                    return stageStore.stageBatch(last);
+                });
+                var lost = pool.submit(() -> {
+                    start.await();
+                    return stageStore.giveUpRun(claim, callId, "evidence-" + callId);
+                });
+                start.countDown();
+                assertThat(staged.get(30, java.util.concurrent.TimeUnit.SECONDS).committed()).isTrue();
+                boolean gaveUp = lost.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                ToolExecutionRecord process = executionRepo.findByExecutionCallId(callId + PROCESS_SUFFIX);
+                assertThat(process.getState()).isEqualTo(gaveUp
+                        ? ToolExecutionRecord.State.ABANDONED : ToolExecutionRecord.State.SETTLED);
+                // Only the one that ended the run left its mark, whichever wrote last.
+                assertThat(process.getExecutionStatus()).isEqualTo(gaveUp ? null : "success");
+                if (gaveUp) {
+                    givenUp.add(callId);
+                }
+            }
+        }
+        seedPreparedProcess("call-my-lost", Map.of("dispatchMode", "background_v3_process"));
+        assertThat(stageStore.giveUpRun(claim, "call-my-lost", "evidence")).isTrue();
+        assertThat(stageStore.giveUpRun(claim, "call-my-lost", "evidence")).isFalse();
+        givenUp.add("call-my-lost");
+        assertThat(stageStore.stageBatch(new StageBatchRequest(claim, TENANT, WORKSPACE, session, "call-my-lost",
+                List.of(terminalEntry("call-my-lost", 1L, "late", "success", false)))).committed()).isTrue();
+        assertThat(executionRepo.findByExecutionCallId("call-my-lost" + PROCESS_SUFFIX).getState())
+                .isEqualTo(ToolExecutionRecord.State.ABANDONED);
+        seedPreparedProcess("call-my-ended", Map.of("dispatchMode", "background_v3_process"));
+        stageStore.stageBatch(new StageBatchRequest(claim, TENANT, WORKSPACE, session, "call-my-ended",
+                List.of(terminalEntry("call-my-ended", 1L, "ended", "success", false))));
+        assertThat(stageStore.giveUpRun(claim, "call-my-ended", "evidence")).isFalse();
+        assertThat(executionRepo.findByExecutionCallId("call-my-ended" + PROCESS_SUFFIX).getState())
+                .isEqualTo(ToolExecutionRecord.State.SETTLED);
+        assertThat(stageStore.listGivenUpRuns(TENANT, session)).containsExactlyInAnyOrderElementsOf(givenUp);
+
+        seedPreparedProcess("call-my-kept", Map.of("dispatchMode", "background_v3_process"));
+        stageStore.releaseBindingPuller(claim);
+        assertThat(stageStore.giveUpRun(claim, "call-my-kept", "evidence")).isFalse();
+    }
+
+    @Test
     void retirementClearsStagedRowsAndRefsOnMySql() {
         String callId = "call-my-retire";
         seedPreparedProcess(callId);
@@ -316,12 +370,18 @@ class RuntimeStageMySqlIT {
     }
 
     private void seedPreparedProcess(String executionCallId) {
+        seedPreparedProcess(executionCallId, Map.of("kind", "shell"));
+    }
+
+    private void seedPreparedProcess(String executionCallId, Map<String, Object> family) {
+        Map<String, Object> reference = new LinkedHashMap<>(family);
         String digest = "sha256:" + "2".repeat(64);
+        reference.putAll(Map.of("sessionId", runtimeSessionId, "promptId", "turn-1", "callId", "tool-1",
+                "argsDigest", digest, "processOf", executionCallId));
         ToolExecutionRecord candidate = new ToolExecutionRecord(
                 executionCallId + PROCESS_SUFFIX, "idem-" + executionCallId, bindingId, 1L,
                 session, runtimeSessionId, "turn-1", "tool-1", digest,
-                Map.of("sessionId", runtimeSessionId, "promptId", "turn-1", "callId", "tool-1",
-                        "argsDigest", digest, "processOf", executionCallId, "kind", "shell"),
+                reference,
                 ToolExecutionRecord.State.PREPARED, null, null,
                 0L, false, null, null, 0L, 0L, null);
         bindingRepo.admitExecution(runtimeSessionRepo, executionRepo, candidate);
