@@ -101,15 +101,17 @@ describe('timed wait parsing and duration formatting', () => {
     });
   });
 
-  it.each(['sleep 5   ', 'sleep 5 \t\r\n'])(
-    'accepts padding in %j',
-    (command) => {
-      expect(parseTimedWaitCommand(command)).toEqual({
-        core: 'sleep 5',
-        seconds: 5,
-      });
-    },
-  );
+  it.each([
+    'sleep 5   ',
+    'sleep 5 \t\r\n',
+    'sleep 5 # reason\n',
+    'sleep 5 # reason\r\n',
+  ])('accepts trailing whitespace and comments in %j', (command) => {
+    expect(parseTimedWaitCommand(command)).toEqual({
+      core: 'sleep 5',
+      seconds: 5,
+    });
+  });
 
   it.each([
     'sleep 5 && echo ok',
@@ -126,7 +128,9 @@ describe('timed wait parsing and duration formatting', () => {
   });
 
   it('rejects long trailing whitespace without quadratic backtracking', () => {
-    const whitespace = ' '.repeat(50_000);
+    // At 200K spaces the quadratic tail took ~19s in review, while both
+    // linear scans take a few ms. Keep the margin wide even on fast runners.
+    const whitespace = ' '.repeat(200_000);
     const startedAt = performance.now();
 
     expect(parseTimedWaitCommand(`sleep 1${whitespace}X`)).toBeUndefined();

@@ -901,6 +901,25 @@ describe('shell result presentation', () => {
     },
   );
 
+  it.each([
+    ['Runtime notice', { notices: ['Runtime notice'] }],
+    ['Output preview truncated', { truncated: true }],
+    ['/tmp/out.txt', { outputFiles: ['/tmp/out.txt'] }],
+  ] as const)(
+    'keeps %s on the standard shell card for an empty timed wait',
+    (detail, fields) => {
+      render(
+        tool('', {
+          args: { command: 'sleep 5' },
+          rawOutput: result({ output: '', ...fields }),
+        }),
+      );
+      expect(container.querySelector('[data-timed-wait-card]')).toBeNull();
+      const card = container.querySelector('[data-shell-command-card]');
+      expect(card?.textContent).toContain(detail);
+    },
+  );
+
   it('keeps an active timed wait static in document export mode', () => {
     render(
       tool('', {
