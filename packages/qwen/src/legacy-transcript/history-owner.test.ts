@@ -18,8 +18,10 @@ import { createQwenFramework } from '../framework-factory.js';
 import { holdCliHistoryOwner, withHistoryOwners } from './history-owner.js';
 
 vi.mock('@qwen-code/core', () => ({
+  createCustomModelProviders: vi.fn(() => []),
   getConfigHomeDir: vi.fn(),
   HookRunner: class {},
+  PluginManager: class {},
 }));
 vi.mock('@qwen-code/cli/framework', () => ({
   CommandAppFramework: class {},

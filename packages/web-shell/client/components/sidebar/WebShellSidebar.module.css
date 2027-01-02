@@ -4795,6 +4795,23 @@ button.livePendingSession:hover {
   min-width: var(--compact-pr-title-min);
 }
 
+/* Compact PR rows keep meta status pills inside the row; a localized pill
+   wider than the content wraps its label instead of pushing the menu outside. */
+.sessionRow:has(> .compactPrMarkers) > .sessionMetaSlot {
+  max-inline-size: 100%;
+  height: auto;
+  min-height: 30px;
+  flex-wrap: wrap;
+}
+
+.sessionRow:has(> .compactPrMarkers)
+  > .sessionMetaSlot
+  :is(.sessionAttention, .sessionContinuation, .sessionRetryingBadge) {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* An unmeasured row paints wrapped until the layout effect selects inline. */
 .compactPrMarkers {
   display: flex;

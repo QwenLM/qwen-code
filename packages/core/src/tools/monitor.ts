@@ -16,6 +16,7 @@
  * Auto-stops after max_events or idle_timeout_ms of silence.
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
@@ -406,8 +407,9 @@ class MonitorToolInvocation extends BaseToolInvocation<
     const sandboxed = Boolean(this.config.getShellExecutionSandbox?.());
     let child: ChildProcess | undefined;
     try {
-      if (!sandboxed)
-        child = spawn(executable, [...argsPrefix, command], {
+      if (!sandboxed) {
+        const launch = executionLaunch(executable, [...argsPrefix, command]);
+        child = spawn(launch.command, launch.args, {
           cwd,
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
@@ -422,6 +424,7 @@ class MonitorToolInvocation extends BaseToolInvocation<
             ...getShellContextEnvVars(),
           },
         });
+      }
     } catch (err) {
       const message = `Monitor failed to start: ${getErrorMessage(err)}`;
       return {
