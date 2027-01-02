@@ -13279,6 +13279,7 @@ export function App({
       const key = JSON.stringify([callerCwd, callerSessionId]);
       if (sendsInFlight.current.has(key)) return false;
       sendsInFlight.current.add(key);
+      let dispatchStarted = false;
       try {
         if (onSubmitBefore) {
           await onSubmitBefore({
@@ -13293,6 +13294,7 @@ export function App({
           if (
             !appMountedRef.current ||
             !owner.isCurrent() ||
+            (managed && !isCurrentSend()) ||
             sessionWriteBlockedRef.current ||
             isCurrentDraft?.() === false ||
             (currentLock && (linked || workspaceCwd !== currentLock))
@@ -13314,6 +13316,7 @@ export function App({
           );
           return false;
         }
+        dispatchStarted = true;
         const result = await workspace.client.sendToSubSession(
           callerSessionId,
           {
@@ -13330,7 +13333,6 @@ export function App({
           connection.clientId,
         );
         commitAccepted?.();
-        if (managed && (!isCurrentSend() || !owner.isCurrent())) return true;
         if (!linked && !managed) {
           sessionCatalogController.sessionCreated(
             result.workspaceCwd ?? callerCwd,
@@ -13342,11 +13344,10 @@ export function App({
         }
         return true;
       } catch (error) {
-        // The original draft survives, but the user still needs to know the
-        // launch did not happen; the error is attributed to the submission,
-        // not to whatever session is on screen now.
+        // Navigation cancels the workspace check. A POST already in flight
+        // can still fail, but must not pause launches in the new session.
         if (managed && (!isCurrentSend() || !owner.isCurrent())) {
-          if (appMountedRef.current)
+          if (dispatchStarted && appMountedRef.current)
             pushToast('error', extractErrorDetail(error));
           return false;
         }

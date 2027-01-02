@@ -12,10 +12,15 @@ import {
   sessionCatalogController,
   testState,
 } from './test/app-fixture';
-import type { WebShellComposerTag } from './customization';
-import { buildComposerPrompt } from './utils/composerTag';
+import {
+  mountReplyQuoteHarness,
+  restoreComposerPointerDevice,
+  unmountComposerMount,
+} from './test/composerHarness';
 import { act } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WebShellComposerTag } from './customization';
+import { buildComposerPrompt } from './utils/composerTag';
 import { bindManagedBootProvider } from './daemon/managed-send-binding';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
 
@@ -249,6 +254,7 @@ describe('App /send managed:', () => {
     'continuation',
     'provider switch',
     'caller switch',
+    'workspace check failed',
     'unknown outcome',
   ])('only dispatches through the matching boot binding: %s', async (mode) => {
     const provider = createJavaManagedAgentProvider({
@@ -278,10 +284,11 @@ describe('App /send managed:', () => {
       mode === 'managed home' ? '/?managed=1' : '/?managed=0',
     );
     const toasts: string[] = [];
+    const onToast = (_tone: string, message: string) => toasts.push(message);
     const { container, rerender } = renderApp({
       managedAgentProvider: provider,
       lockedWorkspaceCwd: mode === 'locked' ? '/tmp/project' : undefined,
-      onToast: (_, message) => toasts.push(message),
+      onToast,
     });
     await flush();
     if (mode === 'locked') {
@@ -322,6 +329,7 @@ describe('App /send managed:', () => {
     if (
       mode === 'provider switch' ||
       mode === 'caller switch' ||
+      mode === 'workspace check failed' ||
       mode === 'unknown outcome'
     ) {
       const prefix = '/send --workspace ';
@@ -350,13 +358,8 @@ describe('App /send managed:', () => {
       await act(async () =>
         testState.latestChatEditorProps?.onInputTextChange?.(testState.prompt),
       );
-      let finish!: () => void;
-      list.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = () => resolve(page);
-          }),
-      );
+      const check = Promise.withResolvers<typeof page>();
+      list.mockReturnValueOnce(check.promise);
       if (mode === 'unknown outcome')
         send.mockRejectedValueOnce(new Error('connection lost'));
       await clickSubmit(container);
@@ -369,12 +372,21 @@ describe('App /send managed:', () => {
       } else if (mode === 'provider switch') {
         const next = { ...provider };
         bindManagedBootProvider(next, 'instance');
-        rerender({ managedAgentProvider: next });
+        rerender({ managedAgentProvider: next, onToast });
       }
-      await act(async () => finish());
+      await act(async () => {
+        if (mode === 'workspace check failed')
+          check.reject(new Error('workspace lookup failed'));
+        else check.resolve(page);
+      });
       await flush();
       await new Promise((resolve) => setTimeout(resolve, 500));
       expect(send).toHaveBeenCalledTimes(mode === 'unknown outcome' ? 1 : 0);
+      if (mode === 'unknown outcome')
+        expect(toasts).toEqual(['connection lost']);
+      else if (mode === 'workspace check failed')
+        expect(toasts).toEqual(['workspace lookup failed']);
+      else expect(toasts).toEqual([]);
       expect(editorCommit).not.toHaveBeenCalled();
       expect(rawEnqueuePrompt).not.toHaveBeenCalled();
       expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
@@ -577,11 +589,12 @@ describe('App /send --daemon', () => {
   );
 
   it.each([
-    ['@reviewer look', 1],
-    ['/send --daemon peer --workspace shared @reviewer look', 0],
+    ['@reviewer look', 1, false],
+    ['/send --daemon peer --workspace shared @reviewer look', 0, false],
+    ['/send --workspace managed:docs @reviewer look', 0, true],
   ] as const)(
     'routes mentions in %s with a legacy daemon',
-    async (prompt, calls) => {
+    async (prompt, calls, tagged) => {
       mentionApiSpy.mockClear();
       mockConnection.capabilities.features = [];
       Object.assign(mockWorkspace.capabilities, {
@@ -605,15 +618,32 @@ describe('App /send --daemon', () => {
         ),
       );
       try {
-        const { container } = renderApp();
+        renderApp();
         await flush();
-        testState.prompt = prompt;
-        await clickSubmit(container);
+        const composer = await mountReplyQuoteHarness({
+          sessionId: 'session-1',
+          composerInput: {
+            text: prompt,
+            tags: tagged
+              ? [{ id: 'g1', serialized: '<generated-ui-context />' }]
+              : [],
+            tagPlacement: 'top',
+          },
+          onSubmit: (...args) =>
+            testState.latestChatEditorProps!.onSubmit(...args),
+        });
+        await act(async () => {
+          composer.getLatest().submit();
+        });
         await flush();
         expect(mentionApiSpy).toHaveBeenCalledTimes(calls);
+        expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
         expect(mockWorkspace.client.sendToSubSession).not.toHaveBeenCalled();
         expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+        expect(composer.getLatest().getText()).toBe(calls ? '' : prompt);
       } finally {
+        unmountComposerMount();
+        restoreComposerPointerDevice();
         vi.unstubAllGlobals();
       }
     },
