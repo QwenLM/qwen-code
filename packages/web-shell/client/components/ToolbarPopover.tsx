@@ -297,8 +297,10 @@ export function ToolbarPopover({
         <div className="flex shrink-0 items-center gap-2 px-2 [overflow-wrap:anywhere]">
           <ModelRefreshError state={modelRefresh} />
           <Button
+            type="button"
             size="sm"
             variant="outline"
+            disabled={modelRefresh.refreshing}
             data-web-shell-model-sheet-retry={mobileSheet ? '' : undefined}
             onClick={() => void modelRefresh.refresh?.()}
           >

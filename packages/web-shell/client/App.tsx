@@ -24495,6 +24495,8 @@ export function App({
                   sessionId: connectionRef.current.sessionId,
                   sessionContextKind: effectiveSessionContext?.kind,
                   models: connectionRef.current.models,
+                  optionsError:
+                    connectionRef.current.standaloneSession?.optionsError,
                 })
               ) {
                 pushToast('info', t('model.unavailable'));
@@ -28012,6 +28014,7 @@ export function App({
       sessionId: connection.sessionId,
       sessionContextKind: effectiveSessionContext?.kind,
       models: connection.models,
+      optionsError: effectiveStandaloneSession?.optionsError,
     });
     return filterBackendToolbarActions(
       configured,
@@ -28026,6 +28029,7 @@ export function App({
     connection.contextWindow,
     connection.models,
     connection.sessionId,
+    effectiveStandaloneSession?.optionsError,
     environmentGitReplacementEnabled,
     effectiveSessionContext?.kind,
     isChatEmptyState,
