@@ -1127,6 +1127,11 @@ A command hook that exits 0 with plain-text `stdout` has that text treated as `a
 
 **Purpose**: Executed when a session ends to perform cleanup tasks.
 
+An explicit ACP `session/close` runs the closing session's `SessionEnd` hooks
+with reason `other` before replying. This also applies to channel closes and
+user-requested closes through the daemon. The agent waits up to 30 seconds
+for the hooks. Disconnecting afterward does not run them again.
+
 **Event-specific fields**:
 
 ```json

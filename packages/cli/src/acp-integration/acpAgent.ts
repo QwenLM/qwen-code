@@ -26,6 +26,7 @@ import {
   type SessionAutomaticMemoryPolicy,
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 
+import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
 import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import {
   findSessionAgentBinding,
@@ -3344,6 +3345,55 @@ export async function runAcpAgent(
     },
   });
 
+  // Explicit close and process shutdown can overlap. Join the same hook
+  // even while the Config is being disposed. A resumed session has a new Config.
+  const sessionEndByConfig = new WeakMap<Config, Promise<void>>();
+  function fireSessionEndForConfig(
+    cfg: Config,
+    reason: SessionEndReason,
+  ): Promise<void> {
+    const existing = sessionEndByConfig.get(cfg);
+    if (existing) return existing;
+
+    const pending = Promise.resolve().then(async () => {
+      const hookSystem = cfg.getHookSystem?.();
+      if (
+        cfg.getDisableAllHooks?.() ||
+        !hookSystem ||
+        typeof hookSystem.fireSessionEndEvent !== 'function' ||
+        !cfg.hasHooksForEvent?.('SessionEnd')
+      ) {
+        return;
+      }
+
+      const sessionId = cfg.getSessionId?.();
+      const controller = new AbortController();
+      const timeout = setTimeout(
+        () =>
+          controller.abort(
+            new Error(
+              'SessionEnd hook did not complete within 30s (cancelled)',
+            ),
+          ),
+        30_000,
+      );
+      timeout.unref();
+      try {
+        const fire = () =>
+          hookSystem.fireSessionEndEvent(reason, controller.signal);
+        await raceWithAbort(controller.signal, () =>
+          sessionId ? sessionIdContext.run(sessionId, fire) : fire(),
+        );
+        // A cancelled hook can resolve normally on abort.
+        controller.signal.throwIfAborted();
+      } finally {
+        clearTimeout(timeout);
+      }
+    });
+    sessionEndByConfig.set(cfg, pending);
+    return pending;
+  }
+
   let agentInstance: QwenAgent | undefined;
   let connection: AgentSideConnection;
   let output: ReturnType<typeof createAcpOutput>;
@@ -3442,6 +3492,7 @@ export async function runAcpAgent(
         settings,
         argv,
         conn,
+        fireSessionEndForConfig,
         privateParentCapability,
         sessionWriterLeaseEnabledAtStartup,
         managedToolInvocationGuard,
@@ -3526,66 +3577,22 @@ export async function runAcpAgent(
         }
       }
 
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 30_000);
-      timeout.unref();
-      try {
-        const results = await Promise.allSettled(
-          [...configs].flatMap((cfg) => {
-            const hookSystem = cfg.getHookSystem?.();
-            if (
-              cfg.getDisableAllHooks?.() ||
-              !hookSystem ||
-              typeof hookSystem.fireSessionEndEvent !== 'function' ||
-              !cfg.hasHooksForEvent?.('SessionEnd')
-            ) {
-              return [];
-            }
-            const sessionId = cfg.getSessionId?.();
-            return [
-              Promise.resolve().then(() =>
-                sessionId
-                  ? sessionIdContext.run(sessionId, () =>
-                      hookSystem.fireSessionEndEvent(reason, controller.signal),
-                    )
-                  : hookSystem.fireSessionEndEvent(reason, controller.signal),
-              ),
-            ];
-          }),
+      const results = await Promise.allSettled(
+        [...configs].map((cfg) => fireSessionEndForConfig(cfg, reason)),
+      );
+      const failures = results
+        .filter(
+          (result): result is PromiseRejectedResult =>
+            result.status === 'rejected',
+        )
+        .map((result) => result.reason);
+      for (const failure of failures) {
+        debugLogger.warn(
+          `SessionEnd hook failed: ${failure instanceof Error ? failure.message : String(failure)}`,
         );
-        const failures = results
-          .filter(
-            (result): result is PromiseRejectedResult =>
-              result.status === 'rejected',
-          )
-          .map((result) => result.reason);
-        // A SessionEnd hook that outlives the 30s budget is cancelled rather
-        // than rejected: `fireSessionEndEvent` resolves to `undefined` for a
-        // cancelled hook (the `{ success: false, outcome: 'cancelled' }`
-        // result never rejects), so `Promise.allSettled` cannot observe it and
-        // `failures` above stays empty. Detect the abort directly so the
-        // cancellation is recorded at all, instead of the CLI exiting 0 as
-        // though every hook had run. What recording it buys depends on the
-        // caller: the throw below is gated on `managedConfigs`, so a managed
-        // shutdown turns it into a non-zero exit while an unmanaged one gets
-        // the warning line only.
-        if (controller.signal.aborted) {
-          failures.push(
-            new Error(
-              'SessionEnd hook did not complete within 30s (cancelled)',
-            ),
-          );
-        }
-        for (const failure of failures) {
-          debugLogger.warn(
-            `SessionEnd hook failed: ${failure instanceof Error ? failure.message : String(failure)}`,
-          );
-        }
-        if (managedConfigs && failures.length > 0) {
-          throw new AggregateError(failures, 'SessionEnd hook shutdown failed');
-        }
-      } finally {
-        clearTimeout(timeout);
+      }
+      if (managedConfigs && failures.length > 0) {
+        throw new AggregateError(failures, 'SessionEnd hook shutdown failed');
       }
     })();
     return sessionEndPromise;
@@ -5393,6 +5400,7 @@ class QwenAgent implements Agent {
       requireFlush?: boolean;
       skipTitleReanchor?: boolean;
       retirement?: boolean;
+      sessionEndReason?: SessionEndReason;
       drainTimeoutMs?: number;
       shutdownConfig?: boolean;
       waitForCloseGate?: boolean;
@@ -5616,6 +5624,13 @@ class QwenAgent implements Agent {
           const cleanupErrors: unknown[] = [];
           if (flushError !== undefined) cleanupErrors.push(flushError);
           if (closeError !== undefined) cleanupErrors.push(closeError);
+          if (opts?.sessionEndReason !== undefined) {
+            try {
+              await this.fireSessionEndForConfig(config, opts.sessionEndReason);
+            } catch (error) {
+              cleanupErrors.push(error);
+            }
+          }
           await this.removeStoredSessionEntry(
             sessionId,
             session,
@@ -5939,6 +5954,10 @@ class QwenAgent implements Agent {
     private settings: LoadedSettings,
     private argv: CliArgs,
     private connection: AgentSideConnection,
+    private readonly fireSessionEndForConfig: (
+      config: Config,
+      reason: SessionEndReason,
+    ) => Promise<void>,
     private readonly expectedPrivateParentCapability?: string,
     private readonly sessionWriterLeaseEnabledAtStartup = false,
     private readonly managedToolInvocationGuard?: ToolInvocationGuard,
@@ -7790,7 +7809,10 @@ class QwenAgent implements Agent {
     }
     const sessionId = normalizeSessionIdForLookup(params.sessionId);
     await sessionIdContext.run(sessionId, () =>
-      this.closeStoredSession(sessionId, { cancelReason: 'user' }),
+      this.closeStoredSession(sessionId, {
+        cancelReason: 'user',
+        sessionEndReason: SessionEndReason.Other,
+      }),
     );
     return {};
   }
@@ -13917,24 +13939,32 @@ class QwenAgent implements Agent {
           );
         }
         const operationId = params['retirementOperationId'];
+        const onlyIfUnheld = params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true;
+        const requireFlush = params['requireFlush'] === true;
         if (
           operationId !== undefined &&
           (typeof operationId !== 'string' ||
             operationId.length !== 36 ||
-            params['requireFlush'] !== true ||
-            params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] !== true ||
+            !requireFlush ||
+            !onlyIfUnheld ||
             cancelReason !== undefined)
         )
           throw RequestError.invalidParams(
             undefined,
             'Invalid strict retirement request',
           );
+        // The daemon always sends a drain budget and marks client closes
+        // with 'user'. Channels close directly with just the session ID.
+        const explicitClose =
+          cancelReason === 'user' ||
+          (rawDrainTimeoutMs === undefined && !onlyIfUnheld && !requireFlush);
         const outcome = await this.closeStoredSession(sessionId, {
           retirement: operationId !== undefined,
           ...(cancelReason === 'user' ? { cancelReason } : {}),
-          requireFlush: params['requireFlush'] === true,
+          sessionEndReason: explicitClose ? SessionEndReason.Other : undefined,
+          requireFlush,
           skipTitleReanchor: params['skipTitleReanchor'] === true,
-          onlyIfUnheld: params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
+          onlyIfUnheld,
           ...(typeof rawDrainTimeoutMs === 'number'
             ? { drainTimeoutMs: rawDrainTimeoutMs }
             : {}),

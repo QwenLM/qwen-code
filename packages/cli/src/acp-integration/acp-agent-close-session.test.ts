@@ -7,10 +7,15 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { ReadableStream } from 'node:stream/web';
 import type { Agent, AgentSideConnection } from '@agentclientprotocol/sdk';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CliArgs } from '../config/config.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
@@ -129,6 +134,7 @@ vi.mock('./session/Session.js', () => ({
       getConfig: () => config,
       getDefaultReasoningConfig: () => undefined,
       getBackgroundTurn: () => undefined,
+      collectActiveWorkHolds: () => [],
       hasRunningBackgroundTasks: () => false,
       shouldHintAskUserQuestionRestore: () => false,
       takeQueuedPeerDeliveries: () => [],
@@ -230,6 +236,11 @@ describe('ACP agent session lifecycle: closeSession', () => {
     vi.mocked(loadCliConfig).mockImplementation(async (_s, argv, sessionCwd) =>
       makeMockConfig(sessionCwd ?? cwd, argv.sessionId ?? 'session-1'),
     );
+    // The mock transport never consumes stdin or releases its listeners.
+    const stdin = vi
+      .spyOn(Readable, 'toWeb')
+      .mockReturnValue(new ReadableStream());
+    return () => stdin.mockRestore();
   });
 
   afterEach(async () => {
@@ -245,8 +256,194 @@ describe('ACP agent session lifecycle: closeSession', () => {
     await vi.waitFor(() => {
       expect(transport.agent).toBeDefined();
     });
-    return { agent: transport.agent!, agentPromise };
+    return { agent: transport.agent!, agentPromise, bootstrapConfig };
   }
+
+  function enableEndHook(config: Config) {
+    const fireSessionEndEvent = vi.fn().mockResolvedValue(undefined);
+    Object.assign(config, {
+      getHookSystem: () => ({ fireSessionEndEvent }),
+      getDisableAllHooks: () => false,
+      hasHooksForEvent: (event: string) => event === 'SessionEnd',
+    });
+    return fireSessionEndEvent;
+  }
+
+  async function openSessionWithEndHook() {
+    const running = await bootAgent();
+    const { sessionId } = await running.agent.newSession({
+      cwd,
+      mcpServers: [],
+    });
+    const { config } = sessionRegistry.get(sessionId)!;
+    return {
+      ...running,
+      sessionId,
+      config,
+      fireSessionEndEvent: enableEndHook(config),
+    };
+  }
+
+  it('fires SessionEnd once in the closing session before disposing it', async () => {
+    const {
+      agent,
+      agentPromise,
+      sessionId,
+      config,
+      fireSessionEndEvent,
+      bootstrapConfig,
+    } = await openSessionWithEndHook();
+    const onDisconnect = enableEndHook(bootstrapConfig);
+    let observedId: string | undefined;
+    fireSessionEndEvent.mockImplementation(async () => {
+      observedId = sessionIdContext.getStore();
+    });
+
+    await agent.closeSession!({ sessionId });
+    expect(observedId).toBe(sessionId);
+    expect(fireSessionEndEvent).toHaveBeenCalledWith(
+      SessionEndReason.Other,
+      expect.any(AbortSignal),
+    );
+    expect(fireSessionEndEvent).toHaveBeenCalledBefore(
+      vi.mocked(config.shutdown),
+    );
+
+    await agent.closeSession!({ sessionId });
+    expect(onDisconnect).not.toHaveBeenCalled();
+    transport.close();
+    await agentPromise;
+    expect(fireSessionEndEvent).toHaveBeenCalledTimes(1);
+    expect(onDisconnect).toHaveBeenCalledWith(
+      SessionEndReason.PromptInputExit,
+      expect.any(AbortSignal),
+    );
+  });
+
+  it.each([
+    ['channel', {}],
+    ['daemon', { cancelReason: 'user', drainTimeoutMs: 5000 }],
+    [
+      'idle-only user',
+      { cancelReason: 'user', onlyIfUnheld: true, drainTimeoutMs: 5000 },
+    ],
+  ] as const)(
+    'fires SessionEnd once before shutdown on explicit %s close',
+    async (_source, params) => {
+      const { agent, agentPromise, sessionId, config, fireSessionEndEvent } =
+        await openSessionWithEndHook();
+      await expect(
+        agent.extMethod!(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+          sessionId,
+          ...params,
+        }),
+      ).resolves.toMatchObject({ closed: true });
+      expect(fireSessionEndEvent).toHaveBeenCalledWith(
+        SessionEndReason.Other,
+        expect.any(AbortSignal),
+      );
+      expect(fireSessionEndEvent).toHaveBeenCalledBefore(
+        vi.mocked(config.shutdown),
+      );
+      transport.close();
+      await agentPromise;
+      expect(fireSessionEndEvent).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['idle cleanup', { onlyIfUnheld: true }],
+    ['abandoned session cleanup', { drainTimeoutMs: 5000 }],
+    ['deletion', { requireFlush: true, drainTimeoutMs: 5000 }],
+  ] as const)('skips SessionEnd on %s', async (_source, params) => {
+    const { agent, agentPromise, sessionId, fireSessionEndEvent } =
+      await openSessionWithEndHook();
+    await expect(
+      agent.extMethod!(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId,
+        ...params,
+      }),
+    ).resolves.toMatchObject({ closed: true });
+    transport.close();
+    await agentPromise;
+    expect(fireSessionEndEvent).not.toHaveBeenCalled();
+  });
+
+  it('shares the pending SessionEnd with a concurrent disconnect', async () => {
+    const { agent, agentPromise, sessionId, config, fireSessionEndEvent } =
+      await openSessionWithEndHook();
+    let finish!: () => void;
+    fireSessionEndEvent.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+
+    const exited = vi.fn();
+    const close = agent.closeSession!({ sessionId });
+    try {
+      await vi.waitFor(() => expect(fireSessionEndEvent).toHaveBeenCalled());
+      void agentPromise.then(exited);
+      transport.close();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(exited).not.toHaveBeenCalled();
+      expect(config.shutdown).not.toHaveBeenCalled();
+    } finally {
+      finish();
+    }
+    await Promise.all([close, agentPromise]);
+    expect(fireSessionEndEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('still releases the session if SessionEnd fails', async () => {
+    const { agent, agentPromise, sessionId, config, fireSessionEndEvent } =
+      await openSessionWithEndHook();
+    fireSessionEndEvent.mockRejectedValue(new Error('hook failed'));
+
+    await expect(agent.closeSession!({ sessionId })).resolves.toEqual({});
+    expect(fireSessionEndEvent).toHaveBeenCalledTimes(1);
+    expect(config.shutdown).toHaveBeenCalledTimes(1);
+    transport.close();
+    await agentPromise;
+  });
+
+  it('bounds close even when a SessionEnd hook ignores cancellation', async () => {
+    const { agent, agentPromise, sessionId, config, fireSessionEndEvent } =
+      await openSessionWithEndHook();
+    fireSessionEndEvent.mockReturnValue(new Promise(() => {}));
+    vi.useFakeTimers();
+    try {
+      const close = agent.closeSession!({ sessionId });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(config.shutdown).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await close;
+      expect(fireSessionEndEvent.mock.calls[0][1].aborted).toBe(true);
+      expect(config.shutdown).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      transport.close();
+      await agentPromise;
+    }
+  });
+
+  it.each(['disabled', 'unregistered'])(
+    'skips a %s SessionEnd hook',
+    async (state) => {
+      const { agent, agentPromise, sessionId, config, fireSessionEndEvent } =
+        await openSessionWithEndHook();
+      if (state === 'disabled') {
+        vi.spyOn(config, 'getDisableAllHooks').mockReturnValue(true);
+      } else {
+        vi.spyOn(config, 'hasHooksForEvent').mockReturnValue(false);
+      }
+
+      await agent.closeSession!({ sessionId });
+      transport.close();
+      await agentPromise;
+      expect(fireSessionEndEvent).not.toHaveBeenCalled();
+    },
+  );
 
   it('advertises sessionCapabilities.close in initialize', async () => {
     const { agent, agentPromise } = await bootAgent();
