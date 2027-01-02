@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import {
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
+  ManagedSessionResourceUnreadableError,
   assertManagedSessionStableId,
   parseManagedSessionRecordJson,
   type ManagedSessionEventInterner,
@@ -289,6 +290,14 @@ export function corrupt(message: string): ManagedSessionRecordError {
   return new ManagedSessionRecordError(`Managed Session Store: ${message}`);
 }
 
+export function unreadableResource(
+  message: string,
+): ManagedSessionResourceUnreadableError {
+  return new ManagedSessionResourceUnreadableError(
+    `Managed Session Store: ${message}`,
+  );
+}
+
 /** What became of a dispatched delegation; asking again answers the same. */
 export type ManagedDelegationAnswer =
   | {
@@ -371,8 +380,9 @@ export async function readBoundedBody(
   response: Response,
   limit: number,
   label: string,
+  onCorrupt: (message: string) => ManagedSessionRecordError = corrupt,
 ): Promise<Buffer> {
-  if (!response.body) throw corrupt(`${label} response has no body.`);
+  if (!response.body) throw onCorrupt(`${label} response has no body.`);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -393,7 +403,7 @@ export async function readBoundedBody(
       length += chunk.value.byteLength;
       if (length > limit) {
         await reader.cancel();
-        throw corrupt(`${label} response exceeds its declared length.`);
+        throw onCorrupt(`${label} response exceeds its declared length.`);
       }
       chunks.push(chunk.value);
     }

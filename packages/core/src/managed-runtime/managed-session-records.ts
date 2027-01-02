@@ -488,6 +488,19 @@ export class ManagedSessionModeGateError extends ManagedSessionRecordError {
   }
 }
 
+/**
+ * A durable resource the Store cannot serve intact: absent or failing its
+ * recorded kind, schema version, length or digest check.
+ */
+export class ManagedSessionResourceUnreadableError extends ManagedSessionRecordError {
+  override readonly code: string = 'managed_session_resource_unreadable';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManagedSessionResourceUnreadableError';
+  }
+}
+
 function fail(message: string): never {
   throw new ManagedSessionRecordError(message);
 }

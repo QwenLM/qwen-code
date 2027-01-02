@@ -16,11 +16,13 @@ import { Markdown } from '../messages/Markdown';
 import { UserShellMessage } from '../messages/UserShellMessage';
 import {
   TerminalTargets,
-  TerminalSelection,
   TerminalPreview,
+  isSafeTerminalCommand,
+  normalizeTerminalCommand,
   terminalAiComposer,
   useTerminalAi,
 } from './TerminalAi';
+import { TerminalSelection } from './TerminalSelection';
 
 vi.mock('../../utils/clipboard', () => ({
   writeClipboardText: vi.fn().mockResolvedValue(undefined),
@@ -238,6 +240,160 @@ it('keeps terminal keystrokes with xterm and uses Tab to reach a visible selecti
   } finally {
     element.remove();
   }
+});
+it('routes shell keys from a focused selection action through xterm keyboard events', () => {
+  const element = document.createElement('div');
+  const textarea = document.createElement('textarea');
+  const events: KeyboardEvent[] = [];
+  const presses: KeyboardEvent[] = [];
+  const terminalKey = vi.fn((event: KeyboardEvent) => {
+    events.push(event);
+    if (event.key !== 'A' && event.key !== '{') event.preventDefault();
+  });
+  textarea.addEventListener('keydown', terminalKey, true);
+  textarea.addEventListener('keypress', (event) => presses.push(event), true);
+  element.append(textarea);
+  host.before(element);
+  try {
+    const terminal = {
+      ...term,
+      element,
+      textarea,
+      hasSelection: () => true,
+    } as unknown as Terminal;
+    termFocus.mockClear();
+    render(
+      <I18nProvider language="en">
+        <TerminalSelection composer={composer} term={terminal} />
+      </I18nProvider>,
+    );
+    const copy = button('Copy');
+    copy.focus();
+    const dispatch = (key: string, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      act(() => copy.dispatchEvent(event));
+      return event;
+    };
+    for (const [key, init] of [
+      ['ArrowUp', {}],
+      ['Backspace', {}],
+      ['c', { ctrlKey: true, code: 'KeyC' }],
+      ['с', { ctrlKey: true, code: 'KeyC' }],
+      ['u', { ctrlKey: true, code: 'KeyU' }],
+      ['F5', {}],
+      ['A', { shiftKey: true, code: 'KeyA' }],
+      ['{', { ctrlKey: true, altKey: true, code: 'Digit7' }],
+    ] as const) {
+      expect(dispatch(key, init).defaultPrevented).toBe(true);
+    }
+    expect(
+      events.map((event) => [
+        event.key,
+        (event as KeyboardEvent & { keyCode: number }).keyCode,
+        event.ctrlKey,
+      ]),
+    ).toEqual([
+      ['ArrowUp', 38, false],
+      ['Backspace', 8, false],
+      ['c', 67, true],
+      ['с', 67, true],
+      ['u', 85, true],
+      ['F5', 116, false],
+      ['A', 65, false],
+      ['{', 123, true],
+    ]);
+    expect(
+      presses.map((event) => [
+        event.key,
+        event.charCode,
+        (event as KeyboardEvent & { keyCode: number }).keyCode,
+      ]),
+    ).toEqual([
+      ['A', 65, 65],
+      ['{', 123, 123],
+    ]);
+    expect(events.every((event) => event.target === textarea)).toBe(true);
+    expect(termFocus).toHaveBeenCalled();
+    events.length = 0;
+    const space = dispatch(' ');
+    expect(space.defaultPrevented).toBe(false);
+    const enter = dispatch('Enter');
+    expect(enter.defaultPrevented).toBe(false);
+    expect(events).toHaveLength(0);
+  } finally {
+    element.remove();
+  }
+});
+it('lets Tab bubble from selection actions and the staged preview', () => {
+  const parentTab = vi.fn();
+  render(
+    <I18nProvider language="en">
+      <div
+        onKeyDown={(event) => {
+          if (event.key === 'Tab') parentTab();
+        }}
+      >
+        <TerminalSelection composer={composer} term={term} />
+        <TerminalPreview
+          bridge={{ composer, cwd: '/a', command: 'ls', dismiss: vi.fn() }}
+          term={term}
+          fill={vi.fn()}
+        />
+      </div>
+    </I18nProvider>,
+  );
+  const copy = button('Copy');
+  const copyTab = new KeyboardEvent('keydown', {
+    key: 'Tab',
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => copy.dispatchEvent(copyTab));
+  const previewTab = new KeyboardEvent('keydown', {
+    key: 'Tab',
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => host.querySelector('textarea')!.dispatchEvent(previewTab));
+  expect(parentTab).toHaveBeenCalledTimes(2);
+  expect(copyTab.defaultPrevented).toBe(false);
+  expect(previewTab.defaultPrevented).toBe(false);
+});
+it('clears copied feedback when the selection changes', async () => {
+  let notify: (() => void) | undefined;
+  let selected = 'first';
+  const liveTerm = {
+    getSelection: vi.fn(() => selected),
+    hasSelection: () => true,
+    getSelectionPosition: () => ({ end: { y: 1 } }),
+    buffer: { active: { viewportY: 0 } },
+    rows: 24,
+    onSelectionChange: vi.fn((listener: () => void) => {
+      notify = listener;
+      return { dispose: vi.fn() };
+    }),
+    clearSelection: vi.fn(),
+    focus: vi.fn(),
+  } as unknown as Terminal;
+  render(
+    <I18nProvider language="en">
+      <TerminalSelection composer={composer} term={liveTerm} />
+    </I18nProvider>,
+  );
+  await act(async () => button('Copy').click());
+  expect(host.querySelector('section button')?.textContent).toBe('Copied!');
+  selected = 'second';
+  act(() => notify?.());
+  expect(host.querySelector('section button')?.textContent).toBe('Copy');
+  selected = 'first';
+  act(() => notify?.());
+  expect(host.querySelector('section button')?.textContent).toBe('Copy');
 });
 it('places the selection actions at the bottom when the selection ends in the upper half', () => {
   vi.mocked(term.getSelectionPosition).mockReturnValueOnce({
@@ -600,12 +756,156 @@ it('hides the terminal trigger for a multi-line shell fence', () => {
     <TerminalTargets.Provider value={{ tabs: [], stage: vi.fn() }}>
       <I18nProvider language="en">
         <Markdown
-          content={'```bash\nnpm ci\nnpm test\n```\n\n```sh\necho ok\n```'}
+          content={'```bash\n$ npm ci\nnpm test\n```\n\n```sh\necho ok\n```'}
         />
       </I18nProvider>
     </TerminalTargets.Provider>,
   );
   expect(host.textContent?.match(/To terminal/g)).toHaveLength(1);
+});
+function stageFirstFence(content: string) {
+  const stage = vi.fn();
+  render(
+    <TerminalTargets.Provider value={{ tabs: [], stage }}>
+      <I18nProvider language="en">
+        <Markdown content={content} />
+      </I18nProvider>
+    </TerminalTargets.Provider>,
+  );
+  const trigger = button('To terminal');
+  act(() => {
+    trigger.focus();
+    trigger.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+    trigger.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  const item = document.querySelector<HTMLElement>('[role="menuitem"]');
+  expect(item).toBeDefined();
+  act(() => {
+    item!.focus();
+    item!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+  return stage;
+}
+it('strips a leading shell prompt before staging a fenced command', () => {
+  expect(normalizeTerminalCommand('$ npm run build', 'bash')).toBe(
+    'npm run build',
+  );
+  expect(normalizeTerminalCommand('user@host:~$ npm test', 'bash')).toBe(
+    'npm test',
+  );
+  expect(normalizeTerminalCommand('[root@host ~]# apt update', 'bash')).toBe(
+    'apt update',
+  );
+  expect(normalizeTerminalCommand('user@host ~/repo> npm test', 'fish')).toBe(
+    'npm test',
+  );
+  expect(normalizeTerminalCommand('PS C:\\repo> npm test', 'powershell')).toBe(
+    'npm test',
+  );
+  expect(normalizeTerminalCommand('PS> Get-ChildItem', 'powershell')).toBe(
+    'Get-ChildItem',
+  );
+  expect(normalizeTerminalCommand('> Get-ChildItem', 'powershell')).toBe(
+    '> Get-ChildItem',
+  );
+  expect(normalizeTerminalCommand('> build.log', 'powershell')).toBe(
+    '> build.log',
+  );
+  expect(normalizeTerminalCommand('C:\\repo>npm test', 'cmd')).toBe('npm test');
+  expect(normalizeTerminalCommand('$ npm ci\nnpm test', 'bash')).toBe(
+    'npm ci\nnpm test',
+  );
+  expect(
+    isSafeTerminalCommand(
+      normalizeTerminalCommand('$ npm ci\nnpm test', 'bash'),
+    ),
+  ).toBe(false);
+  expect(stageFirstFence('```bash\n$ npm run build\n```')).toHaveBeenCalledWith(
+    'npm run build',
+    undefined,
+  );
+});
+it('keeps commands that only resemble prompts for their fence language', () => {
+  expect(normalizeTerminalCommand('PSTOOLS=1 make > /dev/null', 'bash')).toBe(
+    'PSTOOLS=1 make > /dev/null',
+  );
+  expect(normalizeTerminalCommand('> build.log', 'bash')).toBe('> build.log');
+  expect(
+    normalizeTerminalCommand(
+      'C:\\Windows\\System32\\ipconfig.exe /all > ipconfig.txt',
+      'cmd',
+    ),
+  ).toBe('C:\\Windows\\System32\\ipconfig.exe /all > ipconfig.txt');
+  expect(normalizeTerminalCommand('C:\\repo\\build.bat >nul', 'cmd')).toBe(
+    'C:\\repo\\build.bat >nul',
+  );
+  expect(normalizeTerminalCommand('C:\\repo\\build.bat>nul', 'cmd')).toBe(
+    'C:\\repo\\build.bat>nul',
+  );
+  expect(
+    normalizeTerminalCommand('C:\\Windows\\System32\\notepad>out.txt', 'cmd'),
+  ).toBe('C:\\Windows\\System32\\notepad>out.txt');
+  expect(normalizeTerminalCommand('C:\\repo\\make>build.log', 'cmd')).toBe(
+    'C:\\repo\\make>build.log',
+  );
+  expect(
+    normalizeTerminalCommand(
+      'PS -Name pwsh | Stop-Process > log.txt',
+      'powershell',
+    ),
+  ).toBe('PS -Name pwsh | Stop-Process > log.txt');
+  expect(
+    stageFirstFence('```bash\nPSTOOLS=1 make > /dev/null\n```'),
+  ).toHaveBeenCalledWith('PSTOOLS=1 make > /dev/null', undefined);
+  expect(stageFirstFence('```bash\n> build.log\n```')).toHaveBeenCalledWith(
+    '> build.log',
+    undefined,
+  );
+  expect(
+    stageFirstFence('```cmd\nC:\\repo>npm test\n```'),
+  ).toHaveBeenCalledWith('npm test', undefined);
+  expect(
+    stageFirstFence('```cmd\nC:\\repo\\build.bat >nul\n```'),
+  ).toHaveBeenCalledWith('C:\\repo\\build.bat >nul', undefined);
+});
+it('hides the trigger for prompt-only shell fences', () => {
+  expect(normalizeTerminalCommand('$ ', 'bash')).toBe('');
+  expect(normalizeTerminalCommand('me@host ~/repo> ', 'fish')).toBe('');
+  render(
+    <TerminalTargets.Provider value={{ tabs: [], stage: vi.fn() }}>
+      <I18nProvider language="en">
+        <Markdown
+          content={'```bash\n$ \n```\n\n```fish\nme@host ~/repo> \n```'}
+        />
+      </I18nProvider>
+    </TerminalTargets.Provider>,
+  );
+  expect(host.textContent).not.toContain('To terminal');
+});
+it('trims surrounding blank lines in shell fences before staging', () => {
+  expect(normalizeTerminalCommand('\n\nnpm run build\n\n', 'bash')).toBe(
+    'npm run build',
+  );
+  render(
+    <TerminalTargets.Provider value={{ tabs: [], stage: vi.fn() }}>
+      <I18nProvider language="en">
+        <Markdown
+          content={
+            '```bash\nnpm run build\n\n```\n\n```bash\n\nnpm run build\n```'
+          }
+        />
+      </I18nProvider>
+    </TerminalTargets.Provider>,
+  );
+  expect(host.textContent?.match(/To terminal/g)).toHaveLength(2);
+  expect(
+    stageFirstFence('```bash\n$ npm run build\n\n```'),
+  ).toHaveBeenCalledWith('npm run build', undefined);
 });
 it('offers cmd and bat fences through the terminal menu', () => {
   render(

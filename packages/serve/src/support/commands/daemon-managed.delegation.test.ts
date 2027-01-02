@@ -16,7 +16,8 @@ import type { DaemonDiscoveryRecord } from '../../daemon-discovery.js';
 import { buildDaemonRestartPlan, buildDaemonStartEnv } from './daemon.js';
 import { prepareManagedStartChildEnv } from './daemon-managed.js';
 
-const key = 'QWEN_MANAGED_LOCAL_CROSS_WORKSPACE_DELEGATION_ENABLED';
+const cross = 'QWEN_MANAGED_LOCAL_CROSS_WORKSPACE_DELEGATION_ENABLED';
+const local = 'QWEN_MANAGED_LOCAL_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED';
 const dir = os.tmpdir();
 const record: DaemonDiscoveryRecord = {
   v: 1,
@@ -30,14 +31,19 @@ const record: DaemonDiscoveryRecord = {
   auth: 'none',
 };
 
-describe('managed daemon delegation handoffs', () => {
+describe.each([cross, local])('managed daemon handoffs: %s', (key) => {
+  const other = key === cross ? local : cross;
   afterEach(resetEnvironmentTrackingForTesting);
 
   it.each(['workspace', 'dotEnv', 'settingsEnv', 'unrelated', 'operator'])(
     'preserves only operator opt-in across start and restart (%s)',
     async (source) => {
       const alias = key.toLowerCase();
-      const parent: NodeJS.ProcessEnv = { [key]: 'true', [alias]: 'true' };
+      const parent: NodeJS.ProcessEnv = {
+        [key]: 'true',
+        [alias]: 'true',
+        [other]: 'true',
+      };
       if (source !== 'operator') {
         parent[PRIVATE_RELAUNCH_ENV_PROVENANCE] = JSON.stringify({
           dotEnv: source === 'dotEnv' ? [key] : [],
@@ -58,6 +64,7 @@ describe('managed daemon delegation handoffs', () => {
       expect(restart.error).toBeUndefined();
       expect(restart.env![key]).toBe(expected);
       expect(restart.env![alias]).toBe(expected);
+      expect(restart.env![other]).toBe('true');
 
       const child = buildDaemonStartEnv(parent, undefined);
       expect(child[PRIVATE_RELAUNCH_ENV_PROVENANCE]).toBeUndefined();
@@ -71,6 +78,7 @@ describe('managed daemon delegation handoffs', () => {
       );
       expect(child[PRIVATE_RELAUNCH_ENV_PROVENANCE]).toBeUndefined();
       expect(child[alias]).toBe(expected);
+      expect(child[other]).toBe('true');
       const received = execFileSync(
         process.execPath,
         ['-p', 'process.env[process.argv[1]]', key],

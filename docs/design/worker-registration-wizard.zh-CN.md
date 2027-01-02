@@ -1,6 +1,6 @@
 # Worker 注册向导
 
-[English](worker-registration-wizard.md)
+[English](worker-registration-wizard.md) | [简体中文](worker-registration-wizard.zh-CN.md)
 
 ## 问题与范围
 
@@ -11,6 +11,8 @@
 1. 在 `WorkerPairingDialog` 填写可选名称、远端绝对目录和可访问的网关地址。提交后签发一次短效令牌。根目录为 Windows 盘符/UNC 路径时命令面向 cmd.exe/PowerShell：路径或网关地址中含引号（`"`）、`$`、`%` 或反引号时，会在签发令牌前被拒绝（此类字符无法同时安全转义给交互式 PowerShell/cmd 插值规则）；`--server` 与 `--root` 使用双引号并按 MSVC 规则处理反斜杠（尾部连续反斜杠翻倍，避免 `\"` 吞掉 `--start`），支持 `http://[::1]:4170` 等 IPv6 地址。Unix 根目录生成 POSIX 单引号参数。
 2. 复制完整命令，在 Worker 上执行。在弹窗打开且未处于查询错误状态时，每 2.5 秒轮询一次。关闭弹窗、服务端确认配对失效（`410` 或 `personal_worker_pairing_not_found`）或已上线、活跃、未排空的节点（含允许的根目录）移交绑定后停止轮询。仅凭客户端本地令牌到期不停止轮询——由服务端确认到期，以覆盖按时注册但延迟上线的设备；已注册但仍离线的节点也持续等待。查询暂时失败时暂停轮询并显示重试；旧网关不支持配对查询时暂停轮询，保留手动刷新与绑定。不将命令写入持久化界面状态。
 3. 上线后复用 `WorkerWorkspaceBindDialog`，默认填入节点上报的根目录。用户探测后显式创建工作区，也可以关闭而不绑定。
+
+Worker 命令中的 `--server` 地址不是管理端点。提交时若 `/managed/local/ops/status` 返回 503，只有用户明确编辑且通过校验的地址可用于生成命令，预填地址不算。发现返回 401/403 等错误或签发失败时仍显示错误，不重试签发、不替换为回环地址。仅由原授权客户端向 `/v1/personal-workers/enrollment-tokens` 发起 POST，不携带手填地址。关闭弹窗或切换网关时取消尚未完成的签发并清除旧命令。
 
 名称和路径不唯一。网关按配对 ID、租户及用户查询已有记录。`GET /v1/personal-workers/pairings/:id/node` 返回可为空的公开节点，不返回凭据。已消费的配对在节点保持活跃期间仍可查询，不受常规配对清理影响。再次校验节点归属。不得按列表顺序猜测节点。旧网关仍可手动刷新和绑定。
 

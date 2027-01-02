@@ -51,8 +51,9 @@ const { terminal, terminalInstances, createMockTerminal } = vi.hoisted(() => {
     onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
     getSelection: vi.fn(() => 'selected\r\nonly'),
     getSelectionPosition: vi.fn(() => ({ end: { y: 1 } })),
-    hasSelection: vi.fn(() => false),
+    hasSelection: vi.fn(() => true),
     clearSelection: vi.fn(),
+    textarea: document.createElement('textarea'),
     buffer: { active: { viewportY: 0 } },
     paste: vi.fn(),
     clear: vi.fn(),
@@ -294,26 +295,33 @@ describe('TerminalPanel', () => {
         .querySelector('[data-web-terminal]')
         ?.hasAttribute('data-vaul-no-drag'),
     ).toBe(true);
-    expect(
-      container
-        .querySelector('[data-terminal-status]')
-        ?.closest('[data-vaul-no-drag]'),
-    ).not.toBeNull();
+    const status = container.querySelector('[data-terminal-status]');
+    expect(status).not.toBeNull();
+    expect(status!.closest('[data-vaul-no-drag]')).not.toBeNull();
     expect(container.textContent).not.toContain('Add to chat');
     expect(container.textContent).not.toContain('Ask AI');
     expect(container.textContent).not.toContain('Check for secrets');
     const section = container.querySelector('section');
-    expect(section?.closest('[data-terminal-viewport]')).not.toBeNull();
-    expect(section?.closest('[data-terminal-ai]')).not.toBeNull();
+    expect(section).not.toBeNull();
+    expect(section!.closest('[data-terminal-viewport]')).not.toBeNull();
+    expect(section!.closest('[data-terminal-ai]')).not.toBeNull();
     const copy = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent === 'code.copy',
     );
-    expect(copy?.closest('[data-vaul-no-drag]')).not.toBeNull();
+    expect(copy).toBeDefined();
+    expect(copy!.closest('[data-vaul-no-drag]')).not.toBeNull();
     const preview = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('/workspace/src/a.ts:4:2'),
     );
     expect(preview).toBeDefined();
     expect(preview!.closest('[data-vaul-no-drag]')).not.toBeNull();
+    const enter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => preview!.dispatchEvent(enter));
+    expect(enter.defaultPrevented).toBe(false);
     act(() => preview!.click());
     expect(openFile).toHaveBeenCalledExactlyOnceWith('src/a.ts', {
       line: 4,
@@ -893,6 +901,66 @@ describe('TerminalPanel', () => {
     expect(onUnavailable).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTimeAsync(500));
     expect(FakeWebSocket.instances).toHaveLength(2);
+    const next = FakeWebSocket.instances[1]!;
+    act(() => next.open());
+    act(() => {
+      next.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      next.message(new ArrayBuffer(0));
+      terminalInstances[2]!.write.mock.calls[0]![1]!();
+    });
+    const restored = terminalInstances[2]!;
+    const handler = restored.onData.mock.calls.at(-1)?.[0];
+    next.send.mockClear();
+    act(() => handler?.('after retry'));
+    expect(next.send).toHaveBeenCalledOnce();
+    expect(new TextDecoder().decode(next.send.mock.calls[0]![0])).toBe(
+      'after retry',
+    );
+  });
+
+  it('keeps the retry control mounted while scheduled reconnect attempts connect', async () => {
+    const ws = await render();
+    const retryButton = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'common.retry',
+      );
+    act(() => ws.open());
+    act(() => ws.closeWith(1006));
+    expect(retryButton()).toBeDefined();
+    for (const delay of [500, 1000, 2000]) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+      const pending = FakeWebSocket.instances.at(-1)!;
+      expect(pending.readyState).toBe(FakeWebSocket.CONNECTING);
+      expect(retryButton()).toBeDefined();
+      act(() => pending.closeWith(1006));
+      expect(retryButton()).toBeDefined();
+    }
+  });
+
+  it('disables retry while probing an unavailable daemon', async () => {
+    availabilityMock.enabled = true;
+    availabilityMock.available = false;
+    await render();
+    const retryButton = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'common.retry',
+      ) as HTMLButtonElement | undefined;
+    expect(retryButton()?.disabled).toBe(false);
+    const check = Promise.withResolvers<void>();
+    availabilityMock.controller.check.mockImplementationOnce(
+      () => check.promise,
+    );
+    act(() => retryButton()!.click());
+    expect(availabilityMock.controller.check).toHaveBeenCalledWith(true);
+    expect(retryButton()?.disabled).toBe(true);
+    await act(async () => {
+      check.resolve();
+    });
+    expect(retryButton()?.disabled).toBe(false);
   });
 
   it('clears live registration on disconnect and on unmount', async () => {
@@ -1749,6 +1817,7 @@ describe('TerminalPanel', () => {
     expect(terminal.getSelection).toHaveBeenCalled();
     await act(async () => {});
     expect(writeText).toHaveBeenCalledWith('selected\r\nonly');
+    expect(copy.textContent).toBe('code.copied');
     expect(document.activeElement).toBe(copy);
     expect(terminal.focus).not.toHaveBeenCalled();
     const findEvent = new KeyboardEvent('keydown', {
@@ -1761,5 +1830,61 @@ describe('TerminalPanel', () => {
     act(() => copy.dispatchEvent(findEvent));
     expect(findEvent.defaultPrevented).toBe(true);
     expect(container.querySelector('input')).not.toBeNull();
+  });
+
+  it('announces clipboard failure from a focused selection action', async () => {
+    const bridge = stageBridge('');
+    bridge.command = undefined;
+    await render(true, bridge);
+    const copy = container.querySelector<HTMLButtonElement>(
+      '[data-terminal-ai] section button',
+    )!;
+    copy.focus();
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const event = new KeyboardEvent('keydown', {
+      key: 'c',
+      metaKey: true,
+      code: 'KeyC',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => copy.dispatchEvent(event));
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalled();
+    expect(container.textContent).toContain('terminal.surface.clipboard');
+    expect(document.activeElement).toBe(copy);
+  });
+
+  it('remounts the staged preview when a new command is staged for the same target', async () => {
+    const ws = await renderWithBridge({
+      ...stageBridge('echo one'),
+      revision: 1,
+    });
+    connectLiveTerminal(ws);
+    expect(container.querySelector('textarea')!.value).toBe('echo one');
+    await render(true, { ...stageBridge('echo two'), revision: 2 });
+    const restaged = container.querySelector('textarea')!;
+    expect(restaged.value).toBe('echo two');
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!.call(restaged, 'echo edited');
+      restaged.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(restaged.value).toBe('echo edited');
+    await render(true, { ...stageBridge('echo two'), revision: 3 });
+    expect(container.querySelector('textarea')!.value).toBe('echo two');
+    ws.send.mockClear();
+    const fill = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((candidate) => candidate.textContent === 'Fill without Enter');
+    expect(fill).toBeDefined();
+    act(() => fill!.click());
+    expect(ws.send).toHaveBeenCalledOnce();
+    expect(
+      new TextDecoder().decode(ws.send.mock.calls[0]![0] as Uint8Array),
+    ).toBe('echo two');
   });
 });

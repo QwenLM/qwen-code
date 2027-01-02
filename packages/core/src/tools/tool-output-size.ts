@@ -5,6 +5,7 @@
  */
 
 import type { Part, PartListUnion } from '@google/genai';
+import { createHash } from 'node:crypto';
 import type { Config } from '../config/config.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
 import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
@@ -189,11 +190,33 @@ export async function getShellReadKey(
   ) {
     return undefined;
   }
-  return getToolCallRepeatKey(ToolNames.SHELL, {
+  const commandKey = getToolCallRepeatKey(ToolNames.SHELL, {
     command: command.trim(),
     directory: display.directory,
     timeout,
-    output: display.output,
+  });
+  const outputKey = createHash('sha256').update(display.output).digest('hex');
+  return `${commandKey}:${outputKey}`;
+}
+
+export function getExecShellReadKey(
+  reads: ReadonlyArray<{ callId: string; key: string }>,
+  output: string,
+): string | undefined {
+  if (reads.length === 0 || output.length > 256_000) return undefined;
+  // Scripts that serialize a nested shell result object include its per-call
+  // nested callId; normalize each callId to its dispatch slot so identical
+  // reads with identical outputs match while changed outputs stay distinct.
+  let normalizedOutput = output;
+  const replacements = reads
+    .map((entry, index) => ({ callId: entry.callId, token: `#${index}` }))
+    .sort((a, b) => b.callId.length - a.callId.length);
+  for (const { callId, token } of replacements) {
+    if (callId) normalizedOutput = normalizedOutput.replaceAll(callId, token);
+  }
+  return getToolCallRepeatKey(ToolNames.EXEC, {
+    reads: reads.map((entry) => entry.key),
+    output: normalizedOutput,
   });
 }
 

@@ -15,16 +15,43 @@ import {
   parsePreviewBridgeMessage,
   type PreviewDiagnosticEvent,
 } from './preview-bridge';
+import {
+  isLoopbackHostname,
+  isLoopbackPreviewHostname,
+} from '../../config/daemon';
 
 describe('preview-bridge helpers', () => {
   it('identifies loopback preview URLs accurately', () => {
     expect(isLoopbackPreviewUrl(new URL('http://localhost:3000/'))).toBe(true);
+    expect(
+      isLoopbackPreviewUrl(new URL('http://localhost.localdomain:3000/')),
+    ).toBe(true);
+    expect(isLoopbackPreviewUrl(new URL('http://ip6-localhost:3000/'))).toBe(
+      true,
+    );
     expect(isLoopbackPreviewUrl(new URL('http://127.0.0.1:5173/'))).toBe(true);
     expect(isLoopbackPreviewUrl(new URL('http://127.0.1.1:8080/'))).toBe(true);
     expect(isLoopbackPreviewUrl(new URL('https://example.com/'))).toBe(false);
     expect(isLoopbackPreviewUrl(new URL('http://192.168.1.5:3000/'))).toBe(
       false,
     );
+  });
+
+  it('keeps server-backed loopback checks narrow while preview aliases stay broad', () => {
+    for (const host of [
+      'localhost.localdomain',
+      'ip6-localhost',
+      'ip6-loopback',
+      'localhost4.localdomain4',
+      'localhost6.localdomain6',
+      'host.docker.internal',
+      '0.0.0.0',
+    ]) {
+      expect(isLoopbackPreviewHostname(host)).toBe(true);
+      expect(isLoopbackHostname(host)).toBe(false);
+    }
+    expect(isLoopbackHostname('localhost')).toBe(true);
+    expect(isLoopbackHostname('127.0.0.1')).toBe(true);
   });
 
   it('accepts only postMessage events matching origin, source, channel, and nonce', () => {

@@ -52,6 +52,7 @@ vi.mock('./managed-local-models.js', () => ({
 vi.mock('./managed-local-channels.js', () => ({
   resolveManagedLocalChannels: async () => {
     vi.stubEnv(key, 'true');
+    vi.stubEnv(localKey, 'true');
     return [];
   },
 }));
@@ -64,6 +65,10 @@ vi.mock('./run-qwen-serve.js', () => ({}));
 const key = 'QWEN_MANAGED_LOCAL_CROSS_WORKSPACE_DELEGATION_ENABLED';
 const property =
   'qwen.managed-agent.harness.cross-workspace-delegation-enabled';
+const localKey =
+  'QWEN_MANAGED_LOCAL_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED';
+const localProperty =
+  'qwen.managed-agent.harness.same-workspace-worktree-delegation-enabled';
 const runtime = {
   java: '/fake/java',
   serverJar: '/fake/server.jar',
@@ -111,6 +116,13 @@ async function launch(managedOnly: boolean, channels = false) {
     expect(spawn.mock.calls[1]![0]).toBe(runtime.java);
     const env: NodeJS.ProcessEnv = spawn.mock.calls[1]![2].env;
     expect(env[key]).toBeUndefined();
+    expect(env[localKey]).toBeUndefined();
+    expect(spawn.mock.calls[0]![2].env[localKey]).toBeUndefined();
+    expect(env['QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED']).toBe('true');
+    expect(env['QWEN_MANAGED_AGENT_RUNTIME_PROVISIONER']).toBe('local-process');
+    expect(env['QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS']).toBe(
+      'true',
+    );
     expect(env['QWEN_MANAGED_AGENT_AUTH_MODE']).toBe('signed');
     return JSON.parse(env['SPRING_APPLICATION_JSON']!) as Record<
       string,
@@ -121,7 +133,41 @@ async function launch(managedOnly: boolean, channels = false) {
   }
 }
 
-describe('managed-local cross-Workspace delegation', () => {
+describe('managed-local delegation', () => {
+  it.each([false, true])(
+    'only changes the requested grant (managedOnly=%s)',
+    async (managedOnly) => {
+      vi.stubEnv(key, undefined);
+      vi.stubEnv(localKey, undefined);
+      const off = await launch(managedOnly);
+      expect(off[localProperty]).toBe(false);
+      expect(
+        off['qwen.managed-agent.runtime-broker.session-worktrees-enabled'],
+      ).toBe(process.platform !== 'win32');
+      vi.stubEnv(localKey, 'true');
+      expect(await launch(managedOnly)).toEqual({
+        ...off,
+        [localProperty]: true,
+      });
+      vi.stubEnv(key, 'true');
+      expect(await launch(managedOnly)).toEqual({
+        ...off,
+        [property]: true,
+        [localProperty]: true,
+      });
+      for (const source of ['workspace', 'dotEnv', 'settingsEnv']) {
+        resetEnvironmentTrackingForTesting();
+        applyInheritedEnvProvenanceFromEnv({
+          [PRIVATE_RELAUNCH_ENV_PROVENANCE]: JSON.stringify({
+            dotEnv: [],
+            settingsEnv: [],
+            [source]: [localKey],
+          }),
+        });
+        expect(await launch(managedOnly)).toEqual({ ...off, [property]: true });
+      }
+    },
+  );
   afterEach(() => {
     vi.unstubAllEnvs();
     resetEnvironmentTrackingForTesting();
@@ -146,7 +192,11 @@ describe('managed-local cross-Workspace delegation', () => {
     'keeps %j off',
     async (value) => {
       vi.stubEnv(key, value);
-      expect((await launch(true))[property]).toBe(false);
+      vi.stubEnv(localKey, value);
+      expect(await launch(true)).toMatchObject({
+        [property]: false,
+        [localProperty]: false,
+      });
     },
   );
 
@@ -169,12 +219,19 @@ describe('managed-local cross-Workspace delegation', () => {
     const spring = await launch(true, true);
     expect(spring['qwen.managed-agent.channels.enabled']).toBe(true);
     expect(spring[property]).toBe(false);
+    expect(spring[localProperty]).toBe(false);
   });
 
-  it.each([false, true])(
-    'preserves delegation=%s on rollback despite channel settings',
-    async (enabled) => {
-      vi.stubEnv(key, enabled ? 'true' : undefined);
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    'preserves cross=%s and worktree=%s on rollback despite channel settings',
+    async (cross, worktree) => {
+      vi.stubEnv(key, cross ? 'true' : undefined);
+      vi.stubEnv(localKey, worktree ? 'true' : undefined);
       vi.stubEnv('QWEN_MANAGED_UPDATE_RECOVERY', 'a'.repeat(64));
       vi.stubEnv(
         'QWEN_SERVE_PROCESS_STARTED_AT',
@@ -183,7 +240,8 @@ describe('managed-local cross-Workspace delegation', () => {
       resolveRuntime.mockRejectedValueOnce(new Error('preflight failed'));
       const execve = vi.fn(
         (_file: string, _args: string[], env: NodeJS.ProcessEnv) => {
-          expect(env[key]).toBe(String(enabled));
+          expect(env[key]).toBe(String(cross));
+          expect(env[localKey]).toBe(String(worktree));
           throw new Error('captured rollback');
         },
       );
@@ -250,6 +308,9 @@ describe('managed-local cross-Workspace delegation', () => {
         'QWEN_MANAGED_AGENT_CROSS_WORKSPACE_DELEGATION_ENABLED',
         'QWEN_MANAGED_AGENT_HARNESS_CROSS_WORKSPACE_DELEGATION_ENABLED',
         'QWEN_MANAGEDAGENT_HARNESS_CROSSWORKSPACEDELEGATIONENABLED',
+        'QWEN_MANAGED_AGENT_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED',
+        'QWEN_MANAGEDAGENT_HARNESS_SAMEWORKSPACEWORKTREEDELEGATIONENABLED',
+        localProperty,
         property,
         'spring.application.json',
         'JAVA_TOOL_OPTIONS',
@@ -272,10 +333,21 @@ describe('managed-local cross-Workspace delegation', () => {
           undefined,
           { externalWorkspaceCompanionEnabled },
           enabled,
+          !enabled,
         );
         for (const name of overrides) expect(env[name]).toBeUndefined();
         const spring = JSON.parse(env['SPRING_APPLICATION_JSON']!);
         expect(spring[property]).toBe(enabled);
+        expect(spring[localProperty]).toBe(!enabled);
+        expect(
+          spring['qwen.managed-agent.runtime-broker.external-user-shell'],
+        ).toBe(false);
+        expect(
+          spring['qwen.managed-agent.runtime-broker.external-web-terminal'],
+        ).toBe(false);
+        expect(spring['qwen.managed-agent.runtime-broker.web-terminal']).toBe(
+          true,
+        );
         expect(spring['server.address']).toBe('127.0.0.1');
         expect(spring['qwen.managed-agent.harness.approval-mode']).toBe(
           'default',

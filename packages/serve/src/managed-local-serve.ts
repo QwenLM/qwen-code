@@ -25,6 +25,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { translateWindowsWorkspaceForPosixSandbox } from '@qwen-code/acp-bridge/workspacePaths';
 import {
   DELEGATION_ENV,
+  WORKTREE_DELEGATION_ENV,
   isDelegationFileSourced,
   scrubFileSourcedDelegation,
 } from './managed-local-delegation-env.js';
@@ -80,7 +81,10 @@ import {
   startManagedLocalWorkerGateway,
   type ManagedLocalWorkerGatewayHandle,
 } from './managed-local-worker-gateway.js';
-import { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
+import {
+  ManagedLocalPersonalWorker,
+  readCliEntryPackageVersion,
+} from './managed-local-personal-worker.js';
 import { isManagedLocalWorkerManagementUrl } from './managed-local-worker-management.js';
 import {
   readManagedLocalRuntimeMetadata,
@@ -133,10 +137,13 @@ export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
 const DELEGATION_PROPERTY =
   'qwen.managed-agent.harness.cross-workspace-delegation-enabled';
-const DELEGATION_PROPERTY_COMPACT = DELEGATION_PROPERTY.replace(
-  /[.-]/g,
-  '',
-).toUpperCase();
+const WORKTREE_DELEGATION_PROPERTY =
+  'qwen.managed-agent.harness.same-workspace-worktree-delegation-enabled';
+const DELEGATION_PROPERTIES_COMPACT = new Set(
+  [DELEGATION_PROPERTY, WORKTREE_DELEGATION_PROPERTY].map((property) =>
+    property.replace(/[.-]/g, '').toUpperCase(),
+  ),
+);
 const HARNESS_RESTART_WINDOW_MS = 60_000;
 const HARNESS_MAX_RESTARTS_IN_WINDOW = 3;
 const HARNESS_RESTART_BACKOFF_MS = [1_000, 2_000, 4_000] as const;
@@ -235,6 +242,23 @@ function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
   );
 }
 
+const MAX_HOST_VERSION_LENGTH = 64;
+const DISALLOWED_HOST_VERSION_CHAR_RE =
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u2028\u2029]/gu;
+const PLACEHOLDER_HOST_VERSIONS = new Set(['unknown', 'dev', 'test']);
+
+function normalizeHostVersion(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(DISALLOWED_HOST_VERSION_CHAR_RE, '')
+    .trim()
+    .slice(0, MAX_HOST_VERSION_LENGTH);
+  if (!cleaned) return undefined;
+  const stripped = /^[vV]\d/.test(cleaned) ? cleaned.slice(1) : cleaned;
+  if (PLACEHOLDER_HOST_VERSIONS.has(stripped.toLowerCase())) return undefined;
+  return stripped;
+}
+
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
@@ -249,6 +273,7 @@ export function managedLocalJavaEnvironment(
     externalWorkspaceShellEnabled?: boolean;
   },
   crossWorkspaceDelegationEnabled?: boolean,
+  worktreeDelegationEnabled?: boolean,
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const internalPort = options?.internalPort;
@@ -286,7 +311,8 @@ export function managedLocalJavaEnvironment(
         !normalized.startsWith('MANAGEMENT_') &&
         !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
         normalized !== DELEGATION_ENV &&
-        normalized.replace(/[-_]/g, '') !== DELEGATION_PROPERTY_COMPACT &&
+        normalized !== WORKTREE_DELEGATION_ENV &&
+        !DELEGATION_PROPERTIES_COMPACT.has(canonical) &&
         !isManagedLocalWorkerGatewayEnvKey(name) &&
         (!normalized.startsWith('QWEN_MANAGED_AGENT_') ||
           normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
@@ -328,6 +354,10 @@ export function managedLocalJavaEnvironment(
       [DELEGATION_PROPERTY]:
         typeof crossWorkspaceDelegationEnabled === 'boolean'
           ? crossWorkspaceDelegationEnabled
+          : undefined,
+      [WORKTREE_DELEGATION_PROPERTY]:
+        typeof worktreeDelegationEnabled === 'boolean'
+          ? worktreeDelegationEnabled
           : undefined,
       'qwen.managed-agent.runtime-broker.session-worktrees-enabled':
         process.platform !== 'win32',
@@ -595,11 +625,21 @@ export async function runManagedLocalServe(
   const fallbackCwd = process.cwd();
   const validated = validateManagedLocalFrontDoorConfig(options, fallbackCwd);
   const { approvalMode } = validated;
+  const teamModel = options.team
+    ? (await import('./managed-team-text-model.js')).createTeamTextModel(
+        process.env['QWEN_TEAM_CHAT_PORT'],
+        process.env['QWEN_TEAM_CHAT_MODEL'],
+      )
+    : undefined;
   // Pin this decision across execve: channel loading can later populate
   // process.env from a workspace file, and execve loses that provenance.
   const deploymentEnv = process.env;
   const crossWorkspaceDelegationEnabled =
-    deploymentEnv[DELEGATION_ENV] === 'true' && !isDelegationFileSourced();
+    deploymentEnv[DELEGATION_ENV] === 'true' &&
+    !isDelegationFileSourced(DELEGATION_ENV);
+  const worktreeDelegationEnabled =
+    deploymentEnv[WORKTREE_DELEGATION_ENV] === 'true' &&
+    !isDelegationFileSourced(WORKTREE_DELEGATION_ENV);
   const profile = resolveManagedLocalSecurityProfile(
     deploymentEnv,
     validated.hostname,
@@ -689,6 +729,7 @@ export async function runManagedLocalServe(
     };
     scrubFileSourcedDelegation(recoveryEnv);
     recoveryEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
+    recoveryEnv[WORKTREE_DELEGATION_ENV] = String(worktreeDelegationEnabled);
     for (const key of [
       'QWEN_CODE_MANAGED_NPM_PIN',
       'QWEN_CODE_STARTUP_VERSION',
@@ -1116,6 +1157,7 @@ export async function runManagedLocalServe(
       Object.entries(launcherBaseEnv).filter(
         ([name]) =>
           name.toUpperCase() !== DELEGATION_ENV &&
+          name.toUpperCase() !== WORKTREE_DELEGATION_ENV &&
           !isManagedLocalDatabaseEnvKey(name, database),
       ),
     );
@@ -1342,6 +1384,7 @@ export async function runManagedLocalServe(
           }
         : undefined,
       crossWorkspaceDelegationEnabled,
+      worktreeDelegationEnabled,
     );
     Object.assign(javaEnv, workerGatewayJavaEnv);
     if (profile) {
@@ -1566,8 +1609,11 @@ export async function runManagedLocalServe(
       });
       if (!bootstrap.ok) {
         const message = (await bootstrap.text()).slice(0, 2000);
-        throw new Error(
-          `Local Workspace admission failed (${bootstrap.status}): ${message}`,
+        await diagnoseOrThrowJavaFailure(
+          new Error(
+            `Local Workspace admission failed (${bootstrap.status}): ${message}`,
+          ),
+          serverLogOffset,
         );
       }
       if (!channelsRequested || !managedChannelsModule) {
@@ -1678,6 +1724,14 @@ export async function runManagedLocalServe(
         ...workerGatewaySecrets,
       ]),
     ];
+    const hostCliVersion = await getServeHost()
+      .getVersion()
+      .catch(() => undefined);
+    const normalizedHostCliVersion = normalizeHostVersion(hostCliVersion);
+    const resolveHostCliVersion = () =>
+      readCliEntryPackageVersion(runtime.cliEntry) ??
+      normalizedHostCliVersion ??
+      normalizeHostVersion(runtimeMetadata.cliVersion);
     personalWorker = new ManagedLocalPersonalWorker(
       directory,
       runtime.cliEntry,
@@ -1691,6 +1745,7 @@ export async function runManagedLocalServe(
               serverEntry.process.signalCode === null,
           }
         : undefined,
+      resolveHostCliVersion,
     );
     const management =
       workerGatewayConfig.mode === 'external'
@@ -1777,6 +1832,10 @@ export async function runManagedLocalServe(
           : {}),
         runtimeInfo: {
           ...runtimeMetadata,
+          ...(normalizedHostCliVersion
+            ? { hostCliVersion: normalizedHostCliVersion }
+            : {}),
+          resolveHostCliVersion,
           approvalMode,
           modelCount: models.length,
           ...(defaultModelId ? { defaultModelId } : {}),
@@ -1812,6 +1871,7 @@ export async function runManagedLocalServe(
       };
       scrubFileSourcedDelegation(restartEnv);
       restartEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
+      restartEnv[WORKTREE_DELEGATION_ENV] = String(worktreeDelegationEnabled);
       let updateTeardownStarted = false;
       const baseRestarter = createDaemonUpdateRestarter({
         argv: deps.updateRestartArgv,
@@ -1899,6 +1959,7 @@ export async function runManagedLocalServe(
         createTeamUsers(directory, state),
         frontDoorToken,
         managedLocalWeb,
+        teamModel,
       );
     }
     frontDoor = !legacy

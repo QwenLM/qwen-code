@@ -155,6 +155,7 @@ import {
   blockRecovery,
   type HostedRuntimeOwnership,
   liftRecoveryBlock,
+  noteUnansweredStore,
   retainHostedCleanupHolds,
   retryHostedCleanup,
 } from './runtime-ownership.js';
@@ -484,18 +485,19 @@ export async function startHostedRecoveredTurn(
     abort.abort();
   } else if (typeof deadline === 'number' && deadline <= Date.now())
     abort.abort(HOSTED_TURN_DEADLINE);
-  session.active = {
-    promptId: resume.promptId,
-    digest: '',
-    abort,
-  };
-  await rememberRecoveredAdmission(session, resume.promptId, accepted);
   let resolveReady!: () => void;
   let rejectReady!: (cause: unknown) => void;
   const ready = new Promise<void>((resolve, reject) => {
     resolveReady = resolve;
     rejectReady = reject;
   });
+  session.active = {
+    promptId: resume.promptId,
+    digest: '',
+    abort,
+    childWaitStarted: resolveReady,
+  };
+  await rememberRecoveredAdmission(session, resume.promptId, accepted);
   // The record reaches this callback even when its own commit later dies,
   // so the turn's already-computed stopReason outlives the raw cause —
   // an armed write latch reports that only as ManagedSessionWritesStoppedError.
@@ -581,6 +583,7 @@ export async function startHostedRecoveredTurn(
             ? 'managed_session_store_unavailable'
             : undefined),
       );
+      noteUnansweredStore(session, resume.promptId, cause);
       writeStderrLineSafe(
         'qwen serve: Hosted Harness recovery remained blocked: ' +
           describeManagedError(cause),

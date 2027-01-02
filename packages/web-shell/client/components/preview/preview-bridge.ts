@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isLoopbackHostname } from '../../config/daemon';
+import { isLoopbackPreviewHostname } from '../../config/daemon';
 
 export const PREVIEW_BRIDGE_CHANNEL = 'qwen-preview-bridge';
 export const MAX_PREVIEW_DIAGNOSTICS = 50;
@@ -46,7 +46,7 @@ export type PreviewBridgeMessage =
   | { type: 'diagnostic-event'; payload: PreviewDiagnosticEvent };
 
 export function isLoopbackPreviewUrl(url: URL): boolean {
-  return isLoopbackHostname(url.hostname);
+  return isLoopbackPreviewHostname(url.hostname);
 }
 
 function sessionsUrl(baseUrl: string) {

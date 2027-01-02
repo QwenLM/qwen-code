@@ -9,6 +9,7 @@ import {
   type DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
 import { isTurnCallsPrompt } from '../turnCallsContext.js';
+import { localCommandIdOf } from './local-command.js';
 
 export function getLatestUserBlockId(
   blocks: readonly DaemonTranscriptBlock[],
@@ -24,6 +25,18 @@ export function getLatestUserBlock(
     if (isDaemonRewindUserBlock(block)) {
       return block;
     }
+  }
+  return undefined;
+}
+
+export function getLatestPromptId(
+  blocks: readonly DaemonTranscriptBlock[],
+): string | undefined {
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index];
+    if (!isDaemonRewindUserBlock(block)) continue;
+    if (localCommandIdOf(block) !== undefined) continue;
+    return block.promptId?.trim() || undefined;
   }
   return undefined;
 }

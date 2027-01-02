@@ -14,6 +14,7 @@ import {
   renderApp,
   flush,
 } from './test/app-fixture';
+import { filePreviewId } from './components/artifacts/daemon-workspace-files';
 
 function setupWorkspace() {
   mockConnection.sessionId = 'session-1';
@@ -63,6 +64,7 @@ describe('App terminal link wiring', () => {
       (item) => item.kind === 'file',
     );
     expect(tab).toMatchObject({
+      id: filePreviewId('files:primary', 'src/foo\\bar.ts'),
       kind: 'file',
       title: 'src/foo\\bar.ts',
       workspacePath: 'src/foo\\bar.ts',
