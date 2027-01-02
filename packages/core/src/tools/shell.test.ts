@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as launcher from '../utils/execution-launcher.js';
 import { goalTurnContext } from '../goals/goal-turn-context.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { AnsiOutput } from '../utils/terminalSerializer.js';
@@ -2857,6 +2858,26 @@ describe('ShellTool', () => {
           'Output (stdout and stderr combined): done',
         );
       };
+
+      it('keeps approved sed edits on the shell path when the host launcher is enabled', async () => {
+        const enabled = vi
+          .spyOn(launcher, 'executionLauncherEnabled', 'get')
+          .mockReturnValue(true);
+        try {
+          mockFileSystemService.readTextFile.mockResolvedValue(sedFile());
+          const invocation = buildSed();
+          const details =
+            await invocation.getConfirmationDetails(mockAbortSignal);
+          expect(details.type).toBe('exec');
+          await details.onConfirm(ToolConfirmationOutcome.ProceedOnce);
+          const result = invocation.execute(mockAbortSignal);
+          expect(mockShellExecutionService).toHaveBeenCalled();
+          await expectShellDone(result);
+          expect(mockFileSystemService.writeTextFile).not.toHaveBeenCalled();
+        } finally {
+          enabled.mockRestore();
+        }
+      });
 
       it('renders a qualifying sed -i command as an edit confirmation', async () => {
         mockFileSystemService.readTextFile.mockResolvedValue(sedFile());
