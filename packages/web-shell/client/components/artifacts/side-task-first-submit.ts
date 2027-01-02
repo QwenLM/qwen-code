@@ -30,6 +30,16 @@ export interface Choices {
   plan?: boolean;
   workflow?: boolean;
 }
+interface ChoiceProgress {
+  model?: Promise<unknown>;
+  modelDone?: boolean;
+  effort?: Promise<unknown>;
+  effortDone?: boolean;
+  workflow?: Promise<unknown>;
+  workflowDone?: boolean;
+  mode?: Promise<boolean>;
+  modeDone?: boolean;
+}
 export interface SideTaskPendingPayload {
   editOnly?: boolean;
   sessionId: string;
@@ -38,6 +48,7 @@ export interface SideTaskPendingPayload {
   images: Parameters<Submit>[1];
   files: Parameters<Submit>[2];
   metadata: Parameters<Submit>[4];
+  choiceProgress?: ChoiceProgress;
 }
 function hasChoiceSelection(choices: Choices): boolean {
   return Boolean(
@@ -122,27 +133,72 @@ export function useSideTaskFirstSubmit(options: {
       latest.current.draft === draft &&
       latest.current.sessionId === sessionId &&
       !latest.current.blocked;
-    const applyChoices = async (choices: Choices): Promise<boolean> => {
+    const applyChoices = async (
+      choices: Choices,
+      progress: ChoiceProgress,
+    ): Promise<boolean> => {
       if (!current()) return false;
-      if (choices.model) await actions.setModel(choices.model);
+      if (choices.model && !progress.modelDone) {
+        const request = (progress.model ??= actions.setModel(choices.model));
+        try {
+          await request;
+        } catch (error) {
+          delete progress.model;
+          throw error;
+        }
+        progress.modelDone = true;
+      }
       if (!current()) return false;
-      if (choices.effort)
-        await actions.setReasoningEffort(choices.effort, {
-          persistModelPreference: false,
-        });
+      if (choices.effort && !progress.effortDone) {
+        const effort = choices.effort;
+        const request = (progress.effort ??= actions.setReasoningEffort(
+          effort,
+          { persistModelPreference: false },
+        ));
+        try {
+          await request;
+        } catch (error) {
+          delete progress.effort;
+          throw error;
+        }
+        progress.effortDone = true;
+      }
       if (!current()) return false;
-      if (choices.workflow !== undefined)
-        await actions.setWorkflowMode(choices.workflow);
+      if (choices.workflow !== undefined && !progress.workflowDone) {
+        const workflow = choices.workflow;
+        const request = (progress.workflow ??=
+          actions.setWorkflowMode(workflow));
+        try {
+          await request;
+        } catch (error) {
+          delete progress.workflow;
+          throw error;
+        }
+        progress.workflowDone = true;
+      }
       if (!current()) return false;
-      if (choices.mode || choices.plan !== undefined) {
+      if ((choices.mode || choices.plan !== undefined) && !progress.modeDone) {
         const { allowedModes, setMode, executionMode, planMode } =
           latest.current;
         const mode = choices.mode ?? executionMode;
-        if (
-          !allowedModes.includes(mode) ||
-          !(await setMode(mode, choices.plan ?? planMode))
-        )
+        if (!allowedModes.includes(mode))
           throw new Error(t('sideTask.promptFailed'));
+        const request = (progress.mode ??= setMode(
+          mode,
+          choices.plan ?? planMode,
+        ));
+        let applied: boolean;
+        try {
+          applied = await request;
+        } catch (error) {
+          delete progress.mode;
+          throw error;
+        }
+        if (!applied) {
+          delete progress.mode;
+          throw new Error(t('sideTask.promptFailed'));
+        }
+        progress.modeDone = true;
       }
       return current();
     };
@@ -249,6 +305,7 @@ export function useSideTaskFirstSubmit(options: {
           hasChoiceSelection(restore.choices)
         ) {
           const choices = restore.choices;
+          const progress = (restore.choiceProgress ??= {});
           const token = instanceToken.current;
           draft.preparing = true;
           draft.preparingOwner = token;
@@ -275,7 +332,7 @@ export function useSideTaskFirstSubmit(options: {
             setPreparing(false);
             for (const listener of draft.listeners ?? []) listener();
           };
-          void applyChoices(choices).then(
+          void applyChoices(choices, progress).then(
             (completed) => {
               if (!mounted.current) return;
               if (!completed) {
@@ -360,23 +417,8 @@ export function useSideTaskFirstSubmit(options: {
       editor.clearAttachments?.();
     };
     const prepare = async () => {
-      if (choices.model) await actions.setModel(choices.model);
-      if (choices.effort && current())
-        await actions.setReasoningEffort(choices.effort, {
-          persistModelPreference: false,
-        });
-      if (choices.workflow !== undefined && current())
-        await actions.setWorkflowMode(choices.workflow);
-      if ((choices.mode || choices.plan !== undefined) && current()) {
-        const { allowedModes, setMode, executionMode, planMode } =
-          latest.current;
-        const mode = choices.mode ?? executionMode;
-        if (
-          !allowedModes.includes(mode) ||
-          !(await setMode(mode, choices.plan ?? planMode))
-        )
-          throw new Error(t('sideTask.promptFailed'));
-      }
+      const progress = (pending.choiceProgress ??= {});
+      if (!(await applyChoices(choices, progress))) return;
       if (current()) {
         restoreRef.current = undefined;
         if (

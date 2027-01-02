@@ -248,6 +248,10 @@ it('restores an unmounted preparation handoff without resending', async () => {
   });
   expect(options.draft.pending).toBeUndefined();
   expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBeUndefined();
+  await act(async () => {
+    setting.resolve();
+    for (let index = 0; index < 4; index++) await Promise.resolve();
+  });
   let second: ReturnType<typeof run>;
   await act(async () => {
     second = run();
@@ -268,12 +272,7 @@ it('restores an unmounted preparation handoff without resending', async () => {
   });
   expect(editor.editShellCommand).toHaveBeenCalledTimes(2);
   expect(options.submit).not.toHaveBeenCalled();
-  expect(options.actions.setModel).toHaveBeenCalledTimes(2);
-  await act(async () => {
-    setting.resolve();
-    await Promise.resolve();
-  });
-  expect(options.draft.preparing).toBe(false);
+  expect(options.actions.setModel).toHaveBeenCalledOnce();
 });
 
 it('does not overwrite or duplicate restored content on remount', async () => {
@@ -401,49 +400,41 @@ it('adjusts restored annotations for a reply-quote body', async () => {
 
 it('reapplies stored choices on restore without submitting', async () => {
   const { options, run } = handoff();
-  const setting = Promise.withResolvers<void>();
-  options.actions.setModel
-    .mockReturnValueOnce(setting.promise)
-    .mockResolvedValue(undefined);
-  options.draft.pending!.images = undefined;
-  options.draft.pending!.files = undefined;
-  options.draft.pending!.choices = {
-    model: 'model',
-    effort: 'high' as never,
-    workflow: true,
-    mode: 'auto',
-    plan: true,
+  options.actions.setModel.mockResolvedValue(undefined);
+  options.draft = {
+    restore: {
+      sessionId: 'child',
+      text: 'question',
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+      choices: {
+        model: 'model',
+        effort: 'high' as never,
+        workflow: true,
+        mode: 'auto',
+        plan: true,
+      },
+    },
   };
-  let first: ReturnType<typeof run>;
-  await act(async () => {
-    first = run();
-  });
-  first!.unmount();
-  const modelCalls = options.actions.setModel.mock.calls.length;
   await act(async () => {
     run();
     for (let index = 0; index < 6; index++) await Promise.resolve();
   });
-  expect(options.actions.setModel).toHaveBeenCalledTimes(modelCalls + 1);
+  expect(options.actions.setModel).toHaveBeenCalledOnce();
   expect(options.actions.setReasoningEffort).toHaveBeenLastCalledWith('high', {
     persistModelPreference: false,
   });
   expect(options.actions.setWorkflowMode).toHaveBeenLastCalledWith(true);
   expect(options.setMode).toHaveBeenLastCalledWith('auto', true);
   expect(options.submit).not.toHaveBeenCalled();
-  await act(async () => {
-    setting.resolve();
-    await Promise.resolve();
-  });
 });
 
 it('preserves restore choices when unmounted while reapplying them', async () => {
   const { options, run } = handoff();
-  const firstGate = Promise.withResolvers<void>();
-  const secondGate = Promise.withResolvers<void>();
+  const modelGate = Promise.withResolvers<void>();
   options.actions.setModel
-    .mockReturnValueOnce(firstGate.promise)
-    .mockReturnValueOnce(secondGate.promise)
+    .mockReturnValueOnce(modelGate.promise)
     .mockResolvedValue(undefined);
   options.draft.pending!.images = undefined;
   options.draft.pending!.files = undefined;
@@ -463,7 +454,7 @@ it('preserves restore choices when unmounted while reapplying them', async () =>
   await act(async () => {
     second = run();
   });
-  expect(options.actions.setModel).toHaveBeenCalledTimes(2);
+  expect(options.actions.setModel).toHaveBeenCalledOnce();
   second!.unmount();
   expect(options.draft.restore).toMatchObject({
     choices: expect.objectContaining({ model: 'model' }),
@@ -473,34 +464,31 @@ it('preserves restore choices when unmounted while reapplying them', async () =>
   });
   expect(options.draft.preparing).toBe(false);
   await act(async () => {
+    modelGate.resolve();
     run();
-    for (let index = 0; index < 6; index++) await Promise.resolve();
+    for (let index = 0; index < 8; index++) await Promise.resolve();
   });
-  expect(options.actions.setModel).toHaveBeenCalledTimes(3);
+  expect(options.actions.setModel).toHaveBeenCalledOnce();
   expect(options.actions.setReasoningEffort).toHaveBeenLastCalledWith('high', {
     persistModelPreference: false,
   });
   expect(options.actions.setWorkflowMode).toHaveBeenLastCalledWith(true);
   expect(options.setMode).toHaveBeenLastCalledWith('auto', true);
   expect(options.submit).not.toHaveBeenCalled();
-  await act(async () => {
-    secondGate.resolve();
-    firstGate.resolve();
-    await Promise.resolve();
-  });
 });
 
 it('does not let an old prepare clear a new restore preparation', async () => {
   const { options, run } = handoff();
-  const firstGate = Promise.withResolvers<void>();
-  const secondGate = Promise.withResolvers<void>();
-  options.actions.setModel
-    .mockReturnValueOnce(firstGate.promise)
-    .mockReturnValueOnce(secondGate.promise)
-    .mockResolvedValue(undefined);
+  const modelGate = Promise.withResolvers<void>();
+  const effortGate = Promise.withResolvers<void>();
+  options.actions.setModel.mockReturnValueOnce(modelGate.promise);
+  options.actions.setReasoningEffort.mockReturnValueOnce(effortGate.promise);
   options.draft.pending!.images = undefined;
   options.draft.pending!.files = undefined;
-  options.draft.pending!.choices = { model: 'model' };
+  options.draft.pending!.choices = {
+    model: 'model',
+    effort: 'high' as never,
+  };
   let first: ReturnType<typeof run>;
   await act(async () => {
     first = run();
@@ -510,21 +498,25 @@ it('does not let an old prepare clear a new restore preparation', async () => {
   await act(async () => {
     second = run();
   });
+  expect(options.actions.setModel).toHaveBeenCalledOnce();
   expect(options.draft.preparing).toBe(true);
   expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBe(
     'sideTask.closeBlocked',
   );
   await act(async () => {
-    firstGate.resolve();
-    await Promise.resolve();
+    modelGate.resolve();
+    for (let index = 0; index < 4; index++) await Promise.resolve();
+  });
+  expect(options.actions.setReasoningEffort).toHaveBeenCalledWith('high', {
+    persistModelPreference: false,
   });
   expect(options.draft.preparing).toBe(true);
   expect(getBlockedSideTaskCloseMessage(options.draft, false)).toBe(
     'sideTask.closeBlocked',
   );
   await act(async () => {
-    secondGate.resolve();
-    for (let index = 0; index < 4; index++) await Promise.resolve();
+    effortGate.resolve();
+    for (let index = 0; index < 6; index++) await Promise.resolve();
   });
   expect(options.draft.preparing).toBe(false);
   expect(options.submit).not.toHaveBeenCalled();
@@ -561,22 +553,21 @@ it('keeps restore pending while blocked and applies it after unblocking', async 
 
 it('reports a restore mode refusal without submitting', async () => {
   const { options, run } = handoff();
-  const setting = Promise.withResolvers<void>();
-  options.actions.setModel
-    .mockReturnValueOnce(setting.promise)
-    .mockResolvedValue(undefined);
-  options.draft.pending!.images = undefined;
-  options.draft.pending!.files = undefined;
-  options.draft.pending!.choices = { model: 'model', mode: 'auto' };
-  let first: ReturnType<typeof run>;
-  await act(async () => {
-    first = run();
-  });
-  first!.unmount();
+  options.actions.setModel.mockResolvedValue(undefined);
   options.setMode.mockResolvedValueOnce(false);
+  options.draft = {
+    restore: {
+      sessionId: 'child',
+      text: 'question',
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+      choices: { model: 'model', mode: 'auto' },
+    },
+  };
   await act(async () => {
     run();
-    for (let index = 0; index < 6; index++) await Promise.resolve();
+    for (let index = 0; index < 8; index++) await Promise.resolve();
   });
   expect(options.reportError).toHaveBeenCalledWith(
     expect.any(Error),
@@ -584,37 +575,32 @@ it('reports a restore mode refusal without submitting', async () => {
   );
   expect(options.draft.preparing).toBe(false);
   expect(options.submit).not.toHaveBeenCalled();
-  await act(async () => {
-    setting.resolve();
-    await Promise.resolve();
-  });
 });
 
 it('suspends restore when setMode refuses after becoming blocked', async () => {
   const { options, run } = handoff();
-  const setting = Promise.withResolvers<void>();
   const modeGate = Promise.withResolvers<boolean>();
-  options.actions.setModel
-    .mockReturnValueOnce(setting.promise)
-    .mockResolvedValue(undefined);
+  options.actions.setModel.mockResolvedValue(undefined);
   options.setMode.mockReturnValueOnce(modeGate.promise);
-  options.draft.pending!.images = undefined;
-  options.draft.pending!.files = undefined;
-  options.draft.pending!.choices = { model: 'model', mode: 'auto' };
-  let first: ReturnType<typeof run>;
+  options.draft = {
+    restore: {
+      sessionId: 'child',
+      text: 'question',
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+      choices: { model: 'model', mode: 'auto' },
+    },
+  };
+  let view: ReturnType<typeof run>;
   await act(async () => {
-    first = run();
-  });
-  first!.unmount();
-  let second: ReturnType<typeof run>;
-  await act(async () => {
-    second = run();
+    view = run();
     for (let index = 0; index < 4; index++) await Promise.resolve();
   });
   expect(options.setMode).toHaveBeenCalledOnce();
   options.blocked = true;
   await act(async () => {
-    second!.rerender();
+    view!.rerender();
   });
   await act(async () => {
     modeGate.resolve(false);
@@ -627,36 +613,32 @@ it('suspends restore when setMode refuses after becoming blocked', async () => {
   expect(options.reportError).not.toHaveBeenCalled();
   options.blocked = false;
   await act(async () => {
-    second!.rerender();
-    for (let index = 0; index < 6; index++) await Promise.resolve();
+    view!.rerender();
+    for (let index = 0; index < 8; index++) await Promise.resolve();
   });
   expect(options.draft.restore).toBeUndefined();
   expect(options.setMode).toHaveBeenCalledTimes(2);
   expect(options.submit).not.toHaveBeenCalled();
-  await act(async () => {
-    setting.resolve();
-    await Promise.resolve();
-  });
 });
 
 it('reports a restore choice failure without submitting', async () => {
   const { options, run } = handoff();
-  const setting = Promise.withResolvers<void>();
-  options.actions.setModel
-    .mockReturnValueOnce(setting.promise)
-    .mockRejectedValueOnce(new Error('restore model failed'))
-    .mockResolvedValue(undefined);
-  options.draft.pending!.images = undefined;
-  options.draft.pending!.files = undefined;
-  options.draft.pending!.choices = { model: 'model' };
-  let first: ReturnType<typeof run>;
-  await act(async () => {
-    first = run();
-  });
-  first!.unmount();
+  options.actions.setModel.mockRejectedValueOnce(
+    new Error('restore model failed'),
+  );
+  options.draft = {
+    restore: {
+      sessionId: 'child',
+      text: 'question',
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+      choices: { model: 'model' },
+    },
+  };
   await act(async () => {
     run();
-    for (let index = 0; index < 4; index++) await Promise.resolve();
+    for (let index = 0; index < 6; index++) await Promise.resolve();
   });
   expect(options.reportError).toHaveBeenCalledWith(
     expect.any(Error),
@@ -664,10 +646,6 @@ it('reports a restore choice failure without submitting', async () => {
   );
   expect(options.draft.preparing).toBe(false);
   expect(options.submit).not.toHaveBeenCalled();
-  await act(async () => {
-    setting.resolve();
-    await Promise.resolve();
-  });
 });
 
 it('repopulates a fresh empty editor from restore', async () => {
