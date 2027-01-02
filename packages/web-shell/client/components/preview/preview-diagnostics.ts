@@ -96,7 +96,7 @@ const benignCredentialWordSource =
 const secretKeySource =
   `(?!(?:${benignCredentialWordSource})["' \\t:=])` +
   '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session(?:[ \\t]+(?:id|token))?|credentials?)|api[._ -]?key)([A-Za-z0-9_.-]{0,64})';
-const keyStart = '(?<![A-Za-z0-9_.-])\\b';
+const keyStart = '(?<![A-Za-z0-9_])(?<![A-Za-z0-9_.][.-])\\b';
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookies?)`;
 const quotedKeys = new RegExp(
   `(["']?${keyStart}${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
@@ -274,7 +274,7 @@ function replacePunctuationKeys(value: string) {
     const candidate = firstToken.replace(/[.,;:!?]+$/, '');
     if (
       isDiagnosticText(prefix, suffix, firstToken) ||
-      proseWords.has(candidate) ||
+      (proseWords.has(candidate) && candidate !== 'active') ||
       candidate.startsWith('[redacted]')
     ) {
       result += prefix + firstToken;
@@ -445,6 +445,7 @@ function sanitize(value: string, proxyOrigin: string) {
   return replaceConnectors(replacePunctuationKeys(masked))
     .replace(whitespaceKeys, replaceWhitespaceKey)
     .replace(/\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi, '[redacted]')
+    .replace(/(?:\[redacted\]){2,}/g, '[redacted]')
     .slice(0, 4000);
 }
 
