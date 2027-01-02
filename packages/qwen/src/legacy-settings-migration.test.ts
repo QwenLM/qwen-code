@@ -632,6 +632,79 @@ describe('OPENAI_* environment auth', () => {
     },
   );
 
+  it('uses settings model.name with OPENAI_API_KEY and OPENAI_BASE_URL even without OPENAI_MODEL', () => {
+    const target = migrate(
+      {
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'settings-model' },
+      },
+      { env: { ...env, OPENAI_MODEL: undefined } },
+    );
+    expect(target['providers']).toEqual({
+      openai: {
+        protocol: 'openai',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKey: 'sk-env',
+        model: 'settings-model',
+        models: [{ model: 'settings-model' }],
+      },
+    });
+    expect(target['model']).toEqual({ name: 'openai/settings-model' });
+  });
+
+  it('uses openai-responses protocol when selectedType or OPENAI_WIRE_API selects responses', () => {
+    const bySelectedType = migrate({
+      security: { auth: { selectedType: 'openai-responses' } },
+    });
+    expect(bySelectedType['providers']).toEqual({
+      openai: {
+        protocol: 'openai-responses',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKey: 'sk-env',
+        model: 'env-model',
+        models: [{ model: 'env-model' }],
+      },
+    });
+
+    const byWireApi = migrate(
+      {},
+      { env: { ...env, OPENAI_WIRE_API: 'responses' } },
+    );
+    expect(byWireApi['providers']).toMatchObject({
+      openai: {
+        protocol: 'openai-responses',
+        baseUrl: 'http://127.0.0.1:1/v1',
+      },
+    });
+
+    const byWireApiWithoutBaseUrl = migrate(
+      {},
+      {
+        env: {
+          ...env,
+          OPENAI_BASE_URL: undefined,
+          OPENAI_WIRE_API: 'responses',
+        },
+      },
+    );
+    expect(byWireApiWithoutBaseUrl['providers']).toMatchObject({
+      openai: {
+        protocol: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-env',
+        model: 'env-model',
+      },
+    });
+  });
+
+  it('does not inject an openai provider when another auth type is selected', () => {
+    const target = migrate({
+      security: { auth: { selectedType: 'qwen-oauth' } },
+    });
+    expect(target['providers']).toBeUndefined();
+    expect(target['model']).toBeUndefined();
+  });
+
   it('keeps providers the settings already declare', () => {
     const providers = { mine: { baseUrl: 'http://x', model: 'm' } };
     expect(migrate({ providers })['providers']).toBe(providers);

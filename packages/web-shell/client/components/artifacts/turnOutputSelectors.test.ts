@@ -1034,6 +1034,157 @@ describe('turnOutputSelectors', () => {
     ]);
   });
 
+  it('extracts Next Write tool changes both live and after reload (#23547 W1)', () => {
+    const liveMessages = [
+      userMessage('u1', 'create note'),
+      toolGroup('tg1', [
+        {
+          callId: 'write-live',
+          toolName: 'Write',
+          status: 'completed',
+          args: { file_path: 'note.txt', content: 'hello\n' },
+          content: [
+            { type: 'diff', path: 'note.txt', oldText: '', newText: 'hello\n' },
+          ],
+        },
+        {
+          callId: 'write-overwrite',
+          toolName: 'Write',
+          status: 'completed',
+          args: { file_path: 'existing.txt', content: 'after\n' },
+          content: [
+            {
+              type: 'diff',
+              path: 'existing.txt',
+              oldText: 'before\n',
+              newText: 'after\n',
+            },
+          ],
+        },
+      ]),
+    ];
+
+    const liveChanges = getFileChangesByTurn(liveMessages, new Map()).get('u1');
+    expect(liveChanges).toEqual([
+      {
+        path: 'note.txt',
+        status: 'created',
+        toolCallId: 'write-live',
+        isArtifact: false,
+        additions: 1,
+        deletions: 0,
+        diffs: [{ oldText: '', newText: 'hello\n', fullContent: true }],
+      },
+      {
+        path: 'existing.txt',
+        status: 'modified',
+        toolCallId: 'write-overwrite',
+        isArtifact: false,
+        additions: 1,
+        deletions: 1,
+        diffs: [{ oldText: 'before\n', newText: 'after\n', fullContent: true }],
+      },
+    ]);
+
+    const reloadedMessages = [
+      userMessage('u2', 'create note'),
+      toolGroup('tg2', [
+        {
+          callId: 'write-reloaded',
+          toolName: 'Write',
+          status: 'completed',
+          args: { file_path: 'note.txt', content: 'hello\n' },
+          rawOutput: 'File created successfully at: note.txt',
+        },
+      ]),
+    ];
+
+    const reloadedChanges = getFileChangesByTurn(
+      reloadedMessages,
+      new Map(),
+    ).get('u2');
+    expect(reloadedChanges).toEqual([
+      {
+        path: 'note.txt',
+        status: 'created',
+        toolCallId: 'write-reloaded',
+        isArtifact: false,
+        additions: 1,
+        deletions: 0,
+        diffs: [{ oldText: '', newText: 'hello\n', fullContent: true }],
+      },
+    ]);
+  });
+
+  it('recovers diff lines and stats from Edit args after reload (#23547 W2)', () => {
+    const messages = [
+      userMessage('u1', 'edit input'),
+      toolGroup('tg1', [
+        {
+          callId: 'edit-1',
+          toolName: 'Edit',
+          status: 'completed',
+          args: {
+            file_path: 'input.txt',
+            old_string: 'fixture-581',
+            new_string: 'edited-901',
+          },
+          rawOutput: 'The file input.txt has been updated successfully.',
+        },
+      ]),
+    ];
+
+    const changes = getFileChangesByTurn(messages, new Map()).get('u1');
+    expect(changes).toEqual([
+      {
+        path: 'input.txt',
+        status: 'modified',
+        toolCallId: 'edit-1',
+        isArtifact: false,
+        additions: 1,
+        deletions: 1,
+        diffs: [
+          {
+            oldText: 'fixture-581',
+            newText: 'edited-901',
+            fileDiff: '-fixture-581\n+edited-901',
+          },
+        ],
+      },
+    ]);
+
+    const multiEditMessages = [
+      userMessage('u2', 'edit twice'),
+      toolGroup('tg2', [
+        {
+          callId: 'edit-a',
+          toolName: 'Edit',
+          status: 'completed',
+          args: { file_path: 'input.txt', old_string: 'a', new_string: 'b' },
+        },
+        {
+          callId: 'edit-b',
+          toolName: 'Edit',
+          status: 'completed',
+          args: { file_path: 'input.txt', old_string: 'c', new_string: 'd' },
+        },
+      ]),
+    ];
+
+    const multiChanges = getFileChangesByTurn(multiEditMessages, new Map()).get(
+      'u2',
+    );
+    expect(multiChanges?.[0]).toMatchObject({
+      path: 'input.txt',
+      additions: 2,
+      deletions: 2,
+    });
+    expect(multiChanges?.[0]?.diffs).toEqual([
+      { oldText: 'a', newText: 'b', fileDiff: '-a\n+b' },
+      { oldText: 'c', newText: 'd', fileDiff: '-c\n+d' },
+    ]);
+  });
+
   it('extracts completed cron_create tasks', () => {
     const messages = [
       userMessage('u1', 'schedule'),
