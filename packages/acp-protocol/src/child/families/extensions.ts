@@ -100,6 +100,17 @@ export type ServeExtensionOriginSource =
   | 'Qoder'
   | 'AgentPlugins';
 
+export type ServeExtensionWebUiPanelSurface =
+  | 'right-panel'
+  | 'extension-detail';
+
+export interface ServeExtensionWebUiPanelSummary {
+  id: string;
+  title: string;
+  description?: string;
+  surface: ServeExtensionWebUiPanelSurface;
+}
+
 export interface ServeExtensionCapabilities {
   mcpServerCount: number;
   skillCount: number;
@@ -109,6 +120,7 @@ export interface ServeExtensionCapabilities {
   contextFileCount: number;
   channelCount: number;
   hasSettings: boolean;
+  webUiPanelCount?: number;
 }
 
 export type ServeExtensionUpdateState =
@@ -130,4 +142,6 @@ export interface ServeExtensionDetails {
   agents: string[];
   contextFiles: string[];
   settings: string[];
+  webUiPanels?: ServeExtensionWebUiPanelSummary[];
+  webUiDetailMarkdown?: string;
 }

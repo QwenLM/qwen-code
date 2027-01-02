@@ -56,6 +56,10 @@
   margin-top: 8px;
 }
 
+.customFooter:empty {
+  display: none;
+}
+
 .messageFooter {
   display: inline-flex;
   width: fit-content;

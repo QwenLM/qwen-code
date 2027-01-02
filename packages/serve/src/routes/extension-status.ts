@@ -5,11 +5,13 @@
  */
 
 import type { Extension } from '@qwen-code/qwen-code-core';
+import { readExtensionWebUiDetailMarkdown } from '@qwen-code/qwen-code-core/extension/extension-web-ui.js';
 import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import type {
   ServeExtensionCapabilities,
   ServeExtensionEntry,
   ServeExtensionSummary,
+  ServeExtensionWebUiPanelSummary,
 } from '@qwen-code/acp-bridge/status';
 
 export const redactExtensionDisplaySource = (source: string): string => {
@@ -70,6 +72,20 @@ export function toExtensionSummary(ext: Extension): ServeExtensionSummary {
 }
 
 export function toExtensionEntry(ext: Extension): ServeExtensionEntry {
+  const webUiPanels: ServeExtensionWebUiPanelSummary[] = Array.isArray(
+    ext.config.webUi?.panels,
+  )
+    ? ext.config.webUi.panels.map((panel) => ({
+        id: panel.id,
+        title: panel.title,
+        ...(panel.description ? { description: panel.description } : {}),
+        surface: panel.surface,
+      }))
+    : [];
+  const webUiDetailMarkdown = readExtensionWebUiDetailMarkdown(
+    ext.path,
+    ext.config.webUi,
+  );
   const capabilities: ServeExtensionCapabilities = {
     mcpServerCount: ext.mcpServers ? Object.keys(ext.mcpServers).length : 0,
     skillCount: ext.skills?.length ?? 0,
@@ -84,6 +100,7 @@ export function toExtensionEntry(ext: Extension): ServeExtensionEntry {
     contextFileCount: ext.contextFiles.length,
     channelCount: ext.channels ? Object.keys(ext.channels).length : 0,
     hasSettings: (ext.settings?.length ?? 0) > 0,
+    ...(webUiPanels.length > 0 ? { webUiPanelCount: webUiPanels.length } : {}),
   };
   return {
     ...toExtensionSummary(ext),
@@ -95,6 +112,8 @@ export function toExtensionEntry(ext: Extension): ServeExtensionEntry {
       agents: ext.agents?.map((agent) => agent.name) ?? [],
       contextFiles: ext.contextFiles,
       settings: ext.resolvedSettings?.map((setting) => setting.name) ?? [],
+      ...(webUiPanels.length > 0 ? { webUiPanels } : {}),
+      ...(webUiDetailMarkdown ? { webUiDetailMarkdown } : {}),
     },
   };
 }

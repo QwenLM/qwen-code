@@ -1115,6 +1115,40 @@ export function registerWorkspaceExtensionRoutes(
       }
     });
 
+    app.get(`${base}/:name/web-ui/panels/:panelId`, async (req, res) => {
+      const assertGenerationOpen = deps.captureGenerationAssertion?.();
+      const ctrl = resolve(req, res, false);
+      if (!ctrl) return;
+      try {
+        assertGenerationOpen?.();
+        const result = await ctrl.readLocalExtensionWebUiPanel(
+          req.params['name']!,
+          req.params['panelId']!,
+        );
+        assertGenerationOpen?.();
+        if (!result.ok) {
+          res.status(result.status).json({
+            error: result.error,
+            code: result.code,
+          });
+          return;
+        }
+        res.set({
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.status(200).json({
+          extensionName: result.extensionName,
+          panel: result.panel,
+          html: result.html,
+        });
+      } catch (err) {
+        sendBridgeError(res, err, {
+          route: `GET ${base}/:name/web-ui/panels/:panelId`,
+        });
+      }
+    });
+
     app.get(`${base}/operations`, async (req, res) => {
       const ctrl = resolve(req, res, false);
       if (!ctrl) return;

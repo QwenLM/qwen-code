@@ -37,6 +37,12 @@ import type {
   ReasoningSelection,
 } from '@qwen-code/sdk/daemon';
 import type { CommandDisplayCategoryOrder } from '../utils/commandDisplay';
+import {
+  ComposerToolbarEndSlot,
+  ComposerToolbarRightSlot,
+  ComposerToolbarStartSlot,
+  useComposerToolbarSlots,
+} from '../plugins/ComposerSlots';
 import type {
   SkillInfo,
   SlashArgumentCompleter,
@@ -1557,6 +1563,7 @@ export const ChatEditor = memo(
       composerGlowEnabled = false,
       modelPicker,
     } = useWebShellCustomization();
+    const toolbarSlots = useComposerToolbarSlots();
     const [advancedMode, setAdvancedMode] = useState(false);
     const simpleVariantEnabled = composerVariant === 'simple';
     const isSimple = simpleVariantEnabled && !advancedMode;
@@ -3419,6 +3426,7 @@ export const ChatEditor = memo(
       ToolbarEnd,
       ToolbarRight,
       ToolbarStart,
+      toolbarSlots.layoutSignature,
       gitBranch,
       gitChipInToolbar,
       gitModeIntent,
@@ -3983,14 +3991,17 @@ export const ChatEditor = memo(
         className={styles.toolbarLeading}
         data-web-shell-toolbar-leading
       >
-        {ToolbarStart && (
+        {(ToolbarStart || toolbarSlots.hasStart) && (
           <div ref={toolbarStartRef} className={styles.toolbarStart}>
-            <ToolbarStart
-              disabled={disabled}
-              isRunning={isRunning}
-              currentMode={currentMode}
-              currentModel={currentModel}
-              sessionName={sessionName}
+            <ComposerToolbarStartSlot
+              legacy={ToolbarStart}
+              info={{
+                disabled,
+                isRunning,
+                currentMode,
+                currentModel,
+                sessionName,
+              }}
             />
           </div>
         )}
@@ -3999,14 +4010,17 @@ export const ChatEditor = memo(
           {!isMobile && workspaceControls(true)}
           {!showMobileControlsRow && modeControls}
           {isMobile && !showMobileControlsRow && modelControl}
-          {ToolbarEnd && (
+          {(ToolbarEnd || toolbarSlots.hasEnd) && (
             <div ref={toolbarEndRef} className={styles.toolbarEnd}>
-              <ToolbarEnd
-                disabled={disabled}
-                isRunning={isRunning}
-                currentMode={currentMode}
-                currentModel={currentModel}
-                sessionName={sessionName}
+              <ComposerToolbarEndSlot
+                legacy={ToolbarEnd}
+                info={{
+                  disabled,
+                  isRunning,
+                  currentMode,
+                  currentModel,
+                  sessionName,
+                }}
               />
             </div>
           )}
@@ -4049,18 +4063,21 @@ export const ChatEditor = memo(
 
     const toolbarSecondary = (
       <>
-        {ToolbarRight && (
+        {(ToolbarRight || toolbarSlots.hasRight) && (
           <div
             ref={toolbarRightCustomRef}
             className={styles.toolbarRightCustom}
             data-hide-during-mobile-voice
           >
-            <ToolbarRight
-              disabled={disabled}
-              isRunning={isRunning}
-              currentMode={currentMode}
-              currentModel={currentModel}
-              sessionName={sessionName}
+            <ComposerToolbarRightSlot
+              legacy={ToolbarRight}
+              info={{
+                disabled,
+                isRunning,
+                currentMode,
+                currentModel,
+                sessionName,
+              }}
             />
           </div>
         )}

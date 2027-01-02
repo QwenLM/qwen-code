@@ -6485,6 +6485,9 @@ export type {
   DaemonExtensionCapabilities,
   DaemonExtensionUpdateState,
   DaemonExtensionDetails,
+  DaemonExtensionWebUiPanelSurface,
+  DaemonExtensionWebUiPanelSummary,
+  DaemonExtensionWebUiPanelContent,
 } from './extension-status-types.js';
 export type { DaemonHookHealthStatus } from './hooks-management-types.js';
 

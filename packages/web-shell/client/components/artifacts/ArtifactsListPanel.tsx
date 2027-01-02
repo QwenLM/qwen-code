@@ -9,6 +9,10 @@ import { Skeleton } from '../ui/skeleton';
 import { artifactDisplayName, formatArtifactSize } from './artifactUtils';
 import { ArtifactIcon } from './ArtifactIcon';
 import {
+  ArtifactActionsSlot,
+  useHasArtifactActionSlots,
+} from '../../plugins/FileAndArtifactSlots';
+import {
   isHttpArtifactUrl,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
@@ -90,6 +94,7 @@ function SessionList({
     setLocalRole(nextRole);
   };
   const { artifact: host } = useWebShellCustomization();
+  const hasArtifactActionSlots = useHasArtifactActionSlots();
 
   if (loading) {
     return (
@@ -188,7 +193,12 @@ function SessionList({
         ? t('turnOutputs.artifactReference')
         : undefined);
     return (
-      <li key={artifact.id}>
+      <li
+        key={artifact.id}
+        className={
+          hasArtifactActionSlots ? 'flex items-center gap-1 min-w-0' : undefined
+        }
+      >
         <button
           type="button"
           className={styles.file}
@@ -247,6 +257,15 @@ function SessionList({
             </span>
           </span>
         </button>
+        {hasArtifactActionSlots && (
+          <span className="flex shrink-0 items-center gap-1">
+            <ArtifactActionsSlot
+              artifact={artifact}
+              currentSessionId={artifact.sessionId ?? sessionId}
+              surface="artifacts-list"
+            />
+          </span>
+        )}
       </li>
     );
   }

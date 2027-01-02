@@ -41,6 +41,10 @@ import {
   type MarkdownContentSource,
 } from '../../customization';
 import { ErrorBoundary } from '../ErrorBoundary';
+import {
+  MarkdownFenceSlotRenderer,
+  useMarkdownFenceSlotEntry,
+} from '../../plugins/MarkdownSlots';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
 import {
   indexLargeTable,
@@ -936,48 +940,71 @@ function MarkdownFencedCode({
   );
   const language = extractRawFenceLanguage(className);
   const { resolvedLang: resolvedLanguage } = resolveFenceLanguage(language);
+  const fenceSlotEntry = useMarkdownFenceSlotEntry(language, resolvedLanguage);
   const canUseCustomRenderer = !!source && !!className && !!language;
 
-  if (canUseCustomRenderer) {
-    try {
-      const custom = markdown?.renderCodeBlock?.({
-        language,
-        resolvedLanguage,
-        className,
-        code,
-        isStreaming: !!isStreaming,
-        isIncomplete: !!isIncomplete,
-        source,
-        theme: appTheme,
-      });
-      if (custom != null && typeof custom !== 'boolean') {
-        return (
-          <ErrorBoundary
-            fallback={fallback}
-            label={`custom code block component render (lang=${language})`}
-            resetKeys={[
-              language,
-              source,
-              appTheme,
-              isStreaming ? 'streaming' : 'settled',
-              isIncomplete ? 'incomplete' : 'complete',
-              code,
-            ]}
-          >
-            {custom}
-          </ErrorBoundary>
+  const renderDefaultFence = (): ReactNode => {
+    if (canUseCustomRenderer) {
+      try {
+        const custom = markdown?.renderCodeBlock?.({
+          language,
+          resolvedLanguage,
+          className,
+          code,
+          isStreaming: !!isStreaming,
+          isIncomplete: !!isIncomplete,
+          source,
+          theme: appTheme,
+        });
+        if (custom != null && typeof custom !== 'boolean') {
+          return (
+            <ErrorBoundary
+              fallback={fallback}
+              label={`custom code block component render (lang=${language})`}
+              resetKeys={[
+                language,
+                source,
+                appTheme,
+                isStreaming ? 'streaming' : 'settled',
+                isIncomplete ? 'incomplete' : 'complete',
+                code,
+              ]}
+            >
+              {custom}
+            </ErrorBoundary>
+          );
+        }
+      } catch (error) {
+        console.error(
+          '[web-shell] custom code block renderer call failed (lang=%s):',
+          language,
+          error,
         );
       }
-    } catch (error) {
-      console.error(
-        '[web-shell] custom code block renderer call failed (lang=%s):',
-        language,
-        error,
-      );
     }
+    return fallback;
+  };
+
+  if (import.meta.env.MODE !== 'transcript' && fenceSlotEntry && language) {
+    return (
+      <MarkdownFenceSlotRenderer
+        entry={fenceSlotEntry}
+        slotProps={{
+          language,
+          resolvedLanguage,
+          className,
+          code,
+          isStreaming: !!isStreaming,
+          isIncomplete: !!isIncomplete,
+          source: source ?? undefined,
+          theme: appTheme,
+          renderDefault: renderDefaultFence,
+        }}
+      />
+    );
   }
 
-  return fallback;
+  return renderDefaultFence();
 }
 
 function MarkdownPre({ children }: { children?: ReactNode }) {

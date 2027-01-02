@@ -4,12 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import type { DaemonDiffHunk } from '@qwen-code/sdk/daemon';
 import type { BundledLanguage, ThemedToken } from 'shiki';
 import { useI18n } from '../../i18n';
 import { useTheme, usePresetId, WebShellThemeId } from '../../themeContext';
 import { presets, type WebShellPresetId } from '../../themes/presets';
+import {
+  DiffLineAnnotationSlot,
+  useHasDiffLineAnnotationSlots,
+} from '../../plugins/ChangesSlots';
 import {
   getCodeHighlighter,
   isTooLargeToHighlight,
@@ -173,14 +177,17 @@ function renderContent(row: DiffRow): ReactNode {
 export function GitDiffHunks({
   hunks,
   path,
+  workspaceCwd,
 }: {
   hunks: DaemonDiffHunk[];
   path: string;
+  workspaceCwd?: string;
 }) {
   const { t } = useI18n();
   const theme = useTheme();
   const shikiTheme = shikiThemeFor(theme);
   const presetId = usePresetId();
+  const hasLineAnnotations = useHasDiffLineAnnotationSlots();
   const [rows, setRows] = useState<DiffRow[] | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -211,23 +218,32 @@ export function GitDiffHunks({
   return (
     <div className={styles.diffLines}>
       {rows.map((row, index) => (
-        <div
-          key={index}
-          className={`${styles.diffLine} ${ROW_CLASS[row.type]}`}
-        >
-          <span className={styles.diffOldNo}>{row.oldNo ?? ''}</span>
-          <span className={styles.diffNewNo}>{row.newNo ?? ''}</span>
-          <span className={styles.diffMarker}>
-            {row.type === 'add'
-              ? '+'
-              : row.type === 'del'
-                ? '-'
-                : row.type === 'meta'
-                  ? ''
-                  : ' '}
-          </span>
-          <code className={styles.diffContent}>{renderContent(row)}</code>
-        </div>
+        <Fragment key={index}>
+          <div className={`${styles.diffLine} ${ROW_CLASS[row.type]}`}>
+            <span className={styles.diffOldNo}>{row.oldNo ?? ''}</span>
+            <span className={styles.diffNewNo}>{row.newNo ?? ''}</span>
+            <span className={styles.diffMarker}>
+              {row.type === 'add'
+                ? '+'
+                : row.type === 'del'
+                  ? '-'
+                  : row.type === 'meta'
+                    ? ''
+                    : ' '}
+            </span>
+            <code className={styles.diffContent}>{renderContent(row)}</code>
+          </div>
+          {hasLineAnnotations && (
+            <DiffLineAnnotationSlot
+              path={path}
+              workspaceCwd={workspaceCwd}
+              lineType={row.type}
+              oldLine={row.oldNo}
+              newLine={row.newNo}
+              text={row.text}
+            />
+          )}
+        </Fragment>
       ))}
     </div>
   );

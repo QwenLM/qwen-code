@@ -80,6 +80,7 @@ import {
   WORKSPACE_FILE_EDIT_MAX_BYTES,
   type WorkspaceFileEdit,
 } from './workspace-file-edit';
+import { FileActionsSlot } from '../../plugins/FileAndArtifactSlots';
 import styles from './WorkspaceFileBrowser.module.css';
 
 const WorkspaceFileEditor = lazy(async () => ({
@@ -1188,6 +1189,14 @@ function WorkspaceFileTree({
               <PencilIcon />
             </Button>
           )}
+        {regularFile && selectedPath && (
+          <FileActionsSlot
+            path={selectedPath}
+            workspaceCwd={workspaceCwd}
+            sizeBytes={selectedSize}
+            surface="file-browser"
+          />
+        )}
         {canPreview && (
           <Button
             variant="ghost"

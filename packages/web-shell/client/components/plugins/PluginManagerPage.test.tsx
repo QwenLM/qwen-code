@@ -9,6 +9,11 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createWebShellSlotRegistry,
+  type WebShellPlugin,
+} from '../../plugins/slot-registry';
+import { WebShellSlotProvider } from '../../plugins/WebShellSlotProvider';
 import type { ManagedAgentProvider } from '../managed/managed-agent-provider';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -861,5 +866,74 @@ describe('PluginManagerPage MCP workspace selection', () => {
         .querySelector('[data-testid="mcp-page"]')
         ?.getAttribute('data-workspace'),
     ).toBe('/work/primary');
+  });
+
+  it('keeps a custom plugin initialTab active and falls back to extensions when disposed', async () => {
+    const discoverPlugin: WebShellPlugin = {
+      id: 'discover-tab',
+      setup(api) {
+        api.registerList('plugins.tab.trigger', {
+          id: 'discover-trigger',
+          render: ({ renderTrigger }) =>
+            renderTrigger({ id: 'discover', label: 'Discover' }),
+        });
+        api.registerKeyed('plugins.tab.panel', {
+          key: 'discover',
+          render: () => (
+            <div data-testid="custom-discover-tab">Discover Body</div>
+          ),
+        });
+      },
+    };
+
+    // Declarative plugins prop with initialTab pointing at the custom tab.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellSlotProvider plugins={[discoverPlugin]}>
+            <PluginManagerPage
+              onClose={vi.fn()}
+              onUseSkill={vi.fn()}
+              initialTab="discover"
+            />
+          </WebShellSlotProvider>
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="custom-discover-tab"]')
+        ?.textContent,
+    ).toBe('Discover Body');
+
+    // Imperative registry: disposing the active custom tab falls back to extensions.
+    const registry = createWebShellSlotRegistry();
+    const dispose = registry.use(discoverPlugin);
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellSlotProvider registry={registry}>
+            <PluginManagerPage
+              onClose={vi.fn()}
+              onUseSkill={vi.fn()}
+              initialTab="discover"
+              navigationRequest={1}
+            />
+          </WebShellSlotProvider>
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="custom-discover-tab"]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      dispose();
+    });
+    expect(
+      container.querySelector('[data-testid="custom-discover-tab"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="daemon-extensions-page"]'),
+    ).not.toBeNull();
   });
 });

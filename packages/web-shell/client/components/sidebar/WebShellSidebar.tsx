@@ -122,6 +122,12 @@ import {
 } from './SidebarHealthStrips';
 import { useWorkspaceSessionPages } from './use-workspace-session-pages';
 import { SidebarSessionSurface } from './SidebarSessionSurface';
+import {
+  SidebarSessionMenuSlots,
+  SidebarSessionRowLeadingSlot,
+  SidebarSessionRowTrailingSlot,
+  useHasSidebarSessionMenuSlots,
+} from '../../plugins/SidebarSlots';
 import { useSidebarActionQueue } from './use-sidebar-action-queue';
 import { type WebShellTheme } from '../../themeContext';
 import { useI18n } from '../../i18n';
@@ -1210,6 +1216,7 @@ export function WebShellSidebar({
     [onLoadStandaloneSession],
   );
   const { t, language } = useI18n();
+  const hasSessionMenuSlot = useHasSidebarSessionMenuSlots();
   const connection = useConnection();
   const actions = useActions();
   const workspaceActions = useWorkspaceActions();
@@ -7566,7 +7573,13 @@ export function WebShellSidebar({
       const menuActions = actions.filter(
         (item) => !inlineActions.includes(item),
       );
-      const showMoreActions = menuActions.length > 0;
+      const showMoreActions = menuActions.length > 0 || hasSessionMenuSlot;
+      const rowSlotProps = {
+        session,
+        isActive: isSelected,
+        isRunning: running,
+        workspaceCwd: getSessionWorkspaceCwd(session),
+      };
       const sessionActionCount =
         (recent ? 2 : inlineActions.length) + Number(showMoreActions);
       const touchActionSheetAvailable =
@@ -7749,6 +7762,7 @@ export function WebShellSidebar({
             renameEditor
           ) : (
             <>
+              <SidebarSessionRowLeadingSlot {...rowSlotProps} />
               <SessionTitle
                 {...getScheduledTaskRunTitle(label, taskLabel)}
                 desktop={!useActionSheet}
@@ -7795,6 +7809,9 @@ export function WebShellSidebar({
                 gitTitle={gitTitle}
                 worktreeLabel={worktreeLabel}
                 stackMarker={stackMarker}
+                pluginTrailing={
+                  <SidebarSessionRowTrailingSlot {...rowSlotProps} />
+                }
                 actionsContent={
                   <>
                     {useActionSheet && touchActionSheetAvailable && (
@@ -7968,6 +7985,13 @@ export function WebShellSidebar({
                                 }
                                 subContentStyle={SESSION_MENU_PORTAL_STYLE}
                               />
+                              <SidebarSessionMenuSlots
+                                {...rowSlotProps}
+                                showSeparator={
+                                  menuActions.length > 0 ||
+                                  sessionActionItems.has('details')
+                                }
+                              />
                             </SessionMenuContent>
                           </SessionMenu>
                         ) : null}
@@ -8016,6 +8040,7 @@ export function WebShellSidebar({
       handleSessionMenuCloseAutoFocus,
       handleSessionMenuOpenChange,
       handleSessionMenuPointerDownOutside,
+      hasSessionMenuSlot,
       handleUnarchive,
       isCurrentSession,
       connection.error,

@@ -166,6 +166,8 @@ export function McpAppFrame({
   baseUrl,
   host,
   serverName,
+  iframeTitle,
+  readyOnResourceSent = false,
   header,
   children,
 }: {
@@ -173,6 +175,8 @@ export function McpAppFrame({
   baseUrl?: string;
   host: 'local' | FrameHost;
   serverName?: string;
+  iframeTitle?: string;
+  readyOnResourceSent?: boolean;
   header?: (ready: boolean) => ReactNode;
   children?: ReactNode;
 }) {
@@ -290,6 +294,17 @@ export function McpAppFrame({
       if (!accepting || signal.aborted || ready) return;
       ready = true;
       clearTimeout(readyTimeout);
+      if (import.meta.env.MODE !== 'transcript' && readyOnResourceSent) {
+        void bridge
+          .sendSandboxResourceReady({
+            html: current.html,
+            ...(current.csp ? { csp: current.csp } : {}),
+          })
+          .then(() => {
+            if (accepting && !signal.aborted) setAppReady(true);
+          }, failInitialization);
+        return;
+      }
       readyTimeout = setTimeout(() => {
         if (!initialized) failInitialization();
       }, 30_000);
@@ -377,6 +392,7 @@ export function McpAppFrame({
     toolArgumentsKey,
     toolResultKey,
     maxHeight,
+    readyOnResourceSent,
   ]);
 
   useEffect(() => {
@@ -410,7 +426,11 @@ export function McpAppFrame({
       <iframe
         ref={iframeRef}
         title={
-          generated ? t('mcpApp.generatedUi.title') : `${serverName} MCP App`
+          import.meta.env.MODE !== 'transcript' && iframeTitle
+            ? iframeTitle
+            : generated
+              ? t('mcpApp.generatedUi.title')
+              : `${serverName} MCP App`
         }
         className={styles.frame}
         style={{

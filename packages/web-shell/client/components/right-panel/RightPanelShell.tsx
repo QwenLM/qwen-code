@@ -71,7 +71,16 @@ export interface RightPanelMenuSeparator {
   separator: true;
 }
 
-export type RightPanelMenuEntry = RightPanelMenuItem | RightPanelMenuSeparator;
+export interface RightPanelMenuNode {
+  key: string;
+  /** Host- or plugin-rendered dropdown item node. */
+  node: ReactNode;
+}
+
+export type RightPanelMenuEntry =
+  | RightPanelMenuItem
+  | RightPanelMenuSeparator
+  | RightPanelMenuNode;
 
 export interface RightPanelEmptyAction {
   key: string;
@@ -333,6 +342,8 @@ export function RightPanelShell({
                 {menuEntries.map((entry) =>
                   'separator' in entry ? (
                     <DropdownMenuSeparator key={entry.key} />
+                  ) : 'node' in entry ? (
+                    <Fragment key={entry.key}>{entry.node}</Fragment>
                   ) : (
                     <DropdownMenuItem
                       key={entry.key}

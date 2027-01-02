@@ -16,6 +16,11 @@ import type {
   DaemonSessionAttachmentReference,
 } from '@qwen-code/sdk/daemon';
 import { CompactModeContext, TodoContextsProvider } from '../WebShellContexts';
+import type {
+  WebShellPlugin,
+  WebShellSlotRegistry,
+} from '../plugins/slot-registry';
+import { WebShellSlotProvider } from '../plugins/WebShellSlotProvider';
 import {
   WebShellCustomizationProvider,
   type AssistantTurnFooterRenderer,
@@ -124,6 +129,10 @@ export interface WebShellTranscriptProps {
   renderComposerTagTooltip?: ComposerTagRenderer;
   renderAssistantTurnFooter?: AssistantTurnFooterRenderer;
   mcpAppBaseUrl?: string;
+  /** Declarative UI slot plugins mounted for this transcript instance. */
+  plugins?: readonly WebShellPlugin[];
+  /** Imperative UI slot registry shared with this transcript instance. */
+  slotRegistry?: WebShellSlotRegistry;
 }
 
 function resolveLanguage(
@@ -190,6 +199,8 @@ function WebShellTranscriptContent({
   renderComposerTagTooltip,
   renderAssistantTurnFooter,
   mcpAppBaseUrl,
+  plugins,
+  slotRegistry,
 }: WebShellTranscriptProps): ReactElement {
   const documentMode = renderMode === 'document';
   const effectiveCollapseCompletedTurns =
@@ -326,6 +337,55 @@ function WebShellTranscriptContent({
     };
   }, [portalRoot, resolvedLanguage, rootClassName, rootStyle, presetId]);
 
+  const transcriptBody = (
+    <WebShellCustomizationProvider value={customization}>
+      <TodoContextsProvider timeline={todoTimeline} details={todoDetails}>
+        <DaemonStatusCardsContext.Provider
+          value={TRANSCRIPT_STATUS_CARD_RENDERERS}
+        >
+          {/* Embedded read-only transcript API (not the main chat):
+              keep tool groups unmerged so hosts see the full record,
+              independent of the main app's always-on compact view. */}
+          <CompactModeContext.Provider value={false}>
+            <div
+              ref={rootRef}
+              className={rootClassName}
+              style={rootStyle}
+              data-web-shell-root
+              data-web-shell-preset={presetId}
+              data-web-shell-shadcn
+              data-transcript-render-mode={renderMode}
+              data-document-expanded={
+                documentMode ? String(documentExpanded) : undefined
+              }
+              lang={resolvedLanguage}
+              dir={languageDirection(resolvedLanguage)}
+            >
+              <div className={`${styles.content} ${styles.contentHasMessages}`}>
+                <MessageList
+                  messages={messages}
+                  sourceSessionId={sourceSessionId}
+                  turnArtifacts={documentMode ? undefined : turnArtifacts}
+                  sourceEntries={documentMode ? undefined : sourceEntries}
+                  onSourceOpen={onSourceOpen}
+                  pendingApproval={null}
+                  isResponding={false}
+                  workspaceCwd={workspaceCwd}
+                  virtualScrollThreshold={
+                    documentMode
+                      ? Number.MAX_SAFE_INTEGER
+                      : virtualScrollThreshold
+                  }
+                  hideSessionTimeline={documentMode}
+                />
+              </div>
+            </div>
+          </CompactModeContext.Provider>
+        </DaemonStatusCardsContext.Provider>
+      </TodoContextsProvider>
+    </WebShellCustomizationProvider>
+  );
+
   return (
     <ThemeProvider value={theme} themePresets={themePresets}>
       <I18nProvider language={resolvedLanguage}>
@@ -333,61 +393,16 @@ function WebShellTranscriptContent({
           <WebShellPortalRootContext.Provider value={portalRoot}>
             <TranscriptRenderModeProvider value={renderMode}>
               <TranscriptDocumentExpandedProvider value={documentExpanded}>
-                <WebShellCustomizationProvider value={customization}>
-                  <TodoContextsProvider
-                    timeline={todoTimeline}
-                    details={todoDetails}
+                {import.meta.env.MODE === 'transcript' ? (
+                  transcriptBody
+                ) : (
+                  <WebShellSlotProvider
+                    plugins={plugins}
+                    registry={slotRegistry}
                   >
-                    <DaemonStatusCardsContext.Provider
-                      value={TRANSCRIPT_STATUS_CARD_RENDERERS}
-                    >
-                      {/* Embedded read-only transcript API (not the main chat):
-                        keep tool groups unmerged so hosts see the full record,
-                        independent of the main app's always-on compact view. */}
-                      <CompactModeContext.Provider value={false}>
-                        <div
-                          ref={rootRef}
-                          className={rootClassName}
-                          style={rootStyle}
-                          data-web-shell-root
-                          data-web-shell-preset={presetId}
-                          data-web-shell-shadcn
-                          data-transcript-render-mode={renderMode}
-                          data-document-expanded={
-                            documentMode ? String(documentExpanded) : undefined
-                          }
-                          lang={resolvedLanguage}
-                          dir={languageDirection(resolvedLanguage)}
-                        >
-                          <div
-                            className={`${styles.content} ${styles.contentHasMessages}`}
-                          >
-                            <MessageList
-                              messages={messages}
-                              sourceSessionId={sourceSessionId}
-                              turnArtifacts={
-                                documentMode ? undefined : turnArtifacts
-                              }
-                              sourceEntries={
-                                documentMode ? undefined : sourceEntries
-                              }
-                              onSourceOpen={onSourceOpen}
-                              pendingApproval={null}
-                              isResponding={false}
-                              workspaceCwd={workspaceCwd}
-                              virtualScrollThreshold={
-                                documentMode
-                                  ? Number.MAX_SAFE_INTEGER
-                                  : virtualScrollThreshold
-                              }
-                              hideSessionTimeline={documentMode}
-                            />
-                          </div>
-                        </div>
-                      </CompactModeContext.Provider>
-                    </DaemonStatusCardsContext.Provider>
-                  </TodoContextsProvider>
-                </WebShellCustomizationProvider>
+                    {transcriptBody}
+                  </WebShellSlotProvider>
+                )}
               </TranscriptDocumentExpandedProvider>
             </TranscriptRenderModeProvider>
           </WebShellPortalRootContext.Provider>

@@ -15,6 +15,10 @@ import type {
   ExtensionSetting,
 } from '@qwen-code/qwen-code-core';
 import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import {
+  isValidExtensionWebUiPanelId,
+  readExtensionWebUiPanelHtml,
+} from '@qwen-code/qwen-code-core/extension/extension-web-ui.js';
 import { withExtensionTurnDrainWait } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import {
   parseBooleanEnvFlag,
@@ -243,6 +247,28 @@ export interface CreateExtensionsControllerDeps {
 }
 
 /** Shared coordinator for the legacy adapter and V2 global operations. */
+export type ReadExtensionWebUiPanelResult =
+  | {
+      readonly ok: true;
+      readonly extensionName: string;
+      readonly panel: {
+        readonly id: string;
+        readonly title: string;
+        readonly description?: string;
+        readonly surface: 'right-panel' | 'extension-detail';
+      };
+      readonly html: string;
+    }
+  | {
+      readonly ok: false;
+      readonly status: 404 | 422;
+      readonly code:
+        | 'extension_not_found'
+        | 'web_ui_panel_not_found'
+        | 'invalid_web_ui_panel';
+      readonly error: string;
+    };
+
 export interface ExtensionsController {
   readonly boundWorkspace: string;
   readonly workspace: DaemonWorkspaceService;
@@ -254,6 +280,10 @@ export interface ExtensionsController {
   buildLocalExtensionsStatus(): Promise<ServeWorkspaceExtensionsStatus>;
   buildLocalExtensionSummaries(): Promise<ServeWorkspaceExtensionSummaries>;
   buildLocalExtensionDetails(name: string): Promise<ServeExtensionEntry | null>;
+  readLocalExtensionWebUiPanel(
+    name: string,
+    panelId: string,
+  ): Promise<ReadExtensionWebUiPanelResult>;
   refreshExtensionsForAllSessions(sessionIds?: readonly string[]): Promise<{
     refreshed: number;
     failed: number;
@@ -1382,6 +1412,60 @@ export function createExtensionsController(
     };
   };
 
+  const readLocalExtensionWebUiPanel = async (
+    name: string,
+    panelId: string,
+  ): Promise<ReadExtensionWebUiPanelResult> => {
+    const manager = createExtensionManager();
+    const { extension } = await manager.refreshExtensionDetailsSnapshot(name);
+    if (!extension) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'extension_not_found',
+        error: 'Extension not found',
+      };
+    }
+    const panels = Array.isArray(extension.config.webUi?.panels)
+      ? extension.config.webUi.panels
+      : [];
+    const panel = isValidExtensionWebUiPanelId(panelId)
+      ? panels.find((candidate) => candidate.id === panelId)
+      : undefined;
+    if (!panel) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'web_ui_panel_not_found',
+        error: `Web UI panel "${panelId.slice(0, 64)}" not found on extension "${extension.name}"`,
+      };
+    }
+    try {
+      const html = readExtensionWebUiPanelHtml(extension.path, panel);
+      return {
+        ok: true,
+        extensionName: extension.name,
+        panel: {
+          id: panel.id,
+          title: panel.title,
+          ...(panel.description ? { description: panel.description } : {}),
+          surface: panel.surface,
+        },
+        html,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        status: 422,
+        code: 'invalid_web_ui_panel',
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Failed to load Web UI panel',
+      };
+    }
+  };
+
   return {
     boundWorkspace,
     workspace,
@@ -1389,6 +1473,7 @@ export function createExtensionsController(
     buildLocalExtensionsStatus,
     buildLocalExtensionSummaries,
     buildLocalExtensionDetails,
+    readLocalExtensionWebUiPanel,
     refreshExtensionsForAllSessions,
     getOperation: (operationId) => extensionOperations.get(operationId),
     getActiveOperations: () =>
