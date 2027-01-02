@@ -39,25 +39,38 @@ it('keeps the workflow ring at 9px and freezes it in documents', () => {
       .replace(/\s+/g, ' ')
       .trim()
       .replace(/:global\(([^()]*)\)/g, '$1');
-  const topLevelRule = (selector: string) => {
-    const values: Record<string, string> = {};
-    root.walkRules((rule) => {
-      if (rule.parent !== root || rule.selector !== selector) return;
-      rule.walkDecls((decl) => {
-        values[decl.prop] = decl.value;
-      });
-    });
-    return values;
-  };
-  expect(topLevelRule('.nodeState .runningRing')).toMatchObject({
-    width: '9px',
-    height: '9px',
-  });
-  expect(
-    topLevelRule(
-      ":global([data-transcript-render-mode='document']) .runningRing",
-    ).animation,
-  ).toBe('none');
+  const extraSizeProps = new Set([
+    'min-width',
+    'min-height',
+    'max-width',
+    'max-height',
+    'inline-size',
+    'block-size',
+    'min-inline-size',
+    'min-block-size',
+    'max-inline-size',
+    'max-block-size',
+    'scale',
+    'zoom',
+    'transform',
+    'translate',
+    'padding',
+    'padding-top',
+    'padding-right',
+    'padding-bottom',
+    'padding-left',
+    'padding-inline',
+    'padding-block',
+    'padding-inline-start',
+    'padding-inline-end',
+    'padding-block-start',
+    'padding-block-end',
+    'border-width',
+    'border-top-width',
+    'border-right-width',
+    'border-bottom-width',
+    'border-left-width',
+  ]);
 
   const dom = new JSDOM(
     '<!doctype html><html><head></head><body></body></html>',
@@ -71,12 +84,29 @@ it('keeps the workflow ring at 9px and freezes it in documents', () => {
     const host = document.createElement('div');
     host.setAttribute('data-transcript-render-mode', mode);
     host.innerHTML =
-      '<button class="node" data-status="running"><span class="nodeState"><svg class="animate-spin runningRing" data-running-ring="" aria-hidden="true"><circle></circle><path></path></svg></span></button>';
+      '<div class="root" data-plan-interactive><div class="workbench"><div class="canvas"><button type="button" class="node" data-status="running" data-workflow-dispatch="dispatch-2" data-path-emphasis="active" aria-pressed="true"><span class="nodeState"><svg class="animate-spin [animation-duration:1.15s] motion-reduce:animate-none runningRing" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke-width="1.7" data-running-ring="" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.22"></circle><path d="M4.206 16.5a9 9 0 0 1 12.294-12.294" stroke="currentColor" stroke-linecap="round"></path></svg></span><span class="nodeCopy"><strong>Review</strong></span></button></div></div></div>';
     document.body.appendChild(host);
-    return { host, ring: host.querySelector('svg')! };
+    const ring = host.querySelector('svg')!;
+    const ancestors: Element[] = [];
+    for (let el = ring.parentElement; el; el = el.parentElement) {
+      ancestors.push(el);
+    }
+    return { host, ring, ancestors };
   };
   const documentView = mount('document');
   const interactiveView = mount('interactive');
+  const parseSelector = (selector: string) =>
+    normalized(selector).replace(
+      /:(?:hover|focus-visible|focus-within|focus|active|visited)\b/g,
+      '',
+    );
+  const matchesAny = (selector: string, targets: Element[]) => {
+    try {
+      return targets.some((target) => target.matches(selector));
+    } catch {
+      return false;
+    }
+  };
   try {
     expect(getComputedStyle(documentView.ring).width).toBe('9px');
     expect(getComputedStyle(documentView.ring).height).toBe('9px');
@@ -86,32 +116,40 @@ it('keeps the workflow ring at 9px and freezes it in documents', () => {
     expect(getComputedStyle(interactiveView.ring).animation).toBe(
       'spin 1s linear infinite',
     );
+    const rings = [documentView.ring, interactiveView.ring];
+    const ancestors = [...documentView.ancestors, ...interactiveView.ancestors];
     root.walkRules((rule) => {
       for (const selector of rule.selectors) {
-        const normalizedSelector = normalized(selector);
-        const mentionsRing =
-          normalizedSelector.includes('runningRing') ||
-          normalizedSelector.includes('data-running-ring');
-        let matches = false;
-        try {
-          matches =
-            documentView.ring.matches(normalizedSelector) ||
-            interactiveView.ring.matches(normalizedSelector);
-        } catch {
-          matches = false;
-        }
-        if (!mentionsRing && !matches) continue;
+        const parsed = parseSelector(selector);
+        if (parsed.includes('::')) continue;
+        const onRing = matchesAny(parsed, rings);
+        const onAncestor = matchesAny(parsed, ancestors);
+        if (!onRing && !onAncestor) continue;
         rule.walkDecls((decl) => {
-          if (decl.prop === 'width' || decl.prop === 'height') {
-            if (
-              normalizedSelector === '.nodeState svg' &&
-              decl.value === '12px'
-            ) {
-              return;
+          if (onRing) {
+            if (decl.prop === 'width' || decl.prop === 'height') {
+              if (
+                parsed === '.nodeState svg' &&
+                decl.value === '12px' &&
+                rule.parent === root &&
+                !decl.important
+              ) {
+                return;
+              }
+              expect(decl.value).toBe('9px');
+            } else if (extraSizeProps.has(decl.prop)) {
+              expect(
+                extraSizeProps.has(decl.prop),
+                `${decl.prop}: ${decl.value} cannot size the workflow ring`,
+              ).toBe(false);
             }
-            expect(decl.value).toBe('9px');
-          }
-          if (decl.prop === 'animation' || decl.prop === 'animation-name') {
+            if (decl.prop === 'animation' || decl.prop === 'animation-name') {
+              expect(decl.value).toBe('none');
+            }
+          } else if (
+            decl.prop === 'animation' ||
+            decl.prop === 'animation-name'
+          ) {
             expect(decl.value).toBe('none');
           }
         });

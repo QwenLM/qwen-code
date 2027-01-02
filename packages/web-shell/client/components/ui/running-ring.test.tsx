@@ -38,12 +38,15 @@ describe('RunningRingIcon', () => {
   it('draws a 22% track and a round-ended arc', () => {
     const ring = render();
     expect(ring.getAttribute('data-running-ring')).toBe('');
-    expect(ring.querySelector('circle')?.getAttribute('stroke-opacity')).toBe(
-      '0.22',
-    );
-    expect(ring.querySelector('path')?.getAttribute('stroke-linecap')).toBe(
-      'round',
-    );
+    expect(ring.getAttribute('viewBox')).toBe('0 0 24 24');
+    const track = ring.querySelector('circle');
+    expect(track?.getAttribute('cx')).toBe('12');
+    expect(track?.getAttribute('cy')).toBe('12');
+    expect(track?.getAttribute('r')).toBe('9');
+    expect(track?.getAttribute('stroke-opacity')).toBe('0.22');
+    const arc = ring.querySelector('path');
+    expect(arc?.getAttribute('d')).toBe('M4.206 16.5a9 9 0 0 1 12.294-12.294');
+    expect(arc?.getAttribute('stroke-linecap')).toBe('round');
     expect(ring.querySelector('circle')?.getAttribute('stroke')).toBe(
       'currentColor',
     );
