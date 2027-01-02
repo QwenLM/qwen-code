@@ -5,7 +5,10 @@
  */
 
 import type OpenAI from 'openai';
-import type { GenerateContentParameters } from '@google/genai';
+import type {
+  GenerateContentConfig,
+  GenerateContentParameters,
+} from '@google/genai';
 import { FinishReason, GenerateContentResponse } from '../genai-compat.js';
 import type {
   ContentGeneratorConfig,
@@ -703,6 +706,23 @@ function stringChars(value: unknown): number {
 // the Anthropic wire — see ../stream-guards.ts (issue #9005 finding 4).
 
 export type { PipelineConfig } from './types.js';
+
+type RequestSamplingWireKey =
+  | 'temperature'
+  | 'top_p'
+  | 'top_k'
+  | 'presence_penalty'
+  | 'frequency_penalty';
+
+const REQUEST_SAMPLING_FIELDS: ReadonlyArray<
+  readonly [RequestSamplingWireKey, keyof GenerateContentConfig]
+> = [
+  ['temperature', 'temperature'],
+  ['top_p', 'topP'],
+  ['top_k', 'topK'],
+  ['presence_penalty', 'presencePenalty'],
+  ['frequency_penalty', 'frequencyPenalty'],
+];
 
 export class ContentGenerationPipeline {
   client: OpenAI;
@@ -2309,12 +2329,25 @@ export class ContentGenerationPipeline {
               configSamplingParams['reasoning_effort'],
             ) ||
               isReasoningEffortPlaceholder(rawEffort))));
-      const samplingParams = {
+      const samplingParams: Record<string, unknown> = {
         ...(needsReasoningDefaults
           ? this.buildReasoningConfig(request)
           : undefined),
         ...configSamplingParams,
       };
+      // Preserve explicit request-level sampling overrides (e.g. Auto Mode's
+      // classifier requesting `temperature: 0`) whenever `samplingParams` does
+      // not configure that key, while keeping `config > request` precedence and
+      // avoiding unsolicited provider defaults.
+      for (const [wireKey, requestKey] of REQUEST_SAMPLING_FIELDS) {
+        const requestValue = request.config?.[requestKey];
+        if (
+          samplingParams[wireKey] === undefined &&
+          requestValue !== undefined
+        ) {
+          samplingParams[wireKey] = requestValue;
+        }
+      }
       const requestMaxTokens = request.config?.maxOutputTokens;
       const maxTokens =
         reconcileMaxTokens(configSamplingParams.max_tokens, requestMaxTokens) ??
@@ -2335,26 +2368,19 @@ export class ContentGenerationPipeline {
     }
 
     const params: Record<string, unknown> = {
-      // Parameters with request fallback but no defaults
-      ...addParameterIfDefined('temperature', 'temperature', 'temperature'),
-      ...addParameterIfDefined('top_p', 'top_p', 'topP'),
+      // Parameters with request fallback
+      ...Object.assign(
+        {},
+        ...REQUEST_SAMPLING_FIELDS.map(([wireKey, requestKey]) =>
+          addParameterIfDefined(wireKey, wireKey, requestKey),
+        ),
+      ),
 
       // Max tokens (special case: different property names)
       ...addParameterIfDefined('max_tokens', 'max_tokens', 'maxOutputTokens'),
 
       // Config-only parameters (no request fallback)
-      ...addParameterIfDefined('top_k', 'top_k', 'topK'),
       ...addParameterIfDefined('repetition_penalty', 'repetition_penalty'),
-      ...addParameterIfDefined(
-        'presence_penalty',
-        'presence_penalty',
-        'presencePenalty',
-      ),
-      ...addParameterIfDefined(
-        'frequency_penalty',
-        'frequency_penalty',
-        'frequencyPenalty',
-      ),
       ...this.buildReasoningConfig(request),
     };
 
