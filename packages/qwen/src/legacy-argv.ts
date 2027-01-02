@@ -99,6 +99,19 @@ const SUBCOMMANDS = new Set([
   'serve',
   'daemon',
   'channel',
+  'sessions',
+  'extensions',
+  'extension',
+  'worker',
+  'review',
+  'autofix-pr',
+  'auth',
+  'attach',
+  'backup',
+  'batch',
+  'board',
+  'memory',
+  'sandbox',
 ]);
 
 const APPROVAL_MODES = new Map([
