@@ -76,6 +76,7 @@ export function customModelFromRuntime(
     limits: {
       maxContextTokens: model.contextWindow,
     },
+    maxTokensField: model.maxTokensField,
     defaultModelConfig: {
       context: { maxOutputTokens: model.maxOutputTokens },
     },

@@ -116,13 +116,25 @@ export function parseHostedModelConfig(
         reasoningEffort = value as ReasoningEffort;
         continue;
       }
-      const integer = ['top_k', 'max_tokens', 'seed'].includes(key);
+      // The output budget travels under `max_tokens`, or under one of the
+      // stand-ins `configuredOutputBudget()` accepts: `max_completion_tokens`
+      // (what the installer writes for GPT-5 / o-series ids) and
+      // `max_new_tokens`; all three are positive integers.
+      const integer = [
+        'top_k',
+        'max_tokens',
+        'max_completion_tokens',
+        'max_new_tokens',
+        'seed',
+      ].includes(key);
       if (
         ![
           'temperature',
           'top_p',
           'top_k',
           'max_tokens',
+          'max_completion_tokens',
+          'max_new_tokens',
           'presence_penalty',
           'frequency_penalty',
           'seed',
