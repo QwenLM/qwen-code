@@ -4,10 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-const PLACEHOLDER_VERSIONS = new Set(['unknown', 'dev', 'test']);
+export const PLACEHOLDER_VERSIONS = new Set(['unknown', 'dev', 'test']);
 const SEMVER_RE =
   /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const NUMERIC_ID_RE = /^\d+$/;
+
+export function isPlaceholderVersion(version: string | undefined): boolean {
+  if (!version) return true;
+  const stripped = version.trim();
+  return !stripped || PLACEHOLDER_VERSIONS.has(stripped.toLowerCase());
+}
 
 export interface ClientVersionMismatchInput {
   standaloneShell: boolean;
@@ -87,7 +93,15 @@ export function compareSemver(a: string, b: string): number | undefined {
     const numA = NUMERIC_ID_RE.test(segA);
     const numB = NUMERIC_ID_RE.test(segB);
     if (numA && numB) {
-      return Number(segA) > Number(segB) ? 1 : -1;
+      // Compare digit strings, not numbers: two long identifiers can collide
+      // when coerced to a double, which would report them as equal.
+      const digitsA = segA.replace(/^0+(?=\d)/, '');
+      const digitsB = segB.replace(/^0+(?=\d)/, '');
+      if (digitsA.length !== digitsB.length) {
+        return digitsA.length > digitsB.length ? 1 : -1;
+      }
+      if (digitsA === digitsB) continue;
+      return digitsA > digitsB ? 1 : -1;
     }
     if (numA !== numB) {
       return numA ? -1 : 1;

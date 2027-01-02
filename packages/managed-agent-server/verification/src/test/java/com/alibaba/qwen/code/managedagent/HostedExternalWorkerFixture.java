@@ -30,6 +30,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,7 +57,10 @@ abstract class HostedExternalWorkerFixture {
     private static final String PROFILE = "hosted-workspace-shell/1";
     static final String TOKEN = "external-restart-fixture-token";
     private static final String CAPABILITY = "sha256:" + "a".repeat(64);
-    private static final String WORKSPACE = "workspace";
+    static final String WORKSPACE = "workspace";
+    static final String OTHER = "other";
+    private static final String POOL_TOKEN = "shared-worker-pool-token";
+    private static final String POOL = "/internal/managed-runtime-pool/v1/";
     private static final FileAttribute<Set<PosixFilePermission>> OWNER_ONLY =
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
 
@@ -91,6 +95,13 @@ abstract class HostedExternalWorkerFixture {
     private volatile Path container;
     final List<String> containers = new CopyOnWriteArrayList<>();
     private final Map<String, Map<String, String>> terminated = new ConcurrentHashMap<>();
+    /** One worker process serves both Workspaces, each with its own registration and boot document. */
+    boolean shared;
+    volatile boolean loseProvisionAnswer;
+    final Map<String, Path> mounts = new ConcurrentHashMap<>();
+    private final Map<String, Pin> pins = new ConcurrentHashMap<>();
+    /** The directory of each binding, oldest first. */
+    final Map<String, Path> slots = Collections.synchronizedMap(new LinkedHashMap<>());
 
     Path ledger() throws IOException {
         try (var files = Files.walk(temporary.resolve("cache/owners"))) {
@@ -115,12 +126,17 @@ abstract class HostedExternalWorkerFixture {
     }
 
     String openSession() throws Exception {
-        if (extension == null) {
-            extension = HostedGateTestSupport.publishExtension(spring, tenant, WORKSPACE, packageSource());
+        return openSession(WORKSPACE);
+    }
+
+    String openSession(String workspace) throws Exception {
+        if (!pins.containsKey(workspace)) {
+            pins.put(workspace, HostedGateTestSupport.publishExtension(spring, tenant, workspace, packageSource()));
         }
+        extension = pins.get(workspace);
         return api("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
                 "extensionPins", List.of(extension),
-                "workspace", Map.of("workspace_id", WORKSPACE, "cwd_relative", ".")),
+                "workspace", Map.of("workspace_id", workspace, "cwd_relative", ".")),
                 "session-" + ++sessions, 202).path("id").asText();
     }
 
@@ -152,13 +168,21 @@ abstract class HostedExternalWorkerFixture {
         spring = (ServletWebServerApplicationContext) HostedGateTestSupport.bootWithFreshPorts(
                 () -> port = reservePort(), this::startServer);
         jdbc = spring.getBean(JdbcTemplate.class);
-        operator("storage:register-external", Map.of("idempotencyKey", "register",
-                "identity", Map.of("providerId", "external", "physicalKey", tenant, "registrationRevision", 1),
-                "alias", Map.of("tenantWorkspaceId", WORKSPACE, "aliasPath", mount.toString(), "mountRoot", mount.toString(),
-                        "isolationClass", "workspace")));
-        operator("workspace:materialize-external", Map.of("idempotencyKey", "materialize", "registeredAliasId", WORKSPACE,
-                "displayName", "External", "ownerActorId", "actor"));
+        register(WORKSPACE, tenant, mount);
+        if (shared) {
+            register(OTHER, tenant + ".other", temporary.resolve("other-mount"));
+        }
         startHarness();
+    }
+
+    private void register(String workspace, String physicalKey, Path root) throws Exception {
+        mounts.put(workspace, root);
+        operator("storage:register-external", Map.of("idempotencyKey", "register-" + workspace,
+                "identity", Map.of("providerId", "external", "physicalKey", physicalKey, "registrationRevision", 1),
+                "alias", Map.of("tenantWorkspaceId", workspace, "aliasPath", root.toString(), "mountRoot", root.toString(),
+                        "isolationClass", "workspace")));
+        operator("workspace:materialize-external", Map.of("idempotencyKey", "materialize-" + workspace,
+                "registeredAliasId", workspace, "displayName", "External", "ownerActorId", "actor"));
     }
 
     private ServletWebServerApplicationContext startServer() {
@@ -213,7 +237,11 @@ abstract class HostedExternalWorkerFixture {
     }
 
     private Path packageSource() throws IOException {
-        Path source = Files.createDirectory(temporary.resolve("restart-fixture"));
+        Path source = temporary.resolve("restart-fixture");
+        if (Files.exists(source)) {
+            return source;
+        }
+        Files.createDirectory(source);
         try (var program = getClass().getResourceAsStream("/hosted-extension-process.mjs")) {
             Files.copy(program, source.resolve("process.mjs"));
         }
@@ -232,33 +260,29 @@ abstract class HostedExternalWorkerFixture {
             JsonNode request = json.readTree(exchange.getRequestBody());
             String path = exchange.getRequestURI().getPath();
             Map<String, Object> response = new LinkedHashMap<>(Map.of("protocolVersion", 1));
+            String id = request.path("provisionRequestId").asText();
             if (path.endsWith("provision")) {
-                JsonNode boot = request.path("boot");
-                String id = boot.path("provisionRequestId").asText();
-                if (!containers.contains(id)) {
-                    containers.add(id);
-                    // The packages of an earlier container are gone with it.
-                    Path cache = temporary.resolve("cache");
-                    FileSystemUtils.deleteRecursively(cache);
-                    Files.createDirectory(cache, OWNER_ONLY);
-                    Path directory = Files.createDirectory(temporary.resolve("container-" + containers.size()), OWNER_ONLY);
-                    container = directory;
-                    ownerOnly(directory.resolve("boot.json"), boot);
-                    var registration = ((ObjectNode) boot.path("storage").deepCopy())
-                            .put("providerId", "external");
-                    registration.remove("kind");
-                    ownerOnly(directory.resolve("registration.json"), registration);
+                if (shared) {
+                    provisionSlot(id, request.path("boot"));
+                } else if (!containers.contains(id)) {
+                    newContainer(id);
+                    writeBoot(container, request.path("boot"));
                     startWorker();
                 }
+                if (loseProvisionAnswer) {
+                    loseProvisionAnswer = false;
+                    throw new IOException("The answer is lost");
+                }
                 response.put("handle", json.convertValue(request.path("handle"), Map.class));
-            } else if (terminated.containsKey(request.path("provisionRequestId").asText())) {
+            } else if (terminated.containsKey(id)) {
                 response.put("state", "GONE");
-                response.put("termination", terminated.get(request.path("provisionRequestId").asText()));
+                response.put("termination", terminated.get(id));
             } else if (worker != null && worker.isAlive()) {
+                JsonNode storage = json.readTree((shared ? slots.get(id) : container).resolve("boot.json").toFile()).path("storage");
                 response.put("state", "RUNNING");
                 response.put("endpoint", "http://127.0.0.1:" + workerPort);
-                response.put("storage", Map.of("continuity", "confirms", "mountRoot", mount.toString(), "storageRef",
-                        DigestUtils.sha256Hex("{\"physicalKey\":\"" + tenant
+                response.put("storage", Map.of("continuity", "confirms", "mountRoot", storage.path("mountRoot").asText(),
+                        "storageRef", DigestUtils.sha256Hex("{\"physicalKey\":\"" + storage.path("physicalKey").asText()
                                 + "\",\"providerId\":\"external\",\"registrationRevision\":1}")));
             } else {
                 response.put("state", "STARTING");
@@ -267,6 +291,79 @@ abstract class HostedExternalWorkerFixture {
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, bytes.length);
             exchange.getResponseBody().write(bytes);
+        }
+    }
+
+    private void newContainer(String id) throws IOException {
+        containers.add(id);
+        // The packages of an earlier container are gone with it.
+        Path cache = temporary.resolve("cache");
+        FileSystemUtils.deleteRecursively(cache);
+        Files.createDirectory(cache, OWNER_ONLY);
+        container = Files.createDirectory(temporary.resolve("container-" + containers.size()), OWNER_ONLY);
+    }
+
+    private void writeBoot(Path directory, JsonNode boot) throws IOException {
+        ownerOnly(directory.resolve("boot.json"), boot);
+        var registration = ((ObjectNode) boot.path("storage").deepCopy()).put("providerId", "external");
+        registration.remove("kind");
+        ownerOnly(directory.resolve("registration.json"), registration);
+    }
+
+    private synchronized void provisionSlot(String id, JsonNode boot) throws IOException {
+        if (worker == null) {
+            newContainer(id);
+            ownerOnly(container.resolve("boot.json"), json.valueToTree(Map.of("type", "pool-boot", "version", 1,
+                    "token", POOL_TOKEN, "physicalWorkerId", "shared", "physicalWorkerIncarnation", "shared",
+                    "tenantId", boot.path("tenantId").asText())));
+            startWorker();
+        }
+        if (!slots.containsKey(id)) {
+            Path directory = Files.createDirectory(container.resolve("contexts/slot-" + (slots.size() + 1)), OWNER_ONLY);
+            writeBoot(directory, boot);
+            slots.put(id, directory);
+        }
+        assertThat(registerSlot(slots.get(id).getFileName().toString())).isEqualTo(200);
+    }
+
+    int registerSlot(String context) throws IOException {
+        return post(POOL + "contexts/register", POOL_TOKEN, null, Map.of("protocolVersion", 1, "context", context)).statusCode();
+    }
+
+    /** How many bindings the worker serves. */
+    int servedSlots() throws IOException {
+        return json.readTree(post(POOL + "attest", POOL_TOKEN, null, Map.of("protocolVersion", 1, "physicalWorkerId", "shared",
+                "physicalWorkerIncarnation", "shared")).body()).path("contextCount").asInt();
+    }
+
+    /** The boot document of the newest slot of a Workspace. */
+    JsonNode slot(String workspace) throws IOException {
+        JsonNode newest = null;
+        for (Path directory : slots.values()) {
+            JsonNode boot = json.readTree(directory.resolve("boot.json").toFile());
+            newest = workspace.equals(boot.path("workspaceId").asText()) ? boot : newest;
+        }
+        return newest;
+    }
+
+    /** Calls the worker directly; with a boot document, under the lease of that slot. */
+    HttpResponse<String> post(String path, String token, JsonNode lease, Object body) throws IOException {
+        // The worker takes the default upgrade to HTTP/2 for a terminal connection.
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + workerPort + path))
+                .version(HttpClient.Version.HTTP_1_1).timeout(Duration.ofSeconds(30)).header("Authorization", "Bearer " + token)
+                .header("Cache-Control", "no-store").header("Content-Type", "application/json");
+        if (lease != null) {
+            request.header("X-Qwen-Managed-Lease-Id", lease.path("leaseId").asText())
+                    .header("X-Qwen-Managed-Lease-Epoch", lease.path("epoch").asText())
+                    .header("X-Qwen-Managed-Runtime-Incarnation", lease.path("runtimeIncarnation").asText())
+                    .header("X-Qwen-Managed-Storage-Revision", "1");
+        }
+        try {
+            return http.send(request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build(),
+                    HttpResponse.BodyHandlers.ofString());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException(interrupted);
         }
     }
 
@@ -303,10 +400,12 @@ abstract class HostedExternalWorkerFixture {
         List<ProcessHandle> processes = worker.descendants().toList();
         killWorker();
         processes.forEach(ProcessHandle::destroyForcibly);
-        JsonNode boot = json.readTree(container.resolve("boot.json").toFile());
-        String id = boot.path("provisionRequestId").asText();
-        terminated.put(id, Map.of("provisionRequestId", id, "runtimeIncarnation", boot.path("runtimeIncarnation").asText(),
-                "terminationId", "termination-" + containers.size()));
+        for (Path directory : shared ? List.copyOf(slots.values()) : List.of(container)) {
+            JsonNode boot = json.readTree(directory.resolve("boot.json").toFile());
+            String id = boot.path("provisionRequestId").asText();
+            terminated.putIfAbsent(id, Map.of("provisionRequestId", id, "runtimeIncarnation", boot.path("runtimeIncarnation").asText(),
+                    "terminationId", "termination-" + containers.size()));
+        }
     }
 
     void restartWorker() throws Exception {
@@ -375,7 +474,7 @@ abstract class HostedExternalWorkerFixture {
             String nativeTool = prompt.startsWith("EXT_RUN_") ? "run_shell_command"
                     : prompt.startsWith("EXT_WATCH_") ? "monitor"
                     : Map.of("EXT_WRITE", "write_file", "EXT_SHELL", "run_shell_command",
-                            "EXT_LONG", "run_shell_command", "EXT_OUTLIVE", "run_shell_command",
+                            "EXT_LONG", "run_shell_command", "EXT_OUTLIVE", "run_shell_command", "EXT_READ", "run_shell_command",
                             "EXT_BACKGROUND", "run_shell_command").get(prompt);
             boolean unstarted = result != null && result.toString().contains("this tool was not started");
             boolean call = (result == null || unstarted) && !mcpName.isEmpty();
@@ -388,6 +487,7 @@ abstract class HostedExternalWorkerFixture {
                                 ? Map.of("description", "watch", "command", ("echo $$ >> @.pid; until [ -e @.say ]; do sleep 0.2;"
                                         + " done; echo EXT_$(echo PING); exec sleep 300").replace("@", prompt)) : nativeTool != null
                                 ? Map.of("command", switch (prompt) {
+                                    case "EXT_READ" -> "cat same.txt; echo PARENT_$PPID";
                                     case "EXT_LONG" -> "echo $$ >> long.pid; exec sleep 300";
                                     case "EXT_OUTLIVE" -> "echo before-$((1 + 1)); echo run >> outlive.txt;"
                                             + " until [ -e go ]; do sleep 1; done; echo after-$((1 + 1))";
@@ -402,7 +502,7 @@ abstract class HostedExternalWorkerFixture {
                         && result.toString().contains("after-2");
                 delta.put("content", result != null && complete
                         && (nativeTool != null || result.toString().contains("EXT_MCP_1_" + prompt))
-                        ? "EXT_DONE_" + prompt : "EXT_FAILED " + (result == null ? "no MCP tool offered" : result.path("content")));
+                        ? "EXT_DONE_" + prompt + ("EXT_READ".equals(prompt) ? result.path("content") : "") : "EXT_FAILED " + (result == null ? "no MCP tool offered" : result.path("content")));
             }
             choice.putNull("finish_reason");
             String first = "data: " + json.writeValueAsString(chunk) + "\n\n";

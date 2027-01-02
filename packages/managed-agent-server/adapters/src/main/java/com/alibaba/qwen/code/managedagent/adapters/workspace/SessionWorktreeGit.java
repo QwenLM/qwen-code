@@ -19,17 +19,23 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 public final class SessionWorktreeGit implements SessionWorktreeOperations {
     public static final String CONTAINER = ".qwen-managed-worktrees";
+    private static final int MAX_SUBMODULE_PROBES = 1024;
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.USE_LONG_FOR_INTS);
     private final ChildWorktreeGit git;
+    private final Map<SubmoduleProbe, Boolean> submoduleProbes = new ConcurrentHashMap<>();
+
+    private record SubmoduleProbe(String commonIdentity, String commit) { }
 
     public SessionWorktreeGit(ChildWorktreeGit git) {
         this.git = git;
@@ -61,13 +67,90 @@ public final class SessionWorktreeGit implements SessionWorktreeOperations {
                 && !"tree".equals(command(repository.top(), root, "cat-file", "-t", commit + ":" + layout.offset()).strip())) {
             throw error("worktree_directory_missing", "The selected directory does not exist at that commit.");
         }
-        if (command(repository.top(), root, "ls-tree", "-r", commit).lines().anyMatch(line -> line.startsWith("160000 "))) {
+        String commonIdentity = identity(repository.commonDir());
+        if (hasSubmodule(repository.top(), root, commit, commonIdentity)) {
             throw error("worktree_submodule_unsupported", "Session worktrees do not support submodules yet.");
         }
         List<String> branches = command(repository.top(), root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
                 .lines().limit(200).toList();
         return new Source(layout.repositoryRelative(), layout.offset(), repository.commonDir().toString(),
-                identity(repository.commonDir()), commit, branches);
+                commonIdentity, commit, branches);
+    }
+
+    @Override
+    public Source sourceForStack(Path root, String cwd, String baseCommit, List<String> requiredCommits) {
+        if (cwd.split("/")[0].equals(CONTAINER)) {
+            throw error("worktree_source_private", "Select the original project directory.");
+        }
+        var layout = sourceLayout(root, cwd);
+        requireSeparateRepository(root, layout.repositoryRelative());
+        var repository = git.sessionOpen(root, layout.repositoryRelative());
+        String commit;
+        if (baseCommit != null) {
+            requireLocalCommit(repository.top(), root, baseCommit);
+            commit = baseCommit;
+        } else {
+            try {
+                commit = command(repository.top(), root, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip();
+            } catch (ChildWorkspaceException exception) {
+                throw error("worktree_invalid_ref", "Choose an existing local branch, tag or commit.");
+            }
+            if (!commit.matches("[a-f0-9]{40}|[a-f0-9]{64}")) {
+                throw error("worktree_invalid_ref", "The selected ref is not a commit.");
+            }
+        }
+        for (String required : new LinkedHashSet<>(requiredCommits)) {
+            if (!required.equals(baseCommit)) {
+                requireLocalCommit(repository.top(), root, required);
+            }
+        }
+        if (!".".equals(layout.offset())) {
+            String type;
+            try {
+                type = command(repository.top(), root, "cat-file", "-t", commit + ":" + layout.offset()).strip();
+            } catch (ChildWorkspaceException exception) {
+                throw error("delegation_base_unavailable", "The selected directory does not exist at that commit.");
+            }
+            if (!"tree".equals(type)) {
+                throw error("delegation_base_unavailable", "The selected directory does not exist at that commit.");
+            }
+        }
+        String commonIdentity = identity(repository.commonDir());
+        if (hasSubmodule(repository.top(), root, commit, commonIdentity)) {
+            throw error("worktree_submodule_unsupported", "Session worktrees do not support submodules yet.");
+        }
+        return new Source(layout.repositoryRelative(), layout.offset(), repository.commonDir().toString(),
+                commonIdentity, commit, List.of());
+    }
+
+    private void requireLocalCommit(Path top, Path root, String oid) {
+        if (oid == null || !oid.matches("[a-f0-9]{40}|[a-f0-9]{64}")) {
+            throw error("delegation_base_unavailable", "The selected base commit is not available in this repository.");
+        }
+        try {
+            String exact = command(top, root, "rev-parse", "--verify", "--end-of-options", oid + "^{commit}").strip();
+            if (!oid.equals(exact)) {
+                throw error("delegation_base_unavailable",
+                        "The selected base commit is not available in this repository.");
+            }
+        } catch (ChildWorkspaceException exception) {
+            throw error("delegation_base_unavailable", "The selected base commit is not available in this repository.");
+        }
+    }
+
+    private boolean hasSubmodule(Path top, Path root, String commit, String commonIdentity) {
+        var probe = new SubmoduleProbe(commonIdentity, commit);
+        Boolean cached = submoduleProbes.get(probe);
+        if (cached != null) {
+            return cached;
+        }
+        boolean found = command(top, root, "ls-tree", "-r", commit).lines()
+                .anyMatch(line -> line.startsWith("160000 "));
+        if (submoduleProbes.size() >= MAX_SUBMODULE_PROBES) {
+            submoduleProbes.clear();
+        }
+        submoduleProbes.put(probe, found);
+        return found;
     }
 
     public String currentBranch(Path root, String cwd) {

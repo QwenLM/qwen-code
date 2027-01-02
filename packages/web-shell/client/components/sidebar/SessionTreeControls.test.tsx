@@ -967,7 +967,85 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
 });
 
 describe('SessionTreeToggleButton collapsed status indicator', () => {
-  it('renders the dual-track running ring svg for collapsed running children and a plain dot for other statuses', () => {
+  it('updates known progress without treating idle or missing goals as completion', () => {
+    const goal = {
+      status: 'complete',
+      objective: 'test',
+      updatedAt: '2026-01-01',
+    } as const;
+    function Progress({ patch }: { patch: Partial<DaemonSessionSummary> }) {
+      const sessions = [
+        makeSession('p'),
+        makeSession('done', { parentSessionId: 'p', goal }),
+        makeSession('other', { parentSessionId: 'p', ...patch }),
+      ];
+      const tree = useSessionTree('ws', sessions, false);
+      return (
+        <SessionTreeToggleButton
+          tree={tree.renderOptions(tree.buildRows(sessions)[0])}
+          className="toggle"
+          dotClassName="dot"
+        />
+      );
+    }
+    const toggle = mount(
+      <Progress patch={{ activeWorkState: 'idle' }} />,
+    ).querySelector('button')!;
+    const update = (patch: Partial<DaemonSessionSummary>) =>
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <Progress patch={patch} />
+          </I18nProvider>,
+        );
+      });
+    expect(toggle.textContent).toBe('2');
+    update({
+      hasActivePrompt: true,
+      pendingInteractions: [
+        {
+          kind: 'permission',
+          requestId: 'req',
+          createdAt: '2026-01-01T00:00:00Z',
+          action: { title: 'run_shell_command' },
+          options: [],
+        },
+      ],
+    });
+    expect(toggle.dataset.childStatus).toBe('approval');
+    update({
+      hasActivePrompt: true,
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+      pendingInteractions: [
+        {
+          kind: 'permission',
+          requestId: 'resolved',
+          createdAt: '2026-01-01T00:00:00Z',
+          action: { title: 'run_shell_command' },
+          options: [],
+        },
+      ],
+      pendingInteractionCount: 1,
+    });
+    expect(toggle.dataset.childStatus).toBe('running');
+    update({ hasActivePrompt: true, pendingInteractionCount: 2 });
+    expect(toggle.dataset.childStatus).toBe('input');
+    expect(toggle.textContent).toBe('1·2');
+    update({ hasActivePrompt: true, goal });
+    expect(toggle.dataset.childStatus).toBe('running');
+    expect(toggle.textContent).toBe('1·2');
+    update({ goal: { ...goal, status: 'paused' } });
+    expect(toggle.textContent).toBe('1/2');
+    expect(toggle.getAttribute('aria-label')).toBe(
+      '2 sub-sessions · Goals · Complete: 1',
+    );
+    act(() => toggle.click());
+    expect(toggle.textContent).toBe('2');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('renders a running ring for collapsed running children and a plain dot for other statuses', () => {
     mount(
       <>
         <SessionTreeToggleButton
@@ -1000,8 +1078,8 @@ describe('SessionTreeToggleButton collapsed status indicator', () => {
     const runningDot = container!.querySelector(
       '[data-child-status="running"] .dot',
     );
-    expect(runningDot?.querySelector('svg circle')).not.toBeNull();
-    expect(runningDot?.querySelector('svg path')).not.toBeNull();
+    expect(runningDot).not.toBeNull();
+    expect(runningDot?.querySelector('[data-running-ring]')).not.toBeNull();
 
     const errorDot = container!.querySelector(
       '[data-child-status="error"] .dot',

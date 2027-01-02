@@ -16,6 +16,8 @@ import java.util.Set;
 /** Durable identity, ownership, and result for one Tool execution. */
 public final class ToolExecutionRecord {
     public static final int MAX_JSON_BYTES = 16_777_215;
+    // Persisted for drain replay. The Worker result protocol does not admit this field.
+    public static final String REFUSED_BEFORE_DISPATCH = "refusedBeforeDispatch";
     private static final Set<String> EXECUTION_STATUSES = Set.of(
             "not_started", "success", "error", "cancelled");
 
@@ -325,6 +327,19 @@ public final class ToolExecutionRecord {
 
     public Map<String, Object> getResult() {
         return result;
+    }
+
+    public boolean refusedBeforeDispatch() {
+        return "not_started".equals(executionStatus) && Boolean.TRUE.equals(result.get(REFUSED_BEFORE_DISPATCH));
+    }
+
+    public Map<String, Object> resultForWire() {
+        if (!refusedBeforeDispatch()) {
+            return result;
+        }
+        var wire = new LinkedHashMap<>(result);
+        wire.remove(REFUSED_BEFORE_DISPATCH);
+        return wire;
     }
 
     public long getLastSequence() {

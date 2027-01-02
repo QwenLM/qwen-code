@@ -156,6 +156,7 @@ qwen:
       external-workspace-package-child-agents-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_PACKAGE_CHILD_AGENTS_ENABLED:false}'
       workspace-child-agents-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_CHILD_AGENTS_ENABLED:true}'
       cross-workspace-delegation-enabled: '${QWEN_MANAGED_AGENT_CROSS_WORKSPACE_DELEGATION_ENABLED:false}'
+      same-workspace-worktree-delegation-enabled: '${QWEN_MANAGED_AGENT_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED:false}'
       token: '${QWEN_MANAGED_AGENT_HARNESS_TOKEN:}'
       capability-digest: '${QWEN_MANAGED_AGENT_CAPABILITY_DIGEST:}'
       credentials-file: '${QWEN_MANAGED_AGENT_HARNESS_CREDENTIALS_FILE:}'
@@ -190,6 +191,7 @@ qwen:
       scanner-threads: 4
       scanner-queue-capacity: 100
       scanner-pages-per-scan: 1
+      sharding-enabled: '${QWEN_MANAGED_AGENT_AUTOMATION_SHARDING_ENABLED:false}'
     channels:
       enabled: '${QWEN_MANAGED_AGENT_CHANNELS_ENABLED:false}'
       claim-lease: '${QWEN_MANAGED_AGENT_CHANNELS_CLAIM_LEASE:10m}'

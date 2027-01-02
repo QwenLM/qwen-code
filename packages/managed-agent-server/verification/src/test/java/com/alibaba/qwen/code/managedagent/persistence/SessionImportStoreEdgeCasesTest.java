@@ -44,6 +44,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -417,10 +418,7 @@ class SessionImportStoreEdgeCasesTest {
         ContextBinding binding = new ContextBinding(
                 TENANT, "workspace-1", 1L, "storage-1", ".", "ctx-ref", 1L);
 
-        String fence = UUID.randomUUID().toString();
-        guard.fence(TENANT, "storage-1", 1L, fence);
-
-        // 1) In-flight IMPORTING session is ignored by WorkspaceRecoveryStore and has actor creation receipt.
+        // 1) Start imports before installing the migration fence; verify creation receipts and in-flight state.
         String impInFlight = "imp_rec_inflight";
         String sidInFlight = UUID.randomUUID().toString();
         long genInFlight = startAndClaim(impInFlight, sidInFlight, binding, "idem-rec-1");
@@ -451,6 +449,28 @@ class SessionImportStoreEdgeCasesTest {
                 Integer.class, TENANT, sidWorkspaceLess)).isZero();
         assertThat(genLong).isGreaterThan(0L);
 
+        // Pre-admit two additional imports that will later be cancelled and terminally failed under the fence.
+        String impCancelled = "imp_rec_cancel";
+        String sidCancelled = UUID.randomUUID().toString();
+        startAndClaim(impCancelled, sidCancelled, binding, "idem-rec-2");
+
+        String impFailed = "imp_rec_fail";
+        String sidFailed = UUID.randomUUID().toString();
+        long genFailed = startAndClaim(impFailed, sidFailed, binding, "idem-rec-3");
+
+        String fence = UUID.randomUUID().toString();
+        guard.fence(TENANT, "storage-1", 1L, fence);
+
+        // Starting a new workspace-bound import while fenced fails closed with 409 workspace_unavailable.
+        assertThatThrownBy(() -> startAndClaim("imp_rec_fenced", UUID.randomUUID().toString(), binding, "idem-fenced"))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .satisfies(err -> {
+                    var ex = (RuntimeBrokerException) err;
+                    assertThat(ex.getStatusCode()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("workspace_unavailable");
+                });
+
+        // In-flight IMPORTING sessions are ignored by WorkspaceRecoveryStore; retired sidLong is captured.
         WorkspaceRecoveryStore capture1 = startRecoveryCapture(guard, fence, sourceRoot, bundleRoot);
         assertThat(capture1.inspect().path("sessions"))
                 .extracting(node -> node.path("sessionId").asText())
@@ -467,14 +487,7 @@ class SessionImportStoreEdgeCasesTest {
         clearRecoveryOps();
 
         // 3) Cancelled and terminally failed workspace-bound imports pass WorkspaceRecoveryStore capture.
-        String impCancelled = "imp_rec_cancel";
-        String sidCancelled = UUID.randomUUID().toString();
-        startAndClaim(impCancelled, sidCancelled, binding, "idem-rec-2");
         importStore.cancel(TENANT, ACTOR, impCancelled);
-
-        String impFailed = "imp_rec_fail";
-        String sidFailed = UUID.randomUUID().toString();
-        long genFailed = startAndClaim(impFailed, sidFailed, binding, "idem-rec-3");
         importStore.fail(TENANT, impFailed, genFailed,
                 new FailCommand("invalid_jsonl", "corrupt", false, null, 1, 0L));
 

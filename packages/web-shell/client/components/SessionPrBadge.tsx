@@ -1206,6 +1206,12 @@ export function SessionPrBadge({
   const badgeClassName = [
     styles.sessionPrBadge,
     compact ? styles.sessionPrBadgeCompact : undefined,
+    compact &&
+    primary.state === 'open' &&
+    !attention.isDraft &&
+    hasVisiblePrAttention(attention)
+      ? styles.openWithSignals
+      : undefined,
     watchIconOnly ? styles.sessionPrBadgeWatchIconOnly : undefined,
   ]
     .filter(Boolean)

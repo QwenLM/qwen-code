@@ -6,7 +6,9 @@
 
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.automation.ManagedAutomationService;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
+import com.alibaba.qwen.code.managedagent.repository.AutomationShards;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -83,6 +85,7 @@ class HostedAutomationSpringCrashIT {
     private int fixturePublicPort;
     private String fixtureDatabaseUrl;
     private IsolatedManagedSchemaMySqlTestDatabase isolated;
+    private final List<ProcessHandle> workers = new ArrayList<>();
 
     @AfterEach
     void tearDown() throws Exception {
@@ -92,11 +95,14 @@ class HostedAutomationSpringCrashIT {
             publisher.waitFor(10, TimeUnit.SECONDS);
             publisher = null;
         }
+        // A recovered input can start a worker before its handle reaches the ledger.
         if (fixture != null) {
+            workers.addAll(fixture.descendants().toList());
             fixture.destroyForcibly();
             fixture.waitFor(10, TimeUnit.SECONDS);
             fixture = null;
         }
+        workers.forEach(ProcessHandle::destroyForcibly);
         if (harness != null) {
             harness.descendants().forEach(child -> child.destroyForcibly());
             harness.destroyForcibly();
@@ -111,6 +117,9 @@ class HostedAutomationSpringCrashIT {
         if (isolated != null) {
             isolated.close();
             isolated = null;
+        }
+        for (var worker : workers) {
+            HostedProcessLiveness.awaitStopped(worker, Duration.ofSeconds(10), "automation worker cleanup");
         }
     }
 
@@ -563,10 +572,10 @@ class HostedAutomationSpringCrashIT {
                 + harnessLogSnapshot() + suffix, lastFailure);
     }
 
-    private boolean watermarkReached() {
+    private boolean watermarkReached(String base) {
         try {
             HttpRequest request = HttpRequest.newBuilder(
-                            URI.create(controlUrl
+                            URI.create(base
                                     + "/control/watermark-reached"))
                     .timeout(Duration.ofSeconds(5)).GET().build();
             HttpResponse<String> response = HttpClient.newHttpClient()
@@ -614,7 +623,7 @@ class HostedAutomationSpringCrashIT {
         control("arm-watermark", "");
         control("scan", "");
         await("the watermark advance reached the hold", 120,
-                () -> watermarkReached() ? true : null);
+                () -> watermarkReached(controlUrl) ? true : null);
         assertThat(occurrenceOutcome(definition)).isEqualTo("firing");
         assertThat(committedRuns(session)).isZero();
         Long before = watermarkSlot(definition);
@@ -652,6 +661,8 @@ class HostedAutomationSpringCrashIT {
 
     private void killFixture() throws Exception {
         assertThat(fixture).as("a fixture to kill").isNotNull();
+        // Keep crash semantics: reap this generation's workers only at teardown.
+        workers.addAll(fixture.descendants().toList());
         fixture.destroyForcibly();
         assertThat(fixture.waitFor(15, TimeUnit.SECONDS))
                 .as("the killed Spring generation exited").isTrue();
@@ -852,6 +863,82 @@ class HostedAutomationSpringCrashIT {
         } finally {
             second.process().destroyForcibly();
             second.process().waitFor(15, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    @Timeout(600)
+    void shardedSurvivorRecoversOneAcceptedInputAfterOwnerDeath() throws Exception {
+        freshDatabaseUrl();
+        jdbc = new JdbcTemplate(isolated.source());
+        jdbc.setQueryTimeout(10);
+        temporary = temporary.toRealPath();
+        startModel();
+        var env = Map.of("QWEN_MANAGED_AGENT_AUTOMATION_SHARDING_ENABLED", "true",
+                "FG11C_SCAN_DELAY", "5m", "FG11C_LEASE", "10m", "FG11C_LATE_TOLERANCE", "5m");
+        startFixture(Files.createDirectories(temporary.resolve("survivor")), UUID.randomUUID().toString(), env);
+        startHarness();
+        control("scan", "");
+        String survivor = jdbc.queryForObject("SELECT node_id FROM ma_automation_scheduler", String.class);
+        Child peer = startChild(Files.createDirectories(temporary.resolve("owner")), tenant,
+                0, reservePort(), reservePort(), fixtureInternalPort, null, 0, null, env);
+        try {
+            controlAt(peer.controlUrl(), "scan", "");
+            String owner = jdbc.queryForObject("SELECT node_id FROM ma_automation_scheduler WHERE node_id <> ?",
+                    String.class, survivor);
+            var shards = AutomationShards.ownedBy(List.of(survivor, owner), owner);
+            String key = java.util.stream.IntStream.range(0, 256).mapToObj(i -> "sharded-" + i)
+                    .filter(k -> shards.ids().contains(AutomationShards.shardFor(
+                            ManagedAutomationService.scheduleIdFor(tenant, k))))
+                    .findFirst().orElseThrow();
+            String session = createSession("sharded");
+            long slot = Math.floorDiv(System.currentTimeMillis(), 60_000L) * 60_000L;
+            var utc = Instant.ofEpochMilli(slot).atZone(ZoneOffset.UTC);
+            String cron = utc.getMinute() + " " + utc.getHour() + " * * *";
+            String id = apiRequest("POST", "/v1/agent-automations",
+                    definition(session, "SHARD_TAKEOVER", cron), key, 202).path("id").asText();
+            assertThat(jdbc.update("UPDATE ma_schedule SET armed_at = ? WHERE tenant_id = ? AND schedule_id = ?",
+                    slot - 1_000L, tenant, id)).isEqualTo(1);
+            controlAt(peer.controlUrl(), "arm-watermark", "");
+            controlAt(peer.controlUrl(), "scan", "");
+            await("shard owner persisted firing before watermark", 60, () -> watermarkReached(peer.controlUrl()));
+            assertThat(occurrenceOutcome(id)).isEqualTo("firing");
+            assertThat(watermarkSlot(id)).isNull();
+            assertThat(committedRuns(session)).isZero();
+            peer.process().destroyForcibly();
+            assertThat(peer.process().waitFor(15, TimeUnit.SECONDS)).isTrue();
+            assertThat(jdbc.update("UPDATE ma_schedule SET lease_until = 0 WHERE tenant_id = ?"
+                    + " AND schedule_id = ? AND lease_owner = ?", tenant, id, owner)).isEqualTo(1);
+            assertThat(jdbc.update("UPDATE ma_automation_scheduler SET lease_until = 0 WHERE node_id = ?", owner))
+                    .isEqualTo(1);
+            control("scan", "");
+            await("surviving scanner settled the orphaned occurrence", 120,
+                    () -> "fired".equals(occurrenceOutcome(id))
+                            && jdbc.queryForObject("SELECT lease_owner FROM ma_schedule"
+                                    + " WHERE tenant_id = ? AND schedule_id = ?", String.class, tenant, id) == null);
+            // Recovery does not derive slots. The next scan must cover the
+            // persisted slot without submitting a second input.
+            await("next scan advanced the watermark", 60, () -> {
+                try {
+                    control("scan", "");
+                } catch (Exception error) {
+                    return error;
+                }
+                Long watermark = watermarkSlot(id);
+                return watermark != null && watermark >= slot;
+            });
+            assertThat(jdbc.queryForList("SELECT node_id FROM ma_automation_scheduler", String.class))
+                    .containsExactly(survivor);
+            assertThat(occurrences(tenant)).isOne();
+            String runId = jdbc.queryForObject("SELECT run_id FROM ma_schedule_occurrence WHERE tenant_id = ?"
+                    + " AND schedule_id = ? AND slot = ?", String.class, tenant, id, slot);
+            assertThat(committedRuns(session)).isOne();
+            assertThat(acceptedInputs(session, runId)).isOne();
+        } finally {
+            if (peer.process().isAlive()) {
+                peer.process().destroyForcibly();
+                assertThat(peer.process().waitFor(15, TimeUnit.SECONDS)).isTrue();
+            }
         }
     }
 

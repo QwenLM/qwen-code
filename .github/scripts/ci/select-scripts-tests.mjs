@@ -95,6 +95,7 @@ const CI_META_TEST_BASENAME_PATTERNS = [
   /^verify-capture\.test\./,
   /^verify-pr-/,
   /^vitest-global-setup\.test\./,
+  /^worker-preflight\.test\./,
   /^workflow-size\.test\./,
   /^workspaces\.test\./,
 ];

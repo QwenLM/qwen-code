@@ -268,6 +268,49 @@ describe('SessionPrBadge', () => {
     expect(anchor?.getAttribute('aria-label')).toContain('Merged');
   });
 
+  it('marks only compact open non-draft PRs with visible signals for icon compaction', () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      commentsObservedAt: '2026-12-01T10:00:00Z',
+      mergeable: 'conflicting' as const,
+      checks: 'failing' as const,
+      failingChecks: ['CI'],
+      reviewDecision: 'changes_requested' as const,
+    };
+    const cases: Array<[string, DaemonSessionPrInfo[], boolean]> = [
+      ['open with signals', [{ ...pr(9600, 'open'), activity }], true],
+      ['open without signals', [pr(9601, 'open')], false],
+      [
+        'draft with signals',
+        [
+          {
+            ...pr(9602, 'open'),
+            activity: { ...activity, isDraft: true, mergeStateStatus: 'draft' },
+          },
+        ],
+        false,
+      ],
+      ['merged with activity', [{ ...pr(9603, 'merged'), activity }], false],
+      ['closed with activity', [{ ...pr(9604, 'closed'), activity }], false],
+      ['unknown state with signals', [{ ...pr(9606), activity }], false],
+    ];
+    for (const [label, prs, expected] of cases) {
+      const anchor = renderBadge(prs, true).querySelector('a');
+      expect([
+        label,
+        Boolean(anchor),
+        anchor?.classList.contains(badgeStyles.openWithSignals),
+      ]).toEqual([label, true, expected]);
+    }
+    const nonCompact = renderBadge(
+      [{ ...pr(9605, 'open'), activity }],
+      false,
+    ).querySelector('a');
+    expect(nonCompact?.classList.contains(badgeStyles.openWithSignals)).toBe(
+      false,
+    );
+  });
+
   it('renders nothing when no binding is openable', () => {
     expect(
       renderBadge([{ number: 1, url: 'javascript:alert(1)' }]).querySelector(

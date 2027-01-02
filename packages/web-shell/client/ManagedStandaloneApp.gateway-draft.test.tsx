@@ -21,8 +21,12 @@ vi.mock('./components/ChatEditor', () => ({
     <>
       {isWorkspaceSelectorMenuItemList(props.workspaceMenuItems) &&
         props.workspaceMenuItems.map((item) =>
-          item.kind !== 'separator' && item.key === 'working-directory' ? (
-            <button key={item.key} data-directory onClick={item.onSelect} />
+          item.kind !== 'separator' ? (
+            <button
+              key={item.key}
+              data-action={item.key}
+              onClick={item.onSelect}
+            />
           ) : null,
         )}
       <button
@@ -63,6 +67,7 @@ const rows = [
     canCreateSession: false,
   },
 ];
+const query = vi.fn<() => Promise<void>>();
 const get = vi.fn((id: string) =>
   Promise.resolve(Response.json(rows.find((row) => row.workspaceId === id))),
 );
@@ -74,6 +79,19 @@ const button = (label: string) =>
     `button[aria-label="New session: ${label}"]`,
   )!;
 const submit = () => host.querySelector<HTMLButtonElement>('[data-submit]')!;
+const workspaceAction = (key: string) =>
+  act(async () =>
+    host.querySelector<HTMLButtonElement>(`[data-action="${key}"]`)!.click(),
+  );
+const dialog = () => document.querySelector('[role="alertdialog"]');
+const decide = (label: string) =>
+  act(async () => {
+    [...dialog()!.querySelectorAll('button')]
+      .find((node) => node.textContent === label)!
+      .click();
+  });
+const draftWorkspace = () =>
+  new URL(window.location.href).searchParams.get('managedDraftWorkspace');
 
 beforeEach(() => {
   stubMatchMedia(false);
@@ -90,12 +108,14 @@ beforeEach(() => {
         productScope: 'local:gateway',
         agentId: 'qwen-code',
       });
-    if (path.endsWith('/workspaces/query'))
+    if (path.endsWith('/workspaces/query')) {
+      await query();
       return Response.json({
         data: rows,
         defaultWorkspace: local,
         capabilities: { workspaceBinding: true },
       });
+    }
     if (path.endsWith('/workspaces/get')) return get(body.workspaceId);
     if (path.endsWith('/workspaces/remove')) return Response.json({ ok: true });
     if (path.endsWith('/sessions/create')) return create(body);
@@ -177,9 +197,7 @@ it('gives managedSession precedence over a draft workspace parameter on deep lin
   )!;
   await act(async () => newTask.click());
   expect(submit().dataset['submit']).toBe(local.workspaceId);
-  expect(
-    new URL(window.location.href).searchParams.get('managedDraftWorkspace'),
-  ).toBeNull();
+  expect(draftWorkspace()).toBeNull();
 });
 
 it('keeps the targeted workspace when starting another managed task', async () => {
@@ -209,17 +227,88 @@ it('does not guard directory switches while the retained workspace loads', async
   await act(async () => slow.resolve(Response.json(local)));
 });
 
-it('retains an explicitly targeted directory while validating, cancelling and revisiting a switch', async () => {
-  const entry = '/?managed=1&managedDraftWorkspace=other#draft';
-  await mount(entry);
-  await act(async () =>
-    host.querySelector<HTMLButtonElement>('[data-directory]')!.click(),
-  );
+async function editDirectory() {
+  await workspaceAction('working-directory');
   const input = document.querySelector<HTMLInputElement>(
     '#managed-workspace-cwd',
   )!;
   await act(async () => setInputValue(input, 'L/src'));
   await act(async () => input.form!.requestSubmit());
+}
+
+async function submitFromEditedDirectory() {
+  expect(create).not.toHaveBeenCalled();
+  create.mockResolvedValueOnce(Response.json({}, { status: 409 }));
+  await act(async () => submit().click());
+  expect(create).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      workspace: { workspaceId: local.workspaceId, cwdRelative: 'L/src' },
+      input: [{ type: 'input_text', text: 'explicit input' }],
+    }),
+  );
+}
+
+it.each(['offline', 'revoked'])(
+  'keeps the edited directory when a Worker lookup fails (%s) and the list refreshes',
+  async (failure) => {
+    await mount();
+    await editDirectory();
+    get.mockResolvedValueOnce(
+      failure === 'offline'
+        ? Response.json({}, { status: 503 })
+        : Response.json({ ...worker, canCreateSession: false }),
+    );
+    await act(async () => button('Worker-E').click());
+    expect(host.textContent).toContain('Could not load Workspaces');
+    await workspaceAction('refresh');
+    expect(get).toHaveBeenLastCalledWith(local.workspaceId);
+    expect(submit().dataset['submit']).toBe(local.workspaceId);
+    expect(draftWorkspace()).toBe(local.workspaceId);
+
+    await act(async () => button('Worker-E').click());
+    await decide('Keep selection');
+    await submitFromEditedDirectory();
+  },
+);
+
+it('retains the directory when revalidating Keep selection fails', async () => {
+  await mount();
+  await editDirectory();
+  await act(async () => button('Worker-E').click());
+  get.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await decide('Keep selection');
+  expect(host.textContent).toContain('Could not load Workspaces');
+  await act(async () => submit().click());
+  expect(create).not.toHaveBeenCalled();
+  await workspaceAction('refresh');
+  await submitFromEditedDirectory();
+});
+
+it.each(['available', 'removed'])(
+  'pins an edited workspace during refresh even if the original becomes %s',
+  async (state) => {
+    await mount();
+    await editDirectory();
+    const slow = Promise.withResolvers<void>();
+    query.mockReturnValueOnce(slow.promise);
+    await workspaceAction('refresh');
+    await act(async () => button('Worker-E').click());
+    expect(draftWorkspace()).toBe(local.workspaceId);
+    expect(get).not.toHaveBeenCalledWith(worker.workspaceId);
+    if (state === 'removed')
+      get.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    await act(async () => slow.resolve());
+    expect(dialog()).not.toBeNull();
+    expect(submit().dataset['submit']).toBe(local.workspaceId);
+    expect(draftWorkspace()).toBe(local.workspaceId);
+    expect(create).not.toHaveBeenCalled();
+  },
+);
+
+it('retains an explicitly targeted directory while validating, cancelling and revisiting a switch', async () => {
+  const entry = '/?managed=1&managedDraftWorkspace=other#draft';
+  await mount(entry);
+  await editDirectory();
   const length = window.history.length;
   const slow = Promise.withResolvers<Response>();
   get.mockReturnValueOnce(slow.promise);
@@ -227,13 +316,6 @@ it('retains an explicitly targeted directory while validating, cancelling and re
   expect(submit().disabled).toBe(true);
   expect(window.location.href).toBe(window.location.origin + entry);
   await act(async () => slow.resolve(Response.json(worker)));
-  const dialog = () => document.querySelector('[role="alertdialog"]');
-  const decide = (label: string) =>
-    act(async () => {
-      [...dialog()!.querySelectorAll('button')]
-        .find((node) => node.textContent === label)!
-        .click();
-    });
   await decide('Keep selection');
   expect(window.location.href).toBe(window.location.origin + entry);
   await act(async () => button('Worker-E').click());
@@ -247,9 +329,7 @@ it('retains an explicitly targeted directory while validating, cancelling and re
   await act(async () => button('Worker-E').click());
   await decide('Switch');
   expect(window.history.length).toBe(length + 1);
-  expect(
-    new URL(window.location.href).searchParams.get('managedDraftWorkspace'),
-  ).toBe(worker.workspaceId);
+  expect(draftWorkspace()).toBe(worker.workspaceId);
   expect(submit().dataset['submit']).toBe(worker.workspaceId);
   expect(create).not.toHaveBeenCalled();
 });

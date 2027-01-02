@@ -309,6 +309,7 @@ export function useWorkspaceBindingWorkerSupport({
           }
         }}
         node={bindWorkerNode}
+        catalogNodes={catalog.nodes}
         client={catalog.client}
         returnFocusRef={returnFocusRef}
         managedBinding={managedBinding}

@@ -199,7 +199,7 @@ final class AgentSessionAdmissions {
         return privateRootEnabled && !external && !sshWorkspace;
     }
 
-    Admission insertWorkspaceSessionCommand(SessionCreationCommand command) {
+    Admission insertWorkspaceSessionCommand(SessionCreationCommand command, JdbcLocalDelivery localDelivery) {
         String tenantId = command.tenantId();
         String actorId = command.actorId();
         String idempotencyKey = command.idempotencyKey();
@@ -231,8 +231,8 @@ final class AgentSessionAdmissions {
         // the lock order with default switches (see design
         // 2026-11-04-managed-session-admission-tenant-guard).
         workspaces.lockSelectionForCreation(tenantId, selection);
-        List<ChildSessionAdmissions.WorkspaceCommand> existing = childSessionAdmissions.findWorkspaceCommand(tenantId,
-                actorId, idempotencyKey);
+        JdbcSessionDelegationStore.lockCreationSourceIfDelegated(jdbc, tenantId, command.delegation());
+        var existing = childSessionAdmissions.findWorkspaceCommand(tenantId, actorId, idempotencyKey);
         if (!existing.isEmpty()) {
             return replayWorkspaceCommand(tenantId, actorId,
                     requestDigest, existing.getFirst(), false);
@@ -243,6 +243,8 @@ final class AgentSessionAdmissions {
         ResolvedBinding workspace = workspaces.resolveForCreation(tenantId, actorId, selection);
         if (command.delegation() != null) {
             command.delegation().otherPeople().forEach(person -> workspaces.resolveForCreation(tenantId, person, selection));
+            JdbcSessionDelegationStore.requireSource(jdbc, tenantId, command.delegation(), actorId,
+                    resolvedPin.approvalMode(), worktree, localDelivery);
         }
         boolean external = workspaces.isExternal(workspace.binding());
         AgentSessionPolicies.AgentPin pin = ExternalWorkspaceSessionPolicies.creationPin(external, workspaces, workspace.binding(), resolvedPin, command);
@@ -342,9 +344,7 @@ final class AgentSessionAdmissions {
         if (extensionPins != null) {
             creationSkills.saveInitialSelection(tenantId, admission.sessionId(), extensionPins);
         }
-        if (command.delegation() != null) {
-            JdbcSessionDelegationStore.recordTarget(jdbc, tenantId, command.delegation(), actorId, admission.sessionId(), admission.turnId());
-        }
+        JdbcSessionDelegationStore.recordCreationIfDelegated(jdbc, tenantId, command.delegation(), actorId, admission);
         return admission;
     }
 
