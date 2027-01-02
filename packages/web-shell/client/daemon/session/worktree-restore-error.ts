@@ -36,13 +36,40 @@ const RETRYABLE_RESTORE_ERRORS = new Set([
   '503:runtime_initialization_failed',
 ]);
 
+const PERMANENT_RESTORE_ERRORS = new Set([
+  '400:unsupported_action',
+  '501:ssh_workspace_operation_unsupported',
+  '403:untrusted_workspace',
+  '400:workspace_mismatch',
+  '404:workspace_not_found',
+  '409:session_workspace_conflict',
+  '500:ambiguous_session_owner',
+  '409:workspace_changed',
+  '409:session_cwd_changed',
+  '409:worktree_sidecar_foreign_workspace',
+  '409:session_conflict',
+  '409:session_archived',
+  '404:session_not_found',
+  '409:worktree_session_superseded',
+  '409:worktree_checkout_missing',
+  '409:worktree_marker_missing',
+  '409:worktree_reset_interrupted',
+  '409:worktree_sidecar_missing',
+  '409:worktree_sidecar_invalid',
+  '409:worktree_sidecar_path_invalid',
+  '409:worktree_marker_invalid',
+]);
+
 export function isRetryableWorktreeRestoreFailure(error: unknown): boolean {
   if (!(error instanceof DaemonHttpError)) return true;
   if (error.status === 503 && isSystemOverloadedError(error)) return true;
   if (!isRecord(error.body) || typeof error.body['code'] !== 'string') {
     return error.status >= 500;
   }
-  return RETRYABLE_RESTORE_ERRORS.has(`${error.status}:${error.body['code']}`);
+  const key = `${error.status}:${error.body['code']}`;
+  if (RETRYABLE_RESTORE_ERRORS.has(key)) return true;
+  if (PERMANENT_RESTORE_ERRORS.has(key)) return false;
+  return error.status >= 500;
 }
 
 const RESTORE_INTEGRITY_MESSAGE_KEYS: Record<

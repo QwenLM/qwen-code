@@ -210,10 +210,10 @@ export function RetainedWorktreeBanner({
   const status = busy
     ? t('sessionsOverview.restoringWorktree')
     : retainedWorktree
-      ? !canRestore || failureKind === 'snapshot-missing'
-        ? t('sessionsOverview.restoreWorktreeUnavailable')
-        : failureKind === 'open'
-          ? t('worktreeRestore.openFailed')
+      ? failureKind === 'open'
+        ? t('worktreeRestore.openFailed')
+        : !canRestore || failureKind === 'snapshot-missing'
+          ? t('sessionsOverview.restoreWorktreeUnavailable')
           : failureKind === 'permanent'
             ? t(failureMessageKey ?? 'worktreeRestore.unknown')
             : ''

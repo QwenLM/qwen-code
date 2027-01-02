@@ -373,6 +373,45 @@ it('reports a load failure after a returned client as an open failure', async ()
   expect(result.current?.failureKind).toBe('open');
 });
 
+it('keeps an open failure visible after loadSession clears the retained target', async () => {
+  const s = fixture();
+  s.actions.loadSession.mockRejectedValueOnce(new Error('open failed'));
+  await act(async () => s.result.current!.restore());
+  expect(s.result.current?.failureKind).toBe('open');
+  await act(async () => {
+    s.rerender({
+      ...s.connection,
+      status: 'connecting',
+      retainedWorktree: undefined,
+      sessionId: 'a',
+    });
+  });
+  expect(s.result.current?.failureKind).toBe('open');
+  expect(s.result.current?.manualOnly).toBe(true);
+  expect(s.result.current?.busy).toBe(false);
+  expect(s.result.current?.canRestore).toBe(false);
+  await act(async () => {
+    s.rerender({ ...s.bound });
+  });
+  expect(s.result.current).toBeUndefined();
+});
+
+it('clears a lingering open failure when navigation changes', async () => {
+  const s = fixture();
+  s.actions.loadSession.mockRejectedValueOnce(new Error('open failed'));
+  await act(async () => s.result.current!.restore());
+  expect(s.result.current?.failureKind).toBe('open');
+  s.current.mockReturnValue(false);
+  await act(async () => {
+    s.rerender({
+      ...s.connection,
+      status: 'error',
+      retainedWorktree: undefined,
+    });
+  });
+  expect(s.result.current).toBeUndefined();
+});
+
 it('keeps an endpoint 409 worktree_restore_unavailable retryable', async () => {
   const { result, actions, failed } = fixture();
   const error = new DaemonHttpError(

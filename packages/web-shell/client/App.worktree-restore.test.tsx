@@ -611,7 +611,14 @@ describe('App — retained worktree restore', () => {
           .mockRejectedValueOnce(retryableRestoreError())
           .mockResolvedValueOnce(restored),
       });
-      mockSessionActions.loadSession.mockRejectedValueOnce(error);
+      mockSessionActions.loadSession.mockImplementationOnce(async () => {
+        Object.assign(mockConnection, {
+          status: 'connecting',
+          sessionId: target.sessionId,
+          retainedWorktree: undefined,
+        });
+        throw error;
+      });
       const onToast = vi.fn();
       try {
         const { container } = renderApp({ language: 'zh-CN', onToast });

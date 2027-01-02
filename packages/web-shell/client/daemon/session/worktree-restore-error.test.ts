@@ -146,6 +146,26 @@ describe('snapshot restore guidance', () => {
     expect(
       isRetryableWorktreeRestoreFailure(new DaemonHttpError(400, null, 'POST')),
     ).toBe(false);
+    expect(
+      isRetryableWorktreeRestoreFailure(
+        new DaemonHttpError(503, { code: 'acp_channel_unavailable' }, 'POST'),
+      ),
+    ).toBe(true);
+    expect(
+      isRetryableWorktreeRestoreFailure(
+        new DaemonHttpError(503, { code: 'workspace_draining' }, 'POST'),
+      ),
+    ).toBe(true);
+    expect(
+      isRetryableWorktreeRestoreFailure(
+        new DaemonHttpError(500, { code: 'future_failure' }, 'POST'),
+      ),
+    ).toBe(true);
+    expect(
+      isRetryableWorktreeRestoreFailure(
+        new DaemonHttpError(500, { code: 'ambiguous_session_owner' }, 'POST'),
+      ),
+    ).toBe(false);
   });
 
   it('maps missing snapshots and nested overload responses', () => {
