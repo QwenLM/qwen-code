@@ -82,6 +82,18 @@ function ShadowSurface({
   );
 }
 
+function EmptySurface() {
+  const onKeyDown = useArtifactPanelSurfaceFocus({
+    artifactPanelFullscreen: true,
+    useFloatingArtifactPanel: false,
+  });
+  return (
+    <div tabIndex={-1} onKeyDown={onKeyDown}>
+      <span>No controls</span>
+    </div>
+  );
+}
+
 function mount({
   floating,
   fullscreen = true,
@@ -143,6 +155,20 @@ describe('useArtifactPanelSurfaceFocus', () => {
     first.focus();
     expect(pressTab(first, { shiftKey: true })).toBe(true);
     expect(document.activeElement).toBe(last);
+  });
+
+  it('leaves Shift+Tab from the last docked fullscreen stop native', () => {
+    const { last } = mount({ floating: false });
+    last.focus();
+    expect(pressTab(last, { shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('prevents Tab on a fullscreen surface with no tab stops', () => {
+    const container = mountReact(<EmptySurface />);
+    const surface = container.firstElementChild as HTMLElement;
+    surface.focus();
+    expect(pressTab(surface)).toBe(true);
   });
 
   it('recovers Tab from non-candidate wrappers in a docked fullscreen surface', () => {

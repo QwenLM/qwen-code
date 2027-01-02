@@ -231,6 +231,77 @@ describe('ToastHost focus recovery', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it('does not focus a detached panel when the focused toast closes', () => {
+    const { surface, close, render } = mountPanelToast('fullscreen');
+    const focus = vi.fn();
+    surface.focus = focus;
+    close.focus();
+    surface.remove();
+    render([]);
+    expect(focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('keeps focus where it is when another control already holds it', () => {
+    const { close, render } = mountPanelToast('fullscreen');
+    const external = document.createElement('button');
+    document.body.appendChild(external);
+    try {
+      close.focus();
+      close.remove();
+      external.focus();
+      expect(document.activeElement).toBe(external);
+      render([]);
+      expect(document.activeElement).toBe(external);
+    } finally {
+      external.remove();
+    }
+  });
+
+  it('does not steal focus when the same toast moves to the portal', () => {
+    const surface = document.createElement('div');
+    surface.setAttribute('role', 'dialog');
+    surface.tabIndex = -1;
+    const panel = document.createElement('aside');
+    const container = document.createElement('div');
+    const portalRoot = document.createElement('div');
+    panel.appendChild(container);
+    surface.appendChild(panel);
+    document.body.append(surface, portalRoot);
+    const root = createRoot(container);
+    mounted.push({ root, containers: [surface, portalRoot] });
+    const toast: WebShellToast = {
+      id: 'toast-1',
+      tone: 'info',
+      message: 'Saved',
+      dismissAt: Date.now() + 5000,
+    };
+    const render = (elevated: boolean) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portalRoot}>
+              <ToastHost
+                toasts={[toast]}
+                onDismiss={() => {}}
+                elevated={elevated}
+              />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    render(false);
+    const close = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-toast] button',
+    );
+    if (!close) throw new Error('missing toast close button');
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    render(true);
+    expect(portalRoot.querySelector('[data-web-shell-toast]')).not.toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it('restores focus when a focused toast host unmounts inside a panel', async () => {
     const surface = document.createElement('div');
     surface.setAttribute('role', 'dialog');
