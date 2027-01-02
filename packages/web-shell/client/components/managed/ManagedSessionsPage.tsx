@@ -1365,6 +1365,10 @@ function ManagedSessionsContent({
   const reasonKey =
     recovery.value?.state !== 'ready' &&
     recovery.value?.reasonCode !== 'turn_active' &&
+    !(
+      recovery.value?.reasonCode === 'session_not_active' &&
+      sessionTransitioningLifecycle
+    ) &&
     (!recovery.error || recoveryOutcomeUnknown)
       ? sessionFailureKey(recovery.value?.reasonCode)
       : undefined;
@@ -1486,9 +1490,7 @@ function ManagedSessionsContent({
             role: 'system',
             variant: 'error',
             ...(isTurnError ? { source: 'turn_error' as const } : {}),
-            retryable:
-              !(pendingUnconfirmed && pendingReplayBlocked) &&
-              content === requestFailure,
+            retryable: !pendingReplayBlocked && content === requestFailure,
             content:
               content === requestFailure && submitMessage
                 ? submitMessage
