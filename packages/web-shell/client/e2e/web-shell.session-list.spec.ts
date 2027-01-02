@@ -271,6 +271,90 @@ test('compact background row separates the PR and its signals only when space pe
   }
 });
 
+test('compact PR rows keep the title and menu inside the sidebar @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createCompactBackgroundPrScenario();
+  scenario.sessions.push({
+    ...scenario.sessions[0]!,
+    sessionId: 'background-only',
+    displayName: 'Background only',
+    prs: [],
+  });
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  const titles = sidebar.locator('[data-web-shell-session-title]');
+  const title = titles.filter({ hasText: LONG_SESSION_TITLE });
+  const control = titles.filter({ hasText: 'Background only' }).locator('..');
+  const row = title.locator('..');
+  const cluster = row.locator('[class*="compactPrMarkers"]');
+  const more = row.getByRole('button', { name: 'More actions' });
+  const pr = row.locator('[data-web-shell-pr-badge]');
+  await page.evaluate(() => document.fonts.ready);
+  const modes = [
+    [260, 'wrapped'],
+    [300, 'wrapped'],
+    [360, 'inline'],
+    [420, 'inline'],
+  ] as const;
+  for (const direction of ['ltr', 'rtl'] as const) {
+    await sidebar.evaluate((el, dir) => el.setAttribute('dir', dir), direction);
+    for (const [width, expectedMode] of modes) {
+      await page.mouse.move(0, 0);
+      await sidebar.evaluate((el, px) => {
+        el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
+      }, width);
+      await expect(sidebar).toHaveCSS('width', `${width}px`);
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          }),
+      );
+      await expect(control).toHaveCSS('height', '34px');
+      await expect(cluster).toHaveAttribute(
+        'data-compact-pr-mode',
+        expectedMode,
+      );
+      if (expectedMode === 'wrapped') {
+        const clusterBox = await cluster.boundingBox();
+        const titleBox = await title.boundingBox();
+        expect(clusterBox).toBeTruthy();
+        expect(titleBox).toBeTruthy();
+        expect(clusterBox!.y).toBeGreaterThan(
+          titleBox!.y + titleBox!.height - 1,
+        );
+        expect((await row.boundingBox())!.height).toBeGreaterThan(34);
+      } else {
+        await expect(row).toHaveCSS('height', '34px');
+      }
+      for (const hover of [false, true]) {
+        if (hover) await title.hover();
+        expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+        expect(
+          await row.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBe(0);
+        if (expectedMode === 'inline') {
+          await expect(row).toHaveCSS('height', '34px');
+        }
+      }
+      await expect(row.locator('div[class*="sessionActions"]')).toHaveCSS(
+        'opacity',
+        '1',
+      );
+      await more.click({ trial: true });
+      await pr.click({ trial: true });
+    }
+  }
+});
+
 test('collapsed session switcher preserves compact background PR spacing', async ({
   page,
 }, testInfo) => {
