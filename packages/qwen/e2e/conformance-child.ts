@@ -152,7 +152,6 @@ const child: ChildUnderTest = {
     childToDaemonNotifications: {
       [CHILD_NOTIFICATIONS.promptSuggestion]: NOT_YET,
       [CHILD_NOTIFICATIONS.recency]: NOT_YET,
-      [CHILD_NOTIFICATIONS.recordingDegraded]: NOT_YET,
       [CHILD_NOTIFICATIONS.terminalSequence]: NOT_YET,
       [CHILD_NOTIFICATIONS.mcpBudgetEvent]: NOT_YET,
       [CHILD_NOTIFICATIONS.workspaceGenerationEvent]: NOT_YET,

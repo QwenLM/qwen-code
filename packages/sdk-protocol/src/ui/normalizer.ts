@@ -76,7 +76,7 @@ const MCP_RESTART_REFUSED_REASONS = new Set<string>([
 
 const MALFORMED_MEMORY_CHANGED = 'malformed memory_changed payload';
 const SESSION_RECORDING_DEGRADED_MESSAGE =
-  'Session recording stopped after a write failure. New messages for the affected session will not be saved. Check disk space and permissions, then start a new session to resume recording.';
+  'Some chat messages may not have been saved. Copy important messages now. Check disk space and permissions, then start a new session.';
 
 const ATTACHMENT_UNAVAILABLE_TEXT = '[Attachment is no longer available]';
 

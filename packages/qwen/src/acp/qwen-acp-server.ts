@@ -492,6 +492,7 @@ export class QwenAcpServer extends AcpServer {
         void this.runtimeMcp.replayWorkspaceServersToSession(event.sessionId);
         const config = this.manager.get?.(event.sessionId)?.requireConfig?.();
         if (config) {
+          this.observeRecordingFailures(event.sessionId, config);
           void syncSessionProjectHooks(config, {
             decisionOverrides: this.hookDecisionOverrides,
           }).catch(() => {});
@@ -3503,6 +3504,54 @@ export class QwenAcpServer extends AcpServer {
     }).catch(() => {
       // Advisory: the connection is gone, and the daemon with it.
     });
+  }
+
+  private observeRecordingFailures(sessionId: string, config: Config): void {
+    if (!this.isDaemonChild()) return;
+    const store = config.getTranscriptStore?.();
+    if (!store) return;
+
+    let warned = false;
+    const warn = async (filePath: string) => {
+      if (
+        warned ||
+        this.disposed ||
+        this.getLiveSessionConfig(sessionId) !== config ||
+        filePath !== config.getActiveSessionTranscriptPath()
+      ) {
+        return;
+      }
+      warned = true;
+      await notifyDaemon(
+        this.connection,
+        CHILD_NOTIFICATIONS.recordingDegraded,
+        {
+          v: 1,
+          sessionId,
+          reason: 'write_failed',
+        },
+      );
+    };
+
+    // Harness only observes successful commits. The session acquires its
+    // writer after sessionOpened, before the first prompt.
+    const acquire = store.acquireSessionWriter.bind(store);
+    store.acquireSessionWriter = async (options) => {
+      const writer = await acquire(options);
+      if (options.sessionId !== sessionId) return writer;
+      const record = writer.recordMessages.bind(writer);
+      writer.recordMessages = async (...args) => {
+        try {
+          return await record(...args);
+        } catch (error) {
+          void warn(writer.filePath).catch(() => {
+            warned = false;
+          });
+          throw error;
+        }
+      };
+      return writer;
+    };
   }
 
   private attachSessionMcpListener(sessionId: string): void {

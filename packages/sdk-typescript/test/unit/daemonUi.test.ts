@@ -11066,6 +11066,7 @@ describe('parallel subAgent text interleaving fix', () => {
         type: 'error',
         code: 'session_recording_degraded',
         recoverable: true,
+        text: expect.stringContaining('Copy important messages'),
       },
     ]);
     expect(snapshot).toMatchObject([
@@ -11073,6 +11074,7 @@ describe('parallel subAgent text interleaving fix', () => {
         type: 'error',
         code: 'session_recording_degraded',
         recoverable: true,
+        text: expect.stringContaining('Copy important messages'),
       },
     ]);
   });
