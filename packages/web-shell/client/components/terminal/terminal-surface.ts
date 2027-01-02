@@ -51,6 +51,8 @@ export interface TerminalSurfaceOptions {
   onFailure?(message: unknown): void;
   /** Called when binary output arrives without a snapshot boundary. */
   onProtocolMismatch?(): void;
+  /** Live shell portal root; falls back to document.body until available. */
+  portalRoot?(): HTMLElement | null;
 }
 
 interface TerminalHost {
@@ -60,15 +62,14 @@ interface TerminalHost {
   tooltip: HTMLDivElement;
 }
 
-function tooltipMount(): HTMLElement {
-  const portalHost = document.querySelector<HTMLElement>(
-    '[data-web-shell-shadow-host="portals"]',
-  );
-  const portalRoot =
-    portalHost?.shadowRoot?.querySelector<HTMLElement>(
-      '[data-web-shell-portal-root]',
-    ) ?? document.querySelector<HTMLElement>('[data-web-shell-portal-root]');
-  return portalRoot ?? document.body;
+function sanitizeLinkDestination(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\s]/gu, (char) => {
+    try {
+      return encodeURIComponent(char);
+    } catch {
+      return '\uFFFD';
+    }
+  });
 }
 
 /**
@@ -200,13 +201,15 @@ export class TerminalSurface {
       zIndex: 'calc(var(--web-shell-dialog-backdrop-z-index, 50) + 10)',
       pointerEvents: 'none',
       maxWidth: 'min(28rem, calc(100vw - 1rem))',
+      maxHeight: 'min(12rem, calc(100vh - 2rem))',
+      overflow: 'hidden',
       padding: '0.25rem 0.5rem',
-      borderRadius: '0.25rem',
-      border: '1px solid rgba(128, 128, 128, 0.4)',
-      background: '#1f1f1f',
-      color: '#f5f5f5',
+      borderRadius: 'var(--radius, 0.25rem)',
+      border: '1px solid var(--border, rgba(128, 128, 128, 0.4))',
+      background: 'var(--popover, #1f1f1f)',
+      color: 'var(--popover-foreground, #f5f5f5)',
       fontFamily: 'Menlo, Monaco, "Courier New", monospace',
-      fontSize: '12px',
+      fontSize: 'var(--web-shell-text-xs, 12px)',
       whiteSpace: 'pre-wrap',
       overflowWrap: 'anywhere',
       boxShadow: '0 2px 8px rgba(0, 0, 0, 0.3)',
@@ -219,9 +222,9 @@ export class TerminalSurface {
         hideTooltip();
         return;
       }
-      const mount = tooltipMount();
+      const mount = this.opts.portalRoot?.() ?? document.body;
       if (tooltip.parentElement !== mount) mount.append(tooltip);
-      tooltip.textContent = text;
+      tooltip.textContent = sanitizeLinkDestination(text);
       tooltip.hidden = false;
       tooltip.style.left = '0px';
       tooltip.style.top = '0px';
@@ -261,7 +264,7 @@ export class TerminalSurface {
     term.loadAddon(fit);
     term.parser.registerCsiHandler({ final: 'c' }, () => handlesPrimaryDa);
     term.open(host);
-    tooltipMount().append(tooltip);
+    (this.opts.portalRoot?.() ?? document.body).append(tooltip);
     return { term, fit, host, tooltip };
   }
 

@@ -7,6 +7,98 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 
+describe('sendToSubSession with a Managed target', () => {
+  const feature = 'session_sub_session_send_managed';
+  const request = {
+    prompt: 'look',
+    workspace: ' managed:ws ',
+    managedSubSessionBinding: 'here',
+    targetSessionId: 'kid',
+  };
+  it.each([
+    'managed:',
+    'managed:../docs',
+    'managed:two words',
+    `managed:${'a'.repeat(129)}`,
+  ])('rejects %s before dispatch', async (workspace) => {
+    const fetch = vi.fn();
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    await expect(
+      client.sendToSubSession('parent', { ...request, workspace }),
+    ).rejects.toThrow(TypeError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the instance even after a successful follow-up', async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          features: [feature],
+          managedSubSessionBinding: 'here',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ sessionId: 'kid' }, { status: 202 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          features: [feature],
+          managedSubSessionBinding: 'other',
+        }),
+      );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    expect(client.supportsManagedSubSessionSend).toBe(true);
+    await client.sendToSubSession('parent', request);
+    expect(JSON.parse(String(fetch.mock.calls[1]![1]?.body))).toEqual(request);
+    await expect(client.sendToSubSession('parent', request)).rejects.toThrow(
+      'binding',
+    );
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'http://daemon/capabilities',
+      'http://daemon/session/parent/sub-sessions',
+      'http://daemon/capabilities',
+    ]);
+  });
+  it('rejects old servers despite a positive snapshot and never retries locally', async () => {
+    const fetch = vi.fn(async () =>
+      Response.json({
+        features: [
+          'session_sub_session_send',
+          'session_sub_session_send_daemon',
+        ],
+      }),
+    );
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch,
+      initialCapabilities: {
+        v: 1,
+        mode: 'http-bridge',
+        features: [feature],
+        modelServices: [],
+      },
+    });
+    await expect(
+      client.sendToSubSession('parent', {
+        prompt: 'run',
+        workspace: 'managed:ws',
+      }),
+    ).rejects.toMatchObject({
+      name: 'DaemonCapabilityMissingError',
+      capability: feature,
+    });
+    await expect(
+      client.sendToSubSession('parent', { ...request, daemon: 'peer' }),
+    ).rejects.toThrow(TypeError);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith(
+      'http://daemon/capabilities',
+      expect.anything(),
+    );
+  });
+});
+
 describe('sendToSubSession on a linked daemon', () => {
   const baseUrl = 'http://daemon';
   const feature = 'session_sub_session_send_daemon';

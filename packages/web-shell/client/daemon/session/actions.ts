@@ -145,7 +145,11 @@ import {
 } from '../timing.js';
 import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { createTeamSessionActions } from './actions-team.js';
-import { savedWorkflowNotice, startSavedWorkflow } from './actions-workflow.js';
+import {
+  createWorkflowSaveActions,
+  savedWorkflowNotice,
+  startSavedWorkflow,
+} from './actions-workflow.js';
 import { createSwarmSessionActions } from './actions-swarm.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
@@ -1474,7 +1478,7 @@ export function createDaemonSessionActions({
     return applied;
   }
 
-  return {
+  const actions: DaemonSessionActions = {
     setDaemonActivePrompt(
       active,
       owner = {
@@ -4663,6 +4667,10 @@ export function createDaemonSessionActions({
       }
     },
 
+    ...createWorkflowSaveActions(sessionRef, getConnection, () =>
+      actions.refreshCommands(),
+    ),
+
     async runSavedWorkflow(name, args, budget, expectedSessionId) {
       if (
         expectedSessionId !== undefined &&
@@ -5106,6 +5114,7 @@ export function createDaemonSessionActions({
       }
     },
   };
+  return actions;
 }
 
 function waitForAcceptedPromptCompletion(

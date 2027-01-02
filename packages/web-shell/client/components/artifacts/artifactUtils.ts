@@ -474,12 +474,29 @@ export function normalizePosixPath(value: string): string {
   return isAbsolute ? `/${path}` : path;
 }
 
-function workspaceUsesWindowsPaths(workspaceCwd: string | undefined) {
+export function workspaceUsesWindowsPaths(workspaceCwd: string | undefined) {
   return (
     workspaceCwd !== undefined &&
     workspaceCwd !== '' &&
     !/^\/(?!\/)/.test(workspaceCwd)
   );
+}
+
+export function workspacePathName(
+  value: string,
+  workspaceCwd?: string,
+): string {
+  const windows = workspaceUsesWindowsPaths(workspaceCwd);
+  const normalized =
+    workspaceCwd && windows
+      ? value.replaceAll('\\', '/')
+      : workspaceCwd
+        ? value
+        : /^[a-zA-Z]:[\\/]|^\\\\|^\/\//.test(value)
+          ? normalizePath(value)
+          : value;
+  const parts = normalized.replace(/\/+$/, '').split('/').filter(Boolean);
+  return parts.at(-1) ?? value;
 }
 
 export function stripWorkspacePath(
@@ -709,6 +726,26 @@ export function isWebPreviewSnapshotArtifact(
   artifact: Pick<DaemonSessionArtifact, 'metadata'>,
 ): boolean {
   return artifact.metadata?.['artifactType'] === 'web_preview_snapshot';
+}
+
+export function publishedPreviewUrl(
+  artifact: Pick<
+    DaemonSessionArtifact,
+    'storage' | 'source' | 'toolName' | 'status' | 'kind' | 'url' | 'metadata'
+  >,
+): string | undefined {
+  if (
+    artifact.storage === 'published' &&
+    artifact.source === 'tool' &&
+    artifact.toolName?.toLowerCase() === 'artifact' &&
+    artifact.status === 'available' &&
+    (artifact.kind === 'html' || artifact.kind === 'link') &&
+    !isWebPreviewSnapshotArtifact(artifact) &&
+    artifact.url
+  ) {
+    return artifact.url;
+  }
+  return undefined;
 }
 
 export function isCodeReviewArtifact(
@@ -962,12 +999,11 @@ export async function runArtifactLibrarySessionJump(
   }
 }
 
-export function fileExtensionLabel(value: string): string {
-  const normalized = /^[a-zA-Z]:[\\/]|^\\\\|^\/\//.test(value)
-    ? normalizePath(value)
-    : value;
-  const name =
-    normalized.replace(/\/+$/, '').split('/').filter(Boolean).at(-1) ?? value;
+export function fileExtensionLabel(
+  value: string,
+  workspaceCwd?: string,
+): string {
+  const name = workspacePathName(value, workspaceCwd);
   const extension = name.includes('.')
     ? name.split('.').pop()?.toLowerCase()
     : '';
@@ -1049,4 +1085,20 @@ export function getArtifactPanelTabStops(
       ? element.checkVisibility({ checkVisibilityCSS: true })
       : true,
   );
+}
+
+export function mergePersistedArtifactPanelTabs<T extends { id: string }>(
+  tabs: readonly T[],
+  retainedTabs: readonly T[],
+  previousOrder: readonly T[] = retainedTabs,
+): T[] {
+  const byId = new Map(retainedTabs.map((tab) => [tab.id, tab]));
+  for (const tab of tabs) byId.set(tab.id, tab);
+  const merged = previousOrder.flatMap((tab) => {
+    const current = byId.get(tab.id);
+    if (!current) return [];
+    byId.delete(tab.id);
+    return [current];
+  });
+  return [...merged, ...byId.values()];
 }

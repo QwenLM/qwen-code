@@ -2689,6 +2689,13 @@ export const ZH_TW: Record<string, MessageValue> = {
     '實時頁面：從歷史訊息開啟連結，也會顯示當前內容，不是當時儲存的版本。',
   'webPreview.invalidUrl':
     '請使用獨立開發伺服器的 HTTP/HTTPS 地址，主機名或 IPv4 均可，且不含登入憑證。不能預覽 Web Shell 或 daemon 地址。',
+  'webPreview.reuse': '使用現有空白預覽',
+  'webPreview.new': '新增網頁預覽',
+  'webPreview.services.heading': '開啟目前工作階段中的預覽',
+  'webPreview.services.monitor': '工作輸出',
+  'webPreview.services.published': '已發佈',
+  'webPreview.services.local':
+    'localhost 和 127.0.0.1 指向瀏覽器所在的裝置，而非遠端工作區。',
   'webPreview.inspect': '點選元素',
   'webPreview.inspectHint': '點擊預覽中的任意元素，將其選擇器和 HTML 帶入對話',
   'webPreview.inspectLoopbackOnly':
@@ -7835,6 +7842,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workspaceArtifactLibrary.loadMore': '顯示更多',
   'workspaceArtifactLibrary.refresh': '重新整理',
   'workspaceArtifactLibrary.retry': '重試',
+  'managed.startedBy.loop': '迴圈',
+  'managed.startedBy.automation': '定時任務',
+  'managed.startedBy.monitor': '監控',
+  'managed.startedBy.child_agent': '智慧體結果',
+  'managed.startedBy.workflow': '工作流結果',
+  'managed.startedBy.session_delegation': '委派結果',
+  'managed.startedBy.session_message': '來自其他會話的訊息',
+  'managed.startedBy.pr_event': 'Pull Request 事件',
   'managed.tasks.title': '會話任務',
   'managed.tasks.activeChildren': (v) => `活動子 Agent：${v?.count}`,
   'managed.tasks.awaitingApproval': '等待審批',
@@ -8449,6 +8464,8 @@ export const ZH_TW: Record<string, MessageValue> = {
         'worktreeRestore.runtime': '工作區尚未就緒。請先檢查工作區狀態再重試。',
         'worktreeRestore.unavailable':
           '目前無法復原快照。請重新整理工作階段清單，在原工作區確認快照是否可用。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `可透過輸入框上方的「${v?.action}」按鈕重試。`,
         'worktreeRestore.busy':
           '工作階段忙碌中。請等候目前的操作結束，再重新整理清單。',
         'worktreeRestore.overloaded':

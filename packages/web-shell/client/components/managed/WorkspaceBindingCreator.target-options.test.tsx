@@ -299,3 +299,38 @@ it('does not send non-text input or consume a draft and permits a qualified Work
     ],
   });
 });
+
+it('disables send when no workspace is ready to host a session', async () => {
+  // No defaultWorkspace pre-selects anything, and the requested id is not in
+  // the list, so `selected` falls back to '' and matches no ready item.
+  const noDefault = {
+    ...baseProvider,
+    workspaceBinding: {
+      ...baseProvider.workspaceBinding!,
+      list: vi.fn().mockResolvedValue({
+        data: workspaces,
+        defaultWorkspace: undefined,
+        supported: true,
+        supportsApprovalModeSelection: true,
+      }),
+    },
+  } as unknown as ManagedAgentProvider;
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <WorkspaceBindingCreator
+          provider={noDefault}
+          clientId="client"
+          workspaceId="missing"
+          workspaceRevision={0}
+          onCreated={vi.fn()}
+        />
+      </I18nProvider>,
+    ),
+  );
+  expect(editor.props.submitDisabled).toBe(true);
+  await act(async () => {
+    editor.props.onSubmit('review');
+  });
+  expect(createSession).not.toHaveBeenCalled();
+});

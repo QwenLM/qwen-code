@@ -19,6 +19,7 @@ import { presets } from '../../themes/presets';
 import { getDaemonToken } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { terminalResources } from '../../i18n/terminal-resources';
+import { useWebShellPortalRoot } from '../../portalRoot';
 import { findDaemonAvailability } from '../../daemon/availability.js';
 import { useDaemonAvailabilityController } from '../../daemon/availability-context.js';
 import {
@@ -179,6 +180,9 @@ export function TerminalPanel({
   const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t, language } = useI18n();
+  const portalRoot = useWebShellPortalRoot();
+  const portalRootRef = useRef(portalRoot);
+  portalRootRef.current = portalRoot;
   const availability = useDaemonAvailabilityController();
   const runtime = useTerminalRuntime(enabled);
   const [touch] = useState(isCoarsePointerDevice);
@@ -197,7 +201,10 @@ export function TerminalPanel({
         const target =
           overlay.querySelector<HTMLElement>('textarea') ??
           overlay.querySelector<HTMLElement>(
-            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled])',
+          ) ??
+          overlay.querySelector<HTMLElement>(
+            '[tabindex]:not([tabindex="-1"])',
           ) ??
           (overlay.firstElementChild as HTMLElement | null);
         target?.focus();
@@ -266,6 +273,7 @@ export function TerminalPanel({
       runtime,
       container,
       theme,
+      portalRoot: () => portalRootRef.current,
       translate: () => tRef.current,
       getSocket: () => wsRef.current,
       sendInput: (data) => {

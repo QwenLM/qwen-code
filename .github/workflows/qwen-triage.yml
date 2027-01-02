@@ -1655,6 +1655,23 @@ jobs:
           node -e '
             const crypto = require("node:crypto");
             const fs = require("node:fs");
+            const sanitizeMsg = (s) =>
+              s
+                .replace(/[\x00-\x1f\x7f]+/g, " ")
+                .replace(/%/g, "pct")
+                .replace(/::/g, ": :")
+                .trim()
+                .slice(0, 200);
+            const isValidToken = (s) =>
+              typeof s === "string" && /^[a-z0-9_.-]{1,64}$/i.test(s);
+            const NON_API_CODES = new Set([
+              "hook_blocked",
+              "user_input_not_persisted",
+              "max_turns",
+              "aborted_streaming",
+            ]);
+            const API_ERROR_RE =
+              /\[API Error:|API error|HTTP\s+[45]\d\d|\b(?:429|500|502|503|504)\b|rate[ _-]?limit|concurrency[ _-]?limit|quota|overloaded|model inference|upstream|ECONNRESET|ETIMEDOUT|fetch failed|connection error/i;
             let summary = "";
             let terminalReason = "";
             let errorMessage = "";
@@ -1665,20 +1682,43 @@ jobs:
                   const frame = JSON.parse(line);
                   if (frame.type !== "result") continue;
                   summary = typeof frame.result === "string" ? frame.result : "";
-                  terminalReason =
-                    typeof frame.terminal_reason === "string" &&
-                    /^[a-z0-9_.-]{1,64}$/i.test(frame.terminal_reason)
-                      ? frame.terminal_reason
-                      : "";
-                  errorMessage =
-                    typeof frame.error?.message === "string"
+                  const rawMsg =
+                    typeof frame.error?.message === "string" && frame.error.message.trim()
                       ? frame.error.message
-                          .replace(/[\x00-\x1f\x7f]+/g, " ")
-                          .replace(/%/g, "pct")
-                          .replace(/::/g, ": :")
-                          .trim()
-                          .slice(0, 200)
+                      : Array.isArray(frame.errors)
+                        ? frame.errors.find((e) => typeof e === "string" && e.trim()) ?? ""
+                        : "";
+                  const rawCode =
+                    typeof frame.error_code === "string" || typeof frame.error_code === "number"
+                      ? String(frame.error_code).trim()
                       : "";
+                  const safeCode = isValidToken(rawCode) ? rawCode : "";
+                  if (isValidToken(frame.terminal_reason)) {
+                    terminalReason = frame.terminal_reason;
+                  } else if (frame.is_error === true) {
+                    if (frame.subtype === "error_max_turns") {
+                      terminalReason = "max_turns";
+                    } else if (safeCode && NON_API_CODES.has(safeCode.toLowerCase())) {
+                      terminalReason = safeCode;
+                    } else if (
+                      API_ERROR_RE.test(rawMsg) ||
+                      API_ERROR_RE.test(safeCode) ||
+                      safeCode
+                    ) {
+                      terminalReason = "api_error";
+                    } else if (isValidToken(frame.subtype)) {
+                      terminalReason = frame.subtype;
+                    } else {
+                      terminalReason = "error_during_execution";
+                    }
+                  } else {
+                    terminalReason = "";
+                  }
+                  const combinedMsg =
+                    rawMsg && safeCode && !rawMsg.toLowerCase().includes(safeCode.toLowerCase())
+                      ? `[${safeCode}] ${rawMsg}`
+                      : rawMsg || (frame.is_error === true ? safeCode : "");
+                  errorMessage = combinedMsg ? sanitizeMsg(combinedMsg) : "";
                 } catch {}
               }
             } catch {}

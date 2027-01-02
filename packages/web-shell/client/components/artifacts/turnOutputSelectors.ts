@@ -4,7 +4,7 @@ import type {
   WebShellSessionArtifact,
 } from './session-artifact-contract';
 import type { ACPToolCall, Message } from '../../adapters/types';
-import { parseUnifiedDiff } from '../../utils/unifiedDiff';
+import { buildUnifiedDiff, parseUnifiedDiff } from '../../utils/unifiedDiff';
 import type {
   TurnOutputFileChange,
   TurnOutputScheduledTask,
@@ -13,10 +13,10 @@ import { scheduledTaskRuntimeKey } from '../dialogs/scheduledTasksSchedule';
 import {
   isSamePath,
   isWebPreviewSnapshotArtifact,
-  normalizePath,
-  normalizePosixPath,
   stripWorkspacePath,
+  workspaceUsesWindowsPaths,
 } from './artifactUtils';
+import { workspaceRelativeChangePath } from './workspace-file-changes';
 
 const WORKSPACE_CONTENT_SHA256_METADATA_KEY = 'qwen.workspace.sha256';
 const PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY =
@@ -611,6 +611,10 @@ function collectFileChanges(
   }
 }
 
+function isWriteFileToolName(toolName: string): boolean {
+  return toolName === 'write_file' || toolName === 'write';
+}
+
 function getFileChange(
   tool: ACPToolCall,
   artifactPaths: ReadonlySet<string>,
@@ -618,7 +622,7 @@ function getFileChange(
 ): TurnOutputFileChange | null {
   if (tool.status !== 'completed') return null;
   const toolName = tool.toolName.toLowerCase();
-  if (toolName !== 'write_file' && toolName !== 'edit') return null;
+  if (!isWriteFileToolName(toolName) && toolName !== 'edit') return null;
   const filePath = getToolFilePath(tool);
   if (!filePath) return null;
   const status = inferFileChangeStatus(tool);
@@ -679,8 +683,30 @@ function getStringContentField(
 function inferFileChangeStatus(
   tool: ACPToolCall,
 ): TurnOutputFileChange['status'] {
-  if (tool.toolName.toLowerCase() === 'write_file') return 'created';
+  const toolName = tool.toolName.toLowerCase();
+  if (toolName === 'write_file') return 'created';
   const raw = getRawOutputRecord(tool);
+  if (toolName === 'write') {
+    if (
+      raw?.isNewFile === false ||
+      raw?.type === 'update' ||
+      (typeof raw?.originalContent === 'string' &&
+        raw.originalContent.length > 0) ||
+      (typeof raw?.originalFile === 'string' && raw.originalFile.length > 0)
+    ) {
+      return 'modified';
+    }
+    for (const content of tool.content ?? []) {
+      if (
+        content.type === 'diff' &&
+        typeof content.oldText === 'string' &&
+        content.oldText.length > 0
+      ) {
+        return 'modified';
+      }
+    }
+    return 'created';
+  }
   const output = (getStringField(raw, 'returnDisplay') ?? '').toLowerCase();
   if (
     output.includes('created new file') ||
@@ -732,20 +758,39 @@ function getFileChangeDiffs(tool: ACPToolCall): TurnOutputFileChange['diffs'] {
   const fileDiff = getStringField(raw, 'fileDiff');
   if (fileDiff) return [{ oldText: '', newText: '', fileDiff }];
 
+  const toolName = tool.toolName.toLowerCase();
+  const isWriteTool = isWriteFileToolName(toolName);
   const diffs = [];
   for (const content of tool.content ?? []) {
     if (content.type !== 'diff') continue;
     diffs.push({
       oldText: content.oldText ?? '',
       newText: content.newText ?? '',
+      ...(isWriteTool ? { fullContent: true } : {}),
     });
   }
   if (diffs.length > 0) return diffs;
-  if (tool.toolName.toLowerCase() === 'write_file') {
+  if (isWriteTool) {
     const newText = getStringContentField(tool.args, 'content', 'newText');
     return newText !== undefined
       ? [{ oldText: '', newText, fullContent: true }]
       : [];
+  }
+  if (toolName === 'edit') {
+    const oldText = getStringContentField(tool.args, 'old_string', 'oldString');
+    const newText = getStringContentField(tool.args, 'new_string', 'newString');
+    if (oldText !== undefined || newText !== undefined) {
+      const resolvedOld = oldText ?? '';
+      const resolvedNew = newText ?? '';
+      const fileDiff = buildUnifiedDiff(resolvedOld, resolvedNew);
+      return [
+        {
+          oldText: resolvedOld,
+          newText: resolvedNew,
+          ...(fileDiff ? { fileDiff } : {}),
+        },
+      ];
+    }
   }
   return [];
 }
@@ -889,51 +934,25 @@ function isSameWorkspacePathOrChild(
     return true;
   }
   if (workspaceCwd) {
-    const windows = !/^\/(?!\/)/.test(workspaceCwd);
-    const normalize = windows ? normalizePath : normalizePosixPath;
-    const rootIsUnc =
-      workspaceCwd.startsWith('\\\\') || workspaceCwd.startsWith('//');
-    const foreignAbsolute = (value: string) =>
-      (value.startsWith('/') && !value.startsWith('//')) ||
-      /^[a-zA-Z]:[\\/]/.test(value);
-    if (rootIsUnc && (foreignAbsolute(parent) || foreignAbsolute(child))) {
+    if (isSamePath(workspaceCwd, parent, workspaceCwd)) {
+      return workspaceRelativeChangePath(child, workspaceCwd) !== undefined;
+    }
+    const relativeParent = workspaceRelativeChangePath(parent, workspaceCwd);
+    const relativeChild = workspaceRelativeChangePath(child, workspaceCwd);
+    if (relativeParent === undefined || relativeChild === undefined) {
       return false;
     }
-    const normalizedRoot = normalize(workspaceCwd);
-    const normalizedParentFull = normalize(parent);
-    const normalizedChildFull = normalize(child);
-    const sameRoot = windows
-      ? normalizedParentFull.toLowerCase() === normalizedRoot.toLowerCase()
-      : normalizedParentFull === normalizedRoot;
-    if (sameRoot) {
-      if (!normalizedChildFull) return false;
-      const childAbsolute = windows
-        ? normalizedChildFull.startsWith('/') ||
-          /^[a-zA-Z]:\//.test(normalizedChildFull)
-        : normalizedChildFull.startsWith('/');
-      if (!childAbsolute) {
-        return (
-          normalizedChildFull !== '..' && !normalizedChildFull.startsWith('../')
-        );
-      }
-      const prefix = normalizedRoot.endsWith('/')
-        ? normalizedRoot
-        : `${normalizedRoot}/`;
-      return windows
-        ? normalizedChildFull.toLowerCase().startsWith(prefix.toLowerCase())
-        : normalizedChildFull.startsWith(prefix);
-    }
+    const windows = workspaceUsesWindowsPaths(workspaceCwd);
+    const parentPrefix = windows
+      ? relativeParent.toLowerCase()
+      : relativeParent;
+    const normalizedChild = windows
+      ? relativeChild.toLowerCase()
+      : relativeChild;
+    return normalizedChild.startsWith(`${parentPrefix}/`);
   }
-  const normalizedParent = stripWorkspacePath(parent, workspaceCwd);
-  const normalizedChild = stripWorkspacePath(child, workspaceCwd);
+  const normalizedParent = stripWorkspacePath(parent);
+  const normalizedChild = stripWorkspacePath(child);
   if (!normalizedParent) return false;
-  const windows =
-    workspaceCwd !== undefined &&
-    workspaceCwd !== '' &&
-    !/^\/(?!\/)/.test(workspaceCwd);
-  return windows
-    ? normalizedChild
-        .toLowerCase()
-        .startsWith(`${normalizedParent.toLowerCase()}/`)
-    : normalizedChild.startsWith(`${normalizedParent}/`);
+  return normalizedChild.startsWith(`${normalizedParent}/`);
 }

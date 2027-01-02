@@ -20,6 +20,7 @@ function connection(sessionId: string): DaemonConnectionState {
       sessionId,
       availableCommands: [],
       availableSkills: [],
+      workflowsEnabled: true,
       savedWorkflows: [{ name: 'audit', source: 'project' }],
       workflowToolFeatures: {
         sourceRef: true,
@@ -31,6 +32,62 @@ function connection(sessionId: string): DaemonConnectionState {
     },
   };
 }
+
+it('only sends script copies to the advertising session', async () => {
+  const session = createMockSession('a');
+  const current = connection('a');
+  const { actions, replaceConnection } = createActionsHarness({
+    session,
+    connection: current,
+  });
+  const save = (id: string) => actions.saveWorkflowCopy('copy', 'return 2', id);
+  await expect(save('a')).resolves.toEqual({ changed: false, notSent: true });
+  current.supportedCommands!.workflowToolFeatures!.saveCopy = true;
+  replaceConnection({ ...current, status: 'disconnected' });
+  await expect(save('a')).resolves.toEqual({ changed: false, notSent: true });
+  replaceConnection(current);
+  await expect(save('b')).resolves.toEqual({ changed: false, notSent: true });
+  expect(session.controlWorkflowTask).not.toHaveBeenCalled();
+  session.controlWorkflowTask.mockResolvedValueOnce({
+    changed: false,
+    exists: true,
+  });
+  await expect(save('a')).resolves.toEqual({ changed: false, exists: true });
+  session.controlWorkflowTask.mockResolvedValue({ changed: true });
+  await expect(save('a')).resolves.toEqual({ changed: true });
+  expect(session.supportedCommands).toHaveBeenCalledOnce();
+  expect(session.controlWorkflowTask).toHaveBeenCalledWith(
+    'copy',
+    'save-copy',
+    { script: 'return 2' },
+  );
+});
+
+it('drops both save responses after switching sessions', async () => {
+  const session = createMockSession('a');
+  const current = connection('a');
+  const commands = current.supportedCommands!;
+  commands.workflowsEnabled = true;
+  commands.workflowToolFeatures!.saveCopy = true;
+  commands.workflowToolFeatures!.captureRun = true;
+  const { actions, sessionRef } = createActionsHarness({
+    session,
+    connection: current,
+  });
+  session.controlWorkflowTask.mockResolvedValue({ changed: true });
+  const copy = actions.saveWorkflowCopy('copy', 'return 2', 'a');
+  const capture = actions.captureWorkflow('a', 'wf_abc', {
+    name: 'report',
+    digest: 'abcd',
+  });
+  const next = createMockSession('b');
+  sessionRef.current = next as unknown as typeof sessionRef.current;
+  await expect(copy).resolves.toEqual({ changed: false });
+  await expect(capture).resolves.toEqual({ changed: false });
+  expect(session.controlWorkflowTask).toHaveBeenCalledTimes(2);
+  expect(next.supportedCommands).not.toHaveBeenCalled();
+  expect(next.controlWorkflowTask).not.toHaveBeenCalled();
+});
 
 it.each(['pause', 'resume', 'retry', 'rerun', 'delete-history'] as const)(
   'does not send %s for a different session',

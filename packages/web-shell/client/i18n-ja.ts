@@ -2924,6 +2924,13 @@ ${v.url}`
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'webPreview.reuse': '空のプレビューを再利用',
+        'webPreview.new': '新しい Web プレビュー',
+        'webPreview.services.heading': 'このセッションのプレビューを開く',
+        'webPreview.services.monitor': 'タスク出力',
+        'webPreview.services.published': '公開済み',
+        'webPreview.services.local':
+          'localhost と 127.0.0.1 はこのブラウザの端末を指し、リモートワークスペースではありません。',
         'webPreview.inspect': '要素を選択',
         'webPreview.inspectHint':
           'プレビュー内の任意の要素をクリックすると、そのセレクターと HTML をチャットに送信します',
@@ -6659,6 +6666,8 @@ ${v?.facts ?? ''}`,
           'ワークスペースの準備ができていません。再試行の前に状態を確認してください。',
         'worktreeRestore.unavailable':
           'スナップショットを復元できません。一覧を更新し、元のワークスペースで利用可能か確認してください。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `入力欄の上にある「${v?.action}」ボタンで再試行できます。`,
         'worktreeRestore.busy':
           'セッションは使用中です。処理が終わってから一覧を更新してください。',
         'worktreeRestore.overloaded':

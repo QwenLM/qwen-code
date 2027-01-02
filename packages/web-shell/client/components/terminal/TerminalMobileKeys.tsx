@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import { Button } from '../ui/button';
 
@@ -18,15 +18,21 @@ export function TerminalMobileKeys({
   disabled: boolean;
 }) {
   const [ctrl, setCtrl] = useState(false);
+  const ctrlButton = useRef<HTMLButtonElement>(null);
+  const lettersRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => setCtrl(false), [term, disabled]);
 
   function send(data: string) {
     if (disabled) return;
-    setCtrl(false);
     const hasSelection = term.hasSelection();
+    const keepFocus =
+      hasSelection &&
+      lettersRef.current?.contains(document.activeElement) === true;
+    setCtrl(false);
     // User input would clear the selection; only suppress it while selected.
     term.input(data, !hasSelection);
     if (!hasSelection) term.focus();
+    else if (keepFocus) ctrlButton.current?.focus();
   }
 
   function key(label: string, data: string | (() => string)) {
@@ -51,6 +57,7 @@ export function TerminalMobileKeys({
       onMouseDown={(event) => event.preventDefault()}
     >
       <Button
+        ref={ctrlButton}
         variant={ctrl ? 'default' : 'outline'}
         className="h-[44px] min-w-[44px] px-1"
         aria-label="Ctrl"
@@ -61,7 +68,10 @@ export function TerminalMobileKeys({
         Ctrl
       </Button>
       {ctrl ? (
-        <div className="grid min-w-0 flex-1 grid-cols-[repeat(auto-fill,minmax(44px,1fr))] gap-px">
+        <div
+          ref={lettersRef}
+          className="grid min-w-0 flex-1 grid-cols-[repeat(auto-fill,minmax(44px,1fr))] gap-px"
+        >
           {Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (letter, index) =>
             key(letter, String.fromCharCode(index + 1)),
           )}

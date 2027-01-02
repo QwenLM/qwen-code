@@ -23,6 +23,7 @@ export function useArtifactPanelClose({
   resetEmptyPanel,
   setKeepEmptyOpen,
   cancelJump,
+  onCloseTabs,
   hydrateAttachment,
   hydratePending,
   hydrateReview,
@@ -36,6 +37,7 @@ export function useArtifactPanelClose({
   resetEmptyPanel: () => void;
   setKeepEmptyOpen: (open: boolean) => void;
   cancelJump: () => void;
+  onCloseTabs?: (tabIds: ReadonlySet<string>) => void;
   hydrateAttachment: (
     tab: ArtifactPanelTab | undefined,
   ) => void | Promise<void>;
@@ -68,6 +70,7 @@ export function useArtifactPanelClose({
           releaseTerminal(tab.id);
         }
       }
+      onCloseTabs?.(tabIds);
       const nextTabs = tabs.filter((tab) => !tabIds.has(tab.id));
       if (nextTabs.length === tabs.length) continue;
       changed = true;
