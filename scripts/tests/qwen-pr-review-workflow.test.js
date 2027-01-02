@@ -8835,7 +8835,10 @@ describe('review supersede salvage (#10110)', () => {
       '/usr/sbin/runuser -u review-agent -- /bin/rm -rf -- "$COMPOSED_ARTIFACT"',
     );
     const cli = readFileSync('packages/cli/src/commands/review/run.ts', 'utf8');
-    expect(cli).toContain('`qwen-review-pr-${cls.number}-composed.json`');
+    expect(cli).toContain('`qwen-review-${tmpTargetFor(cls)}-composed.json`');
+    expect(cli).toMatch(
+      /function tmpTargetFor\([^}]+case 'pr':\s*return `pr-\$\{cls\.number\}`;/,
+    );
   });
 
   it('captures every pinned utility before the agent-writable prepend', () => {

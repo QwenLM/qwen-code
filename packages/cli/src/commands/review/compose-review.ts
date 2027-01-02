@@ -24,7 +24,7 @@ import type { CommandModule } from 'yargs';
 import { certifierMatchesRound, roundModelIdFrom } from './lib/round-model.js';
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { tmpFile } from './lib/paths.js';
+import { fileTmpTarget, tmpFile } from './lib/paths.js';
 import { dirname, join } from 'node:path';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import { getCliVersion } from '../../utils/version.js';
@@ -233,7 +233,7 @@ const BODY_SAFETY_MARGIN = 512;
  */
 interface StopSnapshot {
   reason: string | null;
-  target: string | null;
+  sidecarPath: string | null;
   cachePath: string | null;
   /**
    * The scope-emptied split key the capture published — the paths whose
@@ -251,7 +251,7 @@ interface StopSnapshot {
 function readStopSnapshot(planPath: string | undefined): StopSnapshot {
   const empty: StopSnapshot = {
     reason: null,
-    target: null,
+    sidecarPath: null,
     cachePath: null,
     supersededPaths: [],
     cache: { kind: 'no-path' },
@@ -260,6 +260,7 @@ function readStopSnapshot(planPath: string | undefined): StopSnapshot {
   let plan: {
     nothingToReview?: unknown;
     target?: unknown;
+    tmpTarget?: unknown;
     cachePath?: unknown;
     incremental?: { scope?: { supersededPaths?: unknown } };
   };
@@ -279,6 +280,12 @@ function readStopSnapshot(planPath: string | undefined): StopSnapshot {
       : null;
   const target =
     typeof plan.target === 'string' && plan.target !== '' ? plan.target : null;
+  // Never use a plan-supplied path or fall back to a different family.
+  const file = plan.tmpTarget !== undefined;
+  const sidecarPath =
+    target !== null && (!file || plan.tmpTarget === fileTmpTarget(target))
+      ? tmpFile(target, 'stop.json', file)
+      : null;
   const cachePath =
     typeof plan.cachePath === 'string' && plan.cachePath !== ''
       ? plan.cachePath
@@ -301,7 +308,7 @@ function readStopSnapshot(planPath: string | undefined): StopSnapshot {
           : { kind: 'unreadable' };
     }
   }
-  return { reason, target, cachePath, supersededPaths, cache };
+  return { reason, sidecarPath, cachePath, supersededPaths, cache };
 }
 
 /**
@@ -376,7 +383,7 @@ function stopSidecarFenceRefusal(
   const runIdRaw = (env ?? process.env)['QWEN_REVIEW_RUN_ID'];
   const runId =
     typeof runIdRaw === 'string' && runIdRaw !== '' ? runIdRaw : null;
-  if (snap.target === null) {
+  if (snap.sidecarPath === null) {
     return (
       'the plan carries no usable target — the sidecar the capture ' +
       'stamped for this re-rule cannot be located.'
@@ -397,9 +404,7 @@ function stopSidecarFenceRefusal(
     supersededPaths?: unknown;
   };
   try {
-    const parsed: unknown = JSON.parse(
-      readFileSync(tmpFile(snap.target, 'stop.json'), 'utf8'),
-    );
+    const parsed: unknown = JSON.parse(readFileSync(snap.sidecarPath, 'utf8'));
     // `JSON.parse('null')` succeeds — a null or non-object sidecar must be
     // the designed refusal, never a bare TypeError off a property read.
     if (typeof parsed !== 'object' || parsed === null) return noSidecar;
@@ -5385,10 +5390,10 @@ function composeReviewBody(
   let unvouchedReAssertions = 0;
   let unvouchedTaggedReAssertions = 0;
   let unvouchedRelocatedDeterministic = 0;
-  // The granted plan's own target, kept for the post-bind sidecar consume —
+  // The granted plan's fenced path, kept for the post-bind sidecar consume —
   // re-reading the plan there would be the second read the snapshot
   // doctrine exists to avoid.
-  let grantedStopTarget: string | null = null;
+  let grantedStopPath: string | null = null;
   const stopReRuleGranted = (() => {
     // Model-written state: the declared type promises an object, the file
     // on disk can hand anything — a `null` here must be the designed
@@ -5560,7 +5565,7 @@ function composeReviewBody(
         }
       }
     }
-    grantedStopTarget = snap.target;
+    grantedStopPath = snap.sidecarPath;
     // The body↔disposition cross-check is NOT here: it runs below, over the
     // final local body set. Relocation pushes entries after this point and
     // ingest transforms them, so a check over the raw input missed both.
@@ -5717,10 +5722,10 @@ function composeReviewBody(
     const grantRunId = (input.env ?? process.env)['QWEN_REVIEW_RUN_ID'];
     if (
       (typeof grantRunId !== 'string' || grantRunId === '') &&
-      grantedStopTarget !== null
+      grantedStopPath !== null
     ) {
       try {
-        unlinkSync(tmpFile(grantedStopTarget, 'stop.json'));
+        unlinkSync(grantedStopPath);
       } catch {
         // already gone
       }

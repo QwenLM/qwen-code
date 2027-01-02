@@ -101,7 +101,8 @@ describe('run pins match the bundled skill templates', () => {
 
     const template = (m as RegExpExecArray)[1];
     for (const { cls, token } of Object.values(TARGETS)) {
-      expect(composedNameFor(cls)).toBe(template.replace('{target}', token));
+      const tmp = cls.kind === 'file' ? `+${token}+` : token;
+      expect(composedNameFor(cls)).toBe(template.replace('{target}', tmp));
     }
   });
 

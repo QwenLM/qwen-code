@@ -37,7 +37,12 @@ import {
   writeStdoutLine,
   writeStderrLineSafe,
 } from '../../utils/stdioHelpers.js';
-import { REVIEW_TMP_DIR, REVIEWS_DIR, repoRelativeOf } from './lib/paths.js';
+import {
+  fileTmpTarget,
+  REVIEW_TMP_DIR,
+  REVIEWS_DIR,
+  repoRelativeOf,
+} from './lib/paths.js';
 import { safeTarget } from '../../utils/paths.js';
 import { gitOpt } from './lib/git.js';
 import { EFFORT_LEVELS, parseReviewArgs } from './parse-args.js';
@@ -152,12 +157,12 @@ export function classifyRunTarget(target?: string): RunTargetClass {
     return { kind: 'pr', number: String(t.number) };
   }
   if (t.type === 'file') {
-    // The skill's `{target}` token for a file review is the file's
+    // The saved report token for a file review is the file's
     // repo-relative path put through `safeTarget` — the same normalization
     // the CLI applies when it derives filenames — so that is the identity
     // the child's artifact names carry. It used to be the BASENAME, and the
     // two diverge for every file in a subdirectory: the child would write
-    // `qwen-review-src_index.ts-composed.json` while the parent polled
+    // `qwen-review-+src_index.ts+-composed.json` while the parent polled
     // `qwen-review-index.ts-composed.json`, never matched, and reported "no
     // composed verdict was produced" over a review that had already run (and
     // with `--comment`, already posted). Trailing slashes are stripped
@@ -190,39 +195,12 @@ export function classifyRunTarget(target?: string): RunTargetClass {
 const escapeRe = (s: string): string =>
   s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/**
- * The one composed-verdict filename this run's target class produces, per
- * the skill's literal `--out .qwen/tmp/qwen-review-{target}-composed.json`
- * template: `pr-<n>` for a PR, the file's basename for a file review, the
- * fixed token `local` for a bare run. Exact names, not shape heuristics —
- * a name-shape pin (`(?!pr-\d+-)…`) rejected a file run's OWN artifact
- * whenever the reviewed file was named `pr-<digits>-…`, and conversely let
- * a PR pin claim that file run's artifact. Two concurrent `review run`s
- * share `.qwen/tmp`, and the pre-pin newest-composed scan captured the
- * OTHER run's verdict the moment it appeared (measured: two of three
- * parallel PR reviews republished a neighbour's `composedPath`).
- *
- * Known residual races, accepted — the pin separates composed FILENAMES,
- * which is as much identity as the child's naming carries; do not diagnose
- * any of these as a pin failure:
- *
- *  - same target twice (two bare runs, or the same PR twice) — the same
- *    filename, so whichever child composes last wins for both parents;
- *  - two FILE targets with different paths but one basename (a monorepo's
- *    two `index.ts`) — the child names by basename, so their filenames
- *    collide the same way;
- *  - a FILE target whose basename is literally `local` or `pr-<digits>` —
- *    its filename is byte-identical to the local/PR pin.
- *
- * Only a per-run nonce in the child's artifact names could key these
- * apart, and the bundled skill, not this command, would have to mint it.
- */
 /** The stop sidecar's exact filename for a target class. */
 function stopNameFor(cls: RunTargetClass): string {
   // The capture's sidecar, not the plan: `--out` is the orchestrator's to
   // choose, so the plan has no name the parent can predict. This one is
   // derived from the same target the parent derives.
-  return `qwen-review-${planStemFor(cls)}-stop.json`;
+  return `qwen-review-${tmpTargetFor(cls)}-stop.json`;
 }
 
 /** The stop sidecar's verdict-bearing shape. */
@@ -280,13 +258,13 @@ function nothingToReviewFrom(
   return readStopSidecar(found.path, runId);
 }
 
-/** The `<target>` slot in the plan's filename, per target class. */
-function planStemFor(cls: RunTargetClass): string {
+/** The temporary filename token, independent of the saved report stem. */
+function tmpTargetFor(cls: RunTargetClass): string {
   switch (cls.kind) {
     case 'pr':
       return `pr-${cls.number}`;
     case 'file':
-      return cls.base;
+      return fileTmpTarget(cls.base);
     case 'local':
     default:
       return 'local';
@@ -294,15 +272,7 @@ function planStemFor(cls: RunTargetClass): string {
 }
 
 export function composedNameFor(cls: RunTargetClass): string {
-  switch (cls.kind) {
-    case 'pr':
-      return `qwen-review-pr-${cls.number}-composed.json`;
-    case 'file':
-      return `qwen-review-${cls.base}-composed.json`;
-    case 'local':
-    default:
-      return 'qwen-review-local-composed.json';
-  }
+  return `qwen-review-${tmpTargetFor(cls)}-composed.json`;
 }
 
 export function composedPatternFor(cls: RunTargetClass): RegExp {

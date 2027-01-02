@@ -250,7 +250,6 @@ vi.mock(
       REVIEW_TMP_DIR: '/repo/.qwen/tmp',
       tmpFile: (target: string, suffix: string) =>
         `/repo/.qwen/tmp/qwen-review-${target}-${suffix}`,
-      tmpPrefix: (target: string) => `qwen-review-${target}-`,
     };
   },
 );
@@ -360,12 +359,20 @@ describe('runCleanup', () => {
     }
   });
 
-  it('refuses the bare `pr` target — its prefix engulfs every PR family', () => {
-    // R20-4 follow-up: `tmpPrefix('pr')` is `qwen-review-pr-`, a strict
-    // prefix of EVERY PR round's family, and the lease guard lives inside
-    // the `pr-<n>` branch a bare `pr` never enters — one `cleanup pr` swept
-    // every PR's artifacts at once, unguarded. A repo-root file literally
-    // named `pr` derives exactly this token.
+  it('refuses a PR alias before an unguarded sweep', () => {
+    mocks.existsSync.mockReturnValue(true);
+    mocks.readdirSync.mockReturnValue([
+      'qwen-review-pr-42-diff.txt',
+      'qwen-review-+pr-42+-diff.txt',
+    ]);
+    runCleanup('./pr-42');
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    expect(mocks.rmSync).not.toHaveBeenCalled();
+    expect(mocks.clearReviewWorktreeLease).not.toHaveBeenCalled();
+  });
+
+  it('still refuses the ambiguous bare `pr` target', () => {
     runCleanup('pr');
     expect(process.exitCode).toBe(1);
     process.exitCode = 0;
@@ -2160,12 +2167,7 @@ describe('runCleanup', () => {
     expect(hostSide).toEqual([]);
   });
 
-  it('never sweeps lease files, even for a target whose name collides with the lease prefix (#9205)', () => {
-    // `safeTarget` flattens `lease` (and `./lease`) to `lease`, so a
-    // file-review target with that name sweeps with a prefix that IS the
-    // lease prefix: unguarded, the rmSync below deletes every live PR lease
-    // — including another session's — and defeats the lock this PR adds.
-    // Lease removal belongs to `clearReviewWorktreeLease` alone.
+  it('never sweeps lease files for a file named lease (#9205)', () => {
     mocks.execFileSync.mockReturnValue(Buffer.from(''));
     mocks.existsSync.mockReturnValue(true);
     mocks.readdirSync.mockReturnValue(['qwen-review-lease-pr-123.json']);
@@ -2181,22 +2183,17 @@ describe('runCleanup', () => {
     ).not.toContain('qwen-review-lease-pr-123.json');
   });
 
-  it('sweeps the side files of a lease-named target that share the lease prefix', () => {
-    // The guard keys on the real lease shape, not the bare prefix: a
-    // file-review target named `lease` flattens to exactly the lease prefix,
-    // so keying on the prefix alone skips its OWN side files and nothing else
-    // ever removes them (`clearReviewWorktreeLease` no-ops off `pr-\d+`) —
-    // permanent residue. Only files shaped `…-pr-<n>.json` are real leases.
+  it('cleans a file named lease without removing a PR lease', () => {
     mocks.execFileSync.mockReturnValue(Buffer.from(''));
     mocks.existsSync.mockReturnValue(true);
     mocks.readdirSync.mockReturnValue([
-      'qwen-review-lease-diff.txt',
+      'qwen-review-+lease+-diff.txt',
       'qwen-review-lease-pr-999.json',
     ]);
 
     runCleanup('lease');
 
-    const sideFile = join('/repo/.qwen/tmp', 'qwen-review-lease-diff.txt');
+    const sideFile = join('/repo/.qwen/tmp', 'qwen-review-+lease+-diff.txt');
     expect(mocks.rmSync).toHaveBeenCalledWith(sideFile, {
       recursive: true,
       force: true,
@@ -2204,6 +2201,41 @@ describe('runCleanup', () => {
     // A live foreign lease survives the very same sweep.
     expect(mocks.rmSync).not.toHaveBeenCalledWith(
       join('/repo/.qwen/tmp', 'qwen-review-lease-pr-999.json'),
+      expect.anything(),
+    );
+  });
+
+  it.each(['src_foo', 'local', 'pr', 'pr-42'])(
+    'sweeps only FILE %s',
+    (token) => {
+      const own = 'qwen-review-+' + token + '+-body-27.md';
+      mocks.existsSync.mockReturnValue(true);
+      mocks.readdirSync.mockReturnValue([
+        own,
+        'qwen-review-+' + token + '-bar+-diff.txt',
+        'qwen-review-' + token + '-stop.json',
+        'qwen-review-' + token + '-bar-diff.txt',
+      ]);
+      runCleanup(token, true);
+      expect(mocks.clearReviewWorktreeLease).not.toHaveBeenCalled();
+      expect(mocks.rmSync).toHaveBeenCalledTimes(1);
+      expect(mocks.rmSync).toHaveBeenCalledWith(
+        join('/repo/.qwen/tmp', own),
+        expect.anything(),
+      );
+    },
+  );
+
+  it('treats plus signs in a raw filename as data', () => {
+    mocks.existsSync.mockReturnValue(true);
+    mocks.readdirSync.mockReturnValue([
+      'qwen-review-+foo+-diff.txt',
+      'qwen-review-+foo_+-diff.txt',
+    ]);
+    runCleanup('+foo+');
+    expect(mocks.rmSync).toHaveBeenCalledTimes(1);
+    expect(mocks.rmSync).toHaveBeenCalledWith(
+      join('/repo/.qwen/tmp', 'qwen-review-+foo_+-diff.txt'),
       expect.anything(),
     );
   });

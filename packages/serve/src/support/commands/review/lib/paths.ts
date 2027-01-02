@@ -452,13 +452,23 @@ export function reviewBranch(prNumber: string | number): string {
  * not `/tmp` — using the project-local dir avoids that mismatch entirely)
  * and so they're scoped to the project rather than the user's whole machine.
  */
-export function tmpFile(target: string, suffix: string): string {
-  return join(REVIEW_TMP_DIR, `qwen-review-${safeTarget(target)}-${suffix}`);
+export function tmpFile(target: string, suffix: string, file = false): string {
+  return join(REVIEW_TMP_DIR, `${tmpPrefix(target, file)}${suffix}`);
+}
+
+// Neither ordinary tokens nor capped tokens (which contain ~) contain +.
+// The first + separates files from PR/local, the last closes the token.
+export function fileTmpTarget(token: string): string {
+  return `+${safeTarget(token)}+`;
 }
 
 /** Filename prefix used by `tmpFile`; useful for cleanup globbing. */
-export function tmpPrefix(target: string): string {
-  return `qwen-review-${safeTarget(target)}-`;
+export function tmpPrefix(target: string, file = false): string {
+  const token = safeTarget(target);
+  if (!file && (token === 'local' || /^pr-\d+$/.test(token))) {
+    return `qwen-review-${token}-`;
+  }
+  return `qwen-review-${fileTmpTarget(token)}-`;
 }
 
 /**

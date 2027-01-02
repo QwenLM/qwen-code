@@ -65,6 +65,7 @@ import {
 import { safeTarget } from '../../utils/paths.js';
 
 interface CleanupArgs {
+  file?: boolean;
   target: string;
 }
 
@@ -1061,7 +1062,7 @@ function pruneWorktrees(): string | null {
   return null;
 }
 
-export function runCleanup(target: string): void {
+export function runCleanup(target: string, fileReview = false): void {
   // --- Orphaned capture servers (capture-tui) ---------------------------
   // Host-wide and target-agnostic, run BEFORE the lease gate: a SIGKILL'd
   // or OOM'd harness — the shape this sweep exists for — leaves BOTH the
@@ -1084,18 +1085,19 @@ export function runCleanup(target: string): void {
   // the whole of its bounded window.
   const { failed: sweepFailed } = reapOrphanedCaptureServers();
 
-  // A bare `pr` target's sweep prefix (`qwen-review-pr-`) is a strict prefix
-  // of EVERY PR family, and the lease guard lives inside the `pr-<n>` branch
-  // below — which a bare `pr` never enters — so one `cleanup pr` deleted
-  // every PR round's artifacts at once, unguarded (R20-4 follow-up: a
-  // repo-root file literally named `pr` derives exactly this token). Refused
-  // outright: no target legitimately owns that family prefix.
-  if (safeTarget(target) === 'pr') {
+  // Keep rejecting the ambiguous legacy token. A file named pr uses --file.
+  const token = safeTarget(target);
+  // A PR alias must not reach the PR sweep without the exact-name lease gate.
+  if (!fileReview && token !== target && /^pr-\d+$/.test(token)) {
     writeStderrLine(
-      `Refusing to clean target "pr": its sweep prefix would match every ` +
-        `PR review's artifacts (qwen-review-pr-<n>-*), and PR leases are ` +
-        `checked per-number. For a file review of a path named "pr", remove ` +
-        `only the plan you wrote and its -prompts directory.`,
+      `Refusing ambiguous target. Use ${token} for the PR or --file for a file.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  if (!fileReview && token === 'pr') {
+    writeStderrLine(
+      'Refusing to clean target "pr": use pr-<n> for a PR or --file for a file.',
     );
     process.exitCode = 1;
     return;
@@ -1149,7 +1151,7 @@ export function runCleanup(target: string): void {
   let failedDestruction = false;
 
   // --- Worktree + branch (only for PR targets) -------------------------
-  const prMatch = /^pr-(\d+)$/.exec(target);
+  const prMatch = fileReview ? null : /^pr-(\d+)$/.exec(target);
   if (prMatch) {
     const prNumber = prMatch[1];
 
@@ -1401,7 +1403,7 @@ export function runCleanup(target: string): void {
   }
 
   // --- Per-target side files (under .qwen/tmp/) -------------------------
-  const prefix = tmpPrefix(target);
+  const prefix = tmpPrefix(target, fileReview);
   let tmpEntries: string[] = [];
   try {
     tmpEntries = existsSync(REVIEW_TMP_DIR) ? readdirSync(REVIEW_TMP_DIR) : [];
@@ -1458,11 +1460,7 @@ export function runCleanup(target: string): void {
   }
 
   for (const file of tmpEntries) {
-    // The lease doubles as the review's lock (#9205), so live PR leases must
-    // not be swept. Skip only the real lease shape (…-pr-<n>.json), not the
-    // bare prefix: a file-review target named "lease" flattens to this same
-    // prefix, and its OWN side files still need removal — nothing else removes
-    // them. Lease removal itself belongs to clearReviewWorktreeLease below.
+    // No current prefix reaches a lease. Keep this guard for future families.
     if (isReviewLeaseFile(file)) {
       continue;
     }
@@ -1519,7 +1517,7 @@ export function runCleanup(target: string): void {
     }
   }
 
-  if (!failedDestruction) {
+  if (!fileReview && !failedDestruction) {
     clearReviewWorktreeLease(repositoryRoot, target);
   }
 
@@ -1566,13 +1564,20 @@ export const cleanupCommand: CommandModule = {
   describe:
     'Post-review cleanup: remove worktree, branch ref, and per-target temp files',
   builder: (yargs) =>
-    yargs.positional('target', {
-      type: 'string',
-      demandOption: true,
-      describe:
-        'Review target — "pr-<n>" for a PR review, "local" for an uncommitted review, or a filename for a file review',
-    }),
+    yargs
+      .positional('target', {
+        type: 'string',
+        demandOption: true,
+        describe:
+          'Review target — "pr-<n>" for a PR review, "local" for an uncommitted review, or the capture plan’s target with --file for a file review',
+      })
+      .option('file', {
+        type: 'boolean',
+        describe:
+          'Clean only file-review artifacts, even for a file named local or pr-<n>',
+      }),
   handler: (argv) => {
-    runCleanup((argv as unknown as CleanupArgs).target);
+    const { target, file } = argv as unknown as CleanupArgs;
+    runCleanup(target, file);
   },
 };

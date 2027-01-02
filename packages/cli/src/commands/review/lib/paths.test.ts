@@ -31,6 +31,7 @@ import {
   inertPath,
   lastReviewEffortPath,
   tmpFile,
+  tmpPrefix,
   probeWorktreePath,
   scratchLabel,
   scratchWorktreePath,
@@ -199,6 +200,46 @@ describe('tmpFile — target is a single safe component', () => {
     );
   });
 
+  it.each(['./local', '_local', './pr-42', '_pr-42'])(
+    'normalizes %s before selecting a family',
+    (alias) => {
+      const token = alias.endsWith('local') ? 'local' : 'pr-42';
+      expect(tmpPrefix(alias)).toBe('qwen-review-' + token + '-');
+      expect(tmpPrefix(alias, true)).toBe('qwen-review-+' + token + '+-');
+    },
+  );
+
+  it('keeps the lease mirror outside all sweep families', () => {
+    for (const target of [
+      'lease',
+      './lease',
+      'lease-pr',
+      'lease-pr-42',
+      'pr-42',
+      'local',
+    ]) {
+      for (const file of [true, false]) {
+        expect(
+          'qwen-review-lease-pr-42.json'.startsWith(tmpPrefix(target, file)),
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('separates dash siblings and the 55-character head of a capped token', () => {
+    const head = 'a'.repeat(55);
+    for (const [a, b] of [
+      ['src/foo', 'src/foo-bar'],
+      ['local', 'local-lib'],
+      ['pr-42', 'pr-42-notes'],
+      [head, head + 'b'.repeat(10)],
+    ]) {
+      expect(basename(tmpFile(b, 'stop.json')).startsWith(tmpPrefix(a))).toBe(
+        false,
+      );
+    }
+  });
+
   it('flattens a file-path target so its parent is not a missing directory', () => {
     // `src/foo.ts` used to make `.qwen/tmp/qwen-review-src/foo.ts-diff.txt`, whose
     // `src/` parent nobody created — ENOENT.
@@ -207,7 +248,7 @@ describe('tmpFile — target is a single safe component', () => {
     expect(dirname(p)).toBe(join('.qwen', 'tmp'));
     // The separator is flattened to an underscore, so the target survives as a
     // single component directly under the temp dir.
-    expect(basename(p)).toBe('qwen-review-src_foo.ts-diff.txt');
+    expect(basename(p)).toBe('qwen-review-+src_foo.ts+-diff.txt');
   });
 
   it('refuses to escape the temp dir with a crafted target', () => {
@@ -215,7 +256,7 @@ describe('tmpFile — target is a single safe component', () => {
     expect(dirname(p)).toBe(join('.qwen', 'tmp'));
     expect(p).not.toContain('..');
     // The dot-segment traversal is stripped to a plain component, not nested.
-    expect(basename(p)).toBe('qwen-review-evil-diff.txt');
+    expect(basename(p)).toBe('qwen-review-+evil+-diff.txt');
   });
 });
 

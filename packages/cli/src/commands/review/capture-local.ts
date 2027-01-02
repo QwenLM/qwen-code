@@ -38,6 +38,7 @@ import {
   assertWritableOutPath,
   commandPrefixed,
   ensureReviewTmpDir,
+  fileTmpTarget,
   repoRelativeOf,
   REVIEW_CACHE_DIR,
   tmpFile,
@@ -97,13 +98,10 @@ interface CaptureLocalArgs {
 }
 
 type CaptureLocalResult = PlanReport & {
-  /**
-   * The review's target token, as the CLI derived it — the stem every other
-   * artifact of this round must carry. Read it; do not recompute it. The
-   * plan's own `--out` is the one name the caller may choose freely, because
-   * the caller both writes and reads that one.
-   */
+  /** Stable token for the cache and the saved report. */
   target: string;
+  /** FILE token for temporary filenames only. */
+  tmpTarget?: string;
   /** The review's effort, recorded so the roster reads one value everywhere. */
   effort?: ReviewEffort;
   diffPath: string;
@@ -578,6 +576,7 @@ function runCaptureLocal(args: CaptureLocalArgs): void {
       : undefined;
   const target =
     sourcePath !== undefined ? safeTarget(sourcePath) : args.target;
+  const isFile = sourcePath !== undefined;
 
   // The scratch directory, refused outright when the workspace redirected
   // it — before the capture, so nothing is computed for a round that
@@ -802,7 +801,7 @@ function runCaptureLocal(args: CaptureLocalArgs): void {
     const inv = invisibleTracked();
     return inv !== null && inv.length === 0;
   };
-  const candidatePath = tmpFile(target, 'cache-candidate.json');
+  const candidatePath = tmpFile(target, 'cache-candidate.json', isFile);
   // The field rides the plan ONLY when this round's own candidate was
   // written: Step 8 keys its cache-commit branch on the field's presence,
   // and announcing a path the write never reached would send it promoting
@@ -1067,7 +1066,7 @@ function runCaptureLocal(args: CaptureLocalArgs): void {
         discoverWorkspacePackages(planPaths, readTree),
       );
       const keep = new Set([...changed, ...interaction.keys()]);
-      const fullDiffPath = tmpFile(target, 'diff-full.txt');
+      const fullDiffPath = tmpFile(target, 'diff-full.txt', isFile);
       writeFileSync(fullDiffPath, capture.diff);
       diffBytes = sliceDiffByLines(
         capture.diff,
@@ -1365,7 +1364,7 @@ function runCaptureLocal(args: CaptureLocalArgs): void {
       }
     }
     writeFileSync(
-      tmpFile(target, 'stop.json'),
+      tmpFile(target, 'stop.json', isFile),
       `${JSON.stringify(
         {
           ...nothingToReview,
@@ -1405,13 +1404,13 @@ function runCaptureLocal(args: CaptureLocalArgs): void {
     // later hand-written stop plan could ride it. Absent IS the truthful
     // state — this round decided no stop.
     try {
-      unlinkSync(tmpFile(target, 'stop.json'));
+      unlinkSync(tmpFile(target, 'stop.json', isFile));
     } catch {
       // nothing to remove
     }
   }
 
-  const diffPath = tmpFile(target, 'diff.txt');
+  const diffPath = tmpFile(target, 'diff.txt', isFile);
   // Write the bytes, not the string: a re-encode would rewrite the content of
   // every hunk touching a file git handed us in a non-UTF-8 encoding.
   writeFileSync(diffPath, diffBytes);
@@ -1456,6 +1455,7 @@ function runCaptureLocal(args: CaptureLocalArgs): void {
     // a different answer wherever a symlink sits below the repo root, and
     // every artifact it names then misses the poll.
     target,
+    ...(isFile ? { tmpTarget: fileTmpTarget(target) } : {}),
     diffPath,
     diffPathAbsolute: resolve(diffPath),
     // No ref to `git show` a pre-change file out of, so per-file line counts and
