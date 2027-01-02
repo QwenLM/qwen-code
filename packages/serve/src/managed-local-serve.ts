@@ -1365,6 +1365,20 @@ export async function runManagedLocalServe(
             javaOperatorToken: state.brokerToken,
           }
         : undefined;
+    const spawnedGatewayOrigins = (): string[] => {
+      if (workerGatewayConfig.mode !== 'spawn') return [];
+      const origins = [new URL(workerGatewayConfig.publicUrl).origin];
+      const host = workerGatewayConfig.publicHost
+        .replace(/^\[|\]$/g, '')
+        .toLowerCase();
+      if (host === '::' || host === '::0' || host === '0:0:0:0:0:0:0:0') {
+        const ipv6Origin = new URL(
+          `http://[::1]:${workerGatewayConfig.publicPort}`,
+        ).origin;
+        if (!origins.includes(ipv6Origin)) origins.push(ipv6Origin);
+      }
+      return origins;
+    };
     const workerGatewayStartupPromise = startManagedLocalWorkerGateway(
       managedSpawn ?? workerGatewayConfig,
       {
@@ -1394,17 +1408,8 @@ export async function runManagedLocalServe(
           const detail = `worker-gateway exited unexpectedly (${sig ?? code}). See ${workerGatewayLogPath}`;
           appendLifecycleLog(workerGatewayLogPath, detail);
           writeStderrLine(`qwen serve --managed: ${detail}`);
-          if (workerGatewayConfig.mode === 'spawn') {
-            void personalWorker
-              ?.stopIfPairedTo(workerGatewayConfig.publicUrl)
-              .catch(() => {});
-            if (workerGatewayConfig.publicHost === '::') {
-              void personalWorker
-                ?.stopIfPairedTo(
-                  `http://[::1]:${workerGatewayConfig.publicPort}`,
-                )
-                .catch(() => {});
-            }
+          for (const origin of spawnedGatewayOrigins()) {
+            void personalWorker?.stopIfPairedTo(origin).catch(() => {});
           }
         },
       },
@@ -1826,9 +1831,7 @@ export async function runManagedLocalServe(
         ...(!state.bundledGateway && state.workerGatewayPorts?.publicPort
           ? [`http://127.0.0.1:${state.workerGatewayPorts.publicPort}`]
           : []),
-        ...(!spawnedAlive && workerGatewayConfig.mode === 'spawn'
-          ? [new URL(workerGatewayConfig.publicUrl).origin]
-          : []),
+        ...(!spawnedAlive ? spawnedGatewayOrigins() : []),
       ].filter(
         (origin): origin is string => !!origin && origin !== activeOrigin,
       );
@@ -1848,9 +1851,7 @@ export async function runManagedLocalServe(
         : undefined,
       resolveHostCliVersion,
       {
-        ...(workerGatewayConfig.mode === 'spawn'
-          ? { origin: workerGatewayConfig.publicUrl }
-          : {}),
+        origins: spawnedGatewayOrigins(),
         isAlive: isBundledGatewayAlive,
         getActiveOrigin: getActiveGatewayOrigin,
         getInactiveOrigins: getInactiveGatewayOrigins,
@@ -1872,7 +1873,7 @@ export async function runManagedLocalServe(
                   'Bundled Worker Gateway exited before node lookup.',
                 );
               }
-              return ownsBundledGatewayPairing(
+              const owned = await ownsBundledGatewayPairing(
                 {
                   publicUrl: managedSpawn.publicUrl,
                   managementToken: managedSpawn.managementToken!,
@@ -1881,6 +1882,12 @@ export async function runManagedLocalServe(
                 },
                 nodeId,
               );
+              if (!isBundledGatewayAlive()) {
+                throw new Error(
+                  'Bundled Worker Gateway exited during node lookup.',
+                );
+              }
+              return owned;
             }
           : undefined;
         const trackedSync = Promise.resolve().then(() =>

@@ -618,9 +618,14 @@ export function mountManagedLocalWorkerManagement(
 ) {
   const { publicUrl, managementToken, tenantId, actorId, authorized, isAlive } =
     options;
-  const gatewayFetch = (url: string, init: RequestInit) => {
+  const gatewayFetch = async (url: string, init: RequestInit) => {
     if (isAlive && !isAlive()) throw new GatewayStoppedError();
-    return fetch(url, init);
+    const response = await fetch(url, init);
+    if (isAlive && !isAlive()) {
+      await response.body?.cancel().catch(() => {});
+      throw new GatewayStoppedError();
+    }
+    return response;
   };
   if (!isManagedLocalWorkerManagementUrl(publicUrl)) {
     throw new Error('Invalid worker gateway origin');

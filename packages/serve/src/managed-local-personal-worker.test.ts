@@ -603,7 +603,7 @@ if (action === 'connect') {
       {},
       undefined,
       undefined,
-      { origin: 'http://127.0.0.1:8780', isAlive: () => alive },
+      { origins: ['http://127.0.0.1:8780'], isAlive: () => alive },
     );
     try {
       await expect(

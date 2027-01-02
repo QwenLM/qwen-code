@@ -344,6 +344,7 @@ function isWildcardBindHost(host: string): boolean {
   return (
     normalized === '0.0.0.0' ||
     normalized === '::' ||
+    normalized === '::0' ||
     normalized === '0:0:0:0:0:0:0:0'
   );
 }
@@ -1975,11 +1976,18 @@ export async function startManagedLocalWorkerGateway(
       failStartupIfActive();
       resolve();
     });
+    let unexpectedExitNotified = false;
+    const notifyUnexpectedExit = () => {
+      if (unexpectedExitNotified || spawnError || stopping) return;
+      unexpectedExitNotified = true;
+      options.onUnexpectedExit?.(exitCode, exitSignal);
+    };
     child.once('exit', (code, signal) => {
       exited = true;
       exitCode = code;
       exitSignal = signal;
       healthy = false;
+      notifyUnexpectedExit();
       resolve();
     });
     // 'exit' can fire before the final stderr chunks are delivered; wait for
@@ -1991,9 +1999,7 @@ export async function startManagedLocalWorkerGateway(
         exitSignal = signal;
         healthy = false;
       }
-      if (!spawnError && !stopping) {
-        options.onUnexpectedExit?.(exitCode, exitSignal);
-      }
+      notifyUnexpectedExit();
       failStartupIfActive();
       resolve();
     });

@@ -189,7 +189,7 @@ export class ManagedLocalPersonalWorker {
     },
     private readonly resolveCliVersion?: () => string | undefined,
     private readonly bundledGateway?: {
-      origin?: string;
+      origins?: readonly string[];
       isAlive: () => boolean;
       getInactiveOrigins?: () => readonly string[];
       getActiveOrigin?: () => string | null;
@@ -361,9 +361,11 @@ export class ManagedLocalPersonalWorker {
     inactiveOrigins: readonly string[],
   ): boolean {
     if (
-      this.bundledGateway?.origin &&
+      this.bundledGateway?.origins?.length &&
       !this.bundledGateway.isAlive() &&
-      matchesBundledOrigin(url, new URL(this.bundledGateway.origin))
+      this.bundledGateway.origins.some((origin) =>
+        matchesBundledOrigin(url, new URL(origin)),
+      )
     ) {
       return true;
     }
