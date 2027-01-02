@@ -675,9 +675,7 @@ describe('compactionInputSlimming', () => {
       expect(estimateContentChars(c, 1600)).toBe(6402);
     });
 
-    it('counts a signed thought part in full', () => {
-      // The signature is replayed to the provider beside the thought text,
-      // so it takes room in the request (#9455; #15936 R5-1).
+    it('excludes opaque thoughtSignature bytes from signed thought char estimates', () => {
       const c: Content = {
         role: 'model',
         parts: [
@@ -685,16 +683,48 @@ describe('compactionInputSlimming', () => {
           { text: 'done' },
         ],
       };
-      expect(estimateContentChars(c, 1600)).toBe(3 + 1_000 + 4);
+      expect(estimateContentChars(c, 1600)).toBe(3 + 4);
     });
 
-    it('counts a signature on a function call part once', () => {
+    it('excludes opaque thoughtSignature bytes from function call char estimates', () => {
+      const functionCall = { name: 'read_file', args: { path: '/a' } };
       const call = {
-        functionCall: { name: 'read_file', args: { path: '/a' } },
+        functionCall,
         thoughtSignature: 'x'.repeat(1_000),
       };
       expect(estimateContentChars({ role: 'model', parts: [call] }, 1600)).toBe(
-        JSON.stringify(call).length,
+        JSON.stringify({ functionCall }).length,
+      );
+    });
+
+    it('estimates textless thought-only parts as 0 chars without zeroing executableCode parts', () => {
+      expect(
+        estimateContentChars(
+          {
+            role: 'model',
+            parts: [{ thought: true, thoughtSignature: 'x'.repeat(1_000) }],
+          },
+          1600,
+        ),
+      ).toBe(0);
+      expect(
+        estimateContentChars(
+          { role: 'model', parts: [{ thought: true }] },
+          1600,
+        ),
+      ).toBe(0);
+      const execPart = {
+        thought: true,
+        executableCode: { code: 'print(123456)' },
+        thoughtSignature: 'x'.repeat(1_000),
+      };
+      expect(
+        estimateContentChars({ role: 'model', parts: [execPart] }, 1600),
+      ).toBe(
+        JSON.stringify({
+          thought: true,
+          executableCode: { code: 'print(123456)' },
+        }).length,
       );
     });
 

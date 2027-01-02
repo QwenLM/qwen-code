@@ -1285,7 +1285,7 @@ describe('AnthropicContentConverter', () => {
       );
     });
 
-    it('preserves existing thinking blocks on tool-use assistant turns', () => {
+    it('preserves existing thinking text and clears signatures on DeepSeek tool-use assistant turns', () => {
       expect(
         secondOf(
           enableThinking,
@@ -1293,7 +1293,27 @@ describe('AnthropicContentConverter', () => {
           content('model', thought('Let me think', 'sig'), call('t1')),
           answer('t1'),
         ),
-      ).toEqual(assistant(think('Let me think', 'sig'), toolUse('t1')));
+      ).toEqual(assistant(think('Let me think', ''), toolUse('t1')));
+    });
+
+    it('clears multi-KB foreign thought signatures on DeepSeek tool-use turns and drops empty-text thinking on plain-text turns', () => {
+      const foreignFernet = 'gAAAAAB' + 'x'.repeat(200_000);
+      const { messages } = convert(
+        [
+          userText('Q1'),
+          content('model', thought('', foreignFernet), call('t1')),
+          answer('t1'),
+          content('model', thought('', foreignFernet), { text: 'Done!' }),
+          userText('Q2'),
+          content('model', thought('', foreignFernet)),
+          userText('Q3'),
+        ],
+        enableThinking,
+      );
+      expect(messages[1]).toEqual(assistant(think('', ''), toolUse('t1')));
+      expect(messages[3]).toEqual(assistant(txt('Done!')));
+      // Thinking-only turn still keeps a non-empty block with cleared signature.
+      expect(messages[5]).toEqual(assistant(think('', '')));
     });
 
     it('does not modify user messages', () => {
@@ -1420,9 +1440,9 @@ describe('AnthropicContentConverter', () => {
       ).toEqual(assistant(think('', ''), toolUse('t1')));
     });
 
-    it('preserves an existing compliant thinking block on a tool-use turn', () => {
-      // A thinking block with a real `signature` field is fully compliant —
-      // the injector must not duplicate it.
+    it('preserves an existing thinking block on a tool-use turn while clearing its signature for DeepSeek', () => {
+      // DeepSeek does not validate cryptographic thinking signatures, so the
+      // signature is normalized to '' and the injector does not duplicate it.
       expect(
         secondOf(
           enableThinking,
@@ -1430,7 +1450,7 @@ describe('AnthropicContentConverter', () => {
           content('model', thought('real thinking', 'real-sig'), call('t1')),
           answer('t1'),
         ),
-      ).toEqual(assistant(think('real thinking', 'real-sig'), toolUse('t1')));
+      ).toEqual(assistant(think('real thinking', ''), toolUse('t1')));
     });
 
     it('normalizes non-compliant thinking blocks (adds empty signature) on plain-text turns', () => {

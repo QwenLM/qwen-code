@@ -15,7 +15,7 @@ import { AuthType } from '../utils/auth-type.js';
 import { userText } from '../test-utils/model-fixtures.js';
 
 describe('computeRecoveryPromptEstimate media signatures', () => {
-  it('prices a wire-sent signature on media output parts', () => {
+  it('prices media output parts without adding opaque thoughtSignature bytes', () => {
     const signature = `gAAAAAB${'g'.repeat(40_000)}`;
     const mediaPart: Part = {
       thought: true,
@@ -33,7 +33,7 @@ describe('computeRecoveryPromptEstimate media signatures', () => {
       lastResponseOutputParts: [mediaPart],
       getRecoveryContents: () => [],
     });
-    const expectedOutput = 1_200 + Math.ceil(signature.length / 4);
+    const expectedOutput = 1_200;
     expect(
       estimateContentTokens(
         [{ role: 'model', parts: [mediaPart] }],

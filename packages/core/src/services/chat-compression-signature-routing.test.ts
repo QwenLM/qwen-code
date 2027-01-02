@@ -115,7 +115,7 @@ describe('cold compression signature routing', () => {
     expect(JSON.stringify(sent[0]!.contents)).toContain('visible old answer');
   });
 
-  it('keeps replayed signatures for non-DeepSeek Anthropic routes', async () => {
+  it('strips thought signatures on non-DeepSeek Anthropic cold compression without mutating history', async () => {
     const config = fakeConfig({
       model: 'claude-sonnet-4-6',
       authType: AuthType.USE_ANTHROPIC,
@@ -123,6 +123,27 @@ describe('cold compression signature routing', () => {
     });
     const sent = mockSideQuery(config);
     const history = historyWithThoughtSignature('s'.repeat(WINDOW * 4));
+    const before = structuredClone(history);
+
+    const result = await compress(config, history, 80_000);
+
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(sent).toHaveLength(1);
+    expect(signatureChars(sent[0]!.contents)).toBe(0);
+    expect(history).toEqual(before);
+  });
+
+  it('still rejects genuinely oversized visible Anthropic history locally without sending a request', async () => {
+    const config = fakeConfig({
+      model: 'claude-sonnet-4-6',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'https://proxy.example.org',
+    });
+    const sent = mockSideQuery(config);
+    const history = Array.from({ length: 80 }, (_, index) => ({
+      role: index % 2 === 0 ? ('user' as const) : ('model' as const),
+      parts: [{ text: `turn-${index}-` + 'v'.repeat(4_000) }],
+    }));
 
     const result = await compress(config, history, 80_000);
 

@@ -13,11 +13,6 @@ import {
   type GenerateTextResult,
 } from '../core/baseLlmClient.js';
 import { isQwenFamilyWireModel } from '../core/modalityDefaults.js';
-import { resolveReasoningForModel } from '../core/reasoning-overrides.js';
-import {
-  isDeepSeekAnthropicRoute,
-  resolveEffectiveBaseUrl,
-} from '../core/anthropicContentGenerator/deepseek-route.js';
 import { AuthType } from '../utils/auth-type.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import {
@@ -1553,21 +1548,11 @@ export class ChatCompressionService {
 
     if (!summaryResult) {
       abortSignal.throwIfAborted();
-      // DeepSeek Messages drops thinking with includeThoughts:false. A prior
-      // window check may have cached input for a different summary route.
-      const reasoningConfig = {
-        ...contentGeneratorConfig,
-        authType: contentGeneratorConfig.authType ?? AuthType.USE_ANTHROPIC,
-        baseUrl: resolveEffectiveBaseUrl(contentGeneratorConfig),
-      };
-      if (
-        sideQueryOnMainRoute &&
-        compactionAuthType === AuthType.USE_ANTHROPIC &&
-        isDeepSeekAnthropicRoute(
-          reasoningConfig,
-          resolveReasoningForModel(config, reasoningConfig)?.profile,
-        )
-      ) {
+      // Cold compression sends `thinkingConfig: { includeThoughts: false }`
+      // without sharing prompt cache, so Anthropic summary routes never need
+      // historical thought signatures on the wire (stripping them also avoids
+      // oversized HTTP bodies and cross-endpoint signature rejections).
+      if (compactionAuthType === AuthType.USE_ANTHROPIC) {
         stripThoughtSignatures = true;
         coldInput = undefined;
         cachedColdInputEstimate = undefined;

@@ -302,13 +302,15 @@ export class AnthropicContentConverter {
       this.stripThinkingFromAssistantMessages(messages);
     }
     // Normalization runs before injection so non-compliant blocks are seen
-    // as already-present (and not duplicated) by the injection pass. The
-    // two flags share the same fill: normalize is the DeepSeek path,
-    // fillUnsignedThinkingSignature is the non-DeepSeek proxy path.
-    if (
-      options.normalizeAssistantThinkingSignature ||
-      options.fillUnsignedThinkingSignature
-    ) {
+    // as already-present (and not duplicated) by the injection pass.
+    // DeepSeek never validates cryptographic thinking signatures, so clear
+    // foreign/opaque signatures to '' (and drop empty-text thinking blocks on
+    // non-tool-use turns) rather than shipping multi-MB blobs from another
+    // provider. Non-DeepSeek proxies keep existing signatures and only fill
+    // missing ones.
+    if (options.normalizeAssistantThinkingSignature) {
+      this.normalizeDeepSeekThinkingBlocks(messages);
+    } else if (options.fillUnsignedThinkingSignature) {
       this.fillMissingThinkingSignatures(messages);
     }
     if (options.injectThinkingOnToolUseTurns) {
@@ -1240,7 +1242,69 @@ export class AnthropicContentConverter {
   }
 
   /**
-   * Fill in `signature: ''` on every assistant `thinking` block that lacks
+   * DeepSeek's anthropic-compatible API accepts empty signatures and does not
+   * validate cryptographic thinking signatures from other providers. Clear
+   * signatures on all `thinking` blocks to `''` and drop empty-text thinking
+   * blocks on non-tool-use turns when other content remains, preventing
+   * cross-provider encrypted blobs (e.g. multi-MB Fernet signatures from an
+   * Anthropic proxy) from inflating HTTP payloads sent to DeepSeek.
+   */
+  private normalizeDeepSeekThinkingBlocks(
+    messages: AnthropicMessageParam[],
+  ): void {
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue;
+      if (!Array.isArray(message.content)) continue;
+
+      const blocks = message.content as AnthropicContentBlockParam[];
+      const hasToolUse = blocks.some(
+        (block) => (block as { type?: string }).type === 'tool_use',
+      );
+      const canDropEmptyThinking =
+        !hasToolUse &&
+        blocks.some((block) => {
+          const b = block as { type?: string; thinking?: unknown };
+          return (
+            b.type !== 'thinking' ||
+            (typeof b.thinking === 'string' && b.thinking.length > 0)
+          );
+        });
+
+      let modified = false;
+      const normalized: AnthropicContentBlockParam[] = [];
+      for (const block of blocks) {
+        const b = block as {
+          type?: string;
+          thinking?: unknown;
+          signature?: unknown;
+        };
+        if (b.type === 'thinking') {
+          const thinkingText = typeof b.thinking === 'string' ? b.thinking : '';
+          if (canDropEmptyThinking && thinkingText.length === 0) {
+            modified = true;
+            continue;
+          }
+          if (b.signature !== '') {
+            modified = true;
+            normalized.push({
+              ...(block as object),
+              signature: '',
+            } as unknown as AnthropicContentBlockParam);
+          } else {
+            normalized.push(block);
+          }
+        } else {
+          normalized.push(block);
+        }
+      }
+      if (modified) {
+        message.content = normalized;
+      }
+    }
+  }
+
+  /**
+   * Ensure every `thinking` block in assistant messages carries
    * a `signature` field. Preserves the original thinking text. Common cases:
    *
    * - Cross-provider history where the upstream generator (OpenAI / Gemini /

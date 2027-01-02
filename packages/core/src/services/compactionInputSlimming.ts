@@ -308,14 +308,13 @@ export function estimatePartChars(
   part: Part,
   imageTokenEstimate: number,
   imageTokenFloor?: number,
-  authType?: AuthType,
-  baseUrl?: string,
+  _authType?: AuthType,
+  _baseUrl?: string,
 ): number {
-  // A thought's signature is replayed beside its payload when the target wire
-  // protocol forwards it, so count it only when sent on the wire (#9455).
-  const sigChars = isThoughtSignatureSentOnWire(part, authType, baseUrl)
-    ? (part.thoughtSignature?.length ?? 0)
-    : 0;
+  // Opaque thoughtSignature payloads (Fernet-encrypted reasoning blobs,
+  // cryptographic HMACs, protobuf tokens) are never tokenized as prompt text
+  // at chars/4; billing them inflates local estimates by 10-20x on cold start
+  // and cross-route switches.
   if (part.inlineData || part.fileData) {
     let tokens = estimateInlineImageTokens(part, imageTokenEstimate);
     // The transport guard prices kept images at no less than the resolved
@@ -327,10 +326,10 @@ export function estimatePartChars(
     if (imageTokenFloor !== undefined) {
       tokens = Math.max(tokens, imageTokenFloor);
     }
-    return tokens * TOKEN_TO_CHAR_RATIO + sigChars;
+    return tokens * TOKEN_TO_CHAR_RATIO;
   }
   if (typeof part.text === 'string') {
-    return part.text.length + sigChars;
+    return part.text.length;
   }
   // Tool results in qwen-code carry media on `functionResponse.parts`
   // (an extension to the @google/genai schema; see
@@ -353,23 +352,24 @@ export function estimatePartChars(
           inner,
           imageTokenEstimate,
           imageTokenFloor,
-          authType,
-          baseUrl,
+          _authType,
+          _baseUrl,
         );
       }
     }
     // Add a small fixed floor for the wrapper metadata (id, name) so a
     // pure media-only response isn't reported as just the image budget.
-    return total + 64 + sigChars;
+    return total + 64;
   }
   if (
-    typeof part.thoughtSignature === 'string' &&
-    part.thoughtSignature.length > 0 &&
-    !isThoughtSignatureSentOnWire(part, authType, baseUrl)
+    part.thought === true &&
+    Object.keys(part).every(
+      (key) => key === 'thought' || key === 'thoughtSignature',
+    )
   ) {
-    if (part.thought === true && !part.functionCall) {
-      return 0;
-    }
+    return 0;
+  }
+  if (typeof part.thoughtSignature === 'string') {
     const { thoughtSignature: _omitted, ...withoutSignature } = part;
     return JSON.stringify(withoutSignature).length;
   }
@@ -652,12 +652,7 @@ export function slimCompactionInput(
       let part = source;
       let strippedUnsentSignature = false;
       if (content.role === 'model' && source.thoughtSignature) {
-        if (options?.stripThoughtSignatures) {
-          part = { ...source };
-          delete part.thoughtSignature;
-          stats.thoughtSignaturesStripped += 1;
-          touched = true;
-        } else if (
+        if (
           options?.targetAuthType !== undefined &&
           !isThoughtSignatureSentOnWire(
             source,
@@ -673,6 +668,11 @@ export function slimCompactionInput(
           // drives.
           stats.unsentThoughtSignaturesDropped += 1;
           strippedUnsentSignature = true;
+          touched = true;
+        } else if (options?.stripThoughtSignatures) {
+          part = { ...source };
+          delete part.thoughtSignature;
+          stats.thoughtSignaturesStripped += 1;
           touched = true;
         }
       }
