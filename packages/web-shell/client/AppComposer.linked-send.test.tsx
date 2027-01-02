@@ -254,6 +254,7 @@ describe('App /send managed:', () => {
     'continuation',
     'provider switch',
     'caller switch',
+    'target disappeared',
     'workspace check failed',
     'unknown outcome',
   ])('only dispatches through the matching boot binding: %s', async (mode) => {
@@ -329,6 +330,7 @@ describe('App /send managed:', () => {
     if (
       mode === 'provider switch' ||
       mode === 'caller switch' ||
+      mode === 'target disappeared' ||
       mode === 'workspace check failed' ||
       mode === 'unknown outcome'
     ) {
@@ -377,6 +379,11 @@ describe('App /send managed:', () => {
       await act(async () => {
         if (mode === 'workspace check failed')
           check.reject(new Error('workspace lookup failed'));
+        else if (mode === 'target disappeared')
+          check.resolve({
+            ...page,
+            data: page.data.map((row) => ({ ...row, canCreateSession: false })),
+          });
         else check.resolve(page);
       });
       await flush();
@@ -386,6 +393,10 @@ describe('App /send managed:', () => {
         expect(toasts).toEqual(['connection lost']);
       else if (mode === 'workspace check failed')
         expect(toasts).toEqual(['workspace lookup failed']);
+      else if (mode === 'target disappeared')
+        expect(toasts).toEqual([
+          expect.stringContaining('No Managed workspace can start a session.'),
+        ]);
       else expect(toasts).toEqual([]);
       expect(editorCommit).not.toHaveBeenCalled();
       expect(rawEnqueuePrompt).not.toHaveBeenCalled();

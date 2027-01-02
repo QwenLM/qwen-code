@@ -11,6 +11,7 @@ import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS } from './managed-local-worker-gateway.js';
 import {
   recordWorkspaceSourcedEnvKeys,
   resetEnvironmentTrackingForTesting,
@@ -141,6 +142,37 @@ function fakeChild(pid: number): ChildProcess {
 }
 
 describe('runManagedLocalServe update restart wiring', () => {
+  const gatewayEnv = {
+    QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false',
+    QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:9100',
+    QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_URL: 'http://127.0.0.1:9101',
+    QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: 'operator-provider-token',
+    QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '9100',
+    QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH: 'operator.db',
+  };
+
+  function stubGatewayEnv() {
+    for (const [key, value] of Object.entries(gatewayEnv))
+      vi.stubEnv(key, value);
+    const fileKey = MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken;
+    vi.stubEnv(fileKey, 'workspace-value');
+    recordWorkspaceSourcedEnvKeys([fileKey]);
+    vi.stubEnv(
+      'QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL',
+      'http://127.0.0.1:9999',
+    );
+  }
+
+  function expectOperatorGatewayEnv(env: NodeJS.ProcessEnv) {
+    for (const [key, value] of Object.entries(gatewayEnv)) {
+      expect(env[key]).toBe(value);
+    }
+    expect(
+      env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken],
+    ).toBeUndefined();
+    expect(env['QWEN_MANAGED_WORKER_GATEWAY_PUBLIC_URL']).toBeUndefined();
+  }
+
   let tempDir: string;
   let dataDir: string;
   let launcherFile: string;
@@ -150,6 +182,10 @@ describe('runManagedLocalServe update restart wiring', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    for (const key of Object.values(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS)) {
+      vi.stubEnv(key, '');
+    }
+    vi.stubEnv(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled, 'false');
     mocks.execTrackedGh.mockResolvedValue({
       error: null,
       stdout: '1.0.0\n',
@@ -279,6 +315,7 @@ describe('runManagedLocalServe update restart wiring', () => {
       'QWEN_MANAGED_LOCAL_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED';
     vi.stubEnv(worktree, 'TRUE');
     vi.stubEnv('QWEN_MANAGED_LOCAL_DB_PASSWORD', 'mysql-secret-from-env');
+    stubGatewayEnv();
     const handle = await runManagedLocalServe(
       {
         port: 0,
@@ -338,6 +375,7 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(execArgs).not.toContain('--reset-local-storage');
     expect(execArgs).not.toContain('--open');
     expect(execEnv['QWEN_SERVER_TOKEN']).toBe('persisted-public-token');
+    expectOperatorGatewayEnv(execEnv);
     expect(execEnv[worktree]).toBe('false');
     expect(execEnv['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBe(
       'mysql-secret-from-env',
@@ -478,6 +516,7 @@ describe('runManagedLocalServe update restart wiring', () => {
   );
 
   it('recovers once before state opens and logs the original preflight failure', async () => {
+    stubGatewayEnv();
     const start = async (fails: boolean, stderrThrows = false) => {
       const started = new Date(Date.now() - 30 * 60_000).toISOString();
       vi.stubEnv(
@@ -552,6 +591,7 @@ describe('runManagedLocalServe update restart wiring', () => {
         `${process.pid}:${started}`,
       );
       expect(env['QWEN_CODE_STARTUP_VERSION']).toBeUndefined();
+      expectOperatorGatewayEnv(env);
     };
     await start(false);
     vi.clearAllMocks();

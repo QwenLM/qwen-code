@@ -28,6 +28,11 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getServeHost } from './host.js';
 import type { ManagedLocalDatabaseConfig } from './managed-local-database.js';
 import {
+  isBundledGatewayOrigin,
+  matchesBundledOrigin,
+  type ManagedLocalPersonalWorker,
+} from './managed-local-personal-worker.js';
+import {
   archiveAndResetManagedLocalDatabase,
   computeRuntimeFileFingerprint,
   diagnoseManagedLocalStartupFailure,
@@ -225,6 +230,23 @@ function initialIdentity(team: boolean): LocalIdentity {
   };
 }
 
+const gatewayPort = z.number().int().min(1024).max(65535);
+const gatewayPorts = z
+  .object({
+    publicPort: gatewayPort,
+    providerPort: gatewayPort,
+    proxyPort: gatewayPort,
+  })
+  .partial()
+  .strict();
+const gatewayOrigin = z.string().refine(isBundledGatewayOrigin);
+const bundledGateway = z
+  .object({
+    origin: gatewayOrigin,
+    previousOrigin: gatewayOrigin.optional(),
+  })
+  .strict();
+
 export type ManagedLocalState = LocalIdentity & {
   installationId: string;
   publicToken: string;
@@ -237,6 +259,11 @@ export type ManagedLocalState = LocalIdentity & {
   javaPort: number;
   harnessPort: number;
   internalPort?: number;
+  workerGatewayPorts?: z.infer<typeof gatewayPorts>;
+  bundledGateway?: z.infer<typeof bundledGateway>;
+  // Persisted so a restart from an environment without the variable cannot
+  // silently re-enable components the profile forbids.
+  securityProfile?: 'trusted-local';
 };
 
 const HEX_SECRETS = [
@@ -251,6 +278,21 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
   if (!value || typeof value !== 'object')
     throw new Error('Invalid local state');
   const state = value as Record<string, unknown>;
+  const parsedGatewayPorts =
+    state['workerGatewayPorts'] === undefined
+      ? undefined
+      : gatewayPorts.safeParse(state['workerGatewayPorts']);
+  const gatewayPortValues =
+    parsedGatewayPorts?.success === true
+      ? Object.values(parsedGatewayPorts.data).filter(
+          (port): port is number => port !== undefined,
+        )
+      : [];
+  const basePorts = [
+    state['javaPort'],
+    state['harnessPort'],
+    ...(state['internalPort'] !== undefined ? [state['internalPort']] : []),
+  ];
   if (
     !(
       (state['schemaVersion'] === 1 && state['team'] === undefined) ||
@@ -269,6 +311,11 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
     !/^[A-Za-z0-9+/]{43}=$/u.test(state['runtimeCredentialKey']) ||
     typeof state['capabilityDigest'] !== 'string' ||
     !/^sha256:[0-9a-f]{64}$/u.test(state['capabilityDigest']) ||
+    (parsedGatewayPorts !== undefined && !parsedGatewayPorts.success) ||
+    (state['bundledGateway'] !== undefined &&
+      !bundledGateway.safeParse(state['bundledGateway']).success) ||
+    (state['securityProfile'] !== undefined &&
+      state['securityProfile'] !== 'trusted-local') ||
     ['javaPort', 'harnessPort'].some(
       (key) =>
         !Number.isInteger(state[key]) ||
@@ -279,9 +326,9 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
     (state['internalPort'] !== undefined &&
       (!Number.isInteger(state['internalPort']) ||
         Number(state['internalPort']) < 1 ||
-        Number(state['internalPort']) > 65535 ||
-        state['internalPort'] === state['javaPort'] ||
-        state['internalPort'] === state['harnessPort']))
+        Number(state['internalPort']) > 65535)) ||
+    new Set([...basePorts, ...gatewayPortValues]).size !==
+      basePorts.length + gatewayPortValues.length
   )
     throw new Error(
       'Invalid local state; restore the original state.json and data together.',
@@ -291,11 +338,21 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
   return current;
 }
 
-async function freePort(): Promise<number> {
+function positivePorts(ports: Iterable<number | undefined>): Set<number> {
+  const result = new Set<number>();
+  for (const port of ports) {
+    if (port !== undefined && port > 0) result.add(port);
+  }
+  return result;
+}
+
+const MAX_PORT_ALLOCATION_ATTEMPTS = 64;
+
+async function bindEphemeralLoopbackPort(preferred: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(preferred, '127.0.0.1', () => {
       const address = server.address();
       if (!address || typeof address === 'string') {
         server.close();
@@ -305,6 +362,39 @@ async function freePort(): Promise<number> {
       server.close((error) => (error ? reject(error) : resolve(address.port)));
     });
   });
+}
+
+async function freePort(preferred = 0): Promise<number> {
+  if (preferred > 0) {
+    try {
+      const port = await bindEphemeralLoopbackPort(preferred);
+      if (port >= 1024) return port;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EADDRINUSE' && code !== 'EACCES') throw error;
+    }
+  }
+  // The persisted schema only accepts 1024-65535; retry iteratively with a
+  // bounded cap so a misconfigured ephemeral range fails fast instead of OOM.
+  for (let attempt = 0; attempt < MAX_PORT_ALLOCATION_ATTEMPTS; attempt += 1) {
+    const port = await bindEphemeralLoopbackPort(0);
+    if (port >= 1024) return port;
+  }
+  throw new Error('Cannot allocate a non-privileged local service port');
+}
+
+async function allocateUniquePort(
+  taken: ReadonlySet<number>,
+  preferred = 0,
+): Promise<number> {
+  let port = await freePort(
+    preferred > 0 && !taken.has(preferred) ? preferred : 0,
+  );
+  for (let attempt = 0; attempt < MAX_PORT_ALLOCATION_ATTEMPTS; attempt += 1) {
+    if (!taken.has(port)) return port;
+    port = await freePort();
+  }
+  throw new Error('Cannot allocate distinct local service ports');
 }
 
 function assertLocalMode(state: ManagedLocalState, team = false): void {
@@ -321,6 +411,9 @@ export interface OpenManagedLocalStateOptions {
   serverJarPath?: string;
   runtimeFingerprint?: string;
   requireInternalPort?: boolean;
+  gatewayPorts?: Required<NonNullable<ManagedLocalState['workerGatewayPorts']>>;
+  frontDoorPort?: number;
+  securityProfile?: 'trusted-local';
   database?: ManagedLocalDatabaseConfig;
   redactedSecrets?: readonly string[];
 }
@@ -328,6 +421,14 @@ export interface OpenManagedLocalStateOptions {
 export interface ManagedLocalStateHandle {
   directory: string;
   state: ManagedLocalState;
+  syncBundledGateway(
+    origin: string,
+    worker: Pick<
+      ManagedLocalPersonalWorker,
+      'repointBundledGateway' | 'readPairingIdentity'
+    >,
+    ownsPairing?: (nodeId: string) => Promise<boolean>,
+  ): Promise<void>;
   storageBackup: ManagedLocalStartupStorageResult;
   ambientGitAncestors: readonly string[];
   markStartupReady(): Promise<ManagedLocalStorageMeta>;
@@ -373,7 +474,9 @@ export function resolveManagedLocalDataDirectory(directory: string): string {
   return path.resolve(directory);
 }
 
-async function canonicalizeBeforeCreate(requested: string): Promise<string> {
+export async function canonicalizeManagedLocalDataDirectory(
+  requested: string,
+): Promise<string> {
   const missingSegments: string[] = [];
   let cursor = requested;
   for (;;) {
@@ -402,6 +505,12 @@ async function canonicalizeBeforeCreate(requested: string): Promise<string> {
       }
     }
     const canonicalPrefix = await realpath(cursor);
+    if (
+      missingSegments.length > 0 &&
+      !(await lstat(canonicalPrefix)).isDirectory()
+    ) {
+      throw new Error('Managed data directory must be a directory.');
+    }
     return missingSegments.length === 0
       ? canonicalPrefix
       : path.join(canonicalPrefix, ...missingSegments.reverse());
@@ -1062,7 +1171,8 @@ export async function resetManagedLocalStorageBeforeStartup(
   options?: { reasonNote?: string; now?: () => Date },
 ): Promise<ResetManagedLocalStorageResult> {
   const requested = resolveManagedLocalDataDirectory(directory);
-  const preCreateCanonical = await canonicalizeBeforeCreate(requested);
+  const preCreateCanonical =
+    await canonicalizeManagedLocalDataDirectory(requested);
   await validateGitAncestors(preCreateCanonical);
   let requestedStats;
   try {
@@ -1128,12 +1238,71 @@ export async function resetManagedLocalStorageBeforeStartup(
   };
 }
 
+async function resolveOwnedOriginToRepoint(
+  worker: Pick<ManagedLocalPersonalWorker, 'readPairingIdentity'>,
+  fromOrigin: string,
+  ownsPairing?: (nodeId: string) => Promise<boolean>,
+): Promise<string | undefined> {
+  const pairing = await worker.readPairingIdentity();
+  if (!pairing) return undefined;
+  let paired: URL;
+  try {
+    paired = new URL(pairing.serverUrl);
+  } catch {
+    return undefined;
+  }
+  if (paired.href !== `${paired.origin}/`) return undefined;
+  if (!isBundledGatewayOrigin(paired.origin)) return undefined;
+  const matches = ownsPairing
+    ? matchesBundledOrigin(paired, new URL(fromOrigin))
+    : paired.origin === fromOrigin;
+  if (!matches) return undefined;
+  if (ownsPairing && !(await ownsPairing(pairing.nodeId))) return undefined;
+  return paired.origin;
+}
+
+async function readStaleBundledPairing(
+  worker: Pick<ManagedLocalPersonalWorker, 'readPairingIdentity'>,
+  activeOrigin: string,
+  ownsPairing?: (nodeId: string) => Promise<boolean>,
+): Promise<string | undefined> {
+  // An unrecorded loopback port can belong to an independent gateway.
+  if (!ownsPairing) return undefined;
+  const pairing = await worker.readPairingIdentity();
+  if (!pairing) return undefined;
+  let paired: URL;
+  try {
+    paired = new URL(pairing.serverUrl);
+  } catch {
+    return undefined;
+  }
+  const active = new URL(activeOrigin);
+  const pairedHost = paired.hostname.toLowerCase();
+  const activeHost = active.hostname.toLowerCase();
+  const hostAllowed =
+    pairedHost === activeHost ||
+    (pairedHost === 'localhost' &&
+      (activeHost === '127.0.0.1' || activeHost === '[::1]')) ||
+    (activeHost === 'localhost' &&
+      (pairedHost === '127.0.0.1' || pairedHost === '[::1]'));
+  if (
+    !hostAllowed ||
+    paired.href !== `${paired.origin}/` ||
+    !isBundledGatewayOrigin(paired.origin) ||
+    (paired.port || '80') === (active.port || '80')
+  ) {
+    return undefined;
+  }
+  return (await ownsPairing(pairing.nodeId)) ? paired.origin : undefined;
+}
+
 export async function openManagedLocalState(
   directory?: string,
   options?: OpenManagedLocalStateOptions,
 ): Promise<ManagedLocalStateHandle> {
   const requested = resolveManagedLocalStateDirectory(directory, options?.team);
-  const preCreateCanonical = await canonicalizeBeforeCreate(requested);
+  const preCreateCanonical =
+    await canonicalizeManagedLocalDataDirectory(requested);
   let ambientGitAncestors = await validateGitAncestors(preCreateCanonical);
   await mkdir(requested, { recursive: true, mode: 0o700 });
   if ((await lstat(requested)).isSymbolicLink())
@@ -1172,13 +1341,14 @@ export async function openManagedLocalState(
       state = await readValidatedManagedLocalStateFile(canonical);
       assertLocalMode(state, options?.team);
       if (options?.requireInternalPort && state.internalPort === undefined) {
-        let internalPort = await freePort();
-        while (
-          internalPort === state.javaPort ||
-          internalPort === state.harnessPort
-        ) {
-          internalPort = await freePort();
-        }
+        const occupied = positivePorts([
+          state.javaPort,
+          state.harnessPort,
+          options?.frontDoorPort,
+          ...Object.values(state.workerGatewayPorts ?? {}),
+          ...Object.values(options?.gatewayPorts ?? {}),
+        ]);
+        const internalPort = await allocateUniquePort(occupied);
         state = { ...state, internalPort };
         await writeState(canonical, state);
       }
@@ -1188,10 +1358,18 @@ export async function openManagedLocalState(
           'Managed data has no state.json; restore the original state and database together.',
         );
       }
-      const ports = new Set<number>();
+      const excluded = positivePorts([
+        options?.frontDoorPort,
+        ...Object.values(options?.gatewayPorts ?? {}),
+      ]);
+      const ports: number[] = [];
       const neededPorts = options?.requireInternalPort ? 3 : 2;
-      while (ports.size < neededPorts) ports.add(await freePort());
-      const [javaPort, harnessPort, internalPort] = [...ports] as [
+      while (ports.length < neededPorts) {
+        const port = await allocateUniquePort(excluded);
+        excluded.add(port);
+        ports.push(port);
+      }
+      const [javaPort, harnessPort, internalPort] = ports as [
         number,
         number,
         number | undefined,
@@ -1211,6 +1389,49 @@ export async function openManagedLocalState(
         harnessPort,
         ...(internalPort !== undefined ? { internalPort } : {}),
       };
+      await writeState(canonical, state);
+    }
+    const requestedGatewayPorts = options?.gatewayPorts;
+    if (
+      requestedGatewayPorts &&
+      Object.values(requestedGatewayPorts).includes(0)
+    ) {
+      const keys = ['publicPort', 'providerPort', 'proxyPort'] as const;
+      const ports = { ...state.workerGatewayPorts };
+      const reserved = positivePorts([
+        state.javaPort,
+        state.harnessPort,
+        state.internalPort,
+        options.frontDoorPort,
+        ...Object.values(requestedGatewayPorts),
+        ...keys
+          .filter((key) => requestedGatewayPorts[key] > 0)
+          .map((key) => ports[key]),
+      ]);
+      let changed = false;
+      for (const key of keys) {
+        if (requestedGatewayPorts[key]) continue;
+        const previous = ports[key];
+        const taken = new Set(reserved);
+        for (const other of keys) {
+          const sibling = ports[other];
+          if (other !== key && sibling !== undefined) taken.add(sibling);
+        }
+        const port = await allocateUniquePort(taken, previous ?? 0);
+        reserved.add(port);
+        if (port !== previous) changed = true;
+        ports[key] = port;
+      }
+      if (changed) {
+        state = { ...state, workerGatewayPorts: ports };
+        await writeState(canonical, state);
+      }
+    }
+    if (
+      options?.securityProfile === 'trusted-local' &&
+      state.securityProfile !== 'trusted-local'
+    ) {
+      state = { ...state, securityProfile: 'trusted-local' };
       await writeState(canonical, state);
     }
     if (ambientGitAncestors.length > 0) {
@@ -1267,6 +1488,99 @@ export async function openManagedLocalState(
     return {
       directory: canonical,
       state,
+      async syncBundledGateway(origin, worker, ownsPairing) {
+        gatewayOrigin.parse(origin);
+        const last = state.bundledGateway;
+        if (last?.origin === origin && !last.previousOrigin) return;
+        let currentPrevious: string | undefined =
+          last?.previousOrigin ??
+          (last?.origin && last.origin !== origin ? last.origin : undefined);
+        try {
+          // Resolve the single source origin on disk and repoint it directly to
+          // `origin` in one hop (never rewriting config.json to a dead
+          // intermediate last.origin).
+          let staleOrigin: string | undefined;
+          let alreadyAtTarget = false;
+          if (last?.previousOrigin) {
+            const pendingOrigin = await resolveOwnedOriginToRepoint(
+              worker,
+              last.previousOrigin,
+              ownsPairing,
+            );
+            if (pendingOrigin) {
+              currentPrevious = pendingOrigin;
+              if (pendingOrigin === origin) {
+                alreadyAtTarget = true;
+              } else {
+                staleOrigin = pendingOrigin;
+              }
+            } else if (last.origin !== origin) {
+              // Config did not match last.previousOrigin; prefer last.origin
+              // as fallback if looking up last.origin fails in ownsPairing.
+              currentPrevious = last.origin;
+            }
+          }
+          if (!alreadyAtTarget && !staleOrigin) {
+            if (last === undefined) {
+              staleOrigin = await readStaleBundledPairing(
+                worker,
+                origin,
+                ownsPairing,
+              );
+            } else if (last.origin !== origin) {
+              const matchedOrigin = await resolveOwnedOriginToRepoint(
+                worker,
+                last.origin,
+                ownsPairing,
+              );
+              if (matchedOrigin === origin) {
+                alreadyAtTarget = true;
+              } else {
+                staleOrigin =
+                  matchedOrigin ??
+                  (await readStaleBundledPairing(worker, origin, ownsPairing));
+              }
+            } else if (last.previousOrigin) {
+              staleOrigin = await readStaleBundledPairing(
+                worker,
+                origin,
+                ownsPairing,
+              );
+            }
+            if (staleOrigin) currentPrevious = staleOrigin;
+          }
+          if (staleOrigin && staleOrigin !== origin) {
+            const pendingState = { origin, previousOrigin: staleOrigin };
+            await writeState(canonical, {
+              ...state,
+              bundledGateway: pendingState,
+            });
+            state.bundledGateway = pendingState;
+            await worker.repointBundledGateway(staleOrigin, origin);
+          }
+        } catch (error) {
+          // Keep the accurate unmigrated previousOrigin alongside the new
+          // active origin so both stay protected in inactiveOrigins and
+          // recovery converges on retry. Leave legacy undefined state unset so
+          // a repaired config still triggers legacy discovery.
+          if (
+            currentPrevious &&
+            currentPrevious !== origin &&
+            (state.bundledGateway?.origin !== origin ||
+              state.bundledGateway?.previousOrigin !== currentPrevious)
+          ) {
+            const nextBundled = { origin, previousOrigin: currentPrevious };
+            await writeState(canonical, {
+              ...state,
+              bundledGateway: nextBundled,
+            });
+            state.bundledGateway = nextBundled;
+          }
+          throw error;
+        }
+        await writeState(canonical, { ...state, bundledGateway: { origin } });
+        state.bundledGateway = { origin };
+      },
       storageBackup,
       ambientGitAncestors,
       markStartupReady: () =>

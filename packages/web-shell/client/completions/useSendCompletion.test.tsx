@@ -122,7 +122,7 @@ it('ignores obsolete reads and selections across caller and same-key provider ch
       source,
       catalog,
       (k) => k,
-      (k) => k,
+      (k) => 'R:' + k,
     );
     return null;
   }
@@ -192,6 +192,18 @@ it('ignores obsolete reads and selections across caller and same-key provider ch
     const webkitPrefix = '/send --workspace\u00a0';
     await type(webkitPrefix);
     expect(api.sendArgumentCompleter?.(webkitPrefix)?.items).toHaveLength(2);
+    list.mockResolvedValue({
+      ...page,
+      data: page.data.map((row) => ({ ...row, canCreateSession: false })),
+    });
+    await type('/send --workspace managed:docs hello');
+    await type(prefix);
+    await settle();
+    expect(
+      api
+        .sendArgumentCompleter?.(prefix)
+        ?.items.find((entry) => entry.id === 'managed-status')?.label,
+    ).toBe('R:managedUnavailable');
   } finally {
     act(() => root.unmount());
   }

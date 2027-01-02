@@ -6,7 +6,7 @@
 
 #22269 合入后，`serve --managed` 启动网关子进程时忽略独立网关的 `WORKER_GATEWAY_*` 变量。继续保持隔离，避免旧 Java 地址或令牌改变控制面或鉴权行为。管理鉴权请使用 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN`。
 
-对于托管启动的网关（`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true`，未指定 `ENTRY` 时默认使用内置打包的 `worker-gateway` 入口），使用前缀 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_` 配合以下后缀：
+普通 `qwen serve --managed` 现在不再需要设置 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY` 也会启动内置打包的 `worker-gateway`，并按实例分配回环端口；见 [bundled-worker-gateway.zh-CN.md](bundled-worker-gateway.zh-CN.md)。只有需要显式强制 spawn 路径时才设置 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true`（此时沿用历史 8780–8782 默认端口），`ENTRY` 仍可指定自定义入口。对于托管启动的网关，使用前缀 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_` 配合以下后缀：
 
 | 后缀                      | 值                                                                                                           |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------ |

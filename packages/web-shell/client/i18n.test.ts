@@ -1845,8 +1845,13 @@ describe('send command refusal parity', () => {
       expect(en).not.toBe(key);
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = sendRefusal(language, key);
+        expect(typeof translated).toBe('string');
+        expect(translated.trim().length).toBeGreaterThan(0);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
       }
     }
   });
