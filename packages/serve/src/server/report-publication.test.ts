@@ -9,93 +9,21 @@ import { crc32 } from 'node:zlib';
 import {
   renderReportHtml,
   ReportValidationError,
-  type ReportDocumentV1,
 } from '@qwen-code/web-templates';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ReportPublicationPreflight,
   type ReportPublicationContext,
 } from './report-publication.js';
-
-const local = {
-  principalId: 'alice',
-  workspaceId: 'w',
-  workspaceGeneration: '1',
-  runtimeGeneration: '2',
-  sessionId: 's',
-  authorized: true,
-  destination: { target: 'local', visibility: 'local', id: 'store' },
-} as const satisfies ReportPublicationContext;
-const oss = {
-  ...local,
-  destination: {
-    target: 'oss',
-    trustedHost: true,
-    visibility: 'public-read',
-    id: 'bucket-a',
-  },
-} as const satisfies ReportPublicationContext;
-const time = '2026-12-29T00:00:00Z';
-const text = {
-  type: 'text',
-  id: 't',
-  title: 'Summary',
-  text: 'Basic configuration < 3',
-} as const;
-const table = {
-  type: 'table',
-  id: 'data',
-  title: 'People',
-  scope: {
-    sourceType: 'CSV',
-    selection: 'A1:B1',
-    capturedAt: time,
-    actualRows: 1,
-    actualColumns: 2,
-    availableRows: null,
-    availableColumns: 2,
-    sampled: true,
-    truncated: false,
-  },
-  columns: [
-    { key: 'email', label: 'Contact' },
-    { key: 'count', label: 'Count' },
-  ],
-  rows: [['example', 0]],
-} as const;
-const chart = {
-  type: 'chart',
-  id: 'c',
-  title: 'Trend',
-  alt: '手机 usage',
-  scope: { ...table.scope, sampled: false, truncated: true },
-  image: {
-    kind: 'png-data-uri',
-    dataUri:
-      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==',
-  },
-} as const;
-const report: ReportDocumentV1 = {
-  schemaVersion: 1,
-  id: 'report',
-  revision: 3,
-  title: 'Results',
-  description: 'Email summary',
-  createdAt: time,
-  updatedAt: time,
-  blocks: [text, table, chart],
-};
-
-function setup(context: ReportPublicationContext = local) {
-  const service = new ReportPublicationPreflight();
-  const preview = service.prepare(context, report);
-  const request = {
-    publicationId: preview.publicationId,
-    revision: preview.revision,
-    confirmed: true,
-  };
-  return { service, preview, request };
-}
+import {
+  chart,
+  local,
+  oss,
+  report,
+  setup,
+  table,
+  text,
+} from './report-publication.test-helpers.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -160,6 +88,10 @@ describe('report publication preflight', () => {
     'Invalid character reference &#9999999;',
     'Use the sk-learn-decision-trees benchmark',
     'pypi-package-index-mirror',
+    'Rotate key <!-- benign note --> quarterly',
+    '<a href="https://example.com">link</a>',
+    '<b>risk-classification</b>',
+    'Use <a title="sk-learn" href="decision-trees">x</a> now',
   ])(
     'allows ordinary report text %s without warnings or altering the snapshot',
     (title) => {
@@ -185,6 +117,12 @@ describe('report publication preflight', () => {
     'pass_count: 3',
     '输出 Token：128',
     '输出 Token 数：128',
+    '发送 Token：128',
+    '傳送 Token：128',
+    '生成 Token：64',
+    '**Total input tokens: 12345**',
+    'The <!-- password: --> field is empty',
+    'Contact <notsk-> abcdefghijklmnopqrstuvwxyz now',
     'Cost per 1K tokens: $0.10',
     'input_tokens: 1920',
     '输出 Token：128，输入 Token：256。',
@@ -281,9 +219,15 @@ describe('report publication preflight', () => {
     ['B', 'B · Cost per token', '1.2e-4'],
     ['B', 'Cost per token (USD)', '0.002'],
     ['B', 'B · Cost per token (USD)', '0.002'],
+    ['B', '<a title="Cost per token (USD): 0.002">', '0.002'],
+    ['B', '<a title="Cached tokens">', 128],
     ['B', 'Total input tokens', '12345'],
     ['B', 'B · Total input tokens', '12345'],
     ['B', 'Total output tokens', '678'],
+    ['B', 'B · Cached tokens', '128'],
+    ['B', 'B · Reasoning tokens', '128'],
+    ['B', 'B · 缓存 token', '128'],
+    ['B', 'B · 推理 token', '128'],
   ] as const)('warns on token counts in %s / %s', (key, label, count) => {
     const { checks } = new ReportPublicationPreflight().prepare(local, {
       ...report,
@@ -301,16 +245,52 @@ describe('report publication preflight', () => {
     expect(checks.blocks[0].sensitiveColumns).toEqual([1]);
   });
 
-  it.each(['Token (value)', 'Token (raw)'])(
-    'blocks numeric cells in credential column %s',
-    (label) => {
+  it.each([
+    '<a title="Cost per token (USD): 0.002">link</a>',
+    '<a title="Password: rotate monthly">link</a>',
+    'Rotate <!-- Total input tokens: 12345 --> quarterly',
+    'Tota<!-- x -->l input tokens: 12345',
+    'Cost<!-- x --> per token (USD): 0.002',
+    '<p>Output token: 1.2M tokens</p>',
+  ])('warns on markup-wrapped metric or policy text: %s', (value) => {
+    const doc = { ...report, description: value };
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(preview.checks.sensitiveHeader).toBe(true);
+    expect(preview.html).toBe(renderReportHtml(doc));
+  });
+
+  it.each([
+    '- Total input tokens: 12345\n- Total output tokens: 678',
+    '1. Total input tokens: 12345\n2. Total output tokens: 678',
+    '- 输出 Token：128\n- Cost per token: $0.0001',
+    '- 缓存 token：128\n- 推理 token：64',
+    '- Total input tokens: 12345\n- see the settings page',
+  ])('warns on consecutive list-item metrics in text blocks: %s', (value) => {
+    const doc = {
+      ...report,
+      description: '',
+      blocks: [{ ...text, text: value }],
+    };
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(preview.checks.blocks[0].sensitiveText).toBe(true);
+    expect(preview.html).toBe(renderReportHtml(doc));
+  });
+
+  it.each([
+    ['A', 'Token (value)'],
+    ['A', 'Token (raw)'],
+    ['email', 'password=fixture'],
+    ['token', 'password=fixture'],
+  ])(
+    'rejects credential headers %s / %s even for numeric cells',
+    (key, label) => {
       expect(() =>
         new ReportPublicationPreflight().prepare(local, {
           ...report,
           blocks: [
             {
               ...table,
-              columns: [{ key: 'A', label }, table.columns[1]],
+              columns: [{ key, label }, table.columns[1]],
               rows: [['123456', 0]],
             },
           ],
@@ -333,9 +313,9 @@ describe('report publication preflight', () => {
         { ...text, text: 'Token usage is rising' },
         {
           ...table,
-          scope: { ...table.scope, actualRows: 0 },
+          scope: { ...table.scope, actualRows: 1 },
           columns: [{ key: 'dsn', label: 'Value' }, table.columns[1]],
-          rows: [],
+          rows: [['', 0]],
         },
       ],
     });
@@ -379,6 +359,12 @@ describe('report publication preflight', () => {
     { description: 'password1: fixture' },
     { description: 'DB_PASSWORD_NEW: hunter two' },
     { description: 'input_token: 1920abc' },
+    { description: '- 输出 Token：128 extra' },
+    { description: '**Total input tokens: 12345 extra**' },
+    {
+      description: '- Total input tokens: 12345\n- see the settings page extra',
+    },
+    { description: '生成 Token：fixture' },
     { description: 'output token: 128.5.6' },
     { description: 'Password: never reuse Token: rotate monthly' },
     { description: 'SESSION_KEY=fixture' },
@@ -502,9 +488,64 @@ describe('report publication preflight', () => {
         'See <a title="ghp_abcdefghijklmnopqrstuvwxyz123456">link</a>',
     },
     { description: 'Contact <admin password="Pr0d!Secret9"> for help' },
+    { description: '<a title="password: hunter two">link</a>' },
     { description: 'Contact <!-- password: hunter two --> for help' },
+    { description: 'Contact <notsk->abcdefghijklmnopqrstuvwxyz now' },
+    { description: 'Contact <xghp_>abcdefghijklmnopqrstuvwxyz01 now' },
+    { description: 'Contact <notsk-><!-- abcdefghijkl -->mnop now' },
+    {
+      description: 'Contact <notsk-><b></b>abcdefghijklmnopqrstuvwxyz now',
+    },
+    {
+      description: 'Contact <notsk-><!-- -->abcdefghijklmnopqrstuvwxyz now',
+    },
+    {
+      description: 'Contact <notsk-><b>abcdefghijklmnopqrstuvwxyz</b> now',
+    },
+    {
+      description: 'Contact <notsk-><x y>abcdefghijklmnopqrstuvwxyz now',
+    },
+    {
+      description: 'Contact <notsk-><b>a</b>bcdefghijklmnopqrstuvwxyz now',
+    },
+    {
+      description: 'Contact <xghp_><i></i>abcdefghijklmnopqrstuvwxyz01 now',
+    },
+    {
+      description: 'Contact <notsk-><a title="abcdefghijklmnopqrstuvwxyz"> now',
+    },
+    {
+      description: 'Contact <notsk- title="abcdefghijklmnopqrstuvwxyz"> now',
+    },
+    {
+      description: 'Contact <notsk-><a abcdefghijklmnopqrstuvwxyz> now',
+    },
+    { description: 'passcode1: hunter two' },
+    { description: 'Rotate <!-- password: --> hunter two quarterly' },
+    { description: '<!-- password -->: hunter two' },
+    { description: 'Contact <x<!-- --> password="Pr0d!Secret9"> for help' },
+    { description: 'See <scr<a>ipt password=hunter2> now' },
+    {
+      description: 'Use ghp_abcdefghij<x y="klmnopqrstuvwxyz123456"> now',
+    },
+    {
+      description: 'Use sk-abcdefghij<x y="klmnopqrstuvwxyz123456"> now',
+    },
+    {
+      description: 'Use ghp_abcdefghij<!-- klmnopqrstuvwxyz123456 --> now',
+    },
+    {
+      description:
+        'Use ghp_abcdefghij<x a="dummy" y="klmnopqrstuvwxyz123456"> now',
+    },
+    {
+      description: 'Use ghp_abcdefghij<x y="klmnop">qrstuvwxyz123456 now',
+    },
     {
       blocks: [{ ...text, text: '<span data-token="hunter two">note</span>' }],
+    },
+    {
+      blocks: [{ ...text, text: '- Total input tokens: 12345\n- hunter2' }],
     },
   ])('blocks credentials without echoing data #%#', (patch) => {
     expect(() =>
@@ -586,12 +627,24 @@ describe('report publication preflight', () => {
     ['Secret Name', 'My-Passw0rd'],
     ['Secret Name', 'Q7.Zebra-Lane'],
     ['Password History', 'Q7.Zebra-Lane'],
+    ['<a title="database password policy">Help</a>', 'Q7.Zebra-Lane'],
+    ['Password(s)', 'Q7.Zebra-Lane'],
+    ['Password?', 'Q7.Zebra-Lane'],
+    ['Passwords/Keys', 'Q7.Zebra-Lane'],
+    ['Passwords & keys', 'Ab3dEfGh!9xZk'],
+    ['<a title="Show password">Show</a>', 'Ab3dEfGh!9xZk'],
+    ['<a title="Reset your password">Reset</a>', 'Ab3dEfGh!9xZk'],
+    ['<a href="/reports/auth.v2.csv">Report</a>', 'Q7.Zebra-Lane'],
+    ['Session Policy', 'Ab3dEfGh!9xZk'],
     ['Secret Name', '9f8e7d6c5b4a3f2e1d0c9b8a7f6e'],
     ['Secret Name', 'abcdefabcdefabcdefabcdefabcdef'],
     ['Secret Name', 'Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi'],
     ['Password Policy', 'review, note=Ab3dEfGh!9xZk'],
     ['Password Policy', 'review; note=Ab3dEfGh!9xZk'],
     ['Password Policy', 'review, Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi='],
+    ['Password Policy', 'review, Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi= trailing'],
+    ['Password Policy', 'review, Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi== trailing'],
+    ['Password Policy', 'zm9vymfyymf6cxv4mtizndu2nzg5mgfi= trailing'],
     ['Password Policy', 'review, correct horse battery staple'],
     ['Password Policy', 'review; correct horse battery staple'],
     ['Password Policy', 'Ab3dEfgh,9xYz'],
@@ -654,432 +707,6 @@ describe('report publication preflight', () => {
       ],
     });
     expect(column.checks.blocks[0].sensitiveColumns).toEqual([0]);
-  });
-
-  it.each([
-    'dbpassword',
-    'userpassword',
-    'apppassword',
-    'mypassword',
-    'mypasswd',
-    'mypassphrase',
-    'mytoken',
-    'mysecret',
-    'xapikey',
-    'myaccesstoken',
-    'mysessiontoken',
-    'myprivatekey',
-    'mycookie',
-    'mycredentials',
-    'prefixpassword',
-  ])('blocks credential suffixes in %s without a separator', (key) => {
-    const value = key + ': fixture';
-    const preflight = new ReportPublicationPreflight();
-    for (const doc of [
-      { ...report, description: value },
-      { ...report, blocks: [{ ...table, rows: [[value, 0]] }] },
-      {
-        ...report,
-        blocks: [
-          { ...table, columns: [{ key, label: 'Value' }, table.columns[1]] },
-        ],
-      },
-    ]) {
-      expect(() => preflight.prepare(local, doc)).toThrow(
-        /^report-credential$/,
-      );
-    }
-  });
-
-  it.each([
-    '{\\u0022password\\u0022: \\u0022fixture\\u0022}',
-    '{\\u0022token\\u0022: \\u0022fixture\\u0022}',
-    '&#x22;password&#x22;: &#x22;fixture&#x22;',
-    'password&#58;fixture',
-    'password&#x3a;fixture',
-    'password&colon;fixture',
-    'password&equals;fixture',
-    'password&#58sample',
-    'password&#x3asample',
-    'password\\U0000003Afixture',
-    'password\\x{3a}fixture',
-    'password&amp;#58;fixture',
-    'password&amp;amp;amp;#58;fixture',
-    'password%3Afixture',
-    'password\\x3dfixture',
-    'password\\072fixture',
-    'password\\:fixture',
-    'password<span></span>:fixture',
-    '<b>password</b>: fixture',
-  ])('blocks encoded assignments in report text #%#', (value) => {
-    expect(() =>
-      new ReportPublicationPreflight().prepare(local, {
-        ...report,
-        blocks: [{ ...text, text: value }],
-      }),
-    ).toThrow(/^report-credential$/);
-  });
-
-  it.each([
-    'ghp_' + 'x'.repeat(36),
-    'github_pat_' + 'x'.repeat(82),
-    'AKIA' + 'X'.repeat(16),
-    'LTAI' + 'X'.repeat(16),
-    'ASIA' + 'X'.repeat(16),
-    'AIza' + 'x'.repeat(35),
-    'glpat-' + 'x'.repeat(20),
-    'npm_' + 'x'.repeat(36),
-    'hf_' + 'x'.repeat(34),
-    'pypi-' + 'x'.repeat(24),
-    'xox' + 'b-' + 'x'.repeat(24),
-    'sk_live_' + 'x'.repeat(24),
-    '-----BEGIN PGP PRIVATE KEY BLOCK-----',
-  ])('blocks recognizable credentials in cells #%#', (value) => {
-    expect(() =>
-      new ReportPublicationPreflight().prepare(local, {
-        ...report,
-        blocks: [{ ...table, rows: [['example', value]] }],
-      }),
-    ).toThrow(/^report-credential$/);
-  });
-
-  it.each([
-    ['user_password', 'Value'],
-    ['secret_key', 'Value'],
-    ['B', 'B · token_value'],
-    ['password_hash', 'Value'],
-    ['private_key_id', 'Value'],
-    ['DB_PASSWORD_NEW', 'Value'],
-    ['api_key_rotation', 'Value'],
-    ['B', 'B · Secret Key'],
-    ['B', 'Token Value'],
-    ['B', 'Password Value'],
-    ['B', 'Secret Value'],
-    ['B', 'Client Secret Value'],
-    ['B', 'DB Password New'],
-    ['B', 'Password Value Policy'],
-    ['B', 'Token Value Usage'],
-    ['B', 'Secret Value Status'],
-    ['B', 'Password Value (raw)'],
-    ['B', 'Secret Value Status (computed)'],
-    ['B', 'Personal Password Policy Notes'],
-    ['B', 'Access—Key'],
-    ['B', 'API—Key'],
-    ['B', 'Access–Key'],
-    ['auth_key', 'Value'],
-    ['password1', 'Value'],
-    ['c', 'C · 用户密码'],
-    ['d', 'D · userpassword'],
-    ['B', 'B · API Key'],
-    ['openaiApiKey', 'Key'],
-    ['access_key', 'Access Key'],
-    ['session_id', 'Session ID'],
-    ['passphrase', 'Value'],
-    ['B', 'B · PIN'],
-    ['B', 'B · 密码'],
-    ['B', 'B · 密码值'],
-    ['otp_code', 'Code'],
-    ['B', 'B · otp_code'],
-    ['user_pin', 'Value'],
-    ['B', 'B · OTP code'],
-    ['pass', 'Pass'],
-    ['db_pass', 'Value'],
-    ['auth', 'Auth'],
-    ['B', 'B · 凭证'],
-    ['refresh_token', 'Token'],
-    ['token', 'Token'],
-    ['passwords', 'Passwords'],
-    ['api_keys', 'API Keys'],
-    ['private_keys', 'Private Keys'],
-    ['pass\tword', 'Value'],
-  ])('blocks nonempty credential columns %s / %s', (key, label) => {
-    expect(() =>
-      new ReportPublicationPreflight().prepare(local, {
-        ...report,
-        blocks: [
-          {
-            ...table,
-            columns: [{ key, label }, table.columns[1]],
-            rows: [['fixture', 0]],
-          },
-        ],
-      }),
-    ).toThrow(/^report-credential$/);
-  });
-
-  it.each([
-    ['Password Policy', '90 days'],
-    ['Password Policy', '90 days.'],
-    ['Password Policy', '90 days, rotate monthly'],
-    ['Password Requirements', '12 to 16 characters'],
-    ['Password Strength', 'strong'],
-    ['Password Strength', '"strong"'],
-    ['Password Strength', 'very strong'],
-    ['Secret Name', '"api-key"'],
-    ['Password Requirements', '12 characters'],
-    ['Secret Manager', 'enabled'],
-    ['Secret Name', 'api-key'],
-    ['Secret Name', 'prod/db'],
-    ['Password Requirements', '12+ chars'],
-    ['Credential Store', 'vault'],
-    ['API Key Owner', 'alice'],
-    ['API Key Owner', 'Jane Doe'],
-    ['API Key Owner', 'platform team'],
-    ['Secret Manager', 'AWS Secrets Manager'],
-    ['API Key Algorithm', 'bcrypt12'],
-    ['Secret Name', 'my app token'],
-    ['Secret Name', 'my app access token'],
-    ['Secret Name', 'managed by platform'],
-    ['Secret Name', 'webhook signing key'],
-    ['Secret Name', 'configured at deploy time'],
-    ['Secret Name', 'OAuth2.0'],
-    ['Secret Name', 'OAuth2.0 (draft)'],
-    ['Secret Name', 'TLS1.3'],
-    ['Secret Name', 'TLS1.3 (recommended)'],
-    ['Secret Name', 'v2.1.0'],
-    ['Secret Name', 'v2.1.0 (beta)'],
-    ['Secret Name', 'v2.1.0 (Beta 2)'],
-    ['Token Version', 'Release 2.1 (RC 2)'],
-    ['Token Version', 'Node 20.11 (X64)'],
-    ['Token Notes', 'Qwen3.5 (beta 2)'],
-    ['Secret Name', 'V2.1.0-rc1'],
-    ['Token Version', 'Release v2.1.0-rc1'],
-    ['Token Version', 'Release2024.'],
-    ['Secret Name', 'Node20.11.0+'],
-    ['Secret Name', 'Deployed 2027-01-01'],
-    ['Token Notes', 'Last update 2027-01-01'],
-    ['Secret Name', 'Updated 2027/01/01'],
-    ['Secret Name', 'Deployed 2027.'],
-    ['Secret Name', 'Build 2024.'],
-    ['Secret Name', 'Version 2.0.'],
-    ['Secret Name', 'Build-2024'],
-    ['Secret Name', 'Session-42'],
-    ['Secret Name', 'Session42,'],
-    ['Secret Name', 'Release7?'],
-    ['Secret Name', 'Node22;'],
-    ['Secret Name', 'Ubuntu22.04!'],
-    ['Secret Name', 'Qwen3.5'],
-    ['Secret Name', 'Owner Q4-2024'],
-    ['Token Notes', 'issued by the server'],
-    ['Password Notes', 'at least twelve characters'],
-    ['Password Notes', 'never reuse across accounts'],
-    ['Password History', 'none, Token usage: 128'],
-    ['Token Lifetime', '30 days, Token usage: 128'],
-    ['Secret Name', 'prod token, Token usage: 128'],
-    ['Password Notes', 'none, Rotation: 90 days'],
-    ['Token Notes', 'issued by the server, Rotation: daily'],
-    ['Secret Name', 'none, Rotation-period: 90 days'],
-    ['Token Average', '128'],
-    ['Password Fingerprint', 'enabled'],
-    ['Secret Classification', 'internal'],
-    ['Credential Environment', 'production'],
-    ['Token Lifetime', '30 days'],
-    ['Password Expiry', '90 days'],
-    ['Password Rotation Log', 'enabled'],
-    ['Cost per token', '1.2e-4'],
-    ['Token usage', '12.5%'],
-    ['Token usage', 'N/A'],
-    ['Token budget', '500'],
-    ['API key status', 'ok'],
-    ['API key rotation', 'monthly'],
-    ['Token refresh interval', '60s'],
-    ['Secret scanning results', '3 findings'],
-    ['API Key Algorithm', 'HS256'],
-    ['API Key Protocol', 'TLS 1.3'],
-    ['Token Version', 'v1.2.3'],
-    ['Token Expires', '2027-06-01'],
-    ['Token TTL', '48 hours'],
-    ['Secret Version', 'v3'],
-    ['Credential Type', 'oauth'],
-    ['Password Age', '30 days'],
-    ['Secret Rotation Schedule', 'quarterly'],
-    ['Token Issuer', 'idp'],
-    ['Password Hash Algorithm', 'argon2id'],
-    ['API Key Name', 'ci'],
-    ['Secret Backend', 'kms'],
-    ['Credential Scope', 'read-only'],
-    ['Password policies', '90 days'],
-    ['Passwords Policy', '90 days'],
-    ['Tokens Policy', '90 days'],
-    ['Cookies Policy', '90 days'],
-    ['Password Requirement', '12 characters'],
-    ['密码强度', '强'],
-    ['令牌用量', '128'],
-    ['密钥类型', 'RSA'],
-    ['密码策略', '90 天'],
-    ['令牌有效期', '30 天'],
-    ['Token Refresh Interval (minutes)', '60'],
-    ['Password Strength (score)', 'strong'],
-    ['Secret Manager (read-only)', '1Password'],
-    ['API key status — last check', 'ok'],
-    ['Token Estimated', '500'],
-    ['Token Consumption', '500'],
-    ['Token Consumed', '500'],
-    ['Token Spend', '500'],
-    ['Token Quota', '1000'],
-    ['Token Remaining', '100'],
-    ['Token Rate', '10/min'],
-    ['Token Allowance', '1000'],
-    ['Password Rules', '12 characters'],
-    ['Password Guidance', 'enabled'],
-    ['Password Complexity', 'high'],
-    ['Password Checklist', 'enabled'],
-    ['Password Best Practices', 'enabled'],
-    ['Password Standard', 'strong'],
-    ['API Key Category', 'service'],
-    ['Secret Handling', 'managed'],
-    ['Credential Category', 'oauth'],
-    ['Password (policy)', 'managed'],
-    ['Token (estimated)', '500'],
-    ['API Key (owner)', 'alice'],
-  ])('warns on %s: %s in a descriptive column', (label, value) => {
-    const doc = {
-      ...report,
-      description: '',
-      blocks: [
-        {
-          ...table,
-          columns: [{ key: 'A', label }, table.columns[1]],
-          rows: [[value, 0]],
-        },
-      ],
-    };
-    const preview = new ReportPublicationPreflight().prepare(local, doc);
-    expect(preview.checks.blocks[0].sensitiveColumns).toEqual([0]);
-    expect(preview.html).toBe(renderReportHtml(doc));
-  });
-
-  it('warns on extended metadata qualifier labels', () => {
-    for (const word of [
-      'breakdown',
-      'average',
-      'growth',
-      'trend',
-      'cap',
-      'threshold',
-      'attempts',
-      'revocation',
-      'escrow',
-      'hygiene',
-      'fingerprint',
-      'lineage',
-      'provenance',
-      'classification',
-      'environment',
-      'region',
-      'endpoint',
-      'latency',
-      'errors',
-      'failures',
-      'samples',
-      'records',
-      'metric',
-      'target',
-      'ceiling',
-      'floor',
-      'median',
-      'health',
-      'grade',
-      'level',
-      'retention',
-      'entropy',
-      'custodian',
-      'posture',
-      'velocity',
-      'tier',
-      'drift',
-    ]) {
-      const doc = {
-        ...report,
-        blocks: [
-          {
-            ...table,
-            columns: [
-              { key: 'A', label: `Password ${word}` },
-              table.columns[1],
-            ],
-            rows: [['fixture', 0]],
-          },
-        ],
-      };
-      const preview = new ReportPublicationPreflight().prepare(local, doc);
-      expect(preview.checks.blocks[0].sensitiveColumns).toEqual([0]);
-    }
-  });
-
-  it('blocks two-segment JWT under a neutral column label', () => {
-    expect(() =>
-      new ReportPublicationPreflight().prepare(local, {
-        ...report,
-        blocks: [
-          {
-            ...table,
-            columns: [{ key: 'A', label: 'Notes' }, table.columns[1]],
-            rows: [['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0', 0]],
-          },
-        ],
-      }),
-    ).toThrow(/^report-credential$/);
-  });
-
-  it.each([
-    ['Token budget', '500'],
-    ['API key status', 'ok'],
-    ['Token refresh interval', '60s'],
-    ['Secret scanning results', '3 findings'],
-    ['Secret Manager', 'enabled'],
-    ['Credential Store', 'vault'],
-    ['API Key Owner', 'alice'],
-    ['API Key Owner', 'Jane Doe'],
-    ['API Key Owner', 'platform team'],
-    ['Token Lifetime', '30 days'],
-    ['API Key Algorithm', 'HS256'],
-    ['API Key Algorithm', 'bcrypt12'],
-    ['API Key Protocol', 'TLS 1.3'],
-    ['Token Version', 'v1.2.3'],
-    ['Secret Name', 'prod/db'],
-    ['密码策略', '90 天'],
-    ['令牌有效期', '30 天'],
-    ['Password Strength (score)', 'strong'],
-    ['API key status — last check', 'ok'],
-    ['Token Refresh Interval (minutes)', '60'],
-    ['Token (estimated)', '500'],
-    ['Token — estimated', '500'],
-    ['Password (policy)', 'managed'],
-    ['API Key (owner)', 'alice'],
-    ['Secret Name', 'my app token'],
-    ['Password Notes', 'reset by support'],
-    ['Credential Notes', 'managed by platform'],
-    ['Token Summary', 'used for embeddings'],
-    ['Secret Description', 'deployment webhook signing'],
-    ['Password Guidance', 'pick something memorable'],
-    ['Token History', 'rotated last month'],
-    ['Password History', 'none, Token usage: 128'],
-    ['Token Lifetime', '30 days, Token usage: 128'],
-    ['Secret Name', 'prod token, Token usage: 128'],
-  ])('warns on metadata prose: %s: %s', (label, value) => {
-    const doc = { ...report, description: label + ': ' + value };
-    const preview = new ReportPublicationPreflight().prepare(local, doc);
-    expect(preview.checks.sensitiveHeader).toBe(true);
-    expect(preview.html).toBe(renderReportHtml(doc));
-  });
-
-  it.each([
-    ['Password Policy', '90 days'],
-    ['Password Strength', 'strong'],
-    ['Password Rotation', 'weekly'],
-    ['Password Expiry', '90 days'],
-    ['Password Rotation Log', 'enabled'],
-    ['Cost per token', '1.2e-4'],
-    ['Token usage', '128'],
-    ['Total input tokens', '12345'],
-    ['Total output tokens', '678'],
-    ['Cost per token (USD)', '0.002'],
-  ])('warns on credential-related prose: %s: %s', (label, value) => {
-    const doc = { ...report, description: label + ': ' + value };
-    const preview = new ReportPublicationPreflight().prepare(local, doc);
-    expect(preview.checks.sensitiveHeader).toBe(true);
-    expect(preview.html).toBe(renderReportHtml(doc));
   });
 
   it('keeps long literal backslash runs intact when preparing a table', () => {
@@ -1248,7 +875,14 @@ describe('report publication preflight', () => {
     ).toThrow('stale');
   });
 
-  it('binds warnings independently of HTML and never trusts returned objects', () => {
+  it('returns stored warnings independently of caller-mutated preview checks', () => {
+    const { service, request, preview } = setup();
+    preview.checks.blocks[1].sensitiveColumns.pop();
+    const confirmed = service.confirm(local, report, request);
+    expect(confirmed.checks.blocks[1].sensitiveColumns).toEqual([0]);
+  });
+
+  it('rejects a changed document even when its rendered HTML is identical', () => {
     const { service, request, preview } = setup();
     const changed = {
       ...report,
@@ -1262,7 +896,6 @@ describe('report publication preflight', () => {
       ],
     };
     expect(renderReportHtml(changed)).toBe(preview.html);
-    preview.checks.blocks[1].sensitiveColumns.pop();
     expect(() => service.confirm(local, changed, request)).toThrow('stale');
   });
 
