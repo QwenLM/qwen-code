@@ -84,6 +84,7 @@ import {
   parseWebPreviewUrl,
   type WebPreviewState,
 } from './components/preview/web-preview';
+import { insertPreviewText } from './components/preview/preview-composer';
 import {
   blankPreviewTab,
   isTabViewport,
@@ -28539,12 +28540,6 @@ export function App({
     }
     expandMobileComposerIfCollapsed();
   };
-  const appendPreviewText = (editor: EditorHandle, text: string) => {
-    const draft = editor.getText();
-    editor.insertText(draft && !draft.endsWith('\n') ? `\n${text}` : text, {
-      position: 'end',
-    });
-  };
   const localFilesComposer = useLocalFilesComposer({
     enabled: chatActive && !dialogOpen && !showMissingSessionState,
     grantRef: localFilesGrantRef,
@@ -28628,9 +28623,7 @@ export function App({
       workspaceContextActive && !dialogOpen && mainView === 'chat'
         ? (text: string, source?: 'web') => {
             revealPanelComposer();
-            const editor = editorRef.current;
-            if (editor && source === 'web') appendPreviewText(editor, text);
-            else editor?.insertText(text);
+            insertPreviewText(editorRef.current, text, source);
             requestAnimationFrame(() => editorRef.current?.focus());
           }
         : undefined,
