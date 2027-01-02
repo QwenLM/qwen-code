@@ -294,21 +294,21 @@ describe('TerminalPanel', () => {
         .querySelector('[data-web-terminal]')
         ?.hasAttribute('data-vaul-no-drag'),
     ).toBe(true);
-    expect(
-      container
-        .querySelector('[data-terminal-status]')
-        ?.closest('[data-vaul-no-drag]'),
-    ).not.toBeNull();
+    const status = container.querySelector('[data-terminal-status]');
+    expect(status).not.toBeNull();
+    expect(status!.closest('[data-vaul-no-drag]')).not.toBeNull();
     expect(container.textContent).not.toContain('Add to chat');
     expect(container.textContent).not.toContain('Ask AI');
     expect(container.textContent).not.toContain('Check for secrets');
     const section = container.querySelector('section');
-    expect(section?.closest('[data-terminal-viewport]')).not.toBeNull();
-    expect(section?.closest('[data-terminal-ai]')).not.toBeNull();
+    expect(section).not.toBeNull();
+    expect(section!.closest('[data-terminal-viewport]')).not.toBeNull();
+    expect(section!.closest('[data-terminal-ai]')).not.toBeNull();
     const copy = Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent === 'code.copy',
     );
-    expect(copy?.closest('[data-vaul-no-drag]')).not.toBeNull();
+    expect(copy).toBeDefined();
+    expect(copy!.closest('[data-vaul-no-drag]')).not.toBeNull();
     const preview = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('/workspace/src/a.ts:4:2'),
     );

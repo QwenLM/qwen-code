@@ -474,20 +474,36 @@ export function normalizePosixPath(value: string): string {
   return isAbsolute ? `/${path}` : path;
 }
 
+function workspaceUsesWindowsPaths(workspaceCwd: string | undefined) {
+  return (
+    workspaceCwd !== undefined &&
+    workspaceCwd !== '' &&
+    !/^\/(?!\/)/.test(workspaceCwd)
+  );
+}
+
 export function stripWorkspacePath(
   path: string,
   workspaceCwd?: string,
 ): string {
-  const normalizedPath = normalizePath(path);
-  const normalizedCwd = normalizePath(workspaceCwd);
+  const windows = workspaceUsesWindowsPaths(workspaceCwd);
+  const normalizeInput =
+    workspaceCwd && !windows ? normalizePosixPath : normalizePath;
+  const normalizedPath = normalizeInput(path);
+  const normalizedCwd = workspaceCwd ? normalizeInput(workspaceCwd) : '';
   if (!normalizedCwd) return normalizedPath;
-  if (normalizedPath === normalizedCwd) {
+  const samePath = windows
+    ? normalizedPath.toLowerCase() === normalizedCwd.toLowerCase()
+    : normalizedPath === normalizedCwd;
+  if (samePath) {
     return normalizedPath.split('/').pop() ?? normalizedPath;
   }
   const prefix = `${normalizedCwd}/`;
-  return normalizedPath.startsWith(prefix)
-    ? normalizedPath.slice(prefix.length)
-    : normalizedPath;
+  const contained = windows
+    ? normalizedPath.slice(0, prefix.length).toLowerCase() ===
+      prefix.toLowerCase()
+    : normalizedPath.startsWith(prefix);
+  return contained ? normalizedPath.slice(prefix.length) : normalizedPath;
 }
 
 export function isSamePath(
@@ -497,7 +513,10 @@ export function isSamePath(
 ): boolean {
   const normalizedLeft = stripWorkspacePath(left ?? '', workspaceCwd);
   const normalizedRight = stripWorkspacePath(right ?? '', workspaceCwd);
-  return Boolean(normalizedLeft) && normalizedLeft === normalizedRight;
+  if (!normalizedLeft) return false;
+  return workspaceUsesWindowsPaths(workspaceCwd)
+    ? normalizedLeft.toLowerCase() === normalizedRight.toLowerCase()
+    : normalizedLeft === normalizedRight;
 }
 
 const ARTIFACT_PREVIEW_CSP =

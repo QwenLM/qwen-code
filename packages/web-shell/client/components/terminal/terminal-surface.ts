@@ -175,6 +175,29 @@ export class TerminalSurface {
 
   private createTerminal(handlesPrimaryDa = false): TerminalHost {
     const { Terminal, FitAddon } = this.opts.runtime;
+    const tooltip = document.createElement('div');
+    tooltip.setAttribute('data-terminal-link-preview', '');
+    tooltip.setAttribute('role', 'tooltip');
+    tooltip.hidden = true;
+    Object.assign(tooltip.style, {
+      position: 'fixed',
+      zIndex: '20',
+      pointerEvents: 'none',
+      maxWidth: 'min(28rem, calc(100vw - 1rem))',
+      padding: '0.25rem 0.5rem',
+      borderRadius: '0.25rem',
+      border: '1px solid rgba(128, 128, 128, 0.4)',
+      background: '#1f1f1f',
+      color: '#f5f5f5',
+      fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+      fontSize: '12px',
+      whiteSpace: 'pre-wrap',
+      overflowWrap: 'anywhere',
+      boxShadow: '0 2px 8px rgba(0, 0, 0, 0.3)',
+    });
+    const hideTooltip = () => {
+      tooltip.hidden = true;
+    };
     const term = new Terminal({
       allowProposedApi: true,
       cursorBlink: true,
@@ -182,7 +205,20 @@ export class TerminalSurface {
       fontFamily: 'Menlo, Monaco, "Courier New", monospace',
       theme: this.term?.options.theme ?? xtermTheme(this.theme),
       // OSC 8 can hide a different destination behind the selected text.
-      linkHandler: { activate() {} },
+      linkHandler: {
+        activate() {},
+        hover(event, text) {
+          if (!text) {
+            hideTooltip();
+            return;
+          }
+          tooltip.textContent = text;
+          tooltip.hidden = false;
+          tooltip.style.left = `${event.clientX + 12}px`;
+          tooltip.style.top = `${event.clientY + 12}px`;
+        },
+        leave: hideTooltip,
+      },
     });
     const fit = new FitAddon();
     const host = document.createElement('div');
@@ -190,6 +226,7 @@ export class TerminalSurface {
     term.loadAddon(fit);
     term.parser.registerCsiHandler({ final: 'c' }, () => handlesPrimaryDa);
     term.open(host);
+    host.appendChild(tooltip);
     return { term, fit, host };
   }
 

@@ -890,8 +890,14 @@ function isSameWorkspacePathOrChild(
   }
   const normalizedParent = stripWorkspacePath(parent, workspaceCwd);
   const normalizedChild = stripWorkspacePath(child, workspaceCwd);
-  return (
-    Boolean(normalizedParent) &&
-    normalizedChild.startsWith(`${normalizedParent}/`)
-  );
+  if (!normalizedParent) return false;
+  const windows =
+    workspaceCwd !== undefined &&
+    workspaceCwd !== '' &&
+    !/^\/(?!\/)/.test(workspaceCwd);
+  return windows
+    ? normalizedChild
+        .toLowerCase()
+        .startsWith(`${normalizedParent.toLowerCase()}/`)
+    : normalizedChild.startsWith(`${normalizedParent}/`);
 }

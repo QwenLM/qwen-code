@@ -19,6 +19,12 @@ import {
 describe('preview-bridge helpers', () => {
   it('identifies loopback preview URLs accurately', () => {
     expect(isLoopbackPreviewUrl(new URL('http://localhost:3000/'))).toBe(true);
+    expect(
+      isLoopbackPreviewUrl(new URL('http://localhost.localdomain:3000/')),
+    ).toBe(true);
+    expect(isLoopbackPreviewUrl(new URL('http://ip6-localhost:3000/'))).toBe(
+      true,
+    );
     expect(isLoopbackPreviewUrl(new URL('http://127.0.0.1:5173/'))).toBe(true);
     expect(isLoopbackPreviewUrl(new URL('http://127.0.1.1:8080/'))).toBe(true);
     expect(isLoopbackPreviewUrl(new URL('https://example.com/'))).toBe(false);
