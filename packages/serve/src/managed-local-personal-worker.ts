@@ -17,7 +17,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { isLoopbackBind } from './loopback-binds.js';
 
 // Allow two 20s polls or three 15s stream heartbeats before losing confidence.
 const GATEWAY_ACK_TTL_MS = 45_000;
@@ -33,12 +32,6 @@ function canonicalMappedIpv4Host(hostname: string): string | undefined {
     return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
   }
   return IPV4_MAPPED_DOT_LOOPBACK_RE.exec(hostname)?.[1];
-}
-
-function isLoopbackUrlHost(hostname: string): boolean {
-  return (
-    isLoopbackBind(hostname) || canonicalMappedIpv4Host(hostname) !== undefined
-  );
 }
 
 function normalizedBundledHost(hostname: string): string {
@@ -494,28 +487,7 @@ export class ManagedLocalPersonalWorker {
         if (resume) return status;
         throw new Error('Bundled Worker Gateway is not running.');
       }
-      if (resume) {
-        if (!status.enabled) return status;
-        const activeUrl = effectiveActive
-          ? new URL(effectiveActive)
-          : undefined;
-        // When this instance serves a loopback bundled gateway, match loopback
-        // pairings by port so localhost/[::1] aliases on the active port still
-        // resume while stale bundled ports stay paused. When no gateway is
-        // active (activeOrigin === null) or an external non-loopback gateway is
-        // used, only recorded inactiveOrigins are paused so operator-managed
-        // loopback gateways keep resuming.
-        if (
-          activeUrl &&
-          url.protocol === 'http:' &&
-          isLoopbackUrlHost(url.hostname) &&
-          activeUrl.protocol === 'http:' &&
-          isLoopbackUrlHost(activeUrl.hostname) &&
-          (url.port || '80') !== (activeUrl.port || '80')
-        ) {
-          return status;
-        }
-      }
+      if (resume && !status.enabled) return status;
     } else if (resume) {
       return status;
     }

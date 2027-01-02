@@ -74,7 +74,11 @@ describe.skipIf(process.platform === 'win32')(
         );
         if (actual.mode !== 'spawn')
           throw new Error('expected bundled gateway');
-        await local.syncBundledGateway(actual.publicUrl, worker);
+        await local.syncBundledGateway(
+          actual.publicUrl,
+          worker,
+          async (nodeId) => nodeId === 'node',
+        );
         return actual.publicUrl;
       } finally {
         await local.release();
@@ -296,9 +300,31 @@ describe.skipIf(process.platform === 'win32')(
       }
     });
 
-    it('refuses to auto-resume a loopback pairing that is not the active origin', async () => {
+    it('does not adopt an unrecorded loopback pairing without an ownership lookup', async () => {
+      const local = await openManagedLocalState(directory);
+      try {
+        await seedWorker(origin(9000));
+        await local.syncBundledGateway(origin(8780), worker);
+        expect((await worker.status()).serverUrl).toBe(origin(9000));
+        await local.syncBundledGateway(origin(18780), worker);
+        expect((await worker.status()).serverUrl).toBe(origin(9000));
+      } finally {
+        await local.release();
+      }
+    });
+
+    it('resumes an independent loopback Worker while a bundled gateway is active', async () => {
+      await seedWorker(origin(9100));
+      await worker.resume([], origin(8780));
+      expect(await worker.status()).toMatchObject({
+        serverUrl: origin(9100),
+        running: true,
+      });
+    });
+
+    it('keeps a recorded inactive gateway paused when the active port changes', async () => {
       await seedWorker(origin(54321));
-      await worker.resume([], origin(54322));
+      await worker.resume([origin(54321)], origin(54322));
       expect(await worker.status()).toMatchObject({
         serverUrl: origin(54321),
         running: false,

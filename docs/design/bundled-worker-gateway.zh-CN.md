@@ -43,7 +43,7 @@
 2. **工作区回退严格限定于 `packages/serve/(src|dist)`**：源码和工作区编译运行（`tsx`、vitest、`packages/serve/dist`）仍解析 `packages/worker-gateway/dist/cli.js`（`npm run build` 后即存在，无需根 bundle）或回退到 `dist/worker-gateway/cli.js`。残缺的安装包绝不会向上遍历祖先目录。
 3. **仅回环官方入口自动生成管理令牌**：在 `resolveManagedLocalWorkerGatewayConfig` 中生成 `wg_mgmt_<hex>` 与现有 `wg_prov_<hex>` provider token 机制一致，仅在当次启动进程内存中有效（不会序列化写回 daemon 重启环境），并自动纳入 `managed-local-serve` 的 `redactedSecrets` 脱敏集合，同时消除回环管理端点无密钥裸奔的风险。非回环主机无显式令牌时继续 fail-closed；自定义入口与外部网关绝不获得自动生成的令牌或 Java 运维凭据。
 4. **缺失内置入口时保留原有错误语义**：在未构建的源码树等无任何候选文件存在的环境中开启 spawn 模式且未传 `entryPath`/`command`/`args` 时，继续抛出包含 `Spawn mode requires entryPath, command/args, or QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY` 的错误。
-5. **重启时恢复本机配对**。启动器将内置网关实际使用的来源地址与自动分配的首选端口分开记录，切换到固定端口时保留原自动端口。启动器在实例锁内先保存新旧地址，再原子替换匹配的 Worker 配置。只有更新成功或确认 Worker 未配对此网关后才清除旧地址。即使端口再次变化，重试时也能在自动恢复前完成中断的迁移。仅记录端口的旧状态对应默认主机 `127.0.0.1`。
+5. **重启时恢复本机配对**。启动器将内置网关实际使用的来源地址与自动分配的首选端口分开记录，切换到固定端口时保留原自动端口。启动器在实例锁内先保存新旧地址，再原子替换匹配的 Worker 配置。只有更新成功或确认 Worker 未配对此网关后才清除旧地址。即使端口再次变化，重试时也能在自动恢复前完成中断的迁移。如果配对地址未出现在实例的网关历史记录中，启动器必须先确认内置网关已登记该节点，才能迁移配对。仅凭回环端口不同无法判断配对归属。
 
 ## 约束与风险
 
@@ -62,7 +62,7 @@
    - 将 `dist/worker-gateway/cli.js` 移至无 `node_modules` 的隔离目录仍可独立运行。
    - 在打包布局下 `resolveManagedLocalWorkerGatewayConfig({ enabled: true })` 默认解析到 `dist/worker-gateway/cli.js`、通过 `isManagedWorkerGatewayEntry`、并在回环下自动生成 `wg_mgmt_*`；非回环无显式令牌仍报错，自定义入口不自动生成令牌。
    - `prepare-package.js` 在 `dist/package.json` 的 `files` 中包含 `worker-gateway`，且删掉 `dist/worker-gateway/cli.js` 时打包校验失败。
-5. 启动失败后重试，或在自动端口和固定端口之间切换后重启。已配对的本机 Worker 跟随内置网关。关闭内置网关后，与它配对的 Worker 暂停自动启动，保留配对信息。配对到同端口其他回环主机或外部 HTTPS 网关的 Worker 保持原地址，仍可自动启动。daemon 启动和重启时均先报告数据目录错误，再检查默认网关数据库路径。
+5. 启动失败后重试，或在自动端口和固定端口之间切换后重启。已配对的本机 Worker 跟随内置网关。关闭内置网关后，与它配对的 Worker 暂停自动启动，保留配对信息。内置网关运行时，已配对独立网关的 Worker 保持原地址，仍可自动启动。验证范围包括不同回环端口、同端口的其他回环主机和外部 HTTPS 网关。daemon 启动和重启时均先报告数据目录错误，再检查默认网关数据库路径。
 
 ## 遗留问题
 

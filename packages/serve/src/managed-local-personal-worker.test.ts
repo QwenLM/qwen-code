@@ -582,7 +582,7 @@ if (action === 'connect') {
       }),
       { mode: 0o600 },
     );
-    await worker.resume([], 'http://127.0.0.1:54322');
+    await worker.resume(['http://127.0.0.1:54321'], 'http://127.0.0.1:54322');
     expect((await worker.status()).running).toBe(false);
     await worker.resume(['http://127.0.0.1:54321'], null);
     expect((await worker.status()).running).toBe(false);

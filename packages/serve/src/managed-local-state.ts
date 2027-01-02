@@ -1269,6 +1269,8 @@ async function readStaleBundledPairing(
   activeOrigin: string,
   ownsPairing?: (nodeId: string) => Promise<boolean>,
 ): Promise<string | undefined> {
+  // An unrecorded loopback port can belong to an independent gateway.
+  if (!ownsPairing) return undefined;
   const pairing = await worker.readPairingIdentity();
   if (!pairing) return undefined;
   let paired: URL;
@@ -1278,18 +1280,14 @@ async function readStaleBundledPairing(
     return undefined;
   }
   const active = new URL(activeOrigin);
-  // Migrate a same-host loopback origin (or symmetric localhost alias when
-  // ownership is cryptographically verified against the bundled gateway DB)
-  // with a valid schema port (never :0, never cross-host [::1]/127.0.0.2).
   const pairedHost = paired.hostname.toLowerCase();
   const activeHost = active.hostname.toLowerCase();
   const hostAllowed =
     pairedHost === activeHost ||
-    (ownsPairing !== undefined &&
-      ((pairedHost === 'localhost' &&
-        (activeHost === '127.0.0.1' || activeHost === '[::1]')) ||
-        (activeHost === 'localhost' &&
-          (pairedHost === '127.0.0.1' || pairedHost === '[::1]'))));
+    (pairedHost === 'localhost' &&
+      (activeHost === '127.0.0.1' || activeHost === '[::1]')) ||
+    (activeHost === 'localhost' &&
+      (pairedHost === '127.0.0.1' || pairedHost === '[::1]'));
   if (
     paired.protocol !== 'http:' ||
     !hostAllowed ||
@@ -1300,10 +1298,7 @@ async function readStaleBundledPairing(
   ) {
     return undefined;
   }
-  if (ownsPairing && !(await ownsPairing(pairing.nodeId))) {
-    return undefined;
-  }
-  return paired.origin;
+  return (await ownsPairing(pairing.nodeId)) ? paired.origin : undefined;
 }
 
 export async function openManagedLocalState(
