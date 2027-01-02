@@ -82,6 +82,21 @@ describe('SessionArtifactStore published reports', () => {
     ]);
   });
 
+  it('rejects non-publication URL schemes', () => {
+    const store = new SessionArtifactStore({
+      sessionId: 'published-url',
+      workspaceCwd: workspace,
+    });
+    for (const url of [
+      'http://example.com/reports/index.html',
+      'javascript:alert(1)',
+      'data:text/html,report',
+    ])
+      expect(() => store.registerPublishedReport(url, 'Report')).toThrow(
+        'Invalid publication URL',
+      );
+  });
+
   it('separates published-report duplicate and capacity rejections', async () => {
     const store = new SessionArtifactStore({
       sessionId: 'published-capacity',

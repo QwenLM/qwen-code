@@ -162,23 +162,27 @@ it.each(transientPrepareFailures)(
   },
 );
 
-it('lets the user retry a busy draft without losing the confirmation', async () => {
-  await mount();
-  const busy = { status: 409, body: { code: 'report_busy' } };
-  prepare.mockRejectedValueOnce(busy).mockResolvedValueOnce(prepared());
-  publish.mockRejectedValueOnce(busy).mockResolvedValueOnce(published);
-  await click(review);
-  expect(h.portal.textContent).toContain('Report is busy');
-  await click(review);
-  await click(confirm);
-  expect(h.portal.textContent).toContain('Report is busy');
-  expect(h.portal.textContent).not.toContain('Publication outcome unknown');
-  expect(publish).toHaveBeenCalledOnce();
-  await click(confirm);
-  expect(publish).toHaveBeenCalledTimes(2);
-  expect(publish.mock.calls[1][1]).toEqual(publish.mock.calls[0][1]);
-  expect(h.portal.textContent).toContain(published.url);
-});
+it.each(['report_busy', 'session_archiving'])(
+  'lets the user retry a %s conflict without losing the confirmation',
+  async (code) => {
+    await mount();
+    const busy = { status: 409, body: { code } };
+    prepare.mockRejectedValueOnce(busy).mockResolvedValueOnce(prepared());
+    publish.mockRejectedValueOnce(busy).mockResolvedValueOnce(published);
+    await click(review);
+    expect(h.portal.textContent).toContain('Report is busy');
+    await click(review);
+    expect(h.portal.textContent).not.toContain('Report is busy');
+    await click(confirm);
+    expect(h.portal.textContent).toContain('Report is busy');
+    expect(h.portal.textContent).not.toContain('Publication outcome unknown');
+    expect(publish).toHaveBeenCalledOnce();
+    await click(confirm);
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish.mock.calls[1][1]).toEqual(publish.mock.calls[0][1]);
+    expect(h.portal.textContent).toContain(published.url);
+  },
+);
 
 it('clears the busy notice when cancelling a pending confirmation', async () => {
   await mount();
@@ -263,6 +267,20 @@ it('keeps focus in the editor when a publication notice changes', async () => {
   await tick(60000);
   expect(h.portal.textContent).toContain('expired');
   expect(document.activeElement).toBe(field);
+});
+
+it('does not move focus to an expired notice', async () => {
+  await mount();
+  vi.useFakeTimers();
+  prepare.mockResolvedValueOnce(prepared());
+  await click(review);
+  const closeButton = h.portal.querySelector<HTMLButtonElement>(
+    '[data-slot="dialog-close"]',
+  )!;
+  act(() => closeButton.focus());
+  await tick(60000);
+  expect(h.portal.textContent).toContain('expired');
+  expect(document.activeElement).toBe(closeButton);
 });
 
 it('keeps the confirmation while previewing the saved revision', async () => {

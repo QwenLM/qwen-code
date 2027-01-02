@@ -386,12 +386,23 @@ export async function withSavedReport<T extends object>(
   const lock = await lockReportDraft(file);
   if ('status' in lock) return lock;
   let result: T | undefined;
+  let failed = false;
+  let failure: unknown;
   try {
     const { document, revision } = await readDraft(file);
     lock.assertHeld();
     if (document !== null) result = handoff(document, revision);
+  } catch (error) {
+    failed = true;
+    failure = error;
   } finally {
     await lock.release().catch(() => {
+      if (failed) {
+        createDebugLogger('REPORT').warn(
+          'Draft lock release failed after request error',
+        );
+        return;
+      }
       if (!result || !('delivery' in result)) {
         if (result) onDiscard?.(result);
         throw new Error('Draft lock release failed');
@@ -401,6 +412,7 @@ export async function withSavedReport<T extends object>(
       );
     });
   }
+  if (failed) throw failure;
   return result;
 }
 

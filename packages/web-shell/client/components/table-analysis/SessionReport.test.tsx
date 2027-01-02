@@ -241,7 +241,7 @@ it('invalidates review on cancellation, timeout and edit even after autosave', a
   input('new version');
   expect(h.portal.textContent).not.toContain(confirm);
   expect(
-    h.portal.querySelector('section[aria-label="Review publication"]'),
+    h.portal.querySelector('[role="region"][aria-label="Review publication"]'),
   ).toBeNull();
   await tick(500);
   expect(h.portal.textContent).toContain(review);

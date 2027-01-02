@@ -89,7 +89,12 @@ afterEach(async () => {
 });
 
 async function setup(
-  options: { authorize?: boolean; secondary?: boolean; title?: string } = {},
+  options: {
+    authorize?: boolean;
+    secondary?: boolean;
+    trusted?: boolean;
+    title?: string;
+  } = {},
 ) {
   const auth = vi
     .spyOn(csrf, 'getRequestOAuthSession')
@@ -129,6 +134,7 @@ async function setup(
     workspaceId: 'primary',
     workspaceCwd: WS_BOUND,
     primary: true,
+    trusted: options.trusted,
     sessionRuntimeBaseDir: root,
     bridge,
     generationGuard: guard,
@@ -184,7 +190,8 @@ async function setup(
     expectedRevision: 0,
     document: { ...document, title: options.title ?? document.title },
   };
-  await api.put(url).set(headers).send(save).expect(200);
+  if (options.trusted !== false)
+    await api.put(url).set(headers).send(save).expect(200);
   if (secondary) {
     await api
       .put(`/session/${secondaryId}/report`)
@@ -351,6 +358,35 @@ it('does not suppress a release failure before delivery', async () => {
   expect(response.text).not.toContain('private draft path');
   expect(register).not.toHaveBeenCalled();
   await expect(stat(artifacts)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('preserves a request error when the draft lock release also fails', async () => {
+  const { prepare, register, artifacts } = await setup();
+  vi.spyOn(
+    ReportPublicationPreflight.prototype,
+    'prepare',
+  ).mockImplementationOnce(() => {
+    throw new Error('report-credential');
+  });
+  failNextRelease();
+  const response = await prepare().expect(422, {
+    code: 'report_credential',
+    error: 'report_credential',
+  });
+  expect(response.text).not.toContain('private draft path');
+  expect(register).not.toHaveBeenCalled();
+  await expect(stat(artifacts)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('denies publication in an untrusted workspace', async () => {
+  const { prepare, confirm, register } = await setup({ trusted: false });
+  const denied = {
+    code: 'untrusted_workspace',
+    error: 'Report writes are not allowed',
+  };
+  await prepare().expect(403, denied);
+  await confirm('pub').expect(403, denied);
+  expect(register).not.toHaveBeenCalled();
 });
 
 it('rejects HTML over 8 MiB during prepare just like preview, before publication', async () => {
@@ -705,15 +741,20 @@ it.each(['missing', 'deleted'])(
 
 it('reports unsupported chart metadata separately from credential warnings', async () => {
   const { prepare } = await setup();
-  vi.spyOn(
-    ReportPublicationPreflight.prototype,
-    'prepare',
-  ).mockImplementationOnce(() => {
-    throw new Error('report-image-metadata');
+  const preflight = vi.spyOn(ReportPublicationPreflight.prototype, 'prepare');
+  preflight.mockImplementationOnce(() => {
+    throw new ReportValidationError('invalid-image', 'PNG metadata');
   });
   await prepare().expect(422, {
     code: 'report_image_metadata',
     error: 'report_image_metadata',
+  });
+  preflight.mockImplementationOnce(() => {
+    throw new ReportValidationError('invalid-image', 'PNG');
+  });
+  await prepare().expect(400, {
+    code: 'invalid-image',
+    error: 'Invalid report (invalid-image): PNG',
   });
 });
 

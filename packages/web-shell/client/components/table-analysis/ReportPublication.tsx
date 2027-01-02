@@ -174,10 +174,13 @@ export function ReportPublication({
     | 'rejected'
   >();
   const pending = useRef(false);
+  const focusAfterRun = useRef(false);
   const content = useRef<HTMLDivElement>(null);
   const descriptionId = useId();
   useLayoutEffect(() => {
-    if (!busy && (review || notice) && canAutoFocus(content.current))
+    if (busy || !focusAfterRun.current) return;
+    focusAfterRun.current = false;
+    if ((review || notice) && canAutoFocus(content.current))
       content.current?.focus();
   }, [busy, review, notice]);
   useLayoutEffect(() => {
@@ -210,6 +213,7 @@ export function ReportPublication({
     )
       return;
     pending.current = true;
+    focusAfterRun.current = true;
     setBusy(review ? 'publish' : 'prepare');
     setNotice(undefined);
     function unknown(attempt: Review) {
@@ -262,7 +266,10 @@ export function ReportPublication({
         'code' in err.body
           ? err.body.code
           : undefined;
-      if (status === 409 && code === 'report_busy') {
+      if (
+        status === 409 &&
+        (code === 'report_busy' || code === 'session_archiving')
+      ) {
         setNotice('busy');
         return;
       }

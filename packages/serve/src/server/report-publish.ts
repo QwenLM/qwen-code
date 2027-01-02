@@ -320,6 +320,11 @@ export async function handlePublication(options: {
     };
   } catch (error) {
     if (error instanceof ReportValidationError) {
+      if (
+        error.code === 'invalid-image' &&
+        error.message.endsWith(': PNG metadata')
+      )
+        return failure(422, 'report_image_metadata');
       return {
         status: error.code === 'capacity-exceeded' ? 413 : 400,
         body: { code: error.code, error: error.message },
@@ -327,8 +332,6 @@ export async function handlePublication(options: {
     }
     if (error instanceof Error) {
       switch (error.message) {
-        case 'report-image-metadata':
-          return failure(422, 'report_image_metadata');
         case 'report-credential':
           return failure(422, 'report_credential');
         case 'invalid-report-confirmation':
