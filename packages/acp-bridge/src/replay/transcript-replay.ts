@@ -185,6 +185,8 @@ export interface TranscriptReplayMachine {
 }
 
 interface UpdateMetaOptions {
+  /** Recorded ID when replay had to allocate a different display ID. */
+  readonly rawCallId?: string;
   readonly timestamp?: string | number;
   readonly sourceRecordIds?: readonly string[];
   readonly planToolCallId?: string;
@@ -327,6 +329,7 @@ function buildUpdateMeta(
   const timestamp = toTranscriptEpochMs(options.timestamp);
   const sourceRecordIds = dedupeStrings(options.sourceRecordIds ?? []);
   const qwenTranscript = {
+    ...(options.rawCallId ? { rawCallId: options.rawCallId } : {}),
     ...(sourceRecordIds.length > 0 ? { sourceRecordIds } : {}),
     ...(options.planToolCallId
       ? { planToolCallId: options.planToolCallId }
@@ -1887,7 +1890,12 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         const callId = this.allocateToolCallId(
           explicitId ?? `qwen-replay-tool:${record.uuid}:${partIndex}`,
         );
+        const recorded =
+          explicitId !== undefined && explicitId !== callId
+            ? { rawCallId: explicitId }
+            : {};
         const update = createTranscriptToolCallStartUpdate({
+          ...recorded,
           toolName,
           callId,
           args,
@@ -1907,9 +1915,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
               : {}),
             sourceRecordId: record.uuid,
             ...(record.timestamp ? { sourceTimestamp: record.timestamp } : {}),
-            ...(explicitId !== undefined && explicitId !== callId
-              ? { rawCallId: explicitId }
-              : {}),
+            ...recorded,
           });
         }
       }
@@ -1946,13 +1952,16 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       ? this.findPendingCall(explicitCallId, toolName)
       : undefined;
     // A page can start at a result, and todo_write starts are intentionally omitted.
-    if (explicitCallId && !pending && toolName !== 'todo_write') {
+    if (explicitCallId && !pending && toolName && toolName !== 'todo_write') {
+      const unresolved = [...this.pendingToolCalls.values()].some(
+        (call) => call.rawCallId === explicitCallId,
+      );
       this.report(
         'ambiguous_tool_call_correlation',
-        'No matching pending tool call for this recorded result.',
+        'No unique pending tool call for this recorded result.',
         record.uuid,
         undefined,
-        false,
+        unresolved,
       );
     }
     const callId = explicitCallId
@@ -2529,7 +2538,9 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     forTiming = false,
   ): PendingTranscriptToolCall | undefined {
     // Prefer exact spellings over legacy aliases when calls share a recorded ID.
+    let exact: PendingTranscriptToolCall | undefined;
     let alias: PendingTranscriptToolCall | undefined;
+    let ambiguousAlias = false;
     for (const pending of this.pendingToolCalls.values()) {
       if ((pending.rawCallId ?? pending.callId) !== recordedId) continue;
       if (forTiming && pending.timingMatched) continue;
@@ -2537,14 +2548,22 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         !toolName ||
         pending.toolName === toolName ||
         pending.resolvedToolName === toolName
-      )
-        return pending;
+      ) {
+        // Timing frames consume allocations in order. For results, a rewritten
+        // ID alone cannot distinguish two pending calls with the same name.
+        if (forTiming || pending.rawCallId === undefined) return pending;
+        if (exact) return undefined;
+        exact = pending;
+        continue;
+      }
       const builtin = resolveBuiltinToolName(toolName);
       if (builtin && pendingBuiltinName(pending) === builtin) {
+        if (alias && !forTiming && alias.rawCallId !== undefined)
+          ambiguousAlias = true;
         alias ??= pending;
       }
     }
-    return alias;
+    return exact ?? (ambiguousAlias ? undefined : alias);
   }
 
   private allocateToolCallId(candidate: string): string {

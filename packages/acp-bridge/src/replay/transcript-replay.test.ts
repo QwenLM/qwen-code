@@ -5,6 +5,12 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import {
+  assistantWithToolCall,
+  record,
+  timingMachine,
+  updates,
+} from './transcript-replay.test-helpers.js';
 import { summarizeReplay } from './replay-summary.js';
 import {
   createAgentRecordTranscriptUpdate,
@@ -38,28 +44,6 @@ const GOAL: GoalRecord = {
   updatedAt: 200,
   lastReason: 'continuing',
 };
-
-function record(
-  uuid: string,
-  type: TranscriptRecordInput['type'],
-  overrides: Partial<TranscriptRecordInput> = {},
-): TranscriptRecordInput {
-  return {
-    uuid,
-    parentUuid: null,
-    sessionId: 'session-1',
-    timestamp: '2026-07-14T00:00:00.000Z',
-    type,
-    ...overrides,
-  };
-}
-
-function updates(
-  machine: ReturnType<typeof createTranscriptReplayMachine>,
-  item: TranscriptRecordInput,
-) {
-  return [...machine.project(item)].map((emission) => emission.update);
-}
 
 function goalStateRecord(
   uuid: string,
@@ -2982,10 +2966,6 @@ describe('ui_telemetry timing frames', () => {
     });
   }
 
-  function timingMachine() {
-    return createTranscriptReplayMachine({ includeTiming: true });
-  }
-
   function timings(
     machine: ReturnType<typeof createTranscriptReplayMachine>,
     item: TranscriptRecordInput,
@@ -2995,18 +2975,6 @@ describe('ui_telemetry timing frames', () => {
         (update as unknown as { _meta?: { timing?: Record<string, unknown> } })
           ._meta?.timing,
     );
-  }
-
-  function assistantWithToolCall(
-    uuid: string,
-    callId: string,
-  ): TranscriptRecordInput {
-    return record(uuid, 'assistant', {
-      message: {
-        role: 'model',
-        parts: [{ functionCall: { id: callId, name: 'glob', args: {} } }],
-      },
-    });
   }
 
   it('emits nothing for telemetry records unless timing is requested', () => {
@@ -3723,6 +3691,9 @@ describe('ui_telemetry timing frames', () => {
     const rewrittenCallId = (second[0] as unknown as { toolCallId: string })
       .toolCallId;
     expect(rewrittenCallId).not.toBe('call_dup');
+    expect(second[0]?._meta).toMatchObject({
+      qwenTranscript: { rawCallId: 'call_dup' },
+    });
 
     const first = timings(
       machine,

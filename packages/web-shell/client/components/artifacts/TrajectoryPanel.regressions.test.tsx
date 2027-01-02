@@ -15,6 +15,7 @@ import {
   mounted,
   page,
   text,
+  timingFrame,
   toolCall,
   userText,
 } from './trajectory-panel-test-helpers';
@@ -162,6 +163,48 @@ describe('chat jump landing', () => {
     const grid = container.querySelector('[data-testid="trajectory-rows"]')!;
     expect(grid.closest('[inert]')).toBeNull();
     expect(grid.querySelectorAll('[role="row"]').length).toBeGreaterThan(0);
+  });
+});
+
+describe('Workflow origins', () => {
+  it('shows the non-adjacent origin only for the loaded call without loading more', async () => {
+    const loadPage = vi.fn(async () =>
+      page(
+        [
+          userText('prepare', 'one'),
+          timingFrame({ kind: 'request', durationMs: 10 }, 'prepare'),
+          userText('launch', 'two'),
+          timingFrame({ kind: 'request', durationMs: 100 }, 'main'),
+          toolCall('batch-east', 'workflow', 'Workflow', 'spawn'),
+          userText('wait', 'three'),
+          timingFrame({ kind: 'request', durationMs: 20 }, 'wait'),
+          userText('follow up', 'four'),
+          ...['batch-east', 'missing'].map((callId) =>
+            timingFrame(
+              {
+                kind: 'request',
+                durationMs: 17,
+                subagentId: `workflow-agent-0123456789abcdef-${callId}`,
+              },
+              callId,
+            ),
+          ),
+        ],
+        { hasMore: true },
+      ),
+    );
+    const container = await mountPanel(loadPage);
+    const child = container.querySelector('[data-row-key="req:batch-east"]');
+    const missing = container.querySelector('[data-row-key="req:missing"]');
+    expect(text(missing)).toContain('Parent call not located');
+    expect(text(child)).not.toContain('Parent call not located');
+    expect(text(child)).toContain('Workflow · Turn 2');
+    expect(
+      child?.querySelector(
+        '[title="Workflow · Turn 2 — Parent call ID: batch-east"]',
+      ),
+    ).toBeTruthy();
+    expect(loadPage).toHaveBeenCalledTimes(1);
   });
 });
 

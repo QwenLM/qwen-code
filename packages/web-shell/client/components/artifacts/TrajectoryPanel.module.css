@@ -317,6 +317,10 @@
   flex-shrink: 1;
   min-width: 0;
 }
+.record .workflowOrigin {
+  flex: none;
+  max-width: none;
+}
 .record[data-grouped='true'] {
   position: relative;
   padding-inline-start: 18px;
@@ -392,6 +396,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     font-size: 10px;
+  }
+  .workflowPrefix {
+    display: none;
   }
   .parentNotice,
   .foldCount {

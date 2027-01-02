@@ -24,7 +24,7 @@ import type {
  * over a window that is contiguous by construction.
  */
 export type TrajectoryEntry =
-  | { kind: 'block'; block: DaemonTranscriptBlock }
+  | { kind: 'block'; block: DaemonTranscriptBlock; ambiguousCallId?: true }
   | {
       kind: 'timing';
       timing: DaemonTranscriptTimingMeta;
@@ -162,6 +162,8 @@ export interface TrajectoryMessageRow extends TrajectoryRowBase {
 export interface TrajectoryToolRow extends TrajectoryRowBase {
   kind: 'tool';
   block: DaemonToolTranscriptBlock;
+  /** The visible starts cannot establish a unique cross-turn origin. */
+  ambiguousCallId?: true;
   /** Absent for an in-flight call, or a window with no timing frames. */
   timing?: TrajectoryTiming;
   toolStatus?: 'success' | 'error' | 'cancelled';
