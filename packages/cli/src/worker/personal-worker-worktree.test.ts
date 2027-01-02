@@ -734,23 +734,38 @@ describe('personal worker workspace worktree', () => {
     const root = path.join(tempRoot, 'wide');
     gitIn(mainRepo, 'worktree', 'add', '-q', '-b', 'wide', root);
     const { markerId } = await workspaceIdentity(root);
-    const run = (operation: string) =>
-      worktreeReq(agent, { operation, path: root, markerId });
+    const run = (operation: string, force = false) =>
+      worktreeReq(agent, { operation, path: root, markerId, force });
     const clean = await run('preflightRemove');
     await mkdir(path.join(root, 'child'));
     wideRoot = root;
     const pre = await run('preflightRemove');
     const denied = await run('remove');
     expect(denied.status).toBe(409);
-    expect(denied.errorCode).toBe('worktree_dirty');
+    expect(denied.errorCode).toBe('workspace_git_unavailable');
     expect(existsSync(root)).toBe(true);
+    expect(JSON.parse(pre.body!).forceOverridable).toBe(false);
     for (const reply of [pre, denied]) {
       expect(JSON.parse(reply.body!)).toMatchObject({
         ignoredCount: 0,
         scanComplete: false,
-        blockers: [{ code: 'worktree_dirty', overridable: true }],
+        blockers: [{ code: 'workspace_git_unavailable', overridable: false }],
       });
     }
+    const vendor = path.join(root, 'node_modules', 'vendor');
+    await mkdir(path.join(mainRepo, '.git/info'), { recursive: true });
+    await writeFile(
+      path.join(mainRepo, '.git/info/exclude'),
+      'node_modules/\n',
+    );
+    await mkdir(vendor, { recursive: true });
+    gitIn(vendor, 'init', '-q', '-b', 'main');
+    gitIn(vendor, 'commit', '-qm', 'local', '--allow-empty');
+    const tip = gitIn(vendor, 'rev-parse', 'HEAD');
+    const forced = await run('remove', true);
+    expect(forced.status).toBe(409);
+    expect(forced.errorCode).toBe('workspace_git_unavailable');
+    expect(gitIn(vendor, 'rev-parse', 'HEAD')).toBe(tip);
     expect(JSON.parse(clean.body!)).toMatchObject({
       ignoredCount: 0,
       scanComplete: true,

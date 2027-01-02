@@ -38,7 +38,7 @@ interface MockJavaHandler {
     pathname: string,
     body: Record<string, unknown>,
     headers: http.IncomingHttpHeaders,
-  ): { status: number; body: Record<string, unknown> };
+  ): { status: number; body: Record<string, unknown> } | null;
 }
 
 async function startMockJavaServer(handler: MockJavaHandler) {
@@ -57,6 +57,10 @@ async function startMockJavaServer(handler: MockJavaHandler) {
       const pathname = req.url ?? '/';
       requests.push({ pathname, body: parsed, headers: req.headers });
       const reply = handler(pathname, parsed, req.headers);
+      if (!reply) {
+        res.destroy();
+        return;
+      }
       res.writeHead(reply.status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(reply.body));
     });
@@ -446,19 +450,19 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     });
   });
 
-  it('triggers compensating worker removal when registration fails after worktree creation', async () => {
-    let materializeCount = 0;
+  it('only requests unforced cleanup when storage registration fails before materialization', async () => {
+    let storageCount = 0;
     const { gateway, sourceWorkspaceId, worktreeCalls } =
       await setupWorktreeGateway({
         javaHandler: (pathname) => {
-          if (pathname.endsWith('/workspace:materialize-external')) {
-            materializeCount++;
-            if (materializeCount > 1) {
+          if (pathname.endsWith('/storage:register-external')) {
+            storageCount++;
+            if (storageCount > 1) {
               return {
                 status: 503,
                 body: {
                   error: {
-                    code: 'java_workspace_materialization_failed',
+                    code: 'java_storage_registration_failed',
                     message: 'Java unavailable',
                   },
                 },
@@ -476,7 +480,7 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     );
     expect(resp.status).toBe(503);
     expect(resp.json['error']).toMatchObject({
-      code: 'java_workspace_materialization_failed',
+      code: 'java_storage_registration_failed',
       details: { compensation: 'cleaned' },
     });
     expect(worktreeCalls).toHaveLength(2);
@@ -485,9 +489,9 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
       operation: 'removeWithBranch',
       expectedBranch: 'feat/rollback-me',
       path: '/Users/dev/.qwen-worker-worktrees/repo/feat-new-wt',
-      force: true,
+      force: false,
       deleteBranch: true,
-      forceDeleteBranch: true,
+      forceDeleteBranch: false,
       sourceMainRepoRoot: '/Users/dev/repo',
     });
 
@@ -504,11 +508,61 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     expect(existingResp.status).toBe(503);
     expect(worktreeCalls[3]).toMatchObject({
       operation: 'remove',
-      force: true,
+      force: false,
       deleteBranch: false,
       forceDeleteBranch: false,
     });
   });
+
+  it.each([true, false])(
+    'keeps the checkout after a lost Java reply (replay succeeds: %s)',
+    async (recover) => {
+      const commits = new Map<string, string>();
+      const attempts: Array<Record<string, unknown>> = [];
+      const { gateway, sourceWorkspaceId, worktreeCalls } =
+        await setupWorktreeGateway({
+          javaHandler: (path, body) => {
+            if (path.endsWith('/workspace:materialize-external')) {
+              const id = String(body['registeredAliasId']);
+              commits.set(String(body['idempotencyKey']), id);
+              if (commits.size > 1) {
+                attempts.push(body);
+                if (!recover || attempts.length === 1) return null;
+              }
+            }
+            return { status: 200, body: {} };
+          },
+        });
+      const result = await postJson(
+        `${gateway.publicUrl}/v1/personal-workers/workspaces/${sourceWorkspaceId}/worktree`,
+        { operation: 'create', branchName: 'feat/new-wt' },
+        ownerHeaders(),
+      );
+      expect(worktreeCalls.map((call) => call['operation'])).toEqual([
+        'create',
+      ]);
+      expect(attempts).toHaveLength(2);
+      expect(commits.size).toBe(2);
+      const id = String(attempts[0]!['registeredAliasId']);
+      expect(attempts[1]).toMatchObject({
+        registeredAliasId: id,
+        idempotencyKey: attempts[0]!['idempotencyKey'],
+      });
+      const stored = gateway.store.findWorkspaceById(TENANT, id);
+      if (recover) {
+        expect(result.status).toBe(200);
+        expect(stored?.sourceWorkspaceId).toBe(sourceWorkspaceId);
+        expect(result.json).toHaveProperty('workspace.workspaceId', id);
+      } else {
+        expect(stored).toBeNull();
+        expect(result.status).toBe(503);
+        expect(result.json).toHaveProperty('error.details', {
+          compensation: 'retained',
+          canonicalRoot: '/Users/dev/.qwen-worker-worktrees/repo/feat-new-wt',
+        });
+      }
+    },
+  );
 
   it('keeps the worktree when the failure happens only at capability confirmation', async () => {
     let materializeCount = 0;
@@ -834,6 +888,29 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     );
     expect(manageReq?.headers['authorization']).toBe('Bearer java-op-secret');
     expect(manageReq?.headers['x-qwen-tenant-id']).toBe(TENANT);
+  });
+
+  it('does not bind or remove a directory replaced before registration', async () => {
+    const { gateway, sourceWorkspaceId, worktreeCalls } =
+      await setupWorktreeGateway({
+        onRegisterStorage: ({ path }) => ({
+          status: 200,
+          body: JSON.stringify({
+            allowed: true,
+            canonicalRoot: path,
+            markerId: path === '/Users/dev/repo' ? 'source' : 'replacement',
+          }),
+        }),
+      });
+    const result = await postJson(
+      `${gateway.publicUrl}/v1/personal-workers/workspaces/${sourceWorkspaceId}/worktree`,
+      { operation: 'create', branchName: 'feat/new-wt' },
+      ownerHeaders(),
+    );
+    expect(result.status).toBe(409);
+    expect(result.json).toHaveProperty('error.code', 'workspace_changed');
+    expect(gateway.store.listWorkspacesByOwner(TENANT, ACTOR)).toHaveLength(1);
+    expect(worktreeCalls.map((call) => call['operation'])).toEqual(['create']);
   });
 
   it('rejects a worker create reply that aliases an existing workspace without invoking compensating removal', async () => {

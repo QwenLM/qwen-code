@@ -267,6 +267,33 @@ it('projects D1 error details on create failure while scrubbing managementToken'
   });
 });
 
+it.each([
+  { compensation: 'retained' },
+  { compensation: 'failed', compensationErrorCode: 'worktree_dirty' },
+])(
+  'reports registration recovery details for $compensation checkouts',
+  async (outcome) => {
+    mockOwnedAndVisible();
+    const details = { ...outcome, canonicalRoot: worktreeWs.canonicalRoot };
+    upstream.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: {
+            code: 'worktree_registration_failed',
+            details: { ...details, extra: 'drop' },
+          },
+        },
+        { status: 503 },
+      ),
+    );
+    const response = await post(`${sourcePath}/worktree`, {
+      operation: 'create',
+      branchName: 'feat/wt',
+    }).expect(503);
+    expect(response.body.error.details).toEqual(details);
+  },
+);
+
 it.each(['active', 'removed', 'unknown', undefined])(
   'only reports a confirmed binding on Serve sync failure (state %s)',
   async (state) => {

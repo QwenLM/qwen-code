@@ -257,8 +257,10 @@ export async function executeWorkspaceWorktree(
     const { baseCommit: sha, mainRepoRoot: mn } = b;
     if (!isHost(p) || !isS(m, 128) || !isS(br, 256) || !isHost(mn)) bad();
     if (typeof sha !== 'string' || !HEX.test(sha) || p === wsPath) bad();
-    if (ctx.store.findWorkspaceByCanonicalRoot(tenantId, actorId, nodeId, p))
-      bad();
+    const registration = () =>
+      ctx.store.findWorkspaceByCanonicalRoot(tenantId, actorId, nodeId, p);
+    if (registration() || br !== raw['branchName']) bad();
+    let bindingStarted = false;
     try {
       same();
       const dn = (raw['displayName'] as string | undefined)?.trim();
@@ -267,42 +269,68 @@ export async function executeWorkspaceWorktree(
       const isolationClass = (raw['isolationClass'] ?? 'session') as Iso;
       const idempotencyKey = raw['idempotencyKey'] as string | undefined;
       const a = { tenantId, actorId, nodeId, path: p, displayName };
-      const c = { isolationClass, idempotencyKey, sourceWorkspaceId: wid };
-      const workspace = await ctx.service.registerWorkspace({ ...a, ...c });
+      const workspace = await ctx.service.registerWorkspace({
+        ...a,
+        isolationClass,
+        idempotencyKey,
+        worktree: {
+          sourceWorkspaceId: wid,
+          markerId: m,
+          onBindingStart: () => {
+            bindingStarted = true;
+          },
+        },
+      });
       if (workspace.workspaceId === wid) bad();
       return { workspace, branch: br, baseCommit: sha, sourceWorkspaceId: wid };
     } catch (e) {
-      // registerWorkspace commits the personal_workspaces row and materializes
-      // the Java workspace before it confirms the binding, so a confirmation
-      // failure leaves a live, persisted workspace behind. Deleting the
-      // directory then would strand that record on a path that no longer
-      // exists, so the worktree must be kept and the caller told it is bound.
-      if (isGatewayError(e) && e.code === 'capability_sync_failed')
-        fail(e.status, e.code, e.message, {
-          ...e.details,
-          workspaceBound: true,
-        });
-      const del = raw['existingBranch'] !== true && br === raw['branchName'];
-      const c1 = {
+      const current = registration();
+      if (bindingStarted || current) {
+        const confirmed =
+          current?.markerId === m &&
+          isGatewayError(e) &&
+          e.code === 'capability_sync_failed';
+        const details = confirmed
+          ? { workspaceBound: true }
+          : { compensation: 'retained', canonicalRoot: p };
+        if (isGatewayError(e))
+          fail(e.status, e.code, e.message, { ...e.details, ...details });
+        fail(502, 'worktree_registration_failed', undefined, details);
+      }
+      if (isGatewayError(e) && e.code === 'workspace_changed') throw e;
+      const del = raw['existingBranch'] !== true;
+      const msg = {
         operation: del ? 'removeWithBranch' : 'remove',
         path: p,
         markerId: m,
-        force: true,
-      };
-      const c2 = {
+        force: false,
         deleteBranch: del,
-        forceDeleteBranch: del,
+        forceDeleteBranch: false,
         expectedBranch: del ? br : undefined,
+        sourceMainRepoRoot: mn,
       };
-      const msg = { ...c1, ...c2, sourceMainRepoRoot: mn };
       const r = await send(msg).catch((ce) => ({
         status: 0,
         errorCode: isGatewayError(ce) ? ce.code : undefined,
       }));
-      const ec = r.errorCode ?? 'compensation_remove_failed';
-      const comp: Obj = isValidWorkerSuccessStatus(r.status)
+      const result = parseJson('body' in r ? r.body : undefined, false);
+      const cleaned =
+        isValidWorkerSuccessStatus(r.status) &&
+        result['ok'] === true &&
+        result['worktreeRemoved'] === true &&
+        !result['alreadyRemoved'] &&
+        result['branchDeleted'] === del;
+      const ec =
+        optC(r.errorCode) ??
+        optC(result['branchDeleteReason']) ??
+        'compensation_remove_failed';
+      const comp: Obj = cleaned
         ? { compensation: 'cleaned' }
-        : { compensation: 'failed', compensationErrorCode: ec };
+        : {
+            compensation: 'failed',
+            compensationErrorCode: ec,
+            canonicalRoot: p,
+          };
       if (isGatewayError(e))
         fail(e.status, e.code, e.message, { ...e.details, ...comp });
       fail(502, 'worktree_registration_failed', undefined, comp);

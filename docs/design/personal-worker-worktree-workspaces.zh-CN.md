@@ -140,7 +140,7 @@ packages/worker-gateway（gateway-server.ts -> WorkerService）
   │ - "create"：Worker 返回 { canonicalPath, markerId, ... } 后，立即复用现有 WorkerService.registerWorkspace(...)
   │     -> Worker REGISTER_STORAGE + Java storage:register-external + Java workspace:materialize-external
   │     -> 写入 SQLite personal_workspaces（附可选 source_workspace_id）
-  │     -> 若 registerWorkspace 失败，向 Worker 发起补偿 WORKTREE_REMOVE（deleteBranch: true）
+  │     -> 仅在 Java 物化开始前且无绑定时尝试非强制清理
   │ - "remove"：Worker 删除目录（或确认目录已不存在）后，删除 personal_workspaces 记录并写墓碑
   ▼
 Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts）
@@ -185,7 +185,7 @@ Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts�
    - Fail-closed 返回 HTTP `409`（`code: "worktree_parent_outside_allowed_roots"`），并在响应中附带 `suggestedParents`（该节点上位于 `mainRepoRoot` 之外的其他 `allowedRoots`），便于 UI 引导用户切换已有根目录或执行 `qwen worker roots add <parent-dir>`。
 4. **规范路径长度与冲突保护**：
    - 校验规范化后的 `<targetPath>.length <= 1024`（对齐现有 Personal Worker 路径长度上限）。
-   - 创建前要求 `lstat(targetPath)` 为 `ENOENT`（否则返回 `409 worktree_path_conflict`）。
+   - 用非递归的 `mkdir(targetPath)` 独占目标目录，并记录 `markerId`。若目录已被占用，返回 `409 worktree_path_conflict`。
    - 执行 `mkdir(..., { recursive: true })` 前校验 `targetParent` 最深已存在祖先位于 `allowedRoots` 且无软链逃逸。
 
 ### 4.5 创建安全防线与自动绑定原子性
@@ -198,27 +198,29 @@ Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts�
    - 执行前调用 `resolvePersonalWorkerGitLayout` 与 `scanPersonalWorkerGitConfig` 扫描。
    - 携带 `NO_EXEC_CONFIG`、`-c core.hooksPath=<devNull>` 与 `sanitizedGitEnv()`（`GIT_CONFIG_NOSYSTEM=1`、`GIT_CONFIG_GLOBAL=<devNull>`、`GIT_ATTR_NOSYSTEM=1`、`GIT_TERMINAL_PROMPT=0`、`GIT_ALLOW_PROTOCOL=""`、`GIT_NO_LAZY_FETCH=1`）执行 `git --git-dir=<commonDir> --no-pager ... worktree add ...`。
    - 创建后复验 `resolvePersonalWorkerGitLayout(canonicalTarget, allowedRoots)` 为指向 `commonDir` 的合法 `linked-worktree`，并计算 `markerId = workspaceIdentity(canonicalTarget).markerId`。
-   - 若 `git worktree add` 中途失败，自动清理本次新建的半成品目录以及（当 `!existingBranch` 时）新建分支后再返回错误。
+   - Git 创建失败时，只对仍匹配本次 `markerId` 的空目录执行 `rmdir`。分支可能早已存在，或由其他进程创建。保留分支、非空目录和复验失败的检出，交由用户检查。
 3. **自动绑定为新 `pw_*`（默认 `isolationClass: "session"`）**：
-   - `WorkerService.workspaceWorktree`（`packages/worker-gateway/src/worker-worktree.ts`）立即调用现有 `this.registerWorkspace({ tenantId, actorId, nodeId, path: canonicalTarget, displayName, isolationClass: isolationClass ?? 'session', idempotencyKey, sourceWorkspaceId })`。
+   - Gateway 通过 `registerWorkspace` 核对 Worker 返回的路径和 `markerId`，并传递来源工作区 ID。
    - 由于 `canonicalTarget` 与主仓 `canonicalRoot` 不同，`computePhysicalKey` 与 `deriveWorkspaceId` 会派生全新的 `pw_*` 与独立 `ma_storage_owner`，从而在保持 `isolationClass: "session"` 独占安全的同时实现真正并行开发。
    - 在 `packages/worker-gateway/src/store.ts` 的 `personal_workspaces` 表增量添加可空列 `source_workspace_id TEXT`（向后兼容的 SQLite `ALTER TABLE` 迁移，不改动 Java 数据库）。
-   - **注册失败补偿回滚**：`registerWorkspace` 会先提交 `personal_workspaces` 行、物化 Java 工作区，然后才确认绑定，因此只有在「尚未持久化任何东西」时回滚才安全。若注册在此之前失败（register-external 或 materialize-external 返回 `503`/`409`），Gateway 立即向 Worker 下发补偿性 `WORKSPACE_WORKTREE` `remove`（`force: true`、`deleteBranch: !existingBranch`、`forceDeleteBranch: !existingBranch`）清理刚创建的 worktree，并在返回的 `GatewayError` 中记录 `details.compensation`（`"cleaned"` 或 `"failed"`）。若失败是 `502 capability_sync_failed`——它发生在数据行与 Java 工作区都已存在之后——则**有意保留** worktree，并让错误携带 `details.workspaceBound: true`，让调用方重试绑定，而不是丢掉一个仍在运行的工作区。
+   - Java 物化开始前且没有 Gateway 登记时，失败后可尝试非强制清理。只对本次新建的分支请求合并检查后的删除。目录和请求删除的分支都确认清理后才返回 `details.compensation: "cleaned"`。清理失败时返回 `"failed"`、`compensationErrorCode` 和 `canonicalRoot`。
+   - Java 物化可能已提交但响应丢失。传输失败或 5xx 时以相同工作区 ID 和幂等键重试一次。物化开始后或已有登记时禁止自动清理。结果仍未确认时返回 `details.compensation: "retained"` 和 `canonicalRoot`，以便对原目录重试绑定。已确认绑定后能力同步失败时保留 `details.workspaceBound: true`。
 
 ### 4.6 安全清理守卫与四步围栏提交顺序
 
 #### 清理阻断项清单
 
-| 阻断码                                                     | 触发条件                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | 是否允许 `force: true` 覆盖？ |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `worktree_not_linked`                                      | 目标 `pw_*` 是主仓库（`.git` 目录）或非合法 linked worktree                                                                                                                                                                                                                                                                                                                                                                                                                                                           | **否（永不允许）**            |
-| `worktree_scope_invalid`                                   | 越出 `allowedRoots`、`markerId` 不匹配、`commonDir` 越界或存在软链逃逸                                                                                                                                                                                                                                                                                                                                                                                                                                                | **否（永不允许）**            |
-| `worktree_active_lease` / `workspace_conflict`             | Gateway `runtime_leases` 存在 `state = 'RUNNING'` 租约返回 `worktree_active_lease`，或 Java `retire()` 检测到活跃会话/绑定/槽位/未结算工具/活跃定时任务/子工作区返回 `409`                                                                                                                                                                                                                                                                                                                                            | **否（永不允许）**            |
-| `worktree_git_busy`                                        | `<gitDir>` 存在 `index.lock`、`HEAD.lock`、`MERGE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`BISECT_LOG`、`rebase-merge`、`rebase-apply`、`sequencer` 或 `locked`                                                                                                                                                                                                                                                                                                                                                     | **否（永不允许）**            |
-| `worktree_nested_repository`                               | 工作树内部存在嵌套 `.git` 仓库                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | **否（永不允许）**            |
-| `worktree_submodule_unsupported`                           | 索引中存在子模块条目（`160000`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | **否（永不允许）**            |
-| `worktree_dirty`                                           | 存在已暂存、未暂存或未跟踪文件（`git status --porcelain=v1 --untracked-files=all --ignore-submodules=all` 非空）；或存在被 `.gitignore` 忽略的条目（`git ls-files --others --ignored --exclude-standard --directory -z` 非空，以 `ignoredCount` 单独上报，确保 `.env`、本地 SQLite 数据库等被忽略产物绝不会被静默删除）；或索引含 skip-worktree/assume-unchanged 标记（`ls-files -v -z`）；或嵌套仓库扫描未完成（消息含 `nested-repository scan incomplete`——目录树超出遍历预算或超时时不再静默宣告「没有嵌套仓库」） | **是**（需用户显式二次确认）  |
-| `worktree_unpushed_commits` / `worktree_unretained_commit` | 当前分支领先上游 `@{u}`，或无上游且 `HEAD` 不被 `refs/remotes`、`refs/tags` 或其他本地分支 `refs/heads/*` 包含（或游离 `HEAD` 无引用可达）                                                                                                                                                                                                                                                                                                                                                                            | **是**（需用户显式二次确认）  |
+| 阻断码                                                     | 触发条件                                                                                                                                                                   | 是否允许 `force: true` 覆盖？ |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `worktree_not_linked`                                      | 目标 `pw_*` 是主仓库（`.git` 目录）或非合法 linked worktree                                                                                                                | **否（永不允许）**            |
+| `worktree_scope_invalid`                                   | 越出 `allowedRoots`、`markerId` 不匹配、`commonDir` 越界或存在软链逃逸                                                                                                     | **否（永不允许）**            |
+| `worktree_active_lease` / `workspace_conflict`             | Gateway `runtime_leases` 存在 `state = 'RUNNING'` 租约返回 `worktree_active_lease`，或 Java `retire()` 检测到活跃会话/绑定/槽位/未结算工具/活跃定时任务/子工作区返回 `409` | **否（永不允许）**            |
+| `worktree_git_busy`                                        | `<gitDir>` 存在 `index.lock`、`HEAD.lock`、`MERGE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`BISECT_LOG`、`rebase-merge`、`rebase-apply`、`sequencer` 或 `locked`          | **否（永不允许）**            |
+| `worktree_nested_repository`                               | 工作树内部存在嵌套 `.git` 仓库                                                                                                                                             | **否（永不允许）**            |
+| `worktree_submodule_unsupported`                           | 索引中存在子模块条目（`160000`）                                                                                                                                           | **否（永不允许）**            |
+| `workspace_git_unavailable`                                | 索引安全检查或嵌套仓库遍历未完成（含目录不可读、超时、超过 20,000 个目录）                                                                                                 | **否（永不允许）**            |
+| `worktree_dirty`                                           | 有暂存、未暂存、未跟踪或忽略的内容（`ignoredCount` 包括被忽略的 `.env`、本地 SQLite 等），索引含 skip-worktree/assume-unchanged 标记，或状态、标记、忽略列表读取不完整     | **是**（需用户显式二次确认）  |
+| `worktree_unpushed_commits` / `worktree_unretained_commit` | 当前分支领先上游 `@{u}`，或无上游且 `HEAD` 不被 `refs/remotes`、`refs/tags` 或其他本地分支 `refs/heads/*` 包含（或游离 `HEAD` 无引用可达）                                 | **是**（需用户显式二次确认）  |
 
 **扫描证据**：流式逐条读取以 NUL 分隔的 `ls-files --stage`，检查路径和 gitlink，包括 4 MiB 后的条目。即使其他读取失败，非法路径和 gitlink 仍是硬阻断。如果安全扫描未能完成（包括超过 32 MiB 或 10 秒），返回 `workspace_git_unavailable`、`scanComplete: false`，强制也拒绝。索引标志、状态或忽略列表未读完则返回 `worktree_dirty` 和 `scanComplete: false`，仅在没有硬阻断且显式强制时才可继续。用大普通索引、末尾 gitlink 和截断索引分别验证。
 
@@ -267,7 +269,8 @@ Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts�
 
 - 对比 Java 退役前后相同的 `409 worktree_dirty`。Serve 仅在 Java `200` 或核实归属并查到 `removed` 时标注 `workspaceUnbound: true`（错误放在 `error.details`），包括重试。不得根据状态码、消息、Worker 输入或 Java 超时猜测。Gateway 只能证明自身 Java 调用成功。
 - Gateway `404` 且 Java `removed` 时返回 `alreadyRemoved: true`，不含 `worktreeRemoved`，普通 `manage` 解绑后也一样。登记缺席和 `ok` 均不能证明磁盘已清理。两条路径都要重试验证。
-- 对比干净的 linked checkout 和 20,001 个空目录。预检和脏文件错误详情随计数返回 `scanComplete`。遍历超预算、目录不可读或忽略文件扫描失败时返回 `false`，阻止未强制删除。旧版本缺字段表示未知。只有 `true` 才能把零解读为文件扫描完整，阻断项始终优先。
+- 对比干净检出和含 20,001 个空目录及被忽略的嵌套仓库的检出。后者必须返回 `scanComplete: false` 并拒绝强制删除。旧版本缺字段表示未知，只有 `true` 才能将零解读为扫描完整。
+- 验证大小写冲突时原分支不变，同名仓库并发创建时成功的检出仍存在。模拟 Java 已提交但丢失一次或连续两次响应，确认复用幂等键且没有删除请求。
 
 ## 5. Web Shell 体验与 `#23359` / `#23608` 衔接
 

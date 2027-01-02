@@ -7,7 +7,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readdir, realpath, rmdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, realpath, rmdir } from 'node:fs/promises';
 import { devNull } from 'node:os';
 import path from 'node:path';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
@@ -296,40 +296,46 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
     const h6 = createHash('sha256').update(branch).digest('hex').slice(0, 6);
     let dst = path.join(dir, base);
     if (await stat(dst)) dst = path.join(dir, `${base}-${h6}`);
-    if (await stat(dst)) return fail(409, 'worktree_path_conflict');
     const inR = isPathWithinRoots(dst, par.cRoots);
     if (dst.length > 1024 || !inR || badParent(dst, l)) return scopeErr();
     await mkdir(dir, { recursive: true });
     const badD = !(await isRealDir(dir, par.cRoots));
     if (badD || isReply(await loadLayout(p.path, rs, dl, l.identity)))
       return scopeErr();
-    const clean = async (rmWt: boolean) => {
-      const cg = rGit(l, Date.now() + 5_000);
-      if (rmWt)
-        await okGit(cg.m(false, 'worktree', 'remove', '--force', '--', dst));
-      else {
-        await rm(dst, { recursive: true, force: true }).catch(() => {});
-        await okGit(cg.m(false, 'worktree', 'prune'));
-      }
-      if (!ex) await okGit(cg.m(false, 'branch', '-D', '--', branch));
-    };
+    // Different repositories can share a destination despite the commonDir lock.
+    try {
+      await mkdir(dst);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+        return fail(409, 'worktree_path_conflict');
+      throw error;
+    }
+    const { markerId } = await workspaceIdentity(dst);
     const add = ex
       ? ['worktree', 'add', '--', dst, branch]
       : ['worktree', 'add', '-b', branch, '--', dst, baseCommit];
     if (!(await okGit(g.m(false, ...add)))) {
-      await clean(false);
+      // Git may have rejected an existing ref. Only release our empty directory.
+      if ((await checkId(dst, markerId, rs)) === 'ok')
+        await rmdir(dst).catch(() => {});
       return fail(409, 'worktree_create_failed');
     }
     try {
-      if (!(await isRealDir(dst, par.cRoots))) throw new Error('path');
       const wtL = await resolvePersonalWorkerGitLayout(dst, rs, dl);
-      if (wtL.kind !== 'linked-worktree' || wtL.commonDir !== l.commonDir)
-        throw new Error('layout');
-      const { markerId } = await workspaceIdentity(dst);
-      const canonicalPath = dst;
-      return ok({ canonicalPath, markerId, branch, baseCommit, mainRepoRoot });
+      if (
+        wtL.kind !== 'linked-worktree' ||
+        wtL.commonDir !== l.commonDir ||
+        (await checkId(dst, markerId, rs)) !== 'ok'
+      )
+        return scopeErr();
+      return ok({
+        canonicalPath: dst,
+        markerId,
+        branch,
+        baseCommit,
+        mainRepoRoot,
+      });
     } catch {
-      await clean(true);
       return scopeErr();
     }
   });
@@ -511,12 +517,18 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
       }
     }
   }
-  // Give the walk its own bounded slice: it shares the deadline with every git
-  // call that follows, and a tree slow enough to exhaust it would otherwise
-  // surface as an unforceable worktree_scope_invalid on the next read.
+  // Leave time for the ignored-file count and final layout check.
   const scanDl = Math.min(dl, Date.now() + 10_000);
   const nestedScan = nested ? 'found' : await scanNestedRepo(t, scanDl);
   if (nestedScan === 'found') bs.push(blk('worktree_nested_repository'));
+  if (nestedScan === 'incomplete')
+    bs.push(
+      blk(
+        'workspace_git_unavailable',
+        false,
+        'Nested-repository scan incomplete',
+      ),
+    );
   const ig = await rGit(l, Math.min(dl, Date.now() + 10_000))
     .w(
       'ls-files',
@@ -539,7 +551,6 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
   const gaps = [
     flags === null ? 'index flag scan incomplete' : '',
     status === null ? 'status scan incomplete' : '',
-    nestedScan === 'incomplete' ? 'nested-repository scan incomplete' : '',
     ig === null ? 'ignored-file scan incomplete' : '',
   ].filter(Boolean);
   const partial = gaps.length > 0;
