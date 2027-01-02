@@ -386,7 +386,6 @@ it.skipIf(
     const bin = join(root, 'bin');
     await mkdir(bin);
     const id = 'a'.repeat(64);
-    const stopFile = join(root, 'stop');
     const rmLog = join(root, 'rm.log');
     await writeFile(
       join(bin, 'docker'),
@@ -395,10 +394,11 @@ if [ "$1" = create ]; then printf '%s\\n' '${id}'; exit 0; fi
 if [ "$1" = start ]; then
   exec 1>&-
   i=0
-  while [ ! -f '${stopFile}' ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.02; done
+  while [ ! -s '${rmLog}' ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.02; done
+  [ -s '${rmLog}' ] || exit 1
   exit 0
 fi
-if [ "$1" = rm ]; then printf 'rm\\n' >> '${rmLog}'; : > '${stopFile}'; exit 0; fi
+if [ "$1" = rm ]; then printf '%s\\n' "$*" >> '${rmLog}'; exit 0; fi
 exit 0
 `,
       { mode: 0o755 },
@@ -424,12 +424,8 @@ exit 0
       await expect(channel.transportFailed).resolves.toBeInstanceOf(
         NdJsonUnexpectedEofError,
       );
-      await vi.waitFor(
-        async () => {
-          await expect(readFile(rmLog, 'utf8')).resolves.toContain('rm');
-        },
-        { timeout: 300, interval: 20 },
-      );
+      await expect(channel.exited).resolves.toMatchObject({ exitCode: 0 });
+      expect(await readFile(rmLog, 'utf8')).toBe(`rm -f ${id}\n`);
     } finally {
       await channel.kill().catch(() => {});
       await channel.exited;
@@ -530,6 +526,7 @@ it.skipIf(!process.env['PR_DOCKER_TEST_IMAGE']).each([16, 1])(
         { cwd: root, encoding: 'utf8' },
       ).trim();
     git('init', '--template=', '-q', '-b', 'release/1');
+    git('config', 'uploadpack.allowFilter', 'true');
     await writeFile(join(root, 'a'), 'old\n');
     git('add', 'a');
     git('commit', '-qm', 'base');

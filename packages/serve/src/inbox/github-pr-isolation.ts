@@ -32,6 +32,7 @@ import { escapePrText } from './pr-text-escape.js';
 const execute = promisify(execFile);
 const MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024;
 const MAX_DIFF_BYTES = 4 * 1024 * 1024;
+const FETCH_BLOB_LIMIT_BYTES = 1024 * 1024;
 const ZERO_OID = '0'.repeat(40);
 const EXCLUDED_PATH_PARTS = new Set([
   '.qwen',
@@ -112,7 +113,9 @@ function assertSafePath(file: Buffer) {
 
 function displayPath(file: Buffer) {
   try {
-    return escapePrText(new TextDecoder('utf-8', { fatal: true }).decode(file));
+    return escapePrText(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(file),
+    );
   } catch {
     return `\\base64:${file.toString('base64')}`;
   }
@@ -478,6 +481,8 @@ async function assertChangedBlobsBounded(
       const size = Number(match[2]);
       if (!Number.isSafeInteger(size))
         throw new Error('PR blob metadata unavailable');
+      if (size > FETCH_BLOB_LIMIT_BYTES)
+        throw new Error('PR blob too large: exceeds fetch transfer limit');
       total += size;
       if (total > MAX_SNAPSHOT_BYTES)
         throw new Error('PR blob too large: exceeds snapshot limit');
@@ -607,20 +612,17 @@ export async function fetchPrCommits(
     GIT_TERMINAL_PROMPT: '0',
     GIT_NO_LAZY_FETCH: '1',
   };
+  const gitConfig = [
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'http.followRedirects=false',
+    '-c',
+    'protocol.version=2',
+  ];
+  const gitOptions = { cwd: directory, env, signal, timeout: 120000 };
   const git = async (...args: string[]) =>
-    (
-      await execute(
-        'git',
-        [
-          '-c',
-          'core.hooksPath=/dev/null',
-          '-c',
-          'http.followRedirects=false',
-          ...args,
-        ],
-        { cwd: directory, env, signal, timeout: 120000 },
-      )
-    ).stdout.trim();
+    (await execute('git', [...gitConfig, ...args], gitOptions)).stdout.trim();
   let probe: { supported: boolean };
   try {
     probe = await probeNoLazyFetchSupport(env, signal);
@@ -644,13 +646,37 @@ export async function fetchPrCommits(
   } catch {
     await git('remote', 'set-url', 'origin', remote);
   }
+  // fetch --dry-run can still download a pack. ls-remote only lists refs,
+  // and its protocol v2 packet trace includes the server's fetch capabilities.
+  let capabilities: string | undefined;
+  try {
+    const { stderr } = await execute(
+      'git',
+      [
+        ...gitConfig,
+        'ls-remote',
+        '--refs',
+        '--',
+        'origin',
+        `refs/heads/${baseRefName}`,
+      ],
+      { ...gitOptions, env: { ...env, GIT_TRACE_PACKET: '1' } },
+    );
+    capabilities = /packet:\s+\S+< fetch=(.*)/.exec(stderr)?.[1];
+  } catch {
+    signal.throwIfAborted();
+  }
+  if (!capabilities)
+    throw new Error('Could not verify PR origin blob filtering');
+  if (!capabilities.split(' ').includes('filter'))
+    throw new Error('PR origin does not support blob filtering');
   for (const depth of [32, 128, 512, 2048]) {
     await git(
       'fetch',
       '--atomic',
       '--no-tags',
       '--no-recurse-submodules',
-      '--filter=blob:limit=1048576',
+      `--filter=blob:limit=${FETCH_BLOB_LIMIT_BYTES}`,
       `--depth=${depth}`,
       '--',
       'origin',
