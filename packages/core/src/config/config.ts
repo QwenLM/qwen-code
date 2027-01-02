@@ -417,6 +417,7 @@ import {
   type ChatRecordingFailureEvent,
   type ChatRecordingFailureListener,
   type ManagedSessionRecordWriter,
+  type TitleSource,
 } from '../services/chatRecordingService.js';
 import { CHARS_PER_TOKEN } from '../services/tokenEstimation.js';
 import {
@@ -424,13 +425,13 @@ import {
   writeRuntimeStatus,
 } from '../utils/runtimeStatus.js';
 import {
-  deriveSessionName,
   patchSessionRecord,
   SHARED_RECORD_SLOT,
   type SessionRecordSlot,
   type SessionRegistration,
   unregisterSession,
 } from '../services/session-registry.js';
+import { SessionRegistryName } from './session-registry-name.js';
 import { delay } from '../utils/retry.js';
 import {
   SessionService,
@@ -2775,6 +2776,13 @@ export class Config {
   private readonly cliVersion?: string;
   private runtimeStatusEnabled = false;
   private sessionRegistryActive = false;
+  private readonly sessionRegistryName = new SessionRegistryName((name) => {
+    if (!this.sessionRegistryActive) return;
+    this.queueRetriedSessionRegistryPatch(
+      { name },
+      'session registry record still advertises the previous name; peers may not find this session by its new name',
+    );
+  });
   private sessionRegistered = false;
   /**
    * Which of this process's registry records belongs to this session.
@@ -6099,6 +6107,7 @@ export class Config {
   startNewSession(
     sessionId?: string,
     sessionData?: ResumedSessionData,
+    options?: { rollback?: boolean },
   ): string {
     if (isDerivedConfig(this)) {
       throw new Error('Derived Configs cannot start new sessions');
@@ -6210,6 +6219,23 @@ export class Config {
     // turn settling after this rotation) keep targeting that session's
     // transcript instead of resolving the new session id from this Config.
     outgoingChatRecordingService?.pinSessionIdentity(previousSessionId);
+    // Queue the new id first. Restoring the recorder can synchronously
+    // publish a manual title belonging to the incoming session.
+    if (isSessionTransition && this.sessionRegistryActive) {
+      const handle = this.sessionRegistryName.switchSession(
+        this.targetDir,
+        nextSessionId,
+        {
+          previousSessionId,
+          projectDir: sessionId ? this.storage.getProjectDir() : undefined,
+          rollback: options?.rollback,
+        },
+      );
+      this.queueRetriedSessionRegistryPatch(
+        { sessionId: nextSessionId, cwd: this.targetDir, ...handle },
+        'session registry record still names the previous session id; peers addressing this session by its new id will be refused until it is re-asserted',
+      );
+    }
     this.chatRecordingService = this.chatRecordingEnabled
       ? this.createChatRecordingService()
       : undefined;
@@ -6283,29 +6309,6 @@ export class Config {
           });
         });
       }
-      if (this.sessionRegistryActive) {
-        const workDir = this.targetDir;
-        const newSessionId = this.sessionId;
-        // Keep the session registry in step: this PID's record would
-        // otherwise point discovery at the previous transcript. Keyed by
-        // PID, so a swap is a patch rather than a delete-and-rewrite.
-        //
-        // Gated on the registry lifecycle rather than the sidecar's
-        // `runtimeStatusEnabled`: the failure domains are independent.
-        // When registration is still pending, this patch queues behind it;
-        // when registration fails, `patchSessionRecord` no-ops on the
-        // missing record. Either way a sidecar failure cannot leave `ps`
-        // advertising the pre-/clear session id until exit.
-        //
-        // `name` is deliberately not patched: it is the handle a user
-        // just read out of `qwen sessions ps`, and re-deriving it here
-        // would rename a live session on every /clear for no gain — the
-        // directory it names has not changed.
-        this.queueRetriedSessionRegistryPatch(
-          { sessionId: newSessionId, cwd: workDir },
-          'session registry record still names the previous session id; peers addressing this session by its new id will be refused until it is re-asserted',
-        );
-      }
     }
 
     return this.sessionId;
@@ -6323,7 +6326,11 @@ export class Config {
   async reassertSessionRegistryRecord(): Promise<void> {
     if (!this.sessionRegistryActive) return;
     this.queueRetriedSessionRegistryPatch(
-      { sessionId: this.sessionId, cwd: this.targetDir },
+      {
+        sessionId: this.sessionId,
+        cwd: this.targetDir,
+        ...this.sessionRegistryName.patch,
+      },
       'session registry record could not be re-asserted; peers may keep addressing a stale session id',
     );
     await this.sessionRegistryWrite;
@@ -6341,6 +6348,7 @@ export class Config {
   ): void {
     this.queueSessionRegistryWrite(async () => {
       const slot = this.sessionRegistrySlot;
+      if (!this.sessionRegistered) return;
       let applied = await patchSessionRecord(patch, slot);
       for (let attempt = 0; attempt < 2 && !applied; attempt += 1) {
         await delay(250);
@@ -6369,8 +6377,12 @@ export class Config {
    * Serializes initial registration with mid-session patches and cleanup.
    * The registration promise is deliberately not awaited by UI startup.
    */
-  trackSessionRegistration(registration: Promise<SessionRegistration>): void {
+  trackSessionRegistration(
+    registration: Promise<SessionRegistration>,
+    title?: Promise<string | undefined>,
+  ): void {
     this.sessionRegistryActive = true;
+    this.sessionRegistryName.reset(title);
     this.sessionRegistryWrite = this.sessionRegistryWrite
       .catch(() => {
         // Keep registration independent from an earlier best-effort write.
@@ -6418,6 +6430,16 @@ export class Config {
     return this.sessionRegistered;
   }
 
+  /** Project a persisted rename onto this session's addressable handle. */
+  updateSessionRegistryName(
+    displayName: string,
+    source: TitleSource = 'manual',
+  ): void {
+    if (this.sessionRegistryActive) {
+      this.sessionRegistryName.rename(displayName, source);
+    }
+  }
+
   /** Serialize the peer inbox address with every other registry patch. */
   async updateSessionRegistryIpcPath(
     ipcPath: string | undefined,
@@ -6450,6 +6472,7 @@ export class Config {
   /** Drain queued patches, then remove this process's registered record. */
   async unregisterSessionRegistry(): Promise<void> {
     this.sessionRegistryActive = false;
+    this.sessionRegistryName.reset();
     this.sessionRegistryWrite = this.sessionRegistryWrite
       .catch(() => {
         // Keep cleanup alive after a best-effort patch failure.
@@ -6529,20 +6552,16 @@ export class Config {
       });
     }
     if (this.sessionRegistryActive) {
-      this.queueSessionRegistryWrite(async () => {
-        // The registry's DIRECTORY column is how a user tells two live
-        // sessions apart, so a mid-session directory switch has to reach
-        // it too — otherwise `qwen sessions ps` keeps advertising the
-        // folder this session left. Unlike the /clear path, `name`
-        // follows: it is derived from the directory's basename, which is
-        // exactly what changed here.
-        const projectRoot = this.storage.getProjectRoot();
-        const name = deriveSessionName(workDir, sessionId);
-        await patchSessionRecord(
-          { cwd: workDir, projectRoot, name },
-          this.sessionRegistrySlot,
-        );
-      });
+      const projectRoot = this.storage.getProjectRoot();
+      const name = this.sessionRegistryName.move(
+        workDir,
+        sessionId,
+        this.storage.getProjectDir(),
+      );
+      this.queueRetriedSessionRegistryPatch(
+        { cwd: workDir, projectRoot, name },
+        'session registry record still advertises the previous working directory',
+      );
     }
     await this.flushRuntimeStatusWrites();
   }

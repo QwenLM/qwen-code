@@ -29,6 +29,7 @@ import {
   isCrossSessionMessagingActive,
   isCrossSessionMessagingOptedIn,
 } from '../peerMessaging/enabled.js';
+import { startSessionRegistration } from '../peerMessaging/session-registration.js';
 import type { LoadedSettings } from '../config/settings.js';
 import { isValidSessionId } from '../config/config.js';
 import type { InitializationResult } from '../core/initializer.js';
@@ -476,16 +477,11 @@ export async function startInteractiveUI(
   // project filesystem, so startup and terminal restoration must not await it.
   // Config owns the ordering with /clear, /cd, and exit: transitions queued
   // while registration is pending run after it, and unregister runs last.
-  const storageProjectRoot = config.storage?.getProjectRoot?.();
-  config.trackSessionRegistration(
-    registerSession({
-      sessionId: config.getSessionId(),
-      cwd: config.getTargetDir(),
-      ...(storageProjectRoot ? { projectRoot: storageProjectRoot } : {}),
-      qwenVersion: version,
-      kind: 'tui',
-    }),
-  );
+  startSessionRegistration(config, registerSession, {
+    sessionId: config.getSessionId(),
+    qwenVersion: version,
+    kind: 'tui',
+  });
 
   // Bind the peer-messaging inbox, strictly after the registration above was
   // queued: the inbox advertises its address by patching this session's

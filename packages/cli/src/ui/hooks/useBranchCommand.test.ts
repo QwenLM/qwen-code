@@ -1003,6 +1003,7 @@ describe('useBranchCommand', () => {
       2,
       oldSessionId,
       parentResumed,
+      { rollback: true },
     );
     // Client was re-initialized after rollback so chat history re-hydrates
     // against the parent session.
@@ -1062,6 +1063,7 @@ describe('useBranchCommand', () => {
       2,
       oldSessionId,
       expect.any(Object),
+      { rollback: true },
     );
     expect(removeSession).toHaveBeenCalledTimes(1);
     expect(debugWarn).toHaveBeenCalledWith(

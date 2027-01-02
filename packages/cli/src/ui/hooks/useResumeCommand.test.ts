@@ -1143,6 +1143,7 @@ describe('useResumeCommand', () => {
       2,
       'old-session-id',
       expect.objectContaining({ conversation: expect.anything() }),
+      { rollback: true },
     );
     expect(config.loadPausedBackgroundAgents).toHaveBeenCalledWith(
       'old-session-id',
@@ -1242,6 +1243,7 @@ describe('useResumeCommand', () => {
       2,
       'old-session-id',
       expect.objectContaining({ conversation: expect.anything() }),
+      { rollback: true },
     );
     // The forward initialize ran, and the rollback re-initialized the
     // outgoing session (a reverted fix leaves the call count at 1).

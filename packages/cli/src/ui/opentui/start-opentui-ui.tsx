@@ -52,6 +52,7 @@ import type { PartListUnion } from '@google/genai';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { registerSession } from '@qwen-code/qwen-code-core/services/session-registry.js';
+import { startSessionRegistration } from '../../peerMessaging/session-registration.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   createDebugLogger,
@@ -908,16 +909,11 @@ export async function startOpenTuiUI(
 
     // Announce this session only after the teardown cleanup above is armed
     // (ink startInteractiveUI ordering).
-    const storageProjectRoot = config.storage?.getProjectRoot?.();
-    config.trackSessionRegistration(
-      registerSession({
-        sessionId: config.getSessionId(),
-        cwd: config.getTargetDir(),
-        ...(storageProjectRoot ? { projectRoot: storageProjectRoot } : {}),
-        qwenVersion: version,
-        kind: 'tui',
-      }),
-    );
+    startSessionRegistration(config, registerSession, {
+      sessionId: config.getSessionId(),
+      qwenVersion: version,
+      kind: 'tui',
+    });
     registerCleanup(() => config.unregisterSessionRegistry());
 
     return true;

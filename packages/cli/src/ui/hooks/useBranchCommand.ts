@@ -362,7 +362,9 @@ export function useBranchCommand(
           // surfaced as an error item without unwinding the swap.
           try {
             getInteractiveModSession(config)?.invalidateTools();
-            config.startNewSession(oldSessionId, prevSessionData);
+            config.startNewSession(oldSessionId, prevSessionData, {
+              rollback: true,
+            });
             if (oldWorkflowMode)
               config.restoreWorkflowModeState(oldWorkflowMode);
             // Re-hydrate chat history against the restored session. Best-

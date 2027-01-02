@@ -372,6 +372,7 @@ describe('handleResumeSession', () => {
       const { config, calls } = createFakeConfig({
         failClientInitialize: true,
       });
+      const start = vi.spyOn(config, 'startNewSession');
       const host = createFakeHost(config);
       const snapshot = {
         requested: true,
@@ -401,6 +402,10 @@ describe('handleResumeSession', () => {
       finish();
       await pending;
       expect(swapsBeforeSnapshot).toBe(0);
+      expect(start.mock.calls.map((call) => call[2])).toEqual([
+        undefined,
+        { rollback: true },
+      ]);
       expect(restore).toHaveBeenCalledExactlyOnceWith(snapshot);
       expect(calls.swapAbort).toBe(1);
     },

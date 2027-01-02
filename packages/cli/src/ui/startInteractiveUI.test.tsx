@@ -12,6 +12,7 @@
  * appearing in `qwen sessions ps` (or never disappear from it).
  */
 
+import path from 'node:path';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render as renderDom, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
@@ -20,6 +21,7 @@ import { SettingScope, type LoadedSettings } from '../config/settings.js';
 import type { InitializationResult } from '../core/initializer.js';
 
 const registerSession = vi.hoisted(() => vi.fn());
+const manualSessionDisplayNameMock = vi.hoisted(() => vi.fn());
 
 /**
  * What `registerSession` reports for the interactive UI: the record
@@ -45,6 +47,21 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
     getLastPeerInboxFailure: () => lastPeerInboxFailure.value,
   };
 });
+
+vi.mock(
+  '@qwen-code/qwen-code-core/services/session-title-sidecar.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/session-title-sidecar.js')
+      >();
+    return {
+      ...actual,
+      manualSessionDisplayName: (...args: unknown[]) =>
+        manualSessionDisplayNameMock(...args),
+    };
+  },
+);
 
 vi.mock('ink', () => ({
   render: (element: ReactElement, options?: Record<string, unknown>) => {
@@ -253,6 +270,74 @@ describe('startInteractiveUI session registration', () => {
       sessionId: 'session-123',
       cwd: '/work/app',
       projectRoot: '/work/main-repo',
+      qwenVersion: '9.9.9',
+      kind: 'tui',
+    });
+  });
+
+  it('registers the original workspace without waiting for a manual title', async () => {
+    registerSession.mockResolvedValue(REGISTERED);
+    let finish!: (name: string) => void;
+    const title = new Promise<string>((resolve) => {
+      finish = resolve;
+    });
+    manualSessionDisplayNameMock.mockReturnValueOnce(title);
+    let cwd = '/work/app';
+    const config = Object.assign(makeConfig(), {
+      getTargetDir: () => cwd,
+      storage: {
+        getProjectRoot: () => '/work',
+        getProjectDir: () => '/work/app/.qwen',
+      },
+    });
+
+    await start(config);
+    cwd = '/next/app';
+    Object.assign(config, {
+      storage: {
+        getProjectRoot: () => '/next',
+        getProjectDir: () => '/next/app/.qwen',
+      },
+    });
+    // The title lives on a different filesystem from the registry.
+    expect(config.trackSessionRegistration).toHaveBeenCalledOnce();
+    expect(registerSession).toHaveBeenCalledOnce();
+    finish('coder-agent-rs');
+    const [registration, lookup] =
+      config.trackSessionRegistration.mock.calls[0]!;
+    await expect(registration).resolves.toEqual(REGISTERED);
+    await expect(lookup).resolves.toBe('coder-agent-rs');
+    expect(manualSessionDisplayNameMock).toHaveBeenCalledWith(
+      path.join('/work/app/.qwen', 'chats'),
+      'session-123',
+    );
+    expect(registerSession).toHaveBeenCalledWith({
+      sessionId: 'session-123',
+      cwd: '/work/app',
+      projectRoot: '/work',
+      qwenVersion: '9.9.9',
+      kind: 'tui',
+    });
+  });
+
+  it('forwards an empty title lookup without overriding the derived name', async () => {
+    registerSession.mockResolvedValue(REGISTERED);
+    manualSessionDisplayNameMock.mockResolvedValueOnce(undefined);
+    const config = Object.assign(makeConfig(), {
+      storage: { getProjectDir: () => '/work/app/.qwen' },
+    });
+
+    await start(config);
+
+    expect(manualSessionDisplayNameMock).toHaveBeenCalledWith(
+      path.join('/work/app/.qwen', 'chats'),
+      'session-123',
+    );
+    const [, lookup] = config.trackSessionRegistration.mock.calls[0]!;
+    await expect(lookup).resolves.toBeUndefined();
+    expect(registerSession).toHaveBeenCalledWith({
+      sessionId: 'session-123',
+      cwd: '/work/app',
       qwenVersion: '9.9.9',
       kind: 'tui',
     });

@@ -17,6 +17,7 @@ import {
   patchSessionRecord,
   registerSession,
   resetRegisteredRecordPathForTest,
+  sanitizeSessionName,
   unregisterSession,
   SESSION_KINDS,
   SESSION_REGISTRY_SCHEMA_VERSION,
@@ -1552,5 +1553,35 @@ describe('readOwnSessionRecord', () => {
   it('never throws when the home directory is unavailable', async () => {
     __setMockGlobalDir(null);
     await expect(readOwnSessionRecord()).resolves.toBeNull();
+  });
+});
+
+describe('sanitizeSessionName', () => {
+  it('keeps a short display name whole', () => {
+    expect(sanitizeSessionName('coder-agent-rs')).toBe('coder-agent-rs');
+  });
+
+  it('flattens control and invisible characters to one line', () => {
+    const flattened = sanitizeSessionName('a\n\nb\u0007c\u200bd');
+    expect(flattened).toBe('a b c d');
+  });
+
+  it('bounds the handle at 40 code points with an ellipsis', () => {
+    const bounded = sanitizeSessionName('x'.repeat(80));
+    expect(Array.from(bounded ?? '')).toHaveLength(40);
+    expect(bounded?.endsWith('…')).toBe(true);
+  });
+
+  it('never splits an astral character at the cap', () => {
+    // 41 astral characters: the cut must land on a code-point boundary.
+    const bounded = sanitizeSessionName('🦊'.repeat(41));
+    expect(Array.from(bounded ?? '')).toHaveLength(40);
+    expect(bounded?.endsWith('🦊…')).toBe(true);
+  });
+
+  it('returns undefined when nothing addressable survives', () => {
+    expect(sanitizeSessionName('')).toBeUndefined();
+    expect(sanitizeSessionName('\u0000\u0007')).toBeUndefined();
+    expect(sanitizeSessionName('   ')).toBeUndefined();
   });
 });

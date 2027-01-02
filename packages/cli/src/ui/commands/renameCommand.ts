@@ -267,6 +267,10 @@ export const renameCommand: SlashCommand = {
           content: t('Failed to rename session.'),
         };
       }
+      // Without a live recorder only the caller knows which record it owns.
+      if (config.getSessionId() === sessionId) {
+        config.updateSessionRegistryName(name, titleSource);
+      }
     }
 
     // Update the UI tag in the input prompt

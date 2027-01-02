@@ -310,7 +310,9 @@ export function useResumeCommand(
               // Best-effort — see above.
             }
             getInteractiveModSession(config)?.invalidateTools();
-            config.startNewSession(oldSessionId, prevSessionData);
+            config.startNewSession(oldSessionId, prevSessionData, {
+              rollback: true,
+            });
             if (oldWorkflowMode)
               config.restoreWorkflowModeState(oldWorkflowMode);
             // Re-hydrate the client against the restored session, mirroring

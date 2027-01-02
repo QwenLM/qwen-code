@@ -85,6 +85,7 @@ describe('ChatRecordingService - recordCustomTitle', () => {
     uuidCounter = 0;
 
     mockConfig = {
+      updateSessionRegistryName: vi.fn(),
       getSessionId: vi.fn().mockReturnValue('test-session-id'),
       getProjectRoot: vi.fn().mockReturnValue('/test/project/root'),
       getCliVersion: vi.fn().mockReturnValue('1.0.0'),
@@ -178,6 +179,9 @@ describe('ChatRecordingService - recordCustomTitle', () => {
       titleSource: 'manual',
     });
     expect(writtenRecord.sessionId).toBe('test-session-id');
+    expect(
+      mockConfig.updateSessionRegistryName,
+    ).toHaveBeenCalledExactlyOnceWith('my-feature', 'manual');
   });
 
   it('should maintain parent chain when recording title after other records', async () => {
@@ -226,6 +230,7 @@ describe('ChatRecordingService - recordCustomTitle', () => {
     await vi.waitFor(() => expect(jsonl.writeLine).toHaveBeenCalledOnce());
 
     expect(settled).toBe(false);
+    expect(mockConfig.updateSessionRegistryName).not.toHaveBeenCalled();
     expect(chatRecordingService.getCurrentCustomTitle()).toBeUndefined();
     expect(callback).not.toHaveBeenCalled();
 
@@ -233,6 +238,8 @@ describe('ChatRecordingService - recordCustomTitle', () => {
     resolveWrite();
     await expect(result).resolves.toBe(true);
     expect(chatRecordingService.getCurrentCustomTitle()).toBe('durable-title');
+    // A late completion belongs to the old session, never its replacement.
+    expect(mockConfig.updateSessionRegistryName).not.toHaveBeenCalled();
     expect(callback).toHaveBeenCalledWith(
       'durable-title',
       'manual',
@@ -252,6 +259,7 @@ describe('ChatRecordingService - recordCustomTitle', () => {
 
     await expect(service.recordCustomTitle('lost-title')).resolves.toBe(false);
     await expect(service.flush()).rejects.toBe(writeError);
+    expect(mockConfig.updateSessionRegistryName).not.toHaveBeenCalled();
     expect(service.getCurrentCustomTitle()).toBeUndefined();
     expect(callback).not.toHaveBeenCalled();
     expect(failureListener).toHaveBeenCalledOnce();
@@ -323,6 +331,10 @@ describe('ChatRecordingService - recordCustomTitle', () => {
     await expect(
       chatRecordingService.recordCustomTitle('Explicit auto', 'auto'),
     ).resolves.toBe(true);
+    expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
+      'Explicit auto',
+      'auto',
+    );
     expect(callback).toHaveBeenCalledWith(
       'Explicit auto',
       'auto',
@@ -340,6 +352,7 @@ describe('ChatRecordingService - recordCustomTitle', () => {
         explicitRename: false,
       }),
     ).resolves.toBe(true);
+    expect(mockConfig.updateSessionRegistryName).not.toHaveBeenCalled();
     expect(callback).toHaveBeenCalledWith(
       'Agent title',
       'auto',

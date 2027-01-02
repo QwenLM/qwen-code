@@ -32,6 +32,15 @@ const { mockRunExitCleanup, mockRegisterCleanup } = vi.hoisted(() => ({
   mockRunExitCleanup: vi.fn().mockResolvedValue(undefined),
   mockRegisterCleanup: vi.fn(),
 }));
+vi.mock(
+  '@qwen-code/qwen-code-core/services/session-title-sidecar.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/session-title-sidecar.js')
+    >()),
+    manualSessionDisplayName: vi.fn(async () => undefined),
+  }),
+);
 const mockRegisterSession = vi.hoisted(() => {
   let next = 0;
   return vi.fn().mockImplementation(() => {

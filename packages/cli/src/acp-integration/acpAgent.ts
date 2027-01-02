@@ -611,6 +611,7 @@ import {
   type PeerQueuedDelivery,
 } from '../peerMessaging/peer-messaging.js';
 import { isCrossSessionMessagingActive } from '../peerMessaging/enabled.js';
+import { startSessionRegistration } from '../peerMessaging/session-registration.js';
 import { startNonInteractiveOpenAILogHousekeeping } from '../services/housekeeping/scheduler.js';
 import { appEvents, AppEvent } from '../utils/events.js';
 import {
@@ -5826,21 +5827,17 @@ class QwenAgent implements Agent {
     this.startPeerMessaging();
     if (this.registeredSessions.has(sessionId)) return;
     this.registeredSessions.add(sessionId);
-    config.trackSessionRegistration(
-      registerSession({
-        sessionId,
-        cwd: config.getTargetDir(),
-        projectRoot: config.storage?.getProjectRoot?.(),
-        qwenVersion: config.getCliVersion() ?? null,
-        // What spawned this process, as far as it can tell: the daemon
-        // marks the children it starts, and anything else running
-        // `qwen --acp` is a client driving it directly.
-        kind: process.env[QWEN_CODE_SERVE_ENV] === '1' ? 'serve' : 'headless',
-        // One record per session rather than one per process: they have
-        // separate ids, names and working directories.
-        slot: 'own',
-      }),
-    );
+    startSessionRegistration(config, registerSession, {
+      sessionId,
+      qwenVersion: config.getCliVersion() ?? null,
+      // What spawned this process, as far as it can tell: the daemon
+      // marks the children it starts, and anything else running
+      // `qwen --acp` is a client driving it directly.
+      kind: process.env[QWEN_CODE_SERVE_ENV] === '1' ? 'serve' : 'headless',
+      // One record per session rather than one per process: they have
+      // separate ids, names and working directories.
+      slot: 'own',
+    });
     if (this.inboxAddress) {
       void config.updateSessionRegistryIpcPath(
         this.inboxAddress.ipcPath,
@@ -16068,13 +16065,10 @@ class QwenAgent implements Agent {
         // stays in sync. Writing directly to disk via SessionService here
         // would leave the live recording's cache stale; the next title
         // re-anchor (every 32KB of writes) or finalize() would re-emit the
-        // old title and silently revert the rename. The disk-only path
-        // remains for the dead-session case (e.g., another client renaming
-        // a session that isn't active in this process).
-        const liveRecording = this.sessions
-          .get(sessionId)
-          ?.getConfig()
-          .getChatRecordingService();
+        // old title and silently revert the rename. Sessions without a
+        // recorder and offline sessions both use SessionService.
+        const liveConfig = this.sessions.get(sessionId)?.getConfig();
+        const liveRecording = liveConfig?.getChatRecordingService();
         if (liveRecording) {
           const ok = await liveRecording.recordCustomTitle(title, 'manual');
           return { success: ok };
@@ -16091,6 +16085,15 @@ class QwenAgent implements Agent {
             return sessionService.renameSession(sessionId, title);
           },
         );
+        // The owner can close or switch conversations during the disk write.
+        if (
+          success &&
+          liveConfig &&
+          this.sessions.get(sessionId)?.getConfig() === liveConfig &&
+          normalizeSessionIdForLookup(liveConfig.getSessionId()) === sessionId
+        ) {
+          liveConfig.updateSessionRegistryName(title, 'manual');
+        }
         return { success };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionMessagesDelete: {
