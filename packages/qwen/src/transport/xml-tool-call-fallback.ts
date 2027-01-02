@@ -2,6 +2,9 @@
  * @license
  * Copyright 2025 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Ported from packages/core/src/core/xml-tool-call-fallback.ts for the 1.x
+ * runtime transport layer.
  */
 
 import { Lexer, type Token } from 'marked';
@@ -14,10 +17,18 @@ const PARAMETER_PATTERN =
 // marked's inline lexer is quadratic on unterminated emphasis runs and
 // nothing upstream bounds a model turn's length: measured on this build, a
 // `'*a '.repeat(n)` run after one example marker costs 238ms at 2k units,
-// 794ms at 4k, 3.0s at 8k and 11.7s at 16k (~64KB) — a synchronous stall
-// inside a streaming turn. Past this size the lexer pass is skipped and
-// example detection degrades to the regex-only tag scan.
-const MAX_LEXER_SCAN_LENGTH = 64 * 1024;
+// 794ms at 4k, 3.0s at 8k and 11.7s at 16k (~48KB). Cap the lexer pass at
+// 8 KiB and rely on our O(n) inline-code/escape mask across all turn sizes.
+const MAX_LEXER_SCAN_LENGTH = 8 * 1024;
+
+export interface XmlToolCallToolSchema {
+  readonly name: string;
+  readonly parameters?: Readonly<Record<string, unknown>>;
+}
+
+export interface XmlToolCallParseOptions {
+  readonly tools?: readonly XmlToolCallToolSchema[];
+}
 
 export interface ExtractedToolCall {
   name: string;
@@ -64,36 +75,116 @@ function decodeXmlEntities(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
-/**
- * Parses a raw parameter value. Only values that look like structured JSON
- * (objects or arrays) are parsed; scalar strings are preserved as-is to
- * avoid coercing e.g. a file named "null" or a string port "8080".
- */
-function parseParameterValue(value: string): unknown {
-  const trimmed = value.trim();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try {
-      return JSON.parse(trimmed);
-    } catch {
-      return value;
+function decodeEntitiesDeep(value: unknown): unknown {
+  if (typeof value === 'string') return decodeXmlEntities(value);
+  if (Array.isArray(value)) return value.map(decodeEntitiesDeep);
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = decodeEntitiesDeep(v);
     }
+    return out;
   }
   return value;
 }
 
+function schemaAllowsStructuredJson(schema: unknown): boolean {
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
+    return true;
+  }
+  const record = schema as Record<string, unknown>;
+  const type = record['type'];
+  if (typeof type === 'string') {
+    return type === 'object' || type === 'array';
+  }
+  if (Array.isArray(type)) {
+    return type.includes('object') || type.includes('array');
+  }
+  const unions = [record['anyOf'], record['oneOf']];
+  for (const union of unions) {
+    if (Array.isArray(union)) {
+      return union.some((branch) => schemaAllowsStructuredJson(branch));
+    }
+  }
+  if (
+    'properties' in record ||
+    'items' in record ||
+    'additionalProperties' in record
+  ) {
+    return true;
+  }
+  return true;
+}
+
+function parameterAllowsStructuredJson(
+  toolSchemas:
+    | ReadonlyMap<string, Readonly<Record<string, unknown>>>
+    | undefined,
+  toolName: string,
+  paramName: string,
+): boolean {
+  if (!toolSchemas) return true;
+  const params = toolSchemas.get(toolName);
+  if (!params) return true;
+  const properties = params['properties'];
+  if (
+    properties === null ||
+    typeof properties !== 'object' ||
+    Array.isArray(properties)
+  ) {
+    return true;
+  }
+  const propSchema = (properties as Record<string, unknown>)[paramName];
+  if (propSchema === undefined) return true;
+  return schemaAllowsStructuredJson(propSchema);
+}
+
 /**
- * Strips a single newline immediately after the open tag and immediately
- * before the close tag — the convention this XML dialect follows — while
- * preserving the remaining whitespace that tools treat as significant (e.g.
- * the indentation that makes an `edit` old_string unique). A blanket trim
- * corrupted such arguments. See #8003.
+ * Parses a raw parameter value. Only values that look like structured JSON
+ * (objects or arrays) are parsed, and only when the declared tool schema
+ * permits an object/array (or no schema is supplied). Structured JSON is
+ * parsed before decoding XML entities on string leaves so `&quot;` inside a
+ * JSON string field does not corrupt JSON syntax.
+ */
+function parseParameterValue(
+  rawValue: string,
+  allowStructuredJson: boolean,
+): unknown {
+  const stripped = stripDelimitingNewlines(rawValue);
+  if (allowStructuredJson) {
+    const trimmed = stripped.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        return decodeEntitiesDeep(JSON.parse(trimmed));
+      } catch {
+        const decoded = decodeXmlEntities(stripped);
+        try {
+          return JSON.parse(decoded.trim());
+        } catch {
+          return decoded;
+        }
+      }
+    }
+  }
+  return decodeXmlEntities(stripped);
+}
+
+/**
+ * Strips a single newline (`\r\n` or `\n`) immediately after the open tag and
+ * immediately before the close tag — the convention this XML dialect follows —
+ * while preserving the remaining whitespace that tools treat as significant
+ * (e.g. the indentation that makes an `edit` old_string unique). See #8003.
  */
 function stripDelimitingNewlines(value: string): string {
   let result = value;
-  if (result.startsWith('\n')) {
+  if (result.startsWith('\r\n')) {
+    result = result.slice(2);
+  } else if (result.startsWith('\n')) {
     result = result.slice(1);
   }
-  if (result.endsWith('\n')) {
+  if (result.endsWith('\r\n')) {
+    result = result.slice(0, -2);
+  } else if (result.endsWith('\n')) {
     result = result.slice(0, -1);
   }
   return result;
@@ -164,89 +255,145 @@ function textOutside(
 }
 
 const FENCE_LINE_PATTERN = /^ {0,3}((`{3,})|~{3,})/;
+const BLOCKQUOTE_PREFIX_PATTERN = /^(?: {0,3}> ?)+/;
+const ATX_HEADING_PATTERN = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const THEMATIC_BREAK_PATTERN =
+  /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+const ASCII_PUNCTUATION = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
 
-interface FenceMark {
+interface OpenFence {
   delim: '`' | '~';
   len: number;
+  start: number;
+  bqDepth: number;
+  inOpenValue: boolean;
 }
 
-interface FenceTable {
-  /**
-   * True when `index` falls inside an unclosed fenced code block, with the
-   * same line-granular answers the per-query rescan gave: a position on a
-   * fence line is inside the block that line opens or keeps open, except for
-   * the offsets before the delimiter run.
-   */
-  insideFence(index: number): boolean;
+interface BlockDocumentation {
+  fenceSpans: Span[];
+  documentationSpans: Span[];
 }
 
 /**
- * Builds the fence view of the turn once, left to right. Fence state is a
- * property of the whole text and of which lines are parameter data, so
- * deriving it per query (once per tag, once per block, once per comment
- * opener) made recovery quadratic in turn length. Keeping the per-line state
- * in a table makes every query a lookup, and keeps the rule that matters — a
- * fence is closed only by a run of the same delimiter at least as long as its
- * opener with nothing but whitespace after it — in one place.
+ * Computes inline backtick code spans and backslash-escaped punctuation spans
+ * outside already-masked regions in strictly O(n) time, regardless of turn
+ * length. Backtick runs never cross blank lines (CommonMark paragraph bound).
  */
-function buildFenceTable({ lines, starts, isData }: LineIndex): FenceTable {
-  const openBefore: Array<FenceMark | null> = new Array(lines.length);
-  let open: FenceMark | null = null;
-  for (let index = 0; index < lines.length; index++) {
-    openBefore[index] = open;
-    if (isData[index]) continue;
-    const match = FENCE_LINE_PATTERN.exec(lines[index]);
-    if (!match) continue;
-    const delim = match[2] ? '`' : '~';
-    const len = match[1].length;
-    if (open === null) {
-      open = { delim, len };
-    } else if (
-      open.delim === delim &&
-      len >= open.len &&
-      lines[index].slice(match[0].length).trim() === ''
-    ) {
-      open = null;
+function computeInlineCodeAndEscapeSpans(
+  text: string,
+  dataSpans: readonly Span[],
+  blockDocSpans: readonly Span[],
+): { inlineCodeSpans: Span[]; escapeSpans: Span[] } {
+  const inlineCodeSpans: Span[] = [];
+  const escapeSpans: Span[] = [];
+
+  const scanParagraph = (pStart: number, pEnd: number) => {
+    const runs: Array<{ start: number; len: number; escaped: boolean }> = [];
+    const byLen = new Map<number, number[]>();
+    let i = pStart;
+    while (i < pEnd) {
+      if (text[i] === '`' && !spanContains(dataSpans, i)) {
+        const start = i;
+        while (i < pEnd && text[i] === '`' && !spanContains(dataSpans, i)) i++;
+        const len = i - start;
+        let backslashes = 0;
+        for (
+          let k = start - 1;
+          k >= pStart && text[k] === '\\' && !spanContains(dataSpans, k);
+          k--
+        ) {
+          backslashes++;
+        }
+        const runIdx = runs.length;
+        runs.push({ start, len, escaped: backslashes % 2 === 1 });
+        let bucket = byLen.get(len);
+        if (!bucket) {
+          bucket = [];
+          byLen.set(len, bucket);
+        }
+        bucket.push(runIdx);
+      } else {
+        i++;
+      }
     }
+
+    const nextCursor = new Map<number, number>();
+    const paragraphCodes: Span[] = [];
+    for (let r = 0; r < runs.length; r++) {
+      const opener = runs[r];
+      if (opener.escaped) continue;
+      const bucket = byLen.get(opener.len)!;
+      let cursor = nextCursor.get(opener.len) ?? 0;
+      while (cursor < bucket.length && bucket[cursor] <= r) {
+        cursor++;
+      }
+      nextCursor.set(opener.len, cursor);
+      if (cursor < bucket.length) {
+        const closerIdx = bucket[cursor];
+        const closer = runs[closerIdx];
+        paragraphCodes.push([opener.start, closer.start + closer.len]);
+        inlineCodeSpans.push([opener.start, closer.start + closer.len]);
+        r = closerIdx;
+      }
+    }
+
+    // Collect backslash escapes outside inline code spans and parameter data
+    // (inside backtick spans backslashes are literal characters in CommonMark).
+    let codeIdx = 0;
+    let j = pStart;
+    while (j < pEnd - 1) {
+      if (codeIdx < paragraphCodes.length && j >= paragraphCodes[codeIdx][0]) {
+        j = paragraphCodes[codeIdx][1];
+        codeIdx++;
+        continue;
+      }
+      if (
+        text[j] === '\\' &&
+        !spanContains(dataSpans, j) &&
+        ASCII_PUNCTUATION.test(text[j + 1])
+      ) {
+        escapeSpans.push([j, j + 2]);
+        j += 2;
+      } else {
+        j++;
+      }
+    }
+  };
+
+  const scanSegment = (segStart: number, segEnd: number) => {
+    const slice = text.slice(segStart, segEnd);
+    const blankLineRe = /\r?\n[ \t]*\r?\n/g;
+    let pStart = 0;
+    let m: RegExpExecArray | null;
+    while ((m = blankLineRe.exec(slice)) !== null) {
+      if (m.index > pStart) {
+        scanParagraph(segStart + pStart, segStart + m.index);
+      }
+      pStart = m.index + m[0].length;
+    }
+    if (pStart < slice.length) {
+      scanParagraph(segStart + pStart, segEnd);
+    }
+  };
+
+  let cursor = 0;
+  for (const [start, end] of blockDocSpans) {
+    if (end <= cursor) continue;
+    if (start > cursor) scanSegment(cursor, start);
+    cursor = Math.max(cursor, end);
+  }
+  if (cursor < text.length) {
+    scanSegment(cursor, text.length);
   }
   return {
-    insideFence(index: number): boolean {
-      if (index <= 0) return false;
-      let low = 0;
-      let high = starts.length - 1;
-      while (low < high) {
-        const middle = (low + high + 1) >> 1;
-        if (starts[middle] <= index) low = middle;
-        else high = middle - 1;
-      }
-      const before = openBefore[low] !== null;
-      if (isData[low]) return before;
-      const column = index - starts[low];
-      if (column === 0) return before;
-      const partial = lines[low].slice(0, column);
-      const match = FENCE_LINE_PATTERN.exec(partial);
-      if (!match) return before;
-      const mark = openBefore[low];
-      const delim = match[2] ? '`' : '~';
-      const len = match[1].length;
-      if (
-        mark !== null &&
-        mark.delim === delim &&
-        len >= mark.len &&
-        partial.slice(match[0].length).trim() === ''
-      ) {
-        return false;
-      }
-      return true;
-    },
+    inlineCodeSpans: mergeSpans(inlineCodeSpans),
+    escapeSpans: mergeSpans(escapeSpans),
   };
 }
 
 /**
- * Splits the turn into lines once. Every line-based derivation (fences,
- * comments, indented code) reads these arrays instead of re-slicing the
- * text, so the number of full-text passes no longer depends on how many
- * markers the turn mentions.
+ * Splits the turn into lines once. Every line-based derivation reads these
+ * arrays instead of re-slicing the text.
  */
 interface LineIndex {
   lines: string[];
@@ -273,31 +420,20 @@ function buildLineIndex(text: string, dataSpans: Span[]): LineIndex {
 }
 
 /**
- * Documentation regions the fence and `<example>` guards cannot see: HTML
- * comments and CommonMark indented code blocks. A call there is shown to the
- * model, not emitted by it, so it must not dispatch. See #13492.
- *
- * Comments only open at the start of a line outside a fence and outside
- * parameter data, so a prose mention of the sequence stays prose and an
- * opener a value owns is data — whether or not the stream ever closed that
- * value. Indented code cannot interrupt a paragraph or a list item, so it
- * starts only after a blank line and, inside a list item, only past that
- * item's content column; like a fence, it cannot start inside parameter
- * data, which is a file's literal content rather than prose CommonMark
- * rules describe.
+ * Computes fenced code blocks, HTML comments (block, blockquoted, and
+ * mid-line), and CommonMark indented code blocks in one ordered pass so
+ * fences inside HTML comments never open phantom fences and blockquote /
+ * nested-list / post-heading context stays consistent. See #13492.
  */
-function computeDocumentationSpans(
+function computeBlockDocumentation(
   text: string,
   lines: LineIndex,
   dataSpans: Span[],
   openValueSpans: Span[],
-  fences: FenceTable,
-): Span[] {
-  const spans: Span[] = [];
-  // A terminator inside a value is data, not the end of the comment — whether
-  // or not the stream closed that value. Filtering the terminator list once
-  // keeps the per-opener search O(1) instead of rescanning the remainder of the
-  // turn from every comment opener.
+): BlockDocumentation {
+  const fenceSpans: Span[] = [];
+  const docSpans: Span[] = [];
+
   const terminators: number[] = [];
   for (let index = text.indexOf('-->'); index !== -1; ) {
     if (
@@ -309,79 +445,222 @@ function computeDocumentationSpans(
     index = text.indexOf('-->', index + 3);
   }
   let terminatorIndex = 0;
-  let commentStart = -1;
-  let inComment = false;
-  let previousBlank = true;
+  const nextTerminatorFrom = (pos: number): number => {
+    while (
+      terminatorIndex < terminators.length &&
+      terminators[terminatorIndex] < pos
+    ) {
+      terminatorIndex++;
+    }
+    return terminatorIndex < terminators.length
+      ? terminators[terminatorIndex]
+      : -1;
+  };
+
+  let openFence: OpenFence | null = null;
+  let commentEnd = -1;
+  let previousAllowsIndentedCode = true;
   let inIndentedCode = false;
-  let listContentIndent = -1;
+  let prevBqDepth = 0;
+  const listStack: number[] = [];
+
   for (let lineIndex = 0; lineIndex < lines.lines.length; lineIndex++) {
     const line = lines.lines[lineIndex];
     const lineStart = lines.starts[lineIndex];
-    const blank = line.trim() === '';
-    const indent = line.length - line.trimStart().length;
-    if (!inComment) {
-      const listItem = /^( {0,3})(?:[-*+]|\d{1,9}[.)])(\s+)/.exec(line);
-      if (listItem) {
-        const markerEnd = listItem[0].length - listItem[2].length;
-        listContentIndent =
-          markerEnd + (listItem[2].length >= 5 ? 1 : listItem[2].length);
-      } else if (!blank && indent < listContentIndent) {
-        listContentIndent = -1;
-      }
-      const open = /^ {0,3}<!--/.exec(line);
-      const openerStart = open ? lineStart + open[0].length - 4 : -1;
-      if (
-        open &&
-        !spanContains(dataSpans, openerStart) &&
-        !fences.insideFence(openerStart)
-      ) {
-        // The scan starts at the opener itself so the abrupt-close forms
-        // `<!-->` and `<!--->` — complete empty comments, whose terminator
-        // overlaps the opener — close here instead of masking the whole
-        // remainder of the turn.
-        while (
-          terminatorIndex < terminators.length &&
-          terminators[terminatorIndex] < openerStart
-        ) {
-          terminatorIndex++;
-        }
-        const close =
-          terminatorIndex < terminators.length
-            ? terminators[terminatorIndex]
-            : -1;
-        if (close !== -1) {
-          spans.push([openerStart, close + 3]);
-        } else if (
-          // Unterminated, the region runs to end of turn. When the opener sits
-          // in a value the stream never closed, that value is data, and
-          // masking the remainder would veto genuine siblings in exactly the
-          // truncated streams this fallback exists for. A terminated comment
-          // stays masked whichever value owns it.
-          !spanContains(openValueSpans, openerStart)
-        ) {
-          inComment = true;
-          commentStart = openerStart;
-        }
-      } else if (
-        /^(?: {4,}|\t)\S/.test(line) &&
-        (inIndentedCode || previousBlank) &&
-        !lines.isData[lineIndex] &&
-        // A list item's lazy continuation is indented below its content column
-        // + 4, which makes it a paragraph rather than an indented code block.
-        (listContentIndent < 0 ||
-          /^\t/.test(line) ||
-          indent >= listContentIndent + 4)
-      ) {
-        spans.push([lineStart, lineStart + line.length]);
-        inIndentedCode = true;
-      } else if (!blank) {
+    const lineEnd = lineStart + line.length;
+
+    // Strip any blockquote prefix (`> ` / `>`).
+    const bqMatch = BLOCKQUOTE_PREFIX_PATTERN.exec(line);
+    const bqPrefixLen = bqMatch ? bqMatch[0].length : 0;
+    const bqDepth = bqMatch ? (bqMatch[0].match(/>/g)?.length ?? 0) : 0;
+    const content = line.slice(bqPrefixLen);
+    const contentStart = lineStart + bqPrefixLen;
+
+    // Exiting a blockquote closes any fence that opened inside it.
+    if (openFence !== null && bqDepth < openFence.bqDepth) {
+      fenceSpans.push([openFence.start, lineStart]);
+      openFence = null;
+      previousAllowsIndentedCode = true;
+      inIndentedCode = false;
+    }
+
+    if (bqDepth !== prevBqDepth) {
+      listStack.length = 0;
+      previousAllowsIndentedCode = true;
+      inIndentedCode = false;
+      prevBqDepth = bqDepth;
+    }
+
+    // Lines completely covered by an active HTML comment cannot open fences
+    // or indented code blocks.
+    if (commentEnd > lineStart) {
+      if (commentEnd >= lineEnd) {
+        previousAllowsIndentedCode = true;
         inIndentedCode = false;
+        continue;
       }
     }
-    previousBlank = blank;
+
+    // Inside an open fence: only a matching closing fence at the same
+    // blockquote depth closes it.
+    if (openFence !== null) {
+      if (!lines.isData[lineIndex] && bqDepth === openFence.bqDepth) {
+        const fenceMatch = FENCE_LINE_PATTERN.exec(content);
+        if (fenceMatch) {
+          const delim = fenceMatch[2] ? '`' : '~';
+          const len = fenceMatch[1].length;
+          if (
+            openFence.delim === delim &&
+            len >= openFence.len &&
+            content.slice(fenceMatch[0].length).trim() === ''
+          ) {
+            fenceSpans.push([openFence.start, lineEnd]);
+            openFence = null;
+            previousAllowsIndentedCode = true;
+            inIndentedCode = false;
+            continue;
+          }
+        }
+      }
+      continue;
+    }
+
+    const blank = content.trim() === '';
+    const indent = content.length - content.trimStart().length;
+
+    // Update nested list stack for non-blank lines.
+    if (!blank) {
+      while (listStack.length > 0 && indent < listStack[listStack.length - 1]) {
+        listStack.pop();
+      }
+    }
+    const parentListIndent =
+      listStack.length > 0 ? listStack[listStack.length - 1] : 0;
+    const listItem = /^( *)(?:[-*+]|\d{1,9}[.)])(\s+)/.exec(content);
+    const isListItem =
+      listItem !== null &&
+      listItem[1].length < parentListIndent + 4 &&
+      !lines.isData[lineIndex];
+    if (isListItem) {
+      const markerEnd = listItem[0].length - listItem[2].length;
+      listStack.push(
+        markerEnd + (listItem[2].length >= 5 ? 1 : listItem[2].length),
+      );
+    }
+
+    // Check for a fence opener (outside parameter data).
+    if (!lines.isData[lineIndex] && !spanContains(dataSpans, contentStart)) {
+      const fenceMatch = FENCE_LINE_PATTERN.exec(content);
+      if (fenceMatch) {
+        const delim = fenceMatch[2] ? '`' : '~';
+        const len = fenceMatch[1].length;
+        const fenceStart = contentStart + fenceMatch[0].length - len;
+        if (!spanContains(dataSpans, fenceStart)) {
+          openFence = {
+            delim,
+            len,
+            start: fenceStart,
+            bqDepth,
+            inOpenValue: spanContains(openValueSpans, fenceStart),
+          };
+          inIndentedCode = false;
+          previousAllowsIndentedCode = false;
+          continue;
+        }
+      }
+    }
+
+    // Check for a block-level HTML comment at content start (including after `>`).
+    const blockCommentOpen = /^ {0,3}<!--/.exec(content);
+    const blockOpenerStart = blockCommentOpen
+      ? contentStart + blockCommentOpen[0].length - 4
+      : -1;
+    if (
+      blockCommentOpen &&
+      blockOpenerStart >= commentEnd &&
+      !spanContains(dataSpans, blockOpenerStart)
+    ) {
+      const close = nextTerminatorFrom(blockOpenerStart);
+      if (close !== -1) {
+        docSpans.push([blockOpenerStart, close + 3]);
+        commentEnd = Math.max(commentEnd, close + 3);
+      } else if (!spanContains(openValueSpans, blockOpenerStart)) {
+        docSpans.push([blockOpenerStart, text.length]);
+        commentEnd = text.length;
+      }
+      inIndentedCode = false;
+      previousAllowsIndentedCode = true;
+      continue;
+    }
+
+    // Check for indented code blocks (4+ spaces or tab after a blank line,
+    // ATX heading, thematic break, or closing fence).
+    const listContentIndent =
+      listStack.length > 0 ? listStack[listStack.length - 1] : -1;
+    if (
+      /^(?: {4,}|\t)\S/.test(content) &&
+      (inIndentedCode || previousAllowsIndentedCode) &&
+      !lines.isData[lineIndex] &&
+      !spanContains(dataSpans, contentStart) &&
+      (listContentIndent < 0 ||
+        content.startsWith('\t') ||
+        indent >= listContentIndent + 4)
+    ) {
+      docSpans.push([contentStart, lineEnd]);
+      inIndentedCode = true;
+      previousAllowsIndentedCode = false;
+      continue;
+    }
+
+    // Scan for mid-line HTML comments (`<!-- ... -->`) outside inline backticks
+    // and parameter data. Only terminated mid-line comments are masked so a
+    // stray prose mention of `<!--` cannot swallow the rest of the turn.
+    if (!lines.isData[lineIndex] && content.includes('<!--')) {
+      let inBacktickLen = 0;
+      for (let i = 0; i < content.length; ) {
+        if (content[i] === '`') {
+          const runStart = i;
+          while (i < content.length && content[i] === '`') i++;
+          const runLen = i - runStart;
+          if (inBacktickLen === 0) {
+            inBacktickLen = runLen;
+          } else if (inBacktickLen === runLen) {
+            inBacktickLen = 0;
+          }
+          continue;
+        }
+        if (inBacktickLen === 0 && content.startsWith('<!--', i)) {
+          const pos = contentStart + i;
+          if (pos >= commentEnd && !spanContains(dataSpans, pos)) {
+            const close = nextTerminatorFrom(pos);
+            if (close !== -1) {
+              docSpans.push([pos, close + 3]);
+              commentEnd = Math.max(commentEnd, close + 3);
+              i = Math.max(i + 4, close + 3 - contentStart);
+              continue;
+            }
+          }
+        }
+        i++;
+      }
+    }
+
+    inIndentedCode = false;
+    previousAllowsIndentedCode =
+      blank ||
+      ATX_HEADING_PATTERN.test(content) ||
+      THEMATIC_BREAK_PATTERN.test(content);
   }
-  if (inComment) spans.push([commentStart, text.length]);
-  return spans;
+
+  if (openFence !== null && !openFence.inOpenValue) {
+    fenceSpans.push([openFence.start, text.length]);
+  }
+
+  const mergedFences = mergeSpans(fenceSpans);
+  return {
+    fenceSpans: mergedFences,
+    documentationSpans: mergeSpans([...mergedFences, ...docSpans]),
+  };
 }
 
 /**
@@ -558,6 +837,10 @@ function pairElements(text: string): ParameterPairing {
     owner: CallFrame | null;
     ownerClean: boolean;
   }> = [];
+  let remainingParamCloses = 0;
+  for (const tag of tags) {
+    if (tag.kind === 'param-close') remainingParamCloses++;
+  }
   let lastTagEnd = 0;
   for (const tag of tags) {
     const top = calls[calls.length - 1];
@@ -575,7 +858,11 @@ function pairElements(text: string): ParameterPairing {
     } else if (tag.kind === 'call-close') {
       callClosers.push(tag.index);
       const frame = calls[calls.length - 1];
-      if (frame && frame.dialect === tag.dialect) {
+      if (
+        frame &&
+        frame.dialect === tag.dialect &&
+        (parameters.length === frame.paramDepth || remainingParamCloses === 0)
+      ) {
         frame.close = tag.end;
         calls.pop();
       }
@@ -587,6 +874,7 @@ function pairElements(text: string): ParameterPairing {
         ownerClean: owner?.clean ?? false,
       });
     } else {
+      remainingParamCloses--;
       const open = parameters.pop();
       if (open) closed.push([open.start, tag.end]);
     }
@@ -674,13 +962,18 @@ function computeExampleSpans(
   text: string,
   tagPositions: Set<number> | null,
   dataSpans: Span[],
+  openValueSpans: Span[],
   documentationSpans: Span[],
+  escapeSpans: Span[],
   quotedValueSpans: Span[],
-  fences: FenceTable,
 ): Span[] {
   const spans: Span[] = [];
-  let open: { start: number; count: number; lastCloserEnd: number } | null =
-    null;
+  let open: {
+    start: number;
+    count: number;
+    lastCloserEnd: number;
+    inOpenValue: boolean;
+  } | null = null;
   let valueIndex = 0;
   let match: RegExpExecArray | null;
   EXAMPLE_TAG_PATTERN.lastIndex = 0;
@@ -701,8 +994,8 @@ function computeExampleSpans(
     if (
       spanContains(dataSpans, position) ||
       (tagPositions !== null && !tagPositions.has(position)) ||
-      fences.insideFence(position) ||
       spanContains(documentationSpans, position) ||
+      spanContains(escapeSpans, position) ||
       /\/\s*>$/.test(match[0])
     ) {
       continue;
@@ -716,16 +1009,22 @@ function computeExampleSpans(
         open = null;
       }
     } else if (open === null) {
-      open = { start: position, count: 1, lastCloserEnd: -1 };
+      open = {
+        start: position,
+        count: 1,
+        lastCloserEnd: -1,
+        inOpenValue: spanContains(openValueSpans, position),
+      };
     } else {
       open.count += 1;
     }
   }
   if (open !== null) {
-    spans.push([
-      open.start,
-      open.lastCloserEnd === -1 ? text.length : open.lastCloserEnd,
-    ]);
+    if (open.lastCloserEnd !== -1) {
+      spans.push([open.start, open.lastCloserEnd]);
+    } else if (!open.inOpenValue) {
+      spans.push([open.start, text.length]);
+    }
   }
   return spans;
 }
@@ -739,15 +1038,13 @@ interface TurnAnatomy {
   blockSkipSpans: Span[];
   documentationSpans: Span[];
   exampleSpans: Span[];
-  fences: FenceTable;
 }
 
 /**
  * Derives every structural fact about the turn once, in dependency order:
- * element pairing, then the spans parameter data owns, then fence state, then
- * the documentation regions that depend on both, then the lexer's view of the
- * remaining prose, then the example regions. Every guard downstream reads this
- * object; none of them re-derives a mask or rescans the text for itself.
+ * element pairing, then the spans parameter data owns, then block-level
+ * documentation (fences, comments, indented code), then inline code/escape
+ * spans, then the lexer's view of the remaining prose, then example regions.
  */
 function deriveTurnAnatomy(text: string): TurnAnatomy {
   const pairing = pairElements(text);
@@ -770,15 +1067,6 @@ function deriveTurnAnatomy(text: string): TurnAnatomy {
     if (hasBalancedQuotedCalls(value)) quotedValueSpans.push([start, end]);
   }
 
-  // A value the stream closed is data everywhere. A value it never closed is
-  // data for the comment scan — its interior still marks value data, so a
-  // terminator there cannot end the comment, and an unterminated comment that
-  // opens inside it must not veto the rest of the turn — but it must not hide
-  // the documentation markers themselves: a marker after a truncated stream
-  // would then silently stop protecting everything behind it, which is the
-  // fail-open this module exists to prevent. A block is only quoted markup
-  // when the value it starts inside ends before the turn does (see #13492's
-  // truncated-stream cases).
   const openValueSpans: Span[] = [];
   const blockSkipSpans: Span[] = [...valueSpans];
   let closerIndex = 0;
@@ -801,11 +1089,23 @@ function deriveTurnAnatomy(text: string): TurnAnatomy {
     if (owner.close !== null) blockSkipSpans.push([start, owner.close]);
   }
   const dataSpans = mergeSpans(valueSpans);
+  const mergedOpenValueSpans = mergeSpans(openValueSpans);
   const lines = buildLineIndex(text, dataSpans);
-  const fences = buildFenceTable(lines);
-  const documentationSpans = mergeSpans(
-    computeDocumentationSpans(text, lines, dataSpans, openValueSpans, fences),
+  const blockDoc = computeBlockDocumentation(
+    text,
+    lines,
+    dataSpans,
+    mergedOpenValueSpans,
   );
+  const { inlineCodeSpans, escapeSpans } = computeInlineCodeAndEscapeSpans(
+    text,
+    dataSpans,
+    blockDoc.documentationSpans,
+  );
+  const documentationSpans = mergeSpans([
+    ...blockDoc.documentationSpans,
+    ...inlineCodeSpans,
+  ]);
   return {
     ownedValueSpans,
     quotedValueSpans,
@@ -815,30 +1115,39 @@ function deriveTurnAnatomy(text: string): TurnAnatomy {
       text,
       exampleTagPositions(text, dataSpans),
       dataSpans,
+      mergedOpenValueSpans,
       documentationSpans,
+      escapeSpans,
       quotedValueSpans,
-      fences,
     ),
-    fences,
   };
 }
 
 /**
  * Extracts XML-style tool calls from plain text content.
- * Tool-call blocks inside fences, explicit example wrappers, HTML comments or
- * indented code blocks are skipped: they document the format rather than
- * emitting a tool call. See #8003.
- * Returns an array of extracted tool calls, or an empty array if none found.
+ * Tool-call blocks inside fences, explicit example wrappers, HTML comments,
+ * inline code spans, or indented code blocks are skipped: they document the
+ * format rather than emitting a tool call. See #8003.
  */
-function recoverableToolCallBlocks(text: string): ToolCallBlock[] {
-  const {
-    ownedValueSpans,
-    quotedValueSpans,
-    blockSkipSpans,
-    documentationSpans,
-    exampleSpans,
-    fences,
-  } = deriveTurnAnatomy(text);
+function recoverableToolCallBlocks(
+  text: string,
+  options?: XmlToolCallParseOptions,
+): ToolCallBlock[] {
+  const { ownedValueSpans, blockSkipSpans, documentationSpans, exampleSpans } =
+    deriveTurnAnatomy(text);
+  const toolSchemas = options?.tools
+    ? new Map(
+        options.tools
+          .filter(
+            (
+              tool,
+            ): tool is XmlToolCallToolSchema & {
+              parameters: Readonly<Record<string, unknown>>;
+            } => tool.parameters !== undefined,
+          )
+          .map((tool) => [tool.name, tool.parameters] as const),
+      )
+    : undefined;
   const blocks: ToolCallBlock[] = [];
   TOOL_CALL_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -849,29 +1158,18 @@ function recoverableToolCallBlocks(text: string): ToolCallBlock[] {
     }
     const toolName = match[1] ?? match[3];
     const closeTag = match[1] !== undefined ? '</invoke>' : '</function>';
-    // `match[0]` is exactly openTag + body + closeTag, so the body length is
-    // what separates this block's open tag from its parameters. Deriving the
-    // split location by scanning instead returns an offset inside the body
-    // whenever the name attribute opens with one quote character and closes
-    // with the other — the name group's delimiters are independent classes —
-    // which silently drops every parameter before that offset.
     let closeStart = match.index + match[0].length - closeTag.length;
     const lazyCloseStart = closeStart;
     const paramsStart = lazyCloseStart - (match[2] ?? match[4]).length;
     const openTagEndOffset = openTagEnd(match[0]);
     if (openTagEndOffset !== paramsStart - matchStart) {
-      // Only this block's boundary is untrustworthy: a quote run in the name
-      // leaves no unquoted `>`, or quote pairs put the flat boundary inside an
-      // attribute. Reject the block without costing the turn, and resume at
-      // the flat match end: any offset inside the block comes from the same
-      // quote-pairing walk just distrusted and can re-enter its body.
       TOOL_CALL_PATTERN.lastIndex = match.index + match[0].length;
       continue;
     }
-    // A value the block quotes a call in owns the flat close that landed
-    // inside it; the block's own closer is the first one past that value. The
-    // spans are sorted and disjoint and `closeStart` only moves forward.
-    for (const [start, end] of quotedValueSpans) {
+    // Any closed parameter value that owns the flat close (whether it quotes a
+    // full nested call or a bare closing tag like `</function>`) advances the
+    // block's closer past that value.
+    for (const [start, end] of ownedValueSpans) {
       if (end <= closeStart) continue;
       if (start > closeStart) break;
       closeStart = text.indexOf(closeTag, end);
@@ -891,13 +1189,10 @@ function recoverableToolCallBlocks(text: string): ToolCallBlock[] {
     >;
     let outsideParameters = '';
     let cursor = 0;
-    // Text-coordinate spans of the parameter elements this block consumed.
     const parameterSpans: Array<[number, number]> = [];
-    // Only the values this block's own scan consumed may be excised from
-    // `unquotedParameters`: excising a value that merely lies inside the block
-    // hides a call opener the flat scan dispatched verbatim inside an argument.
     const consumedValueSpans: Array<[number, number]> = [];
     let duplicateParameter = false;
+    let invalidParameter = false;
     PARAMETER_PATTERN.lastIndex = 0;
     let paramMatch: RegExpExecArray | null;
     while ((paramMatch = PARAMETER_PATTERN.exec(paramsBlock)) !== null) {
@@ -915,24 +1210,24 @@ function recoverableToolCallBlocks(text: string): ToolCallBlock[] {
           parameterEnd - '</parameter>'.length,
         );
         PARAMETER_PATTERN.lastIndex = parameterEnd;
+      } else if (/<\/?(?:parameter|function|invoke)(?:[\s=>/]|$)/.test(value)) {
+        invalidParameter = true;
       }
       outsideParameters += paramsBlock.slice(cursor, paramMatch.index);
       cursor = parameterEnd;
       parameterSpans.push([parameterStart, paramsStart + parameterEnd]);
       const paramName = paramMatch[1] ?? paramMatch[2];
-      // A second element with the same name would silently overwrite the
-      // first, and the advance can pull a stray element behind a quoted value
-      // into the block. Duplicate names are ambiguous, so reject the block.
       if (paramName in args) {
         duplicateParameter = true;
       } else {
         args[paramName] = parseParameterValue(
-          decodeXmlEntities(stripDelimitingNewlines(value)),
+          value,
+          parameterAllowsStructuredJson(toolSchemas, toolName, paramName),
         );
       }
     }
     outsideParameters += paramsBlock.slice(cursor);
-    if (duplicateParameter) {
+    if (duplicateParameter || invalidParameter) {
       TOOL_CALL_PATTERN.lastIndex = paramsStart;
       continue;
     }
@@ -942,12 +1237,6 @@ function recoverableToolCallBlocks(text: string): ToolCallBlock[] {
       paramsStart,
       closeStart,
     );
-    // An advance may only step over regions this block owns: the search for a
-    // later closer is unbounded, so without this it also binds the block to a
-    // closer merely mentioned in the prose that follows, which silently drops
-    // every parameter behind it and reinserts the block's own markup into the
-    // visible turn. What the advance swallowed must therefore be nothing but
-    // the block's own parameter elements and the values inside them.
     if (
       closeStart > lazyCloseStart &&
       textOutside(text, parameterSpans, lazyCloseStart, closeStart).trim() !==
@@ -956,13 +1245,6 @@ function recoverableToolCallBlocks(text: string): ToolCallBlock[] {
       TOOL_CALL_PATTERN.lastIndex = paramsStart;
       continue;
     }
-    // A missing close must not borrow a later block's parameters or recover
-    // only the arguments preceding a prematurely matched function close, so
-    // reject a call opener the parameters did not consume. A closer is only
-    // borrowed when the swallowed region contains a nested call: an open tag
-    // inside an accepted value is that value's own text — a value may document
-    // this syntax literally — and counting it as unclosed rejected the intact
-    // call, which then never ran and left its raw markup visible.
     if (
       /<(?:function|invoke)(?:[\s=>]|$)/.test(unquotedParameters) ||
       /<\/?(?:function|invoke|parameter)(?:[\s=>]|$)/.test(outsideParameters) ||
@@ -985,13 +1267,8 @@ function recoverableToolCallBlocks(text: string): ToolCallBlock[] {
 
   return blocks.filter(
     ({ start, end, parameterSpans }) =>
-      // Both ends, like the fence and example guards below: a comment opener
-      // inside the block's own body masks its tail, so probing only `start`
-      // dispatches a call the module just classified as documentation.
       !spanContains(documentationSpans, start) &&
       !spanContains(documentationSpans, end - 1) &&
-      !fences.insideFence(start) &&
-      !fences.insideFence(end - 1) &&
       !exampleSpans.some(
         ([exampleStart, exampleEnd]) =>
           (start >= exampleStart && start < exampleEnd) ||
@@ -1004,11 +1281,62 @@ function recoverableToolCallBlocks(text: string): ToolCallBlock[] {
   );
 }
 
-export function extractXmlToolCalls(text: string): ExtractedToolCall[] {
-  return recoverableToolCallBlocks(text).map(({ name, args }) => ({
+export function extractXmlToolCalls(
+  text: string,
+  options?: XmlToolCallParseOptions,
+): ExtractedToolCall[] {
+  return recoverableToolCallBlocks(text, options).map(({ name, args }) => ({
     name,
     args,
   }));
+}
+
+const EMPTY_WRAPPER_PATTERN =
+  /<tool_call>\s*<\/tool_call>|<function_calls>\s*<\/function_calls>/g;
+
+/**
+ * Strips empty `<tool_call>` / `<function_calls>` wrappers created by removing
+ * recovered calls, iterating up to a small fixed-point bound so nested
+ * wrappers (`<function_calls><tool_call>...</tool_call></function_calls>`)
+ * collapse cleanly while originally-empty wrapper examples survive.
+ */
+function stripEmptiedWrappers(
+  withoutRecoveredCalls: string,
+  removedRanges: ReadonlyArray<readonly [number, number]>,
+): string {
+  let current = withoutRecoveredCalls;
+  let allRemoved: Span[] = mergeSpans(
+    removedRanges.map(([start, end]) => [start, end] as Span),
+  );
+  const toOriginalOffset = (pos: number): number => {
+    let orig = pos;
+    for (const [start, end] of allRemoved) {
+      if (start > orig) break;
+      orig += end - start;
+    }
+    return orig;
+  };
+  for (let pass = 0; pass < 4; pass++) {
+    const passRemovals: Span[] = [];
+    const origRemovals: Span[] = [];
+    EMPTY_WRAPPER_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = EMPTY_WRAPPER_PATTERN.exec(current)) !== null) {
+      const mStart = match.index;
+      const mEnd = mStart + match[0].length;
+      const origStart = toOriginalOffset(mStart);
+      const origEnd = toOriginalOffset(mEnd);
+      // Only strip wrappers that previously enclosed removed content.
+      if (origEnd - origStart > mEnd - mStart) {
+        passRemovals.push([mStart, mEnd]);
+        origRemovals.push([origStart, origEnd]);
+      }
+    }
+    if (passRemovals.length === 0) break;
+    current = textOutside(current, passRemovals);
+    allRemoved = mergeSpans([...allRemoved, ...origRemovals]);
+  }
+  return current;
 }
 
 /**
@@ -1018,8 +1346,11 @@ export function extractXmlToolCalls(text: string): ExtractedToolCall[] {
  * blocks removed). Parameterless tool-call blocks are preserved as
  * plain text since extractXmlToolCalls intentionally skips them.
  */
-export function recoverXmlToolCalls(text: string): XmlToolCallRecoveryResult {
-  const extracted = recoverableToolCallBlocks(text);
+export function recoverXmlToolCalls(
+  text: string,
+  options?: XmlToolCallParseOptions,
+): XmlToolCallRecoveryResult {
+  const extracted = recoverableToolCallBlocks(text, options);
 
   if (extracted.length === 0) {
     return { recovered: false, toolCalls: [], remainingText: text };
@@ -1029,12 +1360,6 @@ export function recoverXmlToolCalls(text: string): XmlToolCallRecoveryResult {
     ({ start, end }) => [start, end],
   );
   const withoutRecoveredCalls = textOutside(text, removedRanges);
-  // The measure counts something as prose only when no block claimed it, on the
-  // complete boundaries argument extraction uses: a rejected block leaves an
-  // opener behind that the lazy pattern can only delete as a pair, so charging
-  // that markup to prose refused a turn whose only call was recovered. Text
-  // that merely looks like a tag stays prose, as it does on the base. See
-  // #13492.
   const proseRanges: Array<[number, number]> = [...removedRanges];
   TOOL_CALL_PATTERN.lastIndex = 0;
   let claimed: RegExpExecArray | null;
@@ -1048,23 +1373,9 @@ export function recoverXmlToolCalls(text: string): XmlToolCallRecoveryResult {
   if (text.length > 0 && proseOnly.length / text.length > 0.8) {
     return { recovered: false, toolCalls: [], remainingText: text };
   }
-  // Unlike the 0.x twin this stays verbatim: the streaming transport slices
-  // `remainingText` at the offset it already emitted, so collapsing newline
-  // runs or trimming here misaligns that prefix and silently drops prose.
-  const remainingText = withoutRecoveredCalls.replace(
-    /<tool_call>\s*<\/tool_call>|<function_calls>\s*<\/function_calls>/g,
-    (wrapper, offset: number) => {
-      // Map back before stripping calls so originally empty examples survive.
-      let originalOffset = offset;
-      for (const [start, end] of removedRanges) {
-        if (start > originalOffset) break;
-        originalOffset += end - start;
-      }
-      return text.slice(originalOffset, originalOffset + wrapper.length) ===
-        wrapper
-        ? wrapper
-        : '';
-    },
+  const remainingText = stripEmptiedWrappers(
+    withoutRecoveredCalls,
+    removedRanges,
   );
 
   const toolCalls: ExtractedToolCall[] = extracted.map(({ name, args }) => ({

@@ -52,7 +52,8 @@ export class QwenChatCompletionsTransport extends ChatCompletionsTransport {
     request: ModelStreamRequest,
   ): AsyncGenerator<ModelStreamEvent> {
     const hasDeclaredTools = (request.prompt.tools?.length ?? 0) > 0;
-    if (!hasDeclaredTools) {
+    const toolCallsPermitted = request.prompt.toolChoice !== 'none';
+    if (!hasDeclaredTools || !toolCallsPermitted) {
       yield* super.stream(client, request);
       return;
     }
@@ -130,132 +131,141 @@ export class QwenChatCompletionsTransport extends ChatCompletionsTransport {
       return emitText(safe);
     };
 
-    for await (const event of super.stream(client, request)) {
-      if (event.type === 'message_start') {
-        yield event;
-        continue;
-      }
-
-      if (event.type === 'content_block_start') {
-        if (event.contentBlock.type === 'text') {
-          upstreamTextIndex = event.index;
+    try {
+      for await (const event of super.stream(client, request)) {
+        if (event.type === 'message_start') {
+          yield event;
           continue;
         }
-        if (event.contentBlock.type === 'tool_use') {
-          hasNativeToolUse = true;
-          for (const out of flushBufferedText()) yield out;
-          for (const out of closeOpenText()) yield out;
-        } else {
-          if (!holding && pendingPrefix) {
-            for (const out of emitText(pendingPrefix)) yield out;
-            pendingPrefix = '';
-          }
-          for (const out of closeOpenText()) yield out;
-        }
-        const outIndex = nextOutIndex++;
-        upstreamToOutIndex.set(event.index, outIndex);
-        yield { ...event, index: outIndex };
-        continue;
-      }
 
-      if (event.type === 'content_block_delta') {
-        if (
-          event.delta.type === 'text_delta' &&
-          event.index === upstreamTextIndex
-        ) {
-          for (const out of consumeTextChunk(event.delta.text)) yield out;
-          continue;
-        }
-        const outIndex = upstreamToOutIndex.get(event.index);
-        if (outIndex !== undefined) {
-          yield { ...event, index: outIndex };
-        }
-        continue;
-      }
-
-      if (event.type === 'content_block_stop') {
-        if (event.index === upstreamTextIndex) {
-          upstreamTextIndex = undefined;
-          if (!holding && pendingPrefix) {
-            for (const out of emitText(pendingPrefix)) yield out;
-            pendingPrefix = '';
-          }
-          for (const out of closeOpenText()) yield out;
-          continue;
-        }
-        const outIndex = upstreamToOutIndex.get(event.index);
-        if (outIndex !== undefined) {
-          upstreamToOutIndex.delete(event.index);
-          yield { ...event, index: outIndex };
-        }
-        continue;
-      }
-
-      if (event.type === 'message_delta') {
-        sawMessageDelta = true;
-        const canRecover =
-          !hasNativeToolUse &&
-          event.delta.stopReason === 'end_turn' &&
-          fullText.length > 0 &&
-          containsXmlToolCalls(fullText);
-
-        if (canRecover) {
-          const recovery = recoverXmlToolCalls(fullText);
-          if (recovery.recovered) {
-            pendingPrefix = '';
-            heldText = '';
-            holding = false;
-            // Every recovered range starts at an XML opener the tag scan
-            // already withheld, so `remainingText` extends the text emitted
-            // so far exactly and the unstreamed prose is a plain slice.
-            const suffix = recovery.remainingText.slice(emittedText.length);
-            for (const out of emitText(suffix)) yield out;
-            for (const out of closeOpenText()) yield out;
-
-            const timestamp = Date.now();
-            for (const [idx, toolCall] of recovery.toolCalls.entries()) {
-              const toolIndex = nextOutIndex++;
-              yield {
-                type: 'content_block_start',
-                index: toolIndex,
-                contentBlock: {
-                  type: 'tool_use',
-                  id: `xml-recovered-${idx}-${timestamp}`,
-                  name: toolCall.name,
-                  input: {},
-                },
-              };
-              yield {
-                type: 'content_block_delta',
-                index: toolIndex,
-                delta: {
-                  type: 'input_json_delta',
-                  partial_json: JSON.stringify(toolCall.args),
-                },
-              };
-              yield {
-                type: 'content_block_stop',
-                index: toolIndex,
-              };
-            }
-
-            yield {
-              ...event,
-              delta: { ...event.delta, stopReason: 'tool_use' },
-            };
+        if (event.type === 'content_block_start') {
+          if (event.contentBlock.type === 'text') {
+            upstreamTextIndex = event.index;
             continue;
           }
+          if (event.contentBlock.type === 'tool_use') {
+            hasNativeToolUse = true;
+            for (const out of flushBufferedText()) yield out;
+            for (const out of closeOpenText()) yield out;
+          } else {
+            // Keep any partial XML opener (`pendingPrefix`) pending across
+            // interleaved non-text blocks (e.g. `reasoning_content`) so it is
+            // neither leaked into the transcript nor misaligned with
+            // `recovery.remainingText`.
+            for (const out of closeOpenText()) yield out;
+          }
+          const outIndex = nextOutIndex++;
+          upstreamToOutIndex.set(event.index, outIndex);
+          yield { ...event, index: outIndex };
+          continue;
         }
 
+        if (event.type === 'content_block_delta') {
+          if (
+            event.delta.type === 'text_delta' &&
+            event.index === upstreamTextIndex
+          ) {
+            for (const out of consumeTextChunk(event.delta.text)) yield out;
+            continue;
+          }
+          const outIndex = upstreamToOutIndex.get(event.index);
+          if (outIndex !== undefined) {
+            yield { ...event, index: outIndex };
+          }
+          continue;
+        }
+
+        if (event.type === 'content_block_stop') {
+          if (event.index === upstreamTextIndex) {
+            upstreamTextIndex = undefined;
+            for (const out of closeOpenText()) yield out;
+            continue;
+          }
+          const outIndex = upstreamToOutIndex.get(event.index);
+          if (outIndex !== undefined) {
+            upstreamToOutIndex.delete(event.index);
+            yield { ...event, index: outIndex };
+          }
+          continue;
+        }
+
+        if (event.type === 'message_delta') {
+          sawMessageDelta = true;
+          const canRecover =
+            !hasNativeToolUse &&
+            event.delta.stopReason === 'end_turn' &&
+            fullText.length > 0 &&
+            containsXmlToolCalls(fullText);
+
+          if (canRecover) {
+            const recovery = recoverXmlToolCalls(fullText, {
+              tools: request.prompt.tools,
+            });
+            if (recovery.recovered) {
+              pendingPrefix = '';
+              heldText = '';
+              holding = false;
+              // Every recovered range starts at an XML opener the tag scan
+              // already withheld, so `remainingText` extends `emittedText`.
+              // Fail closed if that invariant does not hold instead of slicing
+              // at a misaligned offset.
+              if (recovery.remainingText.startsWith(emittedText)) {
+                const suffix = recovery.remainingText.slice(emittedText.length);
+                for (const out of emitText(suffix)) yield out;
+              }
+              for (const out of closeOpenText()) yield out;
+
+              const timestamp = Date.now();
+              for (const [idx, toolCall] of recovery.toolCalls.entries()) {
+                const toolIndex = nextOutIndex++;
+                yield {
+                  type: 'content_block_start',
+                  index: toolIndex,
+                  contentBlock: {
+                    type: 'tool_use',
+                    id: `xml-recovered-${idx}-${timestamp}`,
+                    name: toolCall.name,
+                    input: {},
+                  },
+                };
+                yield {
+                  type: 'content_block_delta',
+                  index: toolIndex,
+                  delta: {
+                    type: 'input_json_delta',
+                    partial_json: JSON.stringify(toolCall.args),
+                  },
+                };
+                yield {
+                  type: 'content_block_stop',
+                  index: toolIndex,
+                };
+              }
+
+              yield {
+                ...event,
+                delta: { ...event.delta, stopReason: 'tool_use' },
+              };
+              continue;
+            }
+          }
+
+          for (const out of flushBufferedText()) yield out;
+          for (const out of closeOpenText()) yield out;
+          yield event;
+          continue;
+        }
+
+        if (event.type === 'message_stop') {
+          yield event;
+        }
+      }
+    } catch (error) {
+      if (!sawMessageDelta) {
         for (const out of flushBufferedText()) yield out;
         for (const out of closeOpenText()) yield out;
-        yield event;
-        continue;
       }
-
-      if (event.type === 'message_stop') {
-        yield event;
-      }
+      throw error;
     }
 
     if (!sawMessageDelta) {
