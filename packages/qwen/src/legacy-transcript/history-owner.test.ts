@@ -22,6 +22,7 @@ vi.mock('@qwen-code/core', () => ({
   ChatCompletionsTransport: class {},
   getConfigHomeDir: vi.fn(),
   HookRunner: class {},
+  PluginManager: class {},
 }));
 vi.mock('@qwen-code/cli/framework', () => ({
   CommandAppFramework: class {},
