@@ -132,4 +132,18 @@ describe('formatInteractiveLoopDetectedMessage', () => {
       formatLoopDetectedMessage(stop),
     );
   });
+
+  it('shows the paused wind-down notice for a graceful cap stop', () => {
+    const stop = {
+      loopType: LoopType.TURN_TOOL_CALL_CAP,
+      loopReason: LoopReason.EXPLICIT_CAP,
+      toolCallCount: 4,
+      toolCallLimit: 3,
+      turnToolCallCapWindDown: true as const,
+    };
+    const expected =
+      'Reached the per-turn tool-call limit (3 tool calls, stopped at 4). The turn is paused after a wind-down summary; send a new instruction to continue.';
+    expect(formatLoopDetectedMessage(stop)).toBe(expected);
+    expect(formatInteractiveLoopDetectedMessage(stop)).toBe(expected);
+  });
 });

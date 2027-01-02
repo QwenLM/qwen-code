@@ -328,6 +328,10 @@ import {
 import { LoopReason } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { formatLoopDetectedMessage } from './utils/loop-detected-message.js';
 import type { LoopStop } from './utils/loop-detected-message.js';
+import {
+  formatTurnToolCallCapWindDownNotice,
+  isTurnToolCallCapWindDown,
+} from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
 
 interface HeadlessGoalTurn extends GoalContinuationTurn {
   permit: GoalTurnPermit;
@@ -2424,6 +2428,7 @@ export async function runNonInteractive(
         let roundStartedAt = 0;
         let attemptPreviewLength = 0;
         let turnAdmitted = false;
+        let gracefulWindDownStop: LoopStop | undefined;
         const schedulerOptions = {
           onToolResultFullTurnModel,
           validationRetryCounts,
@@ -2634,13 +2639,31 @@ export async function runNonInteractive(
                 plainTextPreview += String(event.value).slice(0, remaining);
               }
               if (event.type === LlmEventType.LoopDetected) {
-                if (!loopDetected) {
-                  loopDetectedMessage = emitLoopDetectedMessage(
-                    config,
-                    event.value,
+                if (isTurnToolCallCapWindDown(event.value)) {
+                  gracefulWindDownStop = event.value;
+                  const notice = formatTurnToolCallCapWindDownNotice(
+                    event.value ?? {},
                   );
+                  if (outputFormat === OutputFormat.TEXT) {
+                    process.stderr.write(`${sanitizeTerminalText(notice)}\n`);
+                  } else {
+                    adapter.emitSystemMessage('turn_tool_call_cap_winddown', {
+                      notice,
+                      loopReason: event.value?.loopReason,
+                      toolCallCount: event.value?.toolCallCount,
+                      toolCallLimit: event.value?.toolCallLimit,
+                      toolCallSummary: event.value?.toolCallSummary,
+                    });
+                  }
+                } else {
+                  if (!loopDetected) {
+                    loopDetectedMessage = emitLoopDetectedMessage(
+                      config,
+                      event.value,
+                    );
+                  }
+                  loopDetected = true;
                 }
-                loopDetected = true;
               }
               if (event.type === LlmEventType.Error) {
                 modelErrorReason = isContextLengthExceededError(
@@ -2767,16 +2790,24 @@ export async function runNonInteractive(
               suppressedOutputBody(structuredSubmission !== undefined),
             endsOnTerminateTurn: scope.endsOnTerminateTurn,
           },
-        }).then(ended, (error: unknown) => {
-          // Turn.run rethrows authentication failures instead of emitting Error.
-          if (
-            error instanceof UnauthorizedError &&
-            !abortController.signal.aborted
-          ) {
-            fireStopFailure(config, error);
-          }
-          throw error;
-        });
+        }).then(
+          (result) => {
+            const settled = ended(result);
+            return gracefulWindDownStop
+              ? { ...settled, reason: 'completed' as const }
+              : settled;
+          },
+          (error: unknown) => {
+            // Turn.run rethrows authentication failures instead of emitting Error.
+            if (
+              error instanceof UnauthorizedError &&
+              !abortController.signal.aborted
+            ) {
+              fireStopFailure(config, error);
+            }
+            throw error;
+          },
+        );
       };
 
       let currentPromptId = prompt_id;

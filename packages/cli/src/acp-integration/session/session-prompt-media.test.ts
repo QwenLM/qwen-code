@@ -2105,6 +2105,7 @@ describe('Session', () => {
               },
             ]),
           )
+          .mockResolvedValueOnce(createEmptyStream())
           .mockResolvedValueOnce(createEmptyStream());
 
         await expect(
@@ -2128,9 +2129,10 @@ describe('Session', () => {
           },
         });
 
-        // The client stops the round while the response streams: no call
+        // The client stops the round while the response streams and probes
+        // one tool-free wind-down; the empty probe falls back cleanly: no call
         // runs, and no tool result goes back to the model.
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
         expect(mockToolRegistry.getTool).not.toHaveBeenCalledWith('read_file');
         expect(
           mockChatRecordingService.recordToolResult,
@@ -2142,7 +2144,7 @@ describe('Session', () => {
             prompt: [{ type: 'text', text: 'continue with a simpler step' }],
           }),
         ).resolves.toEqual({ stopReason: 'end_turn' });
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
       });
 
       it('drains cron work queued mid-turn when the turn rejects on loop protection', async () => {

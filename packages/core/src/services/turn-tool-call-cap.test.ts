@@ -11,8 +11,14 @@ import { LlmEventType, type ServerLlmStreamEvent } from '../core/turn.js';
 import { logLoopDetected } from '../telemetry/loggers.js';
 import { LoopReason, LoopType } from '../telemetry/types.js';
 import {
+  formatTurnToolCallBudgetWarning,
+  formatTurnToolCallCapWindDownNotice,
+  formatTurnToolCallCapWindDownRequest,
+  getTurnToolCallBudgetThresholds,
+  isTurnToolCallCapWindDown,
   resolveTurnToolCallCapReason,
   TurnToolCallCap,
+  TurnToolCallBudgetWarnings,
   TurnToolCallStats,
 } from './turn-tool-call-cap.js';
 
@@ -153,6 +159,128 @@ describe('TurnToolCallCap', () => {
     expect(counter.check(call('replayed'))).toBe(false);
     expect(counter.check(call('over-cap'))).toBe(true);
     expect(counter.getStop()).toMatchObject({ toolCallCount: 4 });
+  });
+
+  it.each([
+    [0, []],
+    [1, []],
+    [2, [1]],
+    [3, [2]],
+    [4, [3]],
+    [5, [4]],
+    [10, [8, 9]],
+    [20, [17, 19]],
+    [1000, [850, 950]],
+    [Number.POSITIVE_INFINITY, []],
+  ])(
+    'derives distinct in-range soft warning thresholds for limit %s',
+    (limit, expected) => {
+      expect(getTurnToolCallBudgetThresholds(limit)).toEqual(expected);
+    },
+  );
+
+  it('delivers one soft budget reminder per threshold with used and remaining counts', () => {
+    const counter = cap(100, true);
+    counter.reset('prompt', 84);
+    counter.check(call('a'));
+    const first = counter.takeBudgetWarning();
+    expect(first).toBe(formatTurnToolCallBudgetWarning(85, 100));
+    expect(first).toContain('<system-reminder>');
+    expect(first).toContain('85 / 100 used (15 remaining)');
+    expect(counter.takeBudgetWarning()).toBeUndefined();
+    counter.check(finished);
+    for (let i = 0; i < 10; i++) counter.check(call(`b${i}`));
+    counter.check(finished);
+    const second = counter.takeBudgetWarning();
+    expect(second).toContain('95 / 100 used (5 remaining)');
+    expect(counter.takeBudgetWarning()).toBeUndefined();
+
+    counter.reset('next-prompt', 84);
+    counter.check(call('c'));
+    expect(counter.takeBudgetWarning()).toContain(
+      '85 / 100 used (15 remaining)',
+    );
+  });
+
+  it('collapses thresholds crossed in one batch and does not double-warn for tiny caps', () => {
+    const counter = cap(10, true);
+    for (let i = 0; i < 9; i++) counter.check(call(`a${i}`));
+    expect(counter.takeBudgetWarning()).toContain('9 / 10 used (1 remaining)');
+    expect(counter.takeBudgetWarning()).toBeUndefined();
+
+    const tiny = cap(5, true);
+    for (let i = 0; i < 4; i++) tiny.check(call(`b${i}`));
+    expect(tiny.takeBudgetWarning()).toContain('4 / 5 used (1 remaining)');
+    expect(tiny.takeBudgetWarning()).toBeUndefined();
+  });
+
+  it('never warns without a finite cap or after the cap already stopped the turn', () => {
+    for (const limit of [0, Number.POSITIVE_INFINITY]) {
+      const unlimited = cap(limit);
+      for (let i = 0; i < 5; i++) unlimited.check(call(`a${i}`));
+      expect(unlimited.takeBudgetWarning()).toBeUndefined();
+    }
+    const stopped = cap(2, true);
+    stopped.reset('prompt', 1);
+    stopped.check(call('a'));
+    expect(stopped.check(call('b'))).toBe(true);
+    expect(stopped.takeBudgetWarning()).toBeUndefined();
+  });
+
+  it('rolls uncommitted soft warnings back with a retry and keeps committed warnings delivered', () => {
+    const counter = cap(100, true);
+    counter.reset('prompt', 84);
+    counter.check(call('a'));
+    expect(counter.takeBudgetWarning()).toContain(
+      '85 / 100 used (15 remaining)',
+    );
+    counter.check(retry);
+    expect(counter.takeBudgetWarning()).toBeUndefined();
+    counter.check(call('b'));
+    expect(counter.takeBudgetWarning()).toContain(
+      '85 / 100 used (15 remaining)',
+    );
+    counter.check(finished);
+    counter.check(retry);
+    expect(counter.takeBudgetWarning()).toBeUndefined();
+  });
+
+  it('formats wind-down request/notice and detects the graceful marker', () => {
+    const stop = {
+      loopType: LoopType.TURN_TOOL_CALL_CAP,
+      loopReason: LoopReason.EXPLICIT_CAP,
+      toolCallCount: 3,
+      toolCallLimit: 2,
+      toolCallSummary: 'read_file ×3, 0 writes',
+    };
+    expect(formatTurnToolCallCapWindDownRequest(stop)).toContain(
+      'Do not call any tools.',
+    );
+    expect(formatTurnToolCallCapWindDownRequest(stop)).toContain(
+      '3 / 2 tool calls',
+    );
+    expect(formatTurnToolCallCapWindDownNotice(stop)).toBe(
+      'Reached the per-turn tool-call limit (2 tool calls, stopped at 3). The turn is paused after a wind-down summary; send a new instruction to continue.',
+    );
+    expect(isTurnToolCallCapWindDown(stop)).toBe(false);
+    expect(
+      isTurnToolCallCapWindDown({ ...stop, turnToolCallCapWindDown: true }),
+    ).toBe(true);
+    expect(
+      isTurnToolCallCapWindDown({
+        loopType: LoopType.STALLED_TOOL_CALLS,
+        turnToolCallCapWindDown: true,
+      }),
+    ).toBe(false);
+  });
+
+  it('tracks warned thresholds per tracker instance', () => {
+    const warnings = new TurnToolCallBudgetWarnings();
+    warnings.reset();
+    expect(warnings.take(85, 100)).toContain('85 / 100 used');
+    expect(warnings.take(85, 100)).toBeUndefined();
+    warnings.reset();
+    expect(warnings.take(85, 100)).toContain('85 / 100 used');
   });
 });
 

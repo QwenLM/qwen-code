@@ -200,6 +200,7 @@ import {
 } from './useMessageQueue.js';
 import { classifyApiError } from '../../utils/classify-api-error.js';
 import { formatInteractiveLoopDetectedMessage } from '../../utils/loop-detected-message.js';
+import { isTurnToolCallCapWindDown } from '@qwen-code/qwen-code-core/services/turn-tool-call-cap.js';
 import type { LoopStop } from '../../utils/loop-detected-message.js';
 import {
   LoopReason,
@@ -5157,11 +5158,13 @@ export const useLlmStream = (
           }
           const loopDetected = loopDetectedRef.current;
           if (loopDetected) {
-            recordModTurnEnding(modTurnRef.current, prompt_id, 'error');
             cleanupReviewLease = true;
             loopDetectedRef.current = false;
             const loopStop = loopStopRef.current;
             loopStopRef.current = undefined;
+            if (!isTurnToolCallCapWindDown(loopStop)) {
+              recordModTurnEnding(modTurnRef.current, prompt_id, 'error');
+            }
             handleLoopDetectedEvent(loopStop);
           }
 

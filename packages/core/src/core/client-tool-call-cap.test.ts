@@ -39,10 +39,16 @@ async function setup(maxToolCallsPerTurn?: number) {
   const client = config.getLlmClient();
   client['chat'] = new LlmChat(config);
 
-  return async (promptId: string, options?: SendMessageOptions) => {
+  return async (
+    promptId: string,
+    options?: SendMessageOptions,
+    message: Parameters<typeof client.sendMessageStream>[0] = [
+      { text: promptId },
+    ],
+  ) => {
     const events: ServerLlmStreamEvent[] = [];
     for await (const event of client.sendMessageStream(
-      [{ text: promptId }],
+      message,
       new AbortController().signal,
       promptId,
       options,
@@ -50,6 +56,7 @@ async function setup(maxToolCallsPerTurn?: number) {
       events.push(event);
     }
     return {
+      events,
       calls: events.filter(
         (event) => event.type === LlmEventType.ToolCallRequest,
       ),
@@ -161,4 +168,173 @@ describe('LlmClient per-turn tool-call cap', () => {
       toolCallCount: 4,
     });
   });
+
+  it('appends one soft budget reminder per threshold after functionResponses', async () => {
+    const send = await setup(10);
+    const finished = {
+      type: LlmEventType.Finished,
+      value: { reason: undefined, usageMetadata: undefined },
+    } as const;
+    const runSpy = vi
+      .spyOn(Turn.prototype, 'run')
+      .mockImplementationOnce(async function* (this: Turn) {
+        yield* toolRequests(this, 'first-batch', 8);
+        yield finished;
+      })
+      .mockImplementationOnce(async function* (this: Turn) {
+        yield* toolRequests(this, 'second-batch', 1);
+        yield finished;
+      })
+      .mockImplementationOnce(async function* () {
+        yield finished;
+      });
+
+    await send('budget-prompt');
+    const toolResult = { type: SendMessageType.ToolResult };
+    const functionResponse = (id: string) =>
+      ({
+        functionResponse: {
+          id,
+          name: 'read_file',
+          response: { output: 'ok' },
+        },
+      }) as const;
+
+    await send('budget-prompt', toolResult, [
+      functionResponse('first-batch-0'),
+    ]);
+    await send('budget-prompt', toolResult, [
+      functionResponse('second-batch-0'),
+    ]);
+
+    const secondRequest = runSpy.mock.calls[1]?.[1] as Array<
+      Record<string, unknown>
+    >;
+    const thirdRequest = runSpy.mock.calls[2]?.[1] as Array<
+      Record<string, unknown>
+    >;
+    expect(secondRequest.some((part) => 'functionResponse' in part)).toBe(true);
+    expect(secondRequest.at(-1)).toMatchObject({
+      text: expect.stringContaining('8 / 10 used (2 remaining)'),
+    });
+    expect(JSON.stringify(secondRequest.at(-1))).toContain('<system-reminder>');
+    expect(thirdRequest.at(-1)).toMatchObject({
+      text: expect.stringContaining('9 / 10 used (1 remaining)'),
+    });
+  });
+
+  it('runs one tool-free wind-down turn when the cap trips and emits the graceful stop', async () => {
+    const send = await setup(2);
+    const runSpy = vi
+      .spyOn(Turn.prototype, 'run')
+      .mockImplementationOnce(async function* (this: Turn) {
+        yield* toolRequests(this, 'cap', 3);
+      })
+      .mockImplementationOnce(async function* () {
+        yield { type: LlmEventType.Content, value: 'Handoff summary.' };
+        yield {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: undefined },
+        };
+      });
+
+    const result = await send('cap-prompt');
+
+    expect(runSpy).toHaveBeenCalledTimes(2);
+    const windDownRequest = runSpy.mock.calls[1]?.[1] as Array<{
+      text?: string;
+    }>;
+    expect(windDownRequest).toHaveLength(1);
+    expect(windDownRequest[0]?.text).toContain('Do not call any tools.');
+    expect(runSpy.mock.calls[1]?.[4]).toMatchObject({
+      requestConfig: { tools: [], toolConfig: undefined },
+      throwErrors: true,
+      turnToolCallWindDown: true,
+    });
+    expect(result.calls).toHaveLength(2);
+    expect(
+      result.events
+        .filter((event) => event.type === LlmEventType.Content)
+        .map((event) => (event as { value: string }).value),
+    ).toEqual(['Handoff summary.']);
+    expect(result.stop).toMatchObject({
+      loopType: LoopType.TURN_TOOL_CALL_CAP,
+      toolCallCount: 3,
+      toolCallLimit: 2,
+      turnToolCallCapWindDown: true,
+    });
+  });
+
+  it.each(['empty', 'tool-attempt', 'error'] as const)(
+    'falls back to the exact cap stop when wind-down returns %s',
+    async (failure) => {
+      const send = await setup(1);
+      const finished = {
+        type: LlmEventType.Finished,
+        value: { reason: undefined, usageMetadata: undefined },
+      } as const;
+      const runSpy = vi
+        .spyOn(Turn.prototype, 'run')
+        .mockImplementationOnce(async function* (this: Turn) {
+          yield* toolRequests(this, 'cap', 2);
+        });
+      if (failure === 'empty') {
+        runSpy.mockImplementationOnce(async function* () {
+          yield { type: LlmEventType.Content, value: '   ' };
+          yield finished;
+        });
+      } else if (failure === 'tool-attempt') {
+        runSpy.mockImplementationOnce(async function* (this: Turn) {
+          yield { type: LlmEventType.Content, value: 'Partial summary. ' };
+          yield* toolRequests(this, 'rogue', 1);
+        });
+      } else {
+        runSpy.mockImplementationOnce(async function* () {
+          yield* (async function* () {})();
+          throw new Error('wind-down request failed');
+        });
+      }
+
+      const result = await send('fallback-prompt');
+
+      expect(runSpy).toHaveBeenCalledTimes(2);
+      expect(result.calls).toHaveLength(1);
+      expect(
+        result.events.some((event) => event.type === LlmEventType.Content),
+      ).toBe(false);
+      expect(result.stop).toMatchObject({
+        loopType: LoopType.TURN_TOOL_CALL_CAP,
+        toolCallCount: 2,
+        toolCallLimit: 1,
+      });
+      expect(result.stop).not.toHaveProperty('turnToolCallCapWindDown');
+    },
+  );
+
+  it.each(['retry', 'side-query'] as const)(
+    'does not attempt wind-down on a %s request',
+    async (kind) => {
+      const send = await setup(1);
+      const runSpy = vi
+        .spyOn(Turn.prototype, 'run')
+        .mockImplementationOnce(async function* (this: Turn) {
+          yield* toolRequests(this, 'cap', 2);
+        });
+
+      const result = await send(
+        'guarded-prompt',
+        kind === 'retry'
+          ? { type: SendMessageType.Retry }
+          : { type: SendMessageType.UserQuery, isConcurrentSideQuery: true },
+      );
+
+      expect(runSpy).toHaveBeenCalledTimes(1);
+      expect(result.stop).toMatchObject({
+        loopType: LoopType.TURN_TOOL_CALL_CAP,
+        toolCallCount: 2,
+        toolCallLimit: 1,
+      });
+      expect(result.stop).not.toHaveProperty('turnToolCallCapWindDown');
+    },
+  );
 });

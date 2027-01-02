@@ -543,8 +543,9 @@ describe('Session', () => {
           }),
         });
 
-        // The cap stopped the turn before its calls ran: no results went back.
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+        // The cap stopped the turn before its calls ran; the tool-free
+        // wind-down probe returned nothing and fell back cleanly.
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
         expect(mockClient.extMethod).not.toHaveBeenCalledWith(
           'qwen/control/channel-delivery',
           expect.anything(),
@@ -604,8 +605,9 @@ describe('Session', () => {
             }),
           });
 
-          // The cap stopped the turn before its calls ran: no results went back.
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+          // The cap stopped the turn before its calls ran; the tool-free
+          // wind-down probe returned nothing and fell back cleanly.
+          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
           expect(mockClient.extMethod).not.toHaveBeenCalledWith(
             'qwen/control/channel-delivery',
             expect.anything(),
@@ -766,7 +768,7 @@ describe('Session', () => {
           }),
         ).rejects.toMatchObject({ data: { code: CHANNEL_TOOL_CALL_CAP_CODE } });
 
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
         // Neither the session nor the client runs the turn's memory tasks.
         expect(
           mockLlmClient.runManagedAutoMemoryBackgroundTasks,

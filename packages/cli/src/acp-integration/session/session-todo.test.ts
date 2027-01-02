@@ -1066,7 +1066,7 @@ describe('Session', () => {
       await vi.waitFor(() => {
         expect(loopSkippedCallIds()).toEqual(['cron-loop-1', 'cron-loop-2']);
       });
-      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
       expect(
         vi.mocked(mockClient.sessionUpdate).mock.calls.some(([params]) => {
           const update = params.update;
@@ -1145,7 +1145,7 @@ describe('Session', () => {
           'notification-loop-2',
         ]);
       });
-      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
       expect(
         vi.mocked(mockClient.sessionUpdate).mock.calls.some(([params]) => {
           const update = params.update;

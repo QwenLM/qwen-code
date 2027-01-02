@@ -149,6 +149,7 @@ import {
 
 // Services
 import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
+import * as turnCap from './client-turn-tool-call-winddown.js';
 import { resolveRestoredAttributionSnapshot } from '../services/session-attribution-sidecar.js';
 import type {
   NotificationRecordPayload,
@@ -1001,11 +1002,11 @@ export class LlmClient {
    * Starts as null — on the first query there is no prior thinking to clean,
    * so the idle check is skipped until the first API call completes.
    */
-  private lastApiCompletionTimestamp: number | null = null;
+  lastApiCompletionTimestamp: number | null = null;
   /** Cleanup checkpoint for long-running Hook continuations such as /goal. */
   private lastHookMicrocompactionTimestamp: number | null = null;
 
-  constructor(private readonly config: Config) {}
+  constructor(readonly config: Config) {}
 
   private compressionObserver?: ChatCompressionObserver;
   private compressionObserverOptions?: ChatCompressionObserverOptions;
@@ -1394,9 +1395,18 @@ export class LlmClient {
     return chat.peekLastHistoryEntry?.() ?? chat.getHistory().at(-1);
   }
 
-  private getHistoryLength(): number {
+  getHistoryLength(): number {
     const chat = this.getChat();
     return chat.getHistoryLength?.() ?? chat.getHistory().length;
+  }
+
+  async runTurnToolCallCapWindDown(
+    promptId: string,
+    stop: turnCap.TurnToolCallCapWindDownStop,
+    signal: AbortSignal | undefined,
+    modelOverride?: string,
+  ): Promise<ServerLlmStreamEvent[] | undefined> {
+    return turnCap.run(this, promptId, stop, signal, modelOverride);
   }
 
   /**
@@ -1502,7 +1512,7 @@ export class LlmClient {
    * Matches the detached pattern used by the CLI's API-error path
    * (use-llm-stream.ts) — output and errors are ignored.
    */
-  private fireLoopDetectedStopFailure(loopType: string | null): void {
+  fireLoopDetectedStopFailure(loopType: string | null): void {
     if (this.config.getDisableAllHooks()) return;
     const hookSystem = this.config.getHookSystem();
     if (!hookSystem || !this.config.hasHooksForEvent('StopFailure')) return;
@@ -2053,9 +2063,7 @@ export class LlmClient {
     this.cancelPendingMemoryPrefetch('no_safe_delivery_point');
   }
 
-  private cancelPendingMemoryPrefetch(
-    discardReason: MemoryRecallDiscardReason,
-  ): void {
+  cancelPendingMemoryPrefetch(discardReason: MemoryRecallDiscardReason): void {
     const handle = this.pendingMemoryPrefetch;
     if (!handle) return;
     if (handle.settledAt !== null && !handle.consumed) {
@@ -5875,6 +5883,7 @@ export class LlmClient {
           requestToSend.push(autoMemoryRecallPart(toolResultMemory.prompt));
           memoryDeliveryToCommit = toolResultMemory;
         }
+        turnCap.appendWarning(toolCallCap, requestToSend);
       }
 
       for (const goalEvent of takePendingGoalEvents()) {
@@ -6013,6 +6022,8 @@ export class LlmClient {
       // provider-duplicate emission runs once, so it counts once. Id-less
       // requests are never deduped. Cleared on retry/fallback.
       const capCountedCallIds = new Set<string>();
+      let pendingCapStop: turnCap.TurnToolCallCapWindDownStop | undefined;
+      let pendingCapFromToolCall = false;
       try {
         for await (const event of resultStream) {
           const acceptsModelInput =
@@ -6092,28 +6103,14 @@ export class LlmClient {
               );
             }
             // Drop every tool call collected before the cap so the run halts
-            // here. Stream consumers build their own list from the yielded
-            // ToolCallRequest events and stop on LoopDetected.
+            // here. Consumers build their own list from yielded events and
+            // stop on LoopDetected; the stream is closed before any optional
+            // tool-free wind-down request can take the send lock.
             turn.pendingToolCalls.length = 0;
-            for (const goalEvent of await finalizeInterruptedGoalTurn(
-              undefined,
-              'loop detected',
-            )) {
-              yield goalEvent;
-            }
-            yield {
-              type: LlmEventType.LoopDetected,
-              value: stop,
-            };
-            if (arenaAgentClient) {
-              await arenaAgentClient.reportError('Loop detected');
-            }
-            this.lastApiCompletionTimestamp = Date.now();
-            endCurrentInteraction('error', 'loop detected', 'loop_detected');
-            this.cancelPendingMemoryPrefetch('no_safe_delivery_point');
-            this.fireLoopDetectedStopFailure(stop.loopType);
-            settleMemoryDelivery();
-            return turn;
+            pendingCapStop = stop;
+            pendingCapFromToolCall =
+              event.type === LlmEventType.ToolCallRequest;
+            break;
           }
           // Update arena status on Finished events — stats are derived
           // automatically from uiTelemetryService by the reporter.
@@ -6216,6 +6213,27 @@ export class LlmClient {
             settleMemoryDelivery();
             return turn;
           }
+        }
+        if (pendingCapStop) {
+          yield* turnCap.finish({
+            client: this,
+            stop: pendingCapStop,
+            fromToolCallRequest: pendingCapFromToolCall,
+            promptId: prompt_id,
+            signal,
+            model,
+            messageType,
+            goalPermit,
+            isConcurrentSideQuery: options?.isConcurrentSideQuery,
+            turn,
+            agentOutput,
+            messageDisplay,
+            arenaAgentClient,
+            finalizeGoalTurn: finalizeInterruptedGoalTurn,
+            endInteraction: endCurrentInteraction,
+            settleMemoryDelivery,
+          });
+          return turn;
         }
         settleMemoryDelivery();
       } finally {

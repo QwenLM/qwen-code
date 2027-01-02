@@ -596,6 +596,12 @@ export interface LoopStopDetail {
   toolCallCount?: number;
   toolCallLimit?: number;
   toolCallSummary?: string;
+  /**
+   * The stop was handled by a successful tool-free wind-down summary instead
+   * of failing the turn. Set only on the live stream event, never persisted
+   * as a turn error.
+   */
+  turnToolCallCapWindDown?: true;
 }
 
 export class LoopDetectedEvent implements BaseTelemetryEvent {
