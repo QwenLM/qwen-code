@@ -135,6 +135,22 @@ describe('Managed workspace discovery', () => {
     expect(rows()).toEqual([]);
   });
 
+  it('ignores a late response after the discovery handle changes', async () => {
+    const first = createDeferred<Response>();
+    request
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(Response.json({ rules: 4 }));
+    await open();
+    await render({
+      provider: {
+        ...props.provider,
+        workspaceDiscovery: { ...props.provider.workspaceDiscovery! },
+      },
+    });
+    await act(async () => first.resolve(Response.json({ rules: 9 })));
+    expect(rows()).toEqual(['Rule files: 4']);
+  });
+
   it('cancels on scope changes and dismissal, discarding late results', async () => {
     const first = createDeferred<Response>();
     request
