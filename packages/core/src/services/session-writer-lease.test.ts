@@ -99,6 +99,11 @@ const restoreLinkFault = vi.hoisted(() => ({
   remainingFailures: 0,
 }));
 
+const linkDenyFault = vi.hoisted(() => ({
+  code: undefined as string | undefined,
+  calls: 0,
+}));
+
 const unlinkFault = vi.hoisted(() => ({
   path: undefined as string | undefined,
   afterUnlink: undefined as (() => Promise<void> | void) | undefined,
@@ -308,6 +313,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       existingPath: Parameters<typeof actual.link>[0],
       newPath: Parameters<typeof actual.link>[1],
     ) => {
+      if (linkDenyFault.code !== undefined) {
+        linkDenyFault.calls++;
+        throw Object.assign(new Error(`injected link ${linkDenyFault.code}`), {
+          code: linkDenyFault.code,
+        });
+      }
       if (
         newPath === restoreLinkFault.linkTo &&
         restoreLinkFault.remainingFailures > 0
@@ -885,6 +896,7 @@ const faultHooks = [
   fsOpenTestHook,
   transitionFault,
   restoreLinkFault,
+  linkDenyFault,
   unlinkFault,
   writeFault,
   claimInstallFault,
@@ -3237,6 +3249,95 @@ describe('SessionWriterLease', () => {
     expect(
       reloaded?.conversation.messages.map((message) => message.uuid),
     ).toEqual(physicalRecords.map((message) => message.uuid));
+  });
+
+  it.each(['EACCES', 'EPERM', 'ENOSYS', 'EOPNOTSUPP'])(
+    'falls back to exclusive file creation when fs.link fails with %s',
+    async (code) => {
+      linkDenyFault.code = code;
+      const { fixture, lease, lockPath } = await leaseFor(
+        `link-fallback-${code.toLowerCase()}`,
+      );
+
+      expect(linkDenyFault.calls).toBeGreaterThan(0);
+      expect(await readJson<{ owner_id: string }>(lockPath)).toMatchObject({
+        owner_id: lease.ownerId,
+      });
+      await expect(acquire(fixture.options)).rejects.toBeInstanceOf(
+        SessionWriterConflictError,
+      );
+      await lease.appendJsonLine({ kind: 'fallback', code });
+      await lease.release();
+      await enoent(fs.lstat(lockPath));
+    },
+  );
+
+  it('completes seal and certified takeover when fs.link is denied with EACCES', async () => {
+    linkDenyFault.code = 'EACCES';
+    const { fixture, lease, lockPath } = await leaseFor(
+      'link-fallback-seal-takeover',
+      TAIL,
+    );
+
+    await lease.sealForHandoff();
+    expect(await readJson<{ state: string }>(lockPath)).toMatchObject({
+      state: 'sealed',
+    });
+
+    const replacement = await acquire(certified(fixture));
+    expect(await readJson(lockPath)).toMatchObject({
+      state: 'active',
+      owner_id: replacement.ownerId,
+    });
+    expect(linkDenyFault.calls).toBeGreaterThanOrEqual(4);
+    await replacement.release();
+    await enoent(fs.lstat(lockPath));
+  });
+
+  it('restores a moved lock via exclusive create when fs.link is denied with EACCES', async () => {
+    const fixture = await createFixture('link-fallback-restore-moved');
+    await crashedOwner(fixture);
+    const liveOwner = await leaseFor('link-fallback-live-template');
+    const liveLockTemplate = await readJson<Record<string, unknown>>(
+      liveOwner.lockPath,
+    );
+    await liveOwner.lease.release();
+
+    const staleRaw = await fs.readFile(fixture.lockPath, 'utf8');
+    const staleRecord = JSON.parse(staleRaw) as Record<string, unknown>;
+    const movedLiveRaw = JSON.stringify({
+      ...liveLockTemplate,
+      session_id: staleRecord['session_id'],
+      owner_id: staleRecord['owner_id'],
+    });
+
+    let movedPath = '';
+    onRename(fixture.lockPath, undefined, async () => {
+      const entries = await fs.readdir(path.dirname(fixture.lockPath));
+      const staleEntry = entries.find((entry) =>
+        entry.startsWith(`${path.basename(fixture.lockPath)}.stale.`),
+      );
+      expect(staleEntry).toBeDefined();
+      movedPath = path.join(path.dirname(fixture.lockPath), staleEntry!);
+      await fs.writeFile(movedPath, movedLiveRaw, 'utf8');
+    });
+
+    linkDenyFault.code = 'EACCES';
+    await expect(acquire(fixture.options)).rejects.toBeInstanceOf(
+      SessionWriterConflictError,
+    );
+    expect(linkDenyFault.calls).toBeGreaterThan(0);
+    await expectFile(fixture.lockPath, movedLiveRaw);
+    await enoent(fs.lstat(movedPath));
+  });
+
+  it('does not fall back when fs.link fails with an unexpected error such as EIO', async () => {
+    linkDenyFault.code = 'EIO';
+    const fixture = await createFixture('link-fallback-unexpected-eio');
+
+    await expectUnavailable(acquire(fixture.options));
+    expect(linkDenyFault.calls).toBeGreaterThan(0);
+    await enoent(fs.lstat(fixture.lockPath));
   });
 });
 
