@@ -11,6 +11,7 @@ export function externalDelivery(modelSelection?: Record<string, unknown>) {
   const baseSelection = modelSelection ?? {
     modelId: 'test-model',
     revision: 1,
+    hostCatalog: true,
   };
   const target = {
     tenant: 'tenant',

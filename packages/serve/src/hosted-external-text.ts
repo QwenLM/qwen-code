@@ -78,7 +78,7 @@ export async function runHostedExternalText(
   }
   if (
     source !== 'fresh' ||
-    !modelSelection ||
+    modelSelection?.hostCatalog !== true ||
     modelSelection.modelId !== expected.modelId ||
     modelSelection.revision !== expected.revision ||
     ![
@@ -87,8 +87,12 @@ export async function runHostedExternalText(
       expected.sessionId,
       expected.turnId,
       expected.promptId,
+      expected.messageId,
       expected.modelId,
-    ].every((id) => typeof id === 'string' && id.trim()) ||
+      expected.requestDigest,
+      expected.sha256,
+      expected.scopeRevision,
+    ].every((value) => typeof value === 'string' && value.trim()) ||
     !/^ext:[a-f0-9-]{36}$/u.test(expected.messageId) ||
     !Number.isSafeInteger(expected.revision) ||
     expected.revision < 1 ||

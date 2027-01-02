@@ -211,9 +211,9 @@ class ExternalTextQueueMySqlIT {
             jdbc.update("UPDATE ma_turn SET input_json = '[]'");
             refuses(() -> queue.takeExternalText(target), blocked);
             jdbc.update("UPDATE ma_turn SET input_json = ?", new ObjectMapper().writeValueAsString(pointer));
-            for (String[] ids : List.of(new String[]{ "turn ", "prompt", "model" },
-                    new String[]{ "turn", "prompt ", "model" }, new String[]{ "turn", "prompt", "model " },
-                    new String[]{ "turn ", "prompt ", "model " })) {
+            for (String[] ids : List.of(new String[] {"turn ", "prompt", "model"},
+                    new String[] {"turn", "prompt ", "model"}, new String[] {"turn", "prompt", "model "},
+                    new String[] {"turn ", "prompt ", "model "})) {
                 refuses(() -> queue.takeExternalText(new ExternalTextDispatch("tenant", "actor", "sess-1", "key",
                         held.messageId(), ids[0], ids[1], ids[2], 1, digest, reference)), blocked);
             }

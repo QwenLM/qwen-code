@@ -37,6 +37,15 @@ it('blocks recovery before even asking for the snapshot', async () => {
   expect(runTurn).not.toHaveBeenCalled();
 });
 
+it('does not retry a refused take or call the model', async () => {
+  const take = vi.fn().mockRejectedValue(new Error('already taken'));
+  await expect(
+    runHostedExternalText(target, '.', signal, 'fresh', take),
+  ).rejects.toThrow('already taken');
+  expect(take).toHaveBeenCalledTimes(1);
+  expect(runTurn).not.toHaveBeenCalled();
+});
+
 it('forwards a direct host-catalog model with frozen context and reasoning without local-only pinning', async () => {
   const modelSelection = {
     modelId: 'model-c-unlisted',
@@ -83,7 +92,7 @@ it('forwards a direct host-catalog model with frozen context and reasoning witho
     expect(options[key]).toBeUndefined();
 });
 
-it('closes the target key set and rejects non-string paths before take', async () => {
+it('ignores caller-only keys when comparing the SQL target', async () => {
   const d = externalDelivery();
   const withCallerExtra = { ...d.target, callerNote: 'not-a-sql-key' };
   await runHostedExternalText(
@@ -97,43 +106,35 @@ it('closes the target key set and rejects non-string paths before take', async (
     }),
   );
   expect(runTurn).toHaveBeenCalledTimes(1);
+});
 
-  const take = vi.fn(async () => ({ target: d.target, snapshot: d.snapshot }));
+it.each<[keyof typeof target, unknown]>([
+  ['modelSelection', { modelId: target.modelId, revision: target.revision }],
+  ['modelSelection', { ...target.modelSelection, hostCatalog: false }],
+  ['modelSelection', { ...target.modelSelection, hostCatalog: 'yes' }],
+  ['modelSelection', { ...target.modelSelection, contextWindowSize: -1 }],
+  [
+    'modelSelection',
+    { ...target.modelSelection, reasoningEffort: 'bogus-tier' },
+  ],
+  [
+    'modelSelection',
+    { ...target.modelSelection, reasoningEfforts: ['low', 'low'] },
+  ],
+  ['path', { length: 3 }],
+  ['sha256', 'invalid'],
+  ['messageId', [target.messageId]],
+  ['requestDigest', [target.requestDigest]],
+  ['sha256', [target.sha256]],
+  ['scopeRevision', [target.scopeRevision]],
+])('blocks malformed %s before take (%#)', async (field, value) => {
+  const take = vi.fn(async () => ({ target, snapshot }));
+  const input = { ...target, [field]: value };
   await expect(
-    runHostedExternalText(
-      { ...d.target, path: { length: 3 } as unknown as string },
-      '.',
-      signal,
-      'fresh',
-      take,
-    ),
+    runHostedExternalText(input, '.', signal, 'fresh', take),
   ).rejects.toThrow('blocked');
-  await expect(
-    runHostedExternalText(
-      { ...d.target, sha256: 'invalid' },
-      '.',
-      signal,
-      'fresh',
-      take,
-    ),
-  ).rejects.toThrow('blocked');
-  for (const modelSelection of [
-    { modelId: 'test-model', revision: 1, contextWindowSize: -1 },
-    { modelId: 'test-model', revision: 1, reasoningEffort: 'bogus-tier' },
-    { modelId: 'test-model', revision: 1, reasoningEfforts: ['low', 'low'] },
-    { modelId: 'test-model', revision: 1, hostCatalog: 'yes' },
-  ]) {
-    await expect(
-      runHostedExternalText(
-        { ...d.target, modelSelection },
-        '.',
-        signal,
-        'fresh',
-        take,
-      ),
-    ).rejects.toThrow('blocked');
-  }
   expect(take).not.toHaveBeenCalled();
+  expect(runTurn).not.toHaveBeenCalled();
 });
 
 it('never treats the pointer or snapshot as ordinary prompt content', () => {

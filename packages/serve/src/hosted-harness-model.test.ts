@@ -63,6 +63,7 @@ import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-ru
 
 const state = vi.hoisted(() => ({
   getSettingsStopHookBlockingCap: vi.fn<() => number | undefined>(),
+  getSettingsModelProviders: vi.fn(),
   config: undefined as unknown as {
     [key: string]: unknown;
     setUserMemory: ReturnType<typeof vi.fn>;
@@ -74,7 +75,10 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
-    merged: { stopHookBlockingCap: state.getSettingsStopHookBlockingCap() },
+    merged: {
+      stopHookBlockingCap: state.getSettingsStopHookBlockingCap(),
+      modelProviders: state.getSettingsModelProviders(),
+    },
     getSystemHooks: () => undefined,
     getUserHooks: () => undefined,
     getProjectHooks: () => undefined,
@@ -1169,24 +1173,22 @@ describe('Hosted Harness model boundary', () => {
     ]);
   });
 
-  it('sends exact external text in the first round, never on recovery or ordinary input', async () => {
+  it('sends exact external text to a configured model and omits it on ordinary input', async () => {
     const model = config([{ type: LlmEventType.Finished }]);
-    state.config['getAllConfiguredModels'] = () => [
-      { id: 'test-model', authType: 'openai' },
-    ];
+    const local = { id: 'test-model', authType: 'openai' };
+    state.getSettingsModelProviders.mockReturnValueOnce({ openai: [local] });
+    state.config['getAllConfiguredModels'] = () => [local];
     state.config['switchModel'] = vi.fn();
     const { target, snapshot } = externalDelivery();
     const { text } = snapshot;
-    const take = vi
-      .fn()
-      .mockResolvedValueOnce({ target, snapshot })
-      .mockRejectedValue(new Error('already taken'));
-    const run = (mode: 'fresh' | 'recovery') =>
-      runHostedExternalText(target, input.cwd, input.signal, mode, take);
-    await run('fresh');
-    await expect(run('recovery')).rejects.toThrow('blocked');
-    await expect(run('fresh')).rejects.toThrow('already taken');
-    expect(take).toHaveBeenCalledTimes(2);
+    const take = vi.fn().mockResolvedValueOnce({ target, snapshot });
+    await runHostedExternalText(target, input.cwd, input.signal, 'fresh', take);
+    expect(state.config['switchModel']).toHaveBeenCalledWith(
+      'openai',
+      target.modelId,
+      { requireCachedCredentials: true },
+    );
+    expect(take).toHaveBeenCalledOnce();
     expect(model.requests).toEqual([
       [{ text: 'Attached file "dir/a.txt" (text/plain):' }, { text }],
     ]);
