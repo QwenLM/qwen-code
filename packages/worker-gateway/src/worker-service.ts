@@ -1342,7 +1342,11 @@ export class WorkerService {
     displayName?: string;
     isolationClass?: WorkspaceIsolationClass;
     idempotencyKey?: string;
-    sourceWorkspaceId?: string;
+    worktree?: {
+      sourceWorkspaceId: string;
+      markerId: string;
+      onBindingStart: () => void;
+    };
   }): Promise<PersonalWorkspaceRecord> {
     const node = this.#requireOnlineNode(
       params.tenantId,
@@ -1404,6 +1408,19 @@ export class WorkerService {
       node.nodeId,
       canonicalRoot,
     );
+    const { worktree } = params;
+    if (
+      worktree &&
+      (existing ||
+        canonicalRoot !== params.path ||
+        markerId !== worktree.markerId)
+    ) {
+      throw new GatewayError(
+        409,
+        'workspace_changed',
+        'Worktree changed during registration.',
+      );
+    }
     if (existing) {
       if (existing.markerId && markerId && existing.markerId !== markerId) {
         throw new GatewayError(
@@ -1503,14 +1520,29 @@ export class WorkerService {
         requestId: newRequestId(),
       });
 
-      const materialized = await this.#javaClient.materializeExternalWorkspace({
+      const input = {
         tenantId: params.tenantId,
         registeredAliasId: workspaceId,
         displayName: cleanName,
         ownerActorId: params.actorId,
         idempotencyKey: materializeKey,
         requestId: newRequestId(),
-      });
+      };
+      // Java can commit before the response reaches us. Replay the same receipt
+      // once for a worktree, since retrying create would collide with its branch.
+      worktree?.onBindingStart();
+      let materialized;
+      try {
+        materialized =
+          await this.#javaClient.materializeExternalWorkspace(input);
+      } catch (error) {
+        if (!worktree || (error instanceof GatewayError && error.status < 500))
+          throw error;
+        materialized = await this.#javaClient.materializeExternalWorkspace({
+          ...input,
+          requestId: newRequestId(),
+        });
+      }
       const returnedName = materialized['displayName'];
       if (
         typeof returnedName === 'string' &&
@@ -1537,9 +1569,7 @@ export class WorkerService {
       displayName: resolvedDisplayName,
       isolationClass,
       markerId,
-      ...(params.sourceWorkspaceId
-        ? { sourceWorkspaceId: params.sourceWorkspaceId }
-        : {}),
+      ...(worktree ? { sourceWorkspaceId: worktree.sourceWorkspaceId } : {}),
       createdAt: now,
       updatedAt: now,
     };

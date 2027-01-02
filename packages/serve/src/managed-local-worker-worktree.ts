@@ -111,8 +111,17 @@ function safeError(raw: unknown, tok?: string) {
     'ignoredCount',
   ])
     if (cnt.safeParse(d[k]).success) det[k] = d[k];
-  if (d['compensation'] === 'cleaned' || d['compensation'] === 'failed')
+  if (
+    d['compensation'] === 'cleaned' ||
+    d['compensation'] === 'failed' ||
+    d['compensation'] === 'retained'
+  ) {
     det['compensation'] = d['compensation'];
+    if (host.safeParse(d['canonicalRoot']).success)
+      det['canonicalRoot'] = d['canonicalRoot'];
+    if (code.safeParse(d['compensationErrorCode']).success)
+      det['compensationErrorCode'] = d['compensationErrorCode'];
+  }
   const hasD = Object.keys(det).length > 0;
   return hasD ? { code: c, message: m, details: det } : { code: c, message: m };
 }
