@@ -464,6 +464,7 @@ import {
   ChatContextHeader,
   buildArtifactsHeaderEntry,
 } from './components/ChatContextHeader';
+import { canOfferOverviewStackRetarget } from './components/overview/retarget-eligibility';
 import {
   renderSessionPrHeaderStatus,
   useHeaderPrSession,
@@ -29528,6 +29529,23 @@ export function App({
       case 'sessions':
         return (
           <SessionOverviewPanel
+            onSendStackRetarget={
+              canOfferOverviewStackRetarget({
+                sendAvailable: sendCommandAvailable,
+                managedMode,
+                sessionWriteBlocked,
+                sidebarSwitchingSession: Boolean(sidebarSwitchingSessionId),
+                missingSessionState: missingSession,
+                connectionStatus: connection.status,
+                runtimeStopped: Boolean(connection.runtimeStopped),
+                goalBlocked: isGoalGateBlocked(),
+                lockedWorkspaceTrusted:
+                  !lockedWorkspaceCapability ||
+                  lockedWorkspaceCapability.trusted === true,
+              })
+                ? sendStackSync
+                : undefined
+            }
             onOpenSession={handleOpenSessionFromOverview}
             onOpenSessionInPanel={openSubSessionInPanel}
             // Split view cannot exist below the breakpoint; the
@@ -31039,7 +31057,7 @@ export function App({
                       client={workspace.client} session={retargetSession} queuedPrompts={queuedPrompts}
                       sessionWriteBlocked={sessionWriteBlocked} sidebarSwitchingSessionId={sidebarSwitchingSessionId}
                       showMissingSessionState={showMissingSessionState} connection={connection}
-                      connectionRef={connectionRef} canSync={canSync} queueBlocked={Boolean(onSubmitBeforeRef.current)}
+                      connectionRef={connectionRef} canSync={canSync} workspaces={workspaces} lockedWorkspaceCwd={lockedWorkspaceCwd} queueBlocked={Boolean(onSubmitBeforeRef.current)}
                       streamingStateRef={streamingStateRef} sessionHasActivePromptRef={sessionHasActivePromptRef}
                       enqueuePrompt={rawEnqueuePrompt} sendPrompt={sendPrompt}
                       sentKeys={retargetSentKeys} setSentKeys={setRetargetSentKeys}

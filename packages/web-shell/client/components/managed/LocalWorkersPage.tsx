@@ -19,6 +19,7 @@ import {
   formatWorkerPlatform,
   resolvePersonalWorkerNodeState,
 } from './compute-nodes/personal-worker-workspace-meta';
+import { NodeCapabilities } from './compute-nodes/NodeCapabilities';
 import { nodeStatusDotClass } from './compute-nodes/PersonalWorkerWorkspaceBadge';
 import { WorkerResourceSummary } from './compute-nodes/PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
@@ -469,6 +470,12 @@ function Workers({
                       {state !== 'REVOKED' && (
                         <WorkerResourceSummary node={node} showRoot />
                       )}
+                      <NodeCapabilities
+                        connected={node.online}
+                        name={node.displayName}
+                        reported={node.capabilities}
+                        state={state}
+                      />
                     </div>
                     <WorkerVersionNotice
                       nodeId={node.nodeId}

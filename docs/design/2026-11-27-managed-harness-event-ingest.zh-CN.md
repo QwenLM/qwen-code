@@ -152,8 +152,9 @@ Java 按 SDK 拉流解码器的规则解码每个 envelope，使投影器看到�
 | `managed_event_ingest_end_refused`                                  | `parked` 标记被拒后停止；`recovery_blocked` 标记按下文规则重试。 |
 | 传输失败                                                            | 原样重发同一请求                                                 |
 
-`recovery_blocked` 标记被拒时，`journal_behind` 会继续重试，序号不推进时退避；
-`turn_state_unsupported` 会立即停止，但 Turn 处于 `CANCELLING` 时例外：Harness
+`recovery_blocked` 标记被拒时，`journal_behind` 会继续重试，序号不推进时退避。
+每次重试前，Harness 先查清没有得到应答的提交：它可能已经落库，而被阻塞的 Turn
+不会再有写入来发现这一点（#23755）。`turn_state_unsupported` 会立即停止，但 Turn 处于 `CANCELLING` 时例外：Harness
 丢弃该标记、不再重发，并继续上报，使取消结果能够送达。其他原因或未返回原因时，同一序号最多重试一次。
 
 ## 5. 派发者的改动
