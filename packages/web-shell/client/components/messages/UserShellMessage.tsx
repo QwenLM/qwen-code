@@ -19,6 +19,7 @@ import {
   writeClipboardText,
 } from '../../utils/clipboard';
 import { formatDuration } from './StatsMessage';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './UserShellMessage.module.css';
 
 export interface UserShellMessageActions {
@@ -154,10 +155,9 @@ export const UserShellMessage = memo(function UserShellMessage({
     <div className={styles.message} data-shell-card-status={resolvedStatus}>
       <div className={styles.header}>
         {isRunning ? (
-          <span
+          <RunningRingIcon
             className={styles.spinner}
-            role="status"
-            aria-label={t('shell.result.running')}
+            label={t('shell.result.running')}
           />
         ) : (
           <span

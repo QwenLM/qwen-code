@@ -51,6 +51,7 @@ const { terminal, terminalInstances, createMockTerminal } = vi.hoisted(() => {
     onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
     getSelection: vi.fn(() => 'selected\r\nonly'),
     getSelectionPosition: vi.fn(() => ({ end: { y: 1 } })),
+    hasSelection: vi.fn(() => true),
     clearSelection: vi.fn(),
     buffer: { active: { viewportY: 0 } },
     paste: vi.fn(),
@@ -585,6 +586,66 @@ describe('TerminalPanel', () => {
     expect(onUnavailable).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTimeAsync(500));
     expect(FakeWebSocket.instances).toHaveLength(2);
+    const next = FakeWebSocket.instances[1]!;
+    act(() => next.open());
+    act(() => {
+      next.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      next.message(new ArrayBuffer(0));
+      terminalInstances[2]!.write.mock.calls[0]![1]!();
+    });
+    const restored = terminalInstances[2]!;
+    const handler = restored.onData.mock.calls.at(-1)?.[0];
+    next.send.mockClear();
+    act(() => handler?.('after retry'));
+    expect(next.send).toHaveBeenCalledOnce();
+    expect(new TextDecoder().decode(next.send.mock.calls[0]![0])).toBe(
+      'after retry',
+    );
+  });
+
+  it('keeps the retry control mounted while scheduled reconnect attempts connect', async () => {
+    const ws = await render();
+    const retryButton = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'common.retry',
+      );
+    act(() => ws.open());
+    act(() => ws.closeWith(1006));
+    expect(retryButton()).toBeDefined();
+    for (const delay of [500, 1000, 2000]) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+      const pending = FakeWebSocket.instances.at(-1)!;
+      expect(pending.readyState).toBe(FakeWebSocket.CONNECTING);
+      expect(retryButton()).toBeDefined();
+      act(() => pending.closeWith(1006));
+      expect(retryButton()).toBeDefined();
+    }
+  });
+
+  it('disables retry while probing an unavailable daemon', async () => {
+    availabilityMock.enabled = true;
+    availabilityMock.available = false;
+    await render();
+    const retryButton = () =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'common.retry',
+      ) as HTMLButtonElement | undefined;
+    expect(retryButton()?.disabled).toBe(false);
+    const check = Promise.withResolvers<void>();
+    availabilityMock.controller.check.mockImplementationOnce(
+      () => check.promise,
+    );
+    act(() => retryButton()!.click());
+    expect(availabilityMock.controller.check).toHaveBeenCalledWith(true);
+    expect(retryButton()?.disabled).toBe(true);
+    await act(async () => {
+      check.resolve();
+    });
+    expect(retryButton()?.disabled).toBe(false);
   });
 
   it('clears live registration on disconnect and on unmount', async () => {

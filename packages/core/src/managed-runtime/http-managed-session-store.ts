@@ -153,6 +153,7 @@ import {
   safeCounter,
   sha256,
   string,
+  unreadableResource,
   type ManagedDelegationAnswer,
   type RestoreHead,
   type WriterGrant,
@@ -3575,7 +3576,12 @@ class ManagedSessionStoreHttpClient {
         timeoutMs,
         'application/octet-stream, application/json',
       );
-      const bytes = await readBoundedBody(response, ref.byteLength, 'resource');
+      const bytes = await readBoundedBody(
+        response,
+        ref.byteLength,
+        'resource',
+        unreadableResource,
+      );
       if (
         response.headers.get('X-Qwen-Resource-Kind') !== ref.kind ||
         response.headers.get('X-Qwen-Resource-Schema-Version') !==
@@ -3584,7 +3590,7 @@ class ManagedSessionStoreHttpClient {
         bytes.byteLength !== ref.byteLength ||
         sha256(bytes) !== ref.digest
       ) {
-        throw corrupt(
+        throw unreadableResource(
           `resource ${ref.resourceId} failed integrity verification.`,
         );
       }
@@ -3636,7 +3642,7 @@ class ManagedSessionStoreHttpClient {
             bytes.byteLength !== ref.byteLength ||
             sha256(bytes) !== ref.digest
           ) {
-            throw corrupt(
+            throw unreadableResource(
               `resource ${ref.resourceId} failed batch integrity verification.`,
             );
           }

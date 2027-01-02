@@ -23,6 +23,7 @@ import {
   WEB_SHELL_HISTORY_PAGE_SIZE,
   WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
 } from '../constants/sessions';
+import { unmarkSessionCatalogArchived } from '../session-catalog/session-catalog-store';
 import {
   languageDirection,
   normalizeLanguage,
@@ -814,6 +815,9 @@ function StandaloneSessionGate({
                 result.unarchived.includes(normalizedSessionId) ||
                 result.alreadyActive.includes(normalizedSessionId)
               ) {
+                unmarkSessionCatalogArchived(workspace.client, [
+                  normalizedSessionId,
+                ]);
                 setResolution({ status: 'ready' });
                 return;
               }

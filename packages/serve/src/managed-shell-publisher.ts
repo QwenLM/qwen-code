@@ -439,7 +439,6 @@ export class ManagedShellPublisherRegistry
       sink?: RemoteShellCapture;
     }
   >();
-  private readonly outboxBudget = new WorkerOutboxBudget();
   /** Phase 3b: worker-owned background runs, keyed by executionCallId. */
   private readonly workerRuns = new Map<
     string,
@@ -456,6 +455,7 @@ export class ManagedShellPublisherRegistry
       readonly enabled: boolean;
       readonly workspaceId?: string;
     } = { enabled: false },
+    private readonly outboxBudget = new WorkerOutboxBudget(),
   ) {}
 
   get hasInstalledPublication(): boolean {

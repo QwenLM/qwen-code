@@ -82,6 +82,7 @@ public final class ChildWorktreeGit implements ChildWorktreeOperations {
     private final Path hooks;
     private final Path globalConfig;
     private final Path scratch;
+    private long sharedDeadlineNanos;
 
     public ChildWorktreeGit(String executable, Duration timeout) {
         this(executable, timeout, MAX_OUTPUT_BYTES);
@@ -153,6 +154,11 @@ public final class ChildWorktreeGit implements ChildWorktreeOperations {
     /** Removes this runner's private scratch tree; the runner is unusable afterwards. */
     public void close() {
         deleteTree(scratchRoot);
+    }
+
+    /** Bounds every Git command this runner starts with one shared deadline. */
+    void shareDeadline(long deadlineNanos) {
+        this.sharedDeadlineNanos = deadlineNanos;
     }
 
     /**
@@ -1351,8 +1357,13 @@ public final class ChildWorktreeGit implements ChildWorktreeOperations {
             if (!live.getAsBoolean()) {
                 throw claimLost(args);
             }
+            long deadline = sharedDeadlineNanos != 0
+                    ? sharedDeadlineNanos : System.nanoTime() + timeout.toNanos();
+            if (System.nanoTime() >= deadline) {
+                throw new ChildWorkspaceException(ChildWorkspaceException.GIT, true,
+                        "git " + args.getFirst() + " timed out");
+            }
             process = builder.start();
-            long deadline = System.nanoTime() + timeout.toNanos();
             try {
                 while (!process.waitFor(Math.min(LIVENESS_POLL_MS,
                         Math.max(1, (deadline - System.nanoTime()) / 1_000_000)), TimeUnit.MILLISECONDS)) {
