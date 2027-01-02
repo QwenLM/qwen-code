@@ -9,8 +9,12 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapacityFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessGenerationFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessMutationUnknownFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessProtocolFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessSessionRefusedFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessTransportFailure;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.Candidate;
@@ -18,6 +22,7 @@ import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.PendingPa
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.WakeCursor;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +33,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
 import java.time.Clock;
 import java.util.HashSet;
 import java.util.List;
@@ -45,6 +51,8 @@ public class WakeRecovery {
     private static final Logger LOG = LoggerFactory.getLogger(WakeRecovery.class);
     private static final long MAX_CAPACITY_BACKOFF_MS = 5_000L;
     private static final int MAX_CAUSE_DEPTH = 16;
+    private static final String OPEN_FAILURE_CODE = "managed_session_open_failed";
+    private static final String TENANT_GUARD_CONTENDED_REASON = "tenant_guard_contended";
     private final WakeRecoveryStore store;
     private final HarnessConnector harness;
     private final ChildResultRelayStore records;
@@ -301,7 +309,9 @@ public class WakeRecovery {
             if (current instanceof HarnessClaimWait) {
                 return false;
             }
-            if (current instanceof HarnessCapacityFailure) {
+            if (current instanceof HarnessCapacityFailure
+                    || current instanceof HarnessTransportFailure
+                    || current instanceof HarnessGenerationFailure) {
                 return true;
             }
             if (current instanceof ManagedAgentException managed) {
@@ -316,15 +326,29 @@ public class WakeRecovery {
                 if (isHarnessCapacityCode(code)) {
                     return true;
                 }
-                return isTransientCapacityStatus(http.getStatusCode())
-                        && !"managed_session_open_failed".equals(code);
+                if (OPEN_FAILURE_CODE.equals(code)) {
+                    return isTransientCapacityStatus(http.getStatusCode())
+                            && TENANT_GUARD_CONTENDED_REASON.equals(http.getBodyField("reason"));
+                }
+                return isTransientCapacityStatus(http.getStatusCode());
             }
             if (current instanceof HarnessSessionRefusedFailure refusal) {
                 if (isHarnessCapacityCode(refusal.getCode())) {
                     return true;
                 }
-                return isTransientCapacityStatus(refusal.getStatusCode())
-                        && !"managed_session_open_failed".equals(refusal.getCode());
+                if (OPEN_FAILURE_CODE.equals(refusal.getCode())) {
+                    return isTransientCapacityStatus(refusal.getStatusCode())
+                            && TENANT_GUARD_CONTENDED_REASON.equals(refusal.getReason());
+                }
+                return isTransientCapacityStatus(refusal.getStatusCode());
+            }
+            if (current instanceof HarnessProtocolFailure) {
+                return false;
+            }
+            if (current instanceof HarnessMutationUnknownFailure unknown
+                    && unknown.getCause() instanceof IOException io
+                    && !(io instanceof JsonProcessingException)) {
+                return true;
             }
         }
         return false;

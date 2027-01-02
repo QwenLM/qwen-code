@@ -257,20 +257,30 @@ scan would push all of them forward by `claimRetryDelay` (30 s) for no benefit.
 existing retry setting as `Math.min(claimRetryMs, 5_000L)`:
 
 - **Transient capacity refusal classification**:
-  - Treated as capacity/unavailability refusals: `HarnessCapacityFailure`,
-    `ManagedAgentException` with HTTP `503` or `429` (explicitly excluding
-    `HarnessClaimWait`, which is normal pull-mode demand registration on
-    platform threads), retryable `RuntimeBrokerException` with HTTP `503` or
-    `429`, and `HarnessHttpFailure` / `HarnessSessionRefusedFailure` (including
-    when wrapped as the cause of `HarnessMutationUnknownFailure`) with HTTP
-    `503` or `429` (excluding per-session `managed_session_open_failed`) or
-    explicit Harness overload codes `hosted_session_open_busy` /
-    `hosted_harness_quiescing`.
+  - Treated as capacity/unavailability refusals:
+    - direct transient Harness failure types: `HarnessCapacityFailure`,
+      `HarnessTransportFailure` (including saturated HTTP executor and
+      pre-contract 404 while starting), and `HarnessGenerationFailure`
+      (boot generation moved);
+    - `ManagedAgentException` with HTTP `503` or `429` (explicitly excluding
+      `HarnessClaimWait`, which is normal pull-mode demand registration on
+      platform threads), and retryable `RuntimeBrokerException` with HTTP
+      `503` or `429`;
+    - `HarnessHttpFailure` / `HarnessSessionRefusedFailure` (including when
+      nested in cause chains such as `HarnessMutationUnknownFailure`) with
+      HTTP `503` or `429`, explicit overload codes
+      `hosted_session_open_busy` / `hosted_harness_quiescing`, or
+      `managed_session_open_failed` with reason `tenant_guard_contended`
+      (transient store-guard contention, matching load-readiness retries);
+    - non-JSON transport `IOException` causes (such as load timeout or
+      connection reset) wrapped by `HarnessMutationUnknownFailure`.
   - Excluded (never trigger global cooldown): per-session business, data, or
     conflict errors such as HTTP `400`, `404`, generic `409` (including
     `hosted_session_closing` and `managed_session_writer_conflict`), HTTP `500`,
-    non-retryable `RuntimeBrokerException`, `HarnessClaimWait`,
-    `managed_session_open_failed`, and plain `IllegalStateException`.
+    non-retryable `RuntimeBrokerException`, `HarnessClaimWait`, plain
+    `managed_session_open_failed` (writer fencing or corrupt history),
+    `HarnessProtocolFailure` and JSON parse failures (including Jackson
+    `JsonProcessingException`), and plain `IllegalStateException`.
 - **Cooldown behavior**:
   - On a capacity refusal, the worker advances `capacityBackoffUntilMillis` via
     `accumulateAndGet(now + backoffMs, Math::max)` and records
@@ -328,9 +338,13 @@ existing retry setting as `Math.min(claimRetryMs, 5_000L)`:
    emits `backpressure`, `fair_yield`, `deferred_loop`, and `capacity_backoff`
    under `managed.turn.recovery{kind="wake", outcome=...}` with no
    high-cardinality tags while preserving existing `ok`/`deferred` behavior;
-   transient Harness capacity/unavailability refusals arm the `min(claimRetryMs, 5_000)`
-   ms replica cooldown and halt same-scan and subsequent claims; non-capacity
-   errors (including `HarnessClaimWait`, `400`/`404`/generic `409`, and plain
+   transient Harness capacity/unavailability refusals (including
+   `HarnessCapacityFailure`, `HarnessTransportFailure`, `HarnessGenerationFailure`,
+   HTTP `503`/`429`, cold-open `hosted_session_open_busy`, quiescing, and
+   `tenant_guard_contended`) arm the `min(claimRetryMs, 5_000)` ms replica
+   cooldown and halt same-scan and subsequent claims; non-capacity errors
+   (including `HarnessClaimWait`, `400`/`404`/generic `409`, plain
+   `managed_session_open_failed`, protocol/JSON parse failures, and plain
    `IllegalStateException`) do not trigger global backoff; a single worker `ok`
    clears the cooldown immediately; and natural expiry resumes probing.
 7. **Configuration & checks**: new properties validate on startup, configuration

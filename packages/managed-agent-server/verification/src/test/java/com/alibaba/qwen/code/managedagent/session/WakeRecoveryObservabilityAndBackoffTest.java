@@ -6,19 +6,24 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapacityFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessGenerationFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessMutationUnknownFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessProtocolFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessSessionRefusedFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessTransportFailure;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.PendingPage;
 import com.alibaba.qwen.code.managedagent.repository.WakeRecoveryStore.WakeCursor;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.fasterxml.jackson.core.JsonParseException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -28,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
@@ -236,19 +242,34 @@ class WakeRecoveryObservabilityAndBackoffTest {
                 new RuntimeBrokerException(503, "runtime_external_capacity", "At capacity", true),
                 new RuntimeBrokerException(429, "rate_limited", "Rate limited", true),
                 new HarnessCapacityFailure("DaemonClient capacity is exhausted", null),
+                new HarnessTransportFailure("Hosted Harness HTTP executor is saturated", new IOException("rejected")),
+                new HarnessTransportFailure("Hosted Harness answered a pre-contract 404 (still starting)", null),
+                new HarnessGenerationFailure("Hosted Harness generation moved", null, "boot-1", "boot-2",
+                        "generation_changed"),
                 new HarnessHttpFailure("Service unavailable", null, 503, "", Map.of()),
+                new HarnessHttpFailure("Service unavailable no body", null, 503, null, Map.of()),
                 new HarnessHttpFailure("Too many requests", null, 429, "", Map.of()),
                 new HarnessHttpFailure("Busy", null, 409, "{\"code\":\"hosted_session_open_busy\"}",
                         Map.of("code", "hosted_session_open_busy")),
                 new HarnessHttpFailure("Busy raw body", null, 409, "{\"code\":\"hosted_session_open_busy\"}", Map.of()),
                 new HarnessHttpFailure("Quiescing", null, 409, "{\"code\":\"hosted_harness_quiescing\"}",
                         Map.of("code", "hosted_harness_quiescing")),
+                new HarnessHttpFailure("Tenant guard contended", null, 503,
+                        "{\"code\":\"managed_session_open_failed\",\"reason\":\"tenant_guard_contended\"}",
+                        Map.of("code", "managed_session_open_failed", "reason", "tenant_guard_contended")),
                 new HarnessMutationUnknownFailure("outcome unknown",
                         new HarnessHttpFailure("503", null, 503, "", Map.of()), "POST /session/:id/load"),
+                new HarnessMutationUnknownFailure("outcome unknown",
+                        new IOException("Connection reset"), "POST /session/:id/load"),
+                new HarnessMutationUnknownFailure("outcome unknown",
+                        new HarnessTransportFailure("still starting", null), "POST /session/:id/load"),
+                new CompletionException(new HarnessTransportFailure("generation read failed", null)),
                 new HarnessSessionRefusedFailure("Draining", null, 503, "daemon_draining"),
                 new HarnessSessionRefusedFailure("Throttled", null, 429, "rate_limited"),
                 new HarnessSessionRefusedFailure("Cold open full", null, 409, "hosted_session_open_busy"),
-                new HarnessSessionRefusedFailure("Quiescing", null, 409, "hosted_harness_quiescing"));
+                new HarnessSessionRefusedFailure("Quiescing", null, 409, "hosted_harness_quiescing"),
+                new HarnessSessionRefusedFailure("Tenant guard contended", null, 503,
+                        "managed_session_open_failed", "tenant_guard_contended"));
     }
 
     @ParameterizedTest
@@ -291,15 +312,57 @@ class WakeRecoveryObservabilityAndBackoffTest {
                 new HarnessClaimWait(100L),
                 new RuntimeBrokerException(503, "runtime_provision_failed", "Permanent", false),
                 new RuntimeBrokerException(409, "workspace_busy", "Single workspace busy", true),
+                new HarnessProtocolFailure("invalid JSON", new IOException("bad json")),
+                new HarnessProtocolFailure("invalid JSON", new JsonParseException("bad json")),
+                new HarnessMutationUnknownFailure("outcome unknown",
+                        new HarnessProtocolFailure("invalid JSON", new IOException("bad json")),
+                        "POST /session/:id/load"),
+                new HarnessMutationUnknownFailure("outcome unknown",
+                        new JsonParseException("bad json"), "POST /session/:id/load"),
                 new HarnessHttpFailure("Bad request", null, 400, "", Map.of()),
                 new HarnessHttpFailure("Not found", null, 404, "", Map.of()),
+                new HarnessHttpFailure("No body conflict", null, 409, null, Map.of()),
                 new HarnessHttpFailure("Closing", null, 409, "{\"code\":\"hosted_session_closing\"}",
                         Map.of("code", "hosted_session_closing")),
                 new HarnessHttpFailure("Writer conflict", null, 409, "{\"code\":\"managed_session_writer_conflict\"}",
                         Map.of("code", "managed_session_writer_conflict")),
+                new HarnessHttpFailure("Single open failed", null, 503,
+                        "{\"code\":\"managed_session_open_failed\"}",
+                        Map.of("code", "managed_session_open_failed")),
+                new HarnessHttpFailure("Writer fenced", null, 503,
+                        "{\"code\":\"managed_session_open_failed\",\"reason\":\"writer_fenced\"}",
+                        Map.of("code", "managed_session_open_failed", "reason", "writer_fenced")),
+                new HarnessHttpFailure("Open failure wrong status", null, 409,
+                        "{\"code\":\"managed_session_open_failed\",\"reason\":\"tenant_guard_contended\"}",
+                        Map.of("code", "managed_session_open_failed", "reason", "tenant_guard_contended")),
                 new HarnessSessionRefusedFailure("Refused", null, 409, "session_refused"),
                 new HarnessSessionRefusedFailure("Single open failed", null, 503, "managed_session_open_failed"),
+                new HarnessSessionRefusedFailure("Writer fenced", null, 503,
+                        "managed_session_open_failed", "writer_fenced"),
+                new HarnessSessionRefusedFailure("Open failure wrong status", null, 409,
+                        "managed_session_open_failed", "tenant_guard_contended"),
+                new HarnessSessionRefusedFailure("Null code conflict", null, 409, null, null),
                 new IllegalStateException("unavailable"));
+    }
+
+    @Test
+    void capacityClassifierHandlesCyclesAndBoundaryDepth() {
+        RuntimeException first = new RuntimeException("first");
+        RuntimeException second = new RuntimeException("second", first);
+        first.initCause(second);
+        assertThat(WakeRecovery.isCapacityRejection(first)).isFalse();
+
+        RuntimeException deepOk = new HarnessCapacityFailure("exhausted", null);
+        for (int i = 0; i < 15; i++) {
+            deepOk = new RuntimeException("wrap-" + i, deepOk);
+        }
+        assertThat(WakeRecovery.isCapacityRejection(deepOk)).isTrue();
+
+        RuntimeException tooDeep = new HarnessCapacityFailure("exhausted", null);
+        for (int i = 0; i < 16; i++) {
+            tooDeep = new RuntimeException("wrap-" + i, tooDeep);
+        }
+        assertThat(WakeRecovery.isCapacityRejection(tooDeep)).isFalse();
     }
 
     @Test
