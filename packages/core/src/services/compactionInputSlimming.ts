@@ -587,10 +587,23 @@ export interface SlimOptions {
    * `thoughtSignature`. Cold compression side-queries do not share prompt
    * cache and do not need prior unsigned reasoning transcripts, which can
    * otherwise crowd out the compaction output budget. Signed thought parts
-   * stay intact for providers that validate replayed signatures.
+   * stay intact only while they keep a non-empty signature: pairing this flag
+   * with `stripThoughtSignatures`, or with a `targetAuthType` whose wire drops
+   * the signature (`unsentThoughtSignaturesDropped`), removes that protection
+   * so the stripped pure thought part is dropped too. Do not pair the flags on
+   * routes that validate replayed signatures.
    */
   stripUnsignedThoughts?: boolean;
-  /** Only for summary routes that discard assistant reasoning and signatures. */
+  /**
+   * Only for summary routes that discard assistant reasoning and signatures.
+   * Removes `thoughtSignature` fields from model history parts. Stripping runs
+   * before the `stripUnsignedThoughts` check, so when both flags are set a
+   * pure thought part whose signature was just removed becomes unsigned and is
+   * dropped in full (signature and thought text) from the working copy. That
+   * pairing is intentionally used by the cold summary side-query on Anthropic
+   * routes in `chatCompressionService.ts` (`includeThoughts: false`); it is
+   * unsafe on routes that validate replayed signatures.
+   */
   stripThoughtSignatures?: boolean;
   /**
    * When set, strip `thoughtSignature` values that the target protocol drops
@@ -617,6 +630,7 @@ interface SlimStats {
   textPartsTruncated: number;
   thoughtsStripped: number;
   thoughtSignaturesStripped: number;
+  thoughtSignatureCharsStripped: number;
   unsentThoughtSignaturesDropped: number;
   foldedToolCalls: number;
 }
@@ -637,6 +651,7 @@ export function slimCompactionInput(
     textPartsTruncated: 0,
     thoughtsStripped: 0,
     thoughtSignaturesStripped: 0,
+    thoughtSignatureCharsStripped: 0,
     unsentThoughtSignaturesDropped: 0,
     foldedToolCalls: 0,
   };
@@ -670,6 +685,7 @@ export function slimCompactionInput(
           strippedUnsentSignature = true;
           touched = true;
         } else if (options?.stripThoughtSignatures) {
+          stats.thoughtSignatureCharsStripped += source.thoughtSignature.length;
           part = { ...source };
           delete part.thoughtSignature;
           stats.thoughtSignaturesStripped += 1;
@@ -761,6 +777,7 @@ export function replaceImagesPricedAboveFlat(
     textPartsTruncated: 0,
     thoughtsStripped: 0,
     thoughtSignaturesStripped: 0,
+    thoughtSignatureCharsStripped: 0,
     unsentThoughtSignaturesDropped: 0,
     foldedToolCalls: 0,
   };

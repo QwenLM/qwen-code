@@ -96,7 +96,7 @@ export interface SentRequest {
 
 export function mockSideQuery(
   config: Config,
-  options?: { withUsage?: boolean },
+  options?: { withUsage?: boolean; promptTokenCount?: number },
 ): SentRequest[] {
   const sent: SentRequest[] = [];
   const generateText = vi.fn(async (opts: GenerateTextOptions) => {
@@ -111,7 +111,7 @@ export function mockSideQuery(
         ? {}
         : {
             usage: {
-              promptTokenCount: 3_445,
+              promptTokenCount: options?.promptTokenCount ?? 3_445,
               candidatesTokenCount: 500,
             },
           }),

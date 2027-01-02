@@ -1175,6 +1175,9 @@ export class ChatCompressionService {
     // Set once the cold request is reduced to fit: its usage then no longer
     // describes the history it replaces.
     let coldInputReduced = false;
+    // Characters stripped from signatures that the route would otherwise send
+    // on the wire; used to keep fallback accounting on the provider's basis.
+    let coldSignatureCharsStripped = 0;
     const fixedColdTokens =
       Math.ceil(systemInstruction.length / CHARS_PER_TOKEN) +
       Math.ceil(COMPRESSION_REQUEST_DIRECTIVE.length / CHARS_PER_TOKEN);
@@ -1558,6 +1561,7 @@ export class ChatCompressionService {
         cachedColdInputEstimate = undefined;
       }
       const slim = getColdInput();
+      coldSignatureCharsStripped = slim.stats.thoughtSignatureCharsStripped;
       if (
         slim.stats.imagesStripped > 0 ||
         slim.stats.documentsStripped > 0 ||
@@ -2169,6 +2173,22 @@ export class ChatCompressionService {
           contentGeneratorConfig.authType,
           contentGeneratorConfig.baseUrl,
         );
+        // When the original provider count could include the signatures we
+        // stripped from the cold request, keep the subtraction on that
+        // signature-billed basis; otherwise preserve the signature-blind
+        // remainder so providers that never billed opaque signatures do not
+        // lose their system/tool overhead.
+        const strippedSignatureTokenEstimate =
+          coldSignatureCharsStripped > 0
+            ? Math.ceil(coldSignatureCharsStripped / CHARS_PER_TOKEN)
+            : 0;
+        const signatureBilledOriginalVisible =
+          estimatedOriginalVisibleTokenCount + strippedSignatureTokenEstimate;
+        const estimatedOriginalVisibleForRemainder =
+          strippedSignatureTokenEstimate > 0 &&
+          originalHistoryTokenCount >= signatureBilledOriginalVisible
+            ? signatureBilledOriginalVisible
+            : estimatedOriginalVisibleTokenCount;
         // The recovery turn and the provider's system/tool remainder both
         // occupy the retry window, even when one is much larger than the other.
         const retry = opts.prepareRetry?.(extraHistory);
@@ -2186,7 +2206,7 @@ export class ChatCompressionService {
         ) {
           const estimatedNonVisibleTokenCount = Math.max(
             0,
-            originalHistoryTokenCount - estimatedOriginalVisibleTokenCount,
+            originalHistoryTokenCount - estimatedOriginalVisibleForRemainder,
           );
           // Keep the API-reported system/tool/prompt remainder intact. The
           // local estimator is only used for the visible conversation delta, so
