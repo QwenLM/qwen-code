@@ -8,6 +8,7 @@ import type { AppPlugin, CliFrameworkFactory } from '@qwen-code/cli';
 import {
   createCustomModelProviders,
   type ModelProvider,
+  type ModelTransport,
   type ModelTransportManager,
   type PluginManager,
   type PluginManagerHost,
@@ -17,6 +18,7 @@ import type { SettingsService } from '@qwen-code/resource';
 import { createQwenPluginManager } from './legacy-extensions-plugin-manager.js';
 import { withHistoryOwners } from './legacy-transcript/history-owner.js';
 import { QwenSettingsService } from './settings-preparation.js';
+import { withQwenModelTransports } from './transport/qwen-chat-completions-transport.js';
 
 export function withEnvOpenAIProviders(
   providers: readonly ModelProvider[],
@@ -68,6 +70,11 @@ export const createQwenFramework: CliFrameworkFactory = async (
         protected override createAppPlugins(): readonly AppPlugin[] {
           return [...super.createAppPlugins(), new LegacyResumeAppPlugin()];
         }
+
+        protected override createModelTransports(): readonly ModelTransport[] {
+          return withQwenModelTransports(super.createModelTransports());
+        }
+
         protected override createModelProviders(): readonly ModelProvider[] {
           return withEnvOpenAIProviders(
             super.createModelProviders(),
@@ -90,6 +97,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
     }
     case 'sdk': {
       class QwenSdkAppFramework extends frameworkModule.SdkAppFramework {
+        protected override createModelTransports(): readonly ModelTransport[] {
+          return withQwenModelTransports(super.createModelTransports());
+        }
+
         protected override createModelProviders(): readonly ModelProvider[] {
           return withEnvOpenAIProviders(
             super.createModelProviders(),
@@ -106,6 +117,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
     }
     case 'headless': {
       class QwenHeadlessAppFramework extends frameworkModule.HeadlessAppFramework {
+        protected override createModelTransports(): readonly ModelTransport[] {
+          return withQwenModelTransports(super.createModelTransports());
+        }
+
         protected override createModelProviders(): readonly ModelProvider[] {
           return withEnvOpenAIProviders(
             super.createModelProviders(),
@@ -122,6 +137,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
     }
     case 'daemon': {
       class QwenDaemonAppFramework extends frameworkModule.DaemonAppFramework {
+        protected override createModelTransports(): readonly ModelTransport[] {
+          return withQwenModelTransports(super.createModelTransports());
+        }
+
         protected override createModelProviders(
           modelScene?: string,
         ): readonly ModelProvider[] {
@@ -141,6 +160,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
     }
     case 'remoteWorker': {
       class QwenRemoteWorkerAppFramework extends frameworkModule.RemoteWorkerAppFramework {
+        protected override createModelTransports(): readonly ModelTransport[] {
+          return withQwenModelTransports(super.createModelTransports());
+        }
+
         protected override createModelProviders(): readonly ModelProvider[] {
           return withEnvOpenAIProviders(
             super.createModelProviders(),
@@ -157,6 +180,10 @@ export const createQwenFramework: CliFrameworkFactory = async (
     }
     case 'command': {
       class QwenCommandAppFramework extends frameworkModule.CommandAppFramework {
+        protected override createModelTransports(): readonly ModelTransport[] {
+          return withQwenModelTransports(super.createModelTransports());
+        }
+
         protected override createModelProviders(): readonly ModelProvider[] {
           return withEnvOpenAIProviders(
             super.createModelProviders(),
