@@ -191,6 +191,23 @@ it('closes credential leaks, benign prose mangling, and quadratic scans', () => 
     'password policy changed',
   );
   expect(record('sessionId=started').message).toBe('sessionId=[redacted]');
+  for (const [message, expected] of [
+    ['config.api_key: abc123def', 'config.api_key: [redacted]'],
+    ['config.api-key: abc123def', 'config.api-key: [redacted]'],
+    ['x.y.apikey: abc123def', 'x.y.apikey: [redacted]'],
+    ['config.api_key=abc123def', 'config.api_key=[redacted]'],
+    ['window.config.api_key abc123def', 'window.config.api_key [redacted]'],
+    ['config.api key: abc123def', 'config.api key: [redacted]'],
+    ['/password: abc123def456', '/[redacted]: [redacted]'],
+    ['_cookie: hunter2', '_cookie: [redacted]'],
+    ['_authorization=abc123def456', '_authorization= [redacted]'],
+    [
+      `${'a'.repeat(70)}.token: abc123def`,
+      `${'a'.repeat(70)}.token: [redacted]`,
+    ],
+  ] as const) {
+    expect(record(message).message).toBe(expected);
+  }
 });
 
 it('keeps joined-header guard, sensitive-frame draft, and Authorization coverage', () => {

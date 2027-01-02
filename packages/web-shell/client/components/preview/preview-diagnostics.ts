@@ -95,7 +95,7 @@ const benignCredentialWordSource =
   'sessioniz(?:e|es|ed|ing|er|ers|ation|ations))';
 const secretKeySource =
   `(?!(?:${benignCredentialWordSource})["' \\t:=])` +
-  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session(?:[ \\t]+(?:id|token))?|credentials?)|api[._ -]?key)([A-Za-z0-9_.-]{0,64})';
+  '(?:[A-Za-z0-9_.-]{0,256}(?:password|passwd|secret|token|session(?:[ \\t]+(?:id|token))?|credentials?|api[._ -]?key)|api[._ -]?key)([A-Za-z0-9_.-]{0,256})';
 const keyStart = '(?<![A-Za-z0-9_])(?<![A-Za-z0-9_.][.-])\\b';
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookies?)`;
 const quotedKeys = new RegExp(
@@ -387,9 +387,6 @@ function sanitize(value: string, proxyOrigin: string) {
     )
     .replace(/\b([a-z][a-z0-9+.-]{0,15}:\/\/)[^\s/]*@/gi, '$1[redacted]@')
     .replaceAll(proxyOrigin, '[preview]')
-    .replace(/\/[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*/g, (segment) =>
-      isPathToken(segment.slice(1)) ? '/[redacted]' : segment,
-    )
     .replace(
       /\b((?:[a-z][a-z0-9+.-]{0,15}:\/\/)[^\s?#"']*)[?#][^\s"']*/gi,
       '$1[redacted]',
@@ -434,16 +431,19 @@ function sanitize(value: string, proxyOrigin: string) {
     .replace(assignmentLineKeys, replaceAssignment)
     .replace(quotedKeys, replaceAssignment)
     .replace(
-      /\b((?:set-)?(?:cookies?|authorization)[ \t]*[:=])[ \t]*([^\r\n]*)/gi,
+      /(?<![A-Za-z0-9])((?:set-)?(?:cookies?|authorization)[ \t]*[:=])[ \t]*([^\r\n]*)/gi,
       replaceHeaderLine,
     )
     .replace(
-      /\b((?:cookies?|authorization)["']?[ \t]+)(\S[^\r\n]*)/gi,
+      /(?<![A-Za-z0-9])((?:cookies?|authorization)["']?[ \t]+)(\S[^\r\n]*)/gi,
       replaceJoinedHeader,
     )
     .replace(assignmentKeys, replaceAssignment);
   return replaceConnectors(replacePunctuationKeys(masked))
     .replace(whitespaceKeys, replaceWhitespaceKey)
+    .replace(/\/[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*/g, (segment) =>
+      isPathToken(segment.slice(1)) ? '/[redacted]' : segment,
+    )
     .replace(/\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi, '[redacted]')
     .replace(/(?:\[redacted\]){2,}/g, '[redacted]')
     .slice(0, 4000);
