@@ -137,9 +137,19 @@ class RuntimeBrokerServiceTest {
         try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
             var authority = new RuntimeLifecycleAuthority("close-operation", 3);
             var observed = new AtomicReference<RuntimeLifecycleAuthority>();
+            var cleanup = new AtomicReference<RuntimeLifecycleAuthority>();
             var repository = (RuntimeBindingRepository) Proxy.newProxyInstance(
                     RuntimeBindingRepository.class.getClassLoader(), new Class<?>[] {RuntimeBindingRepository.class},
                     (proxy, method, args) -> {
+                        if ("requireHarnessCleanup".equals(method.getName())) {
+                            assertEquals(4, args.length);
+                            assertEquals(SESSION_SCOPE, ((RuntimeProvisionRequest) args[0]).getScope());
+                            assertEquals(SESSION_SCOPE, args[1]);
+                            assertEquals("harness", args[2]);
+                            assertSame(authority, args[3]);
+                            cleanup.set((RuntimeLifecycleAuthority) args[3]);
+                            return null;
+                        }
                         if ("requireHarnessRecovery".equals(method.getName())) {
                             assertEquals(4, args.length);
                             assertEquals("harness", args[2]);
@@ -159,6 +169,7 @@ class RuntimeBrokerServiceTest {
                 assertTrue(join(broker.releaseOriginal("harness", "runtime", original.getBindingId(),
                         original.getRuntimeGeneration(), authority)));
                 assertSame(authority, observed.get());
+                assertSame(authority, cleanup.get());
                 assertEquals(1, fixture.transport.releaseCalls.get());
                 assertEquals(RuntimeSessionRecord.State.RELEASED,
                         fixture.sessionRepository.findById(SESSION_SCOPE, "runtime").getState());
@@ -810,6 +821,42 @@ class RuntimeBrokerServiceTest {
     }
 
     @Test
+    void drainAndMountReleaseCarryCurrentLifecycleAuthority() throws Exception {
+        try (Fixture fixture = new Fixture(SESSION_SCOPE, captureVerifier())) {
+            var authority = new RuntimeLifecycleAuthority("close-operation", 1);
+            var repository = (RuntimeBindingRepository) Proxy.newProxyInstance(
+                    RuntimeBindingRepository.class.getClassLoader(), new Class<?>[] {RuntimeBindingRepository.class},
+                    (proxy, method, args) -> {
+                        if ("requireHarnessRecovery".equals(method.getName())) {
+                            if (!authority.equals(args[3])) {
+                                throw new RuntimeBrokerException(409, "runtime_admission_closed", "Claim required", false);
+                            }
+                            return false;
+                        }
+                        try { return method.invoke(fixture.bindingRepository, args); }
+                        catch (java.lang.reflect.InvocationTargetException error) { throw error.getCause(); }
+                    });
+            try (var broker = new RuntimeBrokerService(fixture.resolver, fixture.provisioner, fixture.transport,
+                    repository, fixture.sessionRepository, fixture.executionRepository, "claim-test",
+                    Duration.ofMinutes(1), Duration.ofMinutes(1), captureVerifier())) {
+                join(broker.acquire("holder", "holder", "bootstrap", null, MOUNT_CLAIM));
+                startDetachedShell(fixture, broker, "call");
+                fixture.transport.controlHandler = operation -> CompletableFuture
+                        .completedFuture("shell-terminate".equals(operation.get("kind"))
+                                ? Map.of("operationId", "call", "state", "exited",
+                                        "evidence", Map.of("exitCode", 143))
+                                : Map.of("operationId", "call", "state", "running"));
+                assertTrue(join(broker.drain("holder", "holder", MOUNT_CLAIM, authority)));
+                assertEquals(authority, fixture.transport.lastSession.getScope().getLifecycleAuthority());
+                assertTrue(join(broker.releaseMount("holder", "holder", MOUNT_CLAIM, authority)));
+                assertEquals(authority, fixture.transport.lastSession.getScope().getLifecycleAuthority());
+                assertEquals("runtime_admission_closed", failure(broker.drain(
+                        "holder", "holder", MOUNT_CLAIM, new RuntimeLifecycleAuthority("stale", 1))).getCode());
+            }
+        }
+    }
+
+    @Test
     void acquireClaimsAHandedBackMountAgain() {
         try (Fixture fixture = new Fixture(WORKSPACE_SCOPE)) {
             join(fixture.service.acquire("holder", "holder", "bootstrap", null, MOUNT_CLAIM));
@@ -892,6 +939,11 @@ class RuntimeBrokerServiceTest {
     }
 
     private static ToolExecutionRecord startDetachedShell(Fixture fixture, String callId) throws Exception {
+        return startDetachedShell(fixture, fixture.service, callId);
+    }
+
+    private static ToolExecutionRecord startDetachedShell(Fixture fixture, RuntimeBrokerService service,
+            String callId) throws Exception {
         String payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"pwd\",\"is_background\":true}}";
         String digest = "sha256:" + HexFormat.of().formatHex(
                 MessageDigest.getInstance("SHA-256").digest(payload.getBytes(StandardCharsets.UTF_8)));
@@ -914,9 +966,9 @@ class RuntimeBrokerServiceTest {
         fixture.transport.statusResult = CompletableFuture
                 .completedFuture(
                         Map.of("state", "settled", "result", detachedResult));
-        ToolExecutionRecord prepared = join(fixture.service.prepareExecution(
+        ToolExecutionRecord prepared = join(service.prepareExecution(
                 "holder", "holder", callId, reference, digest, "pub-1"));
-        join(fixture.service.startExecution("holder", "holder",
+        join(service.startExecution("holder", "holder",
                 prepared.getExecutionCallId(), payload, "pub-1", "token"));
         ToolExecutionRecord settled = awaitExecution(
                 fixture.executionRepository,

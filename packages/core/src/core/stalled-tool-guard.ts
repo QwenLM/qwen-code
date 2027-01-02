@@ -19,6 +19,8 @@ export class StalledToolError extends Error {}
 const reasons = {
   shellRead:
     'The same read-only shell commands keep returning identical output. Use the earlier results or explain what information is missing.',
+  shellUnknown:
+    'The same shell command keeps succeeding with identical output. It may have side effects—verify whether repeating it is intended or use the earlier results instead of repeating it.',
   shell:
     'The same shell commands keep failing with the same exit codes. Check for partial effects and address the cause or explain the blocker before retrying.',
   transcript:
@@ -46,6 +48,7 @@ type Decision =
     };
 
 const WARNING_ROUNDS = 6;
+const UNKNOWN_SHELL_WARNING_ROUNDS = 9;
 const RECOVERY_ROUNDS = 2;
 const POLL_INTERVAL_MS = 10_000;
 const SEARCH_HISTORY_LIMIT = 32;
@@ -88,6 +91,24 @@ type ShellRead = {
   key: string;
   at: number;
 };
+type ShellFailureCandidate = {
+  matches: number;
+  boundary: number;
+};
+type ShellFailureRecovery = {
+  period: number;
+  stage: number;
+};
+type ShellFailureEntry = {
+  index: number;
+  failure: ShellFailure;
+};
+
+function sameShellFailure(left: ShellFailure, right: ShellFailure): boolean {
+  return (
+    left.commandKey === right.commandKey && left.exitCode === right.exitCode
+  );
+}
 
 function shellReadCommandKey(key: string): string {
   const separator = key.indexOf(':');
@@ -192,10 +213,17 @@ export class StalledToolGuard {
   private matchedBatch = 0;
   private batch = 0;
   private transcript?: string;
-  private readonly shellFailures: ShellFailure[] = [];
-  private shellFailureCycle?: number;
+  private readonly shellFailures: ShellFailureEntry[] = [];
+  private readonly shellFailureCandidates = Array.from(
+    { length: SHELL_FAILURE_CYCLE_LIMIT + 1 },
+    (): ShellFailureCandidate => ({ matches: 0, boundary: 0 }),
+  );
+  private shellFailureIndex = 0;
+  private shellFailureLead?: number;
+  private shellFailureRecovery?: ShellFailureRecovery;
   private lastShellRead?: ShellRead;
   private previousShellRead?: ShellRead;
+  private lastShellUnknown?: { key: string; at: number };
   private waitStarted?: number;
   private sleep?: SleepLaunch;
   private lastStatusAt?: number;
@@ -213,8 +241,13 @@ export class StalledToolGuard {
 
   resumeAfterCompaction(): void {
     // Discount the summary latency, but still allow a paced poll after it.
-    if (!this.lastShellRead) return;
-    this.discountShellReadActiveTime(Date.now() - this.lastShellRead.at);
+    const now = Date.now();
+    if (this.lastShellRead) {
+      this.discountShellReadActiveTime(now - this.lastShellRead.at);
+    }
+    if (this.lastShellUnknown) {
+      this.lastShellUnknown.at = now;
+    }
   }
 
   discountShellReadActiveTime(elapsedMs: number): void {
@@ -241,9 +274,16 @@ export class StalledToolGuard {
     this.batch = 0;
     this.transcript = undefined;
     this.shellFailures.length = 0;
-    this.shellFailureCycle = undefined;
+    for (const candidate of this.shellFailureCandidates) {
+      candidate.matches = 0;
+      candidate.boundary = 0;
+    }
+    this.shellFailureIndex = 0;
+    this.shellFailureLead = undefined;
+    this.shellFailureRecovery = undefined;
     this.lastShellRead = undefined;
     this.previousShellRead = undefined;
+    this.lastShellUnknown = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
     this.lastStatusAt = undefined;
@@ -354,6 +394,9 @@ export class StalledToolGuard {
           pending,
           shellRead.shellReadDurationMs,
         );
+      }
+      if (shell?.shellUnknownKey && shell.truncated === false) {
+        return this.observeShellUnknown(shell.shellUnknownKey, now, pending);
       }
       if (!output) {
         this.reset();
@@ -497,7 +540,21 @@ export class StalledToolGuard {
       return this.escalate('lookup', pending);
     this.rounds = 0;
     this.pattern = undefined;
+    this.lastShellUnknown = undefined;
     return;
+  }
+
+  private observeShellUnknown(key: string, now: number, pending: Content) {
+    const last = this.lastShellUnknown;
+    const paced = last !== undefined && now - last.at >= POLL_INTERVAL_MS;
+    const repeated = !paced && last?.key === key;
+    if (!repeated) {
+      this.reset();
+      this.lastShellUnknown = { key, at: now };
+      return undefined;
+    }
+    this.lastShellUnknown = { key, at: now };
+    return this.escalate('shellUnknown', pending);
   }
 
   private observeShellRead(
@@ -530,50 +587,160 @@ export class StalledToolGuard {
   }
 
   private observeShellFailure(failure: ShellFailure, pending: Content) {
+    if (this.shellFailureRecovery) {
+      return this.continueShellFailureRecovery(failure, pending);
+    }
     if (!this.shellFailures.length) this.reset();
-    const failures = this.shellFailures;
-    failures.push(failure);
-    if (failures.length > SHELL_FAILURE_HISTORY_LIMIT) failures.shift();
 
-    // Count consecutive matches one period apart. A longer exact cycle and a
-    // repeated command can both be measured against the same history.
-    let repeats = 0;
-    let cycle: number | undefined;
+    const index = this.shellFailureIndex++;
+    this.appendShellFailure(index, failure);
+    this.advanceShellFailureCandidates(index, failure);
+    const cycle = this.selectShellFailureCycle(index);
+    this.shellFailureLead = cycle?.period;
+    if (!cycle || cycle.matches < WARNING_ROUNDS) return;
+
+    // Candidate evidence can justify intervention, but recovery must still
+    // move through warning, compaction and stop in order.
+    this.shellFailureRecovery = {
+      period: cycle.period,
+      stage: WARNING_ROUNDS,
+    };
+    this.pattern = 'shell';
+    this.rounds = WARNING_ROUNDS - 1;
+    return this.escalate('shell', pending);
+  }
+
+  private continueShellFailureRecovery(
+    failure: ShellFailure,
+    pending: Content,
+  ): Decision | undefined {
+    const recovery = this.shellFailureRecovery!;
+    const earlier =
+      this.shellFailures[this.shellFailures.length - recovery.period];
+    if (!earlier || !sameShellFailure(failure, earlier.failure)) {
+      this.reset();
+      this.shellFailures.push({ index: 0, failure });
+      this.shellFailureIndex = 1;
+      return;
+    }
+
+    const index = this.shellFailureIndex++;
+    this.appendShellFailure(index, failure);
+    recovery.stage++;
+    this.pattern = 'shell';
+    this.rounds = recovery.stage - 1;
+    return this.escalate('shell', pending);
+  }
+
+  private appendShellFailure(index: number, failure: ShellFailure): void {
+    this.shellFailures.push({ index, failure });
+    if (this.shellFailures.length > SHELL_FAILURE_HISTORY_LIMIT) {
+      this.shellFailures.shift();
+    }
+  }
+
+  private advanceShellFailureCandidates(
+    index: number,
+    failure: ShellFailure,
+  ): void {
+    const previousLead = this.shellFailureLead;
+    const previousLeadMatches =
+      previousLead === undefined
+        ? 0
+        : this.shellFailureCandidates[previousLead]!.matches;
+
     for (let period = 1; period <= SHELL_FAILURE_CYCLE_LIMIT; period++) {
-      let matched = 0;
-      for (let index = failures.length - 1; index >= period; index--) {
-        const current = failures[index];
-        const earlier = failures[index - period];
-        if (
-          current.commandKey !== earlier.commandKey ||
-          current.exitCode !== earlier.exitCode
-        ) {
+      const candidate = this.shellFailureCandidates[period]!;
+      const earlier =
+        this.shellFailures[this.shellFailures.length - 1 - period];
+      if (index - period < candidate.boundary) {
+        candidate.matches = 0;
+      } else if (earlier && sameShellFailure(earlier.failure, failure)) {
+        candidate.matches++;
+      } else {
+        candidate.matches = 0;
+      }
+    }
+
+    // A candidate that has completed another full cycle is established enough
+    // to mark an interruption. Shorter candidates must not reuse entries from
+    // before that boundary, while a longer overlapping cycle keeps its own
+    // evidence and can still become the selected recovery period.
+    if (
+      previousLead !== undefined &&
+      previousLeadMatches >= previousLead &&
+      this.shellFailureCandidates[previousLead]!.matches === 0
+    ) {
+      for (let period = 1; period <= previousLead; period++) {
+        const candidate = this.shellFailureCandidates[period]!;
+        candidate.matches = 0;
+        candidate.boundary = index;
+      }
+    }
+  }
+
+  private selectShellFailureCycle(
+    index: number,
+  ): { period: number; matches: number } | undefined {
+    let selected: { period: number; matches: number } | undefined;
+    let selectedSpan = 0;
+    for (let period = 1; period <= SHELL_FAILURE_CYCLE_LIMIT; period++) {
+      const { matches } = this.shellFailureCandidates[period]!;
+      if (
+        matches === 0 ||
+        !this.isFundamentalShellFailureCycle(index, period, matches)
+      ) {
+        continue;
+      }
+      const span = period + matches;
+      if (
+        span > selectedSpan ||
+        (span === selectedSpan && period < (selected?.period ?? period))
+      ) {
+        selected = { period, matches };
+        selectedSpan = span;
+      }
+    }
+    return selected;
+  }
+
+  private isFundamentalShellFailureCycle(
+    index: number,
+    period: number,
+    matches: number,
+  ): boolean {
+    const start = index - period - matches + 1;
+    const offset = start - (this.shellFailures[0]?.index ?? start);
+    if (offset < 0 || offset + period > this.shellFailures.length) return true;
+
+    for (let smaller = 1; smaller < period; smaller++) {
+      if (period % smaller !== 0) continue;
+      let repeatsSmaller = true;
+      for (let position = smaller; position < period; position++) {
+        const current = this.shellFailures[offset + position]!.failure;
+        const earlier =
+          this.shellFailures[offset + (position % smaller)]!.failure;
+        if (!sameShellFailure(current, earlier)) {
+          repeatsSmaller = false;
           break;
         }
-        matched++;
       }
-      if (matched > 0 && matched >= repeats) {
-        repeats = matched;
-        cycle = period;
-      }
+      if (repeatsSmaller) return false;
     }
-    if (cycle !== this.shellFailureCycle) {
-      this.pattern = undefined;
-      this.rounds = 0;
-      this.shellFailureCycle = cycle;
-    }
-    if (!repeats) return;
-    if (this.pattern !== 'shell') return this.escalate('shell', pending);
-    this.pattern = 'shell';
-    this.rounds = repeats - 1;
-    return this.escalate('shell', pending);
+    return true;
   }
 
   private escalate(pattern: Pattern, pending: Content): Decision | undefined {
     // Reordering the same evidence across read/search rounds is not progress.
     const isLookup = (p?: Pattern) =>
       p === 'read' || p === 'search' || p === 'lookup';
-    if (
+    const continuesShellUnknown =
+      (pattern === 'shellUnknown' &&
+        (this.pattern === 'read' || this.pattern === 'lookup')) ||
+      (pattern === 'read' && this.pattern === 'shellUnknown');
+    if (continuesShellUnknown) {
+      pattern = 'shellUnknown';
+    } else if (
       pattern !== this.pattern &&
       isLookup(pattern) &&
       isLookup(this.pattern)
@@ -582,12 +749,19 @@ export class StalledToolGuard {
     }
     this.rounds =
       this.pattern === pattern ||
-      (pattern === 'lookup' && isLookup(this.pattern))
+      (pattern === 'lookup' && isLookup(this.pattern)) ||
+      continuesShellUnknown
         ? this.rounds + 1
         : 1;
     this.pattern = pattern;
     const reason = reasons[pattern];
-    if (this.rounds === (pattern === 'transcript' ? 1 : WARNING_ROUNDS)) {
+    const warnAt =
+      pattern === 'transcript'
+        ? 1
+        : pattern === 'shellUnknown'
+          ? UNKNOWN_SHELL_WARNING_ROUNDS
+          : WARNING_ROUNDS;
+    if (this.rounds === warnAt) {
       pending.parts = [
         ...(pending.parts ?? []),
         {
@@ -599,7 +773,7 @@ export class StalledToolGuard {
     // Another summary cannot supply missing permission.
     if (pattern === 'transcript')
       return this.rounds >= 3 ? { action: 'stop', reason } : undefined;
-    if (this.rounds === WARNING_ROUNDS + RECOVERY_ROUNDS) {
+    if (this.rounds === warnAt + RECOVERY_ROUNDS) {
       // Summarizing takes far longer than the polling gap, so forgetting the
       // last check keeps recovery latency from clearing the escalation.
       this.lastStatusAt = undefined;
@@ -611,7 +785,7 @@ export class StalledToolGuard {
         continuation: `<system-reminder>Automatic compaction interrupted a stalled tool sequence. ${reason} Answer from the summary, change approach or explain the blocker.</system-reminder>`,
       };
     }
-    if (this.rounds >= WARNING_ROUNDS + 2 * RECOVERY_ROUNDS)
+    if (this.rounds >= warnAt + 2 * RECOVERY_ROUNDS)
       return { action: 'stop', reason };
     return;
   }

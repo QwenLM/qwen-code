@@ -686,12 +686,17 @@ public class HarnessWorkPoll implements SmartLifecycle {
                 items = List.of();
             }
             List<RequestItem> importItems = List.of();
+            boolean handBackForImport = false;
             SessionImportWorkSource imports = this.sessionImports;
             if (imports != null && importing(waiter.poll(), operatorDrainingCache)) {
                 try {
                     if (imports.hasDueImports()) {
-                        importItems = imports.claimForPoll(waiter.poll().instanceId(), waiter.poll().bootId(),
-                                Math.min(waiter.poll().freeImportSlots(), MAX_IMPORTS));
+                        if (fresh && !waiter.reply().isDone()) {
+                            importItems = imports.claimForPoll(waiter.poll().instanceId(), waiter.poll().bootId(),
+                                    Math.min(waiter.poll().freeImportSlots(), MAX_IMPORTS));
+                        } else if (!fresh) {
+                            handBackForImport = true;
+                        }
                     }
                 } catch (RuntimeException failure) {
                     LOG.warn("work poll could not claim session imports instance={} failure={}",
@@ -699,7 +704,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
                 }
             }
             List<RequestItem> allItems = importItems.isEmpty() ? items : mergeItems(items, importItems);
-            if (offers.answer() || !allItems.isEmpty() || waiter.refresh().get()
+            if (offers.answer() || handBackForImport || !allItems.isEmpty() || waiter.refresh().get()
                     || System.currentTimeMillis() >= waiter.deadline()) {
                 waiters.remove(waiter.key(), waiter);
                 if (!waiter.reply().complete(new Reply(offers.claims(), allItems))) {

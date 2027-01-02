@@ -292,53 +292,43 @@
 }
 
 .timelineDividerGroup {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  padding: 6px 0;
-  margin: 4px 0;
+  min-width: 0;
+  padding-block: 2px;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .timelineDivider {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  color: var(--muted-foreground);
-  font-size: var(--web-shell-text-xs, 12px);
-  line-height: 1.4;
-  font-variant-numeric: tabular-nums;
+  align-items: baseline;
+  gap: 6px;
 }
 
-.timelineDivider::before,
-.timelineDivider::after {
-  content: '';
-  flex: 1 1 20px;
-  height: 1px;
-  background: color-mix(in srgb, var(--border) 72%, transparent);
+.timelineDivider > svg {
+  align-self: flex-start;
+  flex: none;
+  margin-block-start: 0.2em;
 }
 
-/* Dim the hairlines only — an opacity on the divider itself drops the pending
-   label under WCAG AA contrast on the light theme. */
-.timelineDividerPending::before,
-.timelineDividerPending::after {
-  opacity: 0.78;
+.timelineDividerGroup[data-pending] {
+  color: var(--foreground);
 }
 
-.timelineDividerLabel {
-  flex: 0 1 auto;
+.timelineDetails {
   min-width: 0;
-  text-align: center;
-  overflow-wrap: anywhere;
+  text-align: start;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
 .timelineDividerWarning {
-  max-width: 100%;
-  color: var(--muted-foreground);
-  font-size: var(--web-shell-text-xs, 12px);
-  line-height: 1.4;
-  text-align: center;
-  overflow-wrap: anywhere;
+  color: var(--foreground);
+}
+
+.timelineDivider[data-has-icon] + .timelineDividerWarning {
+  margin-inline-start: 20px;
 }

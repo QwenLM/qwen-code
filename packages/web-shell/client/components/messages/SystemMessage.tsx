@@ -1,10 +1,15 @@
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import { useSubagentDetails } from '../../subagentDetailsContext';
 import { parseBackgroundTurn } from '../../utils/background-turn';
+import { compactModelLabel } from '../../utils/modelDisplay';
+import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import { memo, useCallback, useState } from 'react';
 import {
+  ArrowRightLeftIcon,
   CheckIcon,
   ChevronRightIcon,
+  Minimize2Icon,
+  SlidersHorizontalIcon,
   CircleCheckIcon,
   CircleMinusIcon,
   CircleXIcon,
@@ -203,17 +208,31 @@ function buildModelChangeDivider(
     change.previousModelId,
     change.previousModelLabel,
   );
-  const hasFrom = Boolean(from && from !== to);
-  const label = change.pending
-    ? hasFrom
-      ? t('timelineDivider.modelPendingTransition', { from: from!, to })
-      : t('timelineDivider.modelPending', { to })
-    : hasFrom
-      ? t('timelineDivider.modelTransition', { from: from!, to })
-      : t('timelineDivider.model', { to });
+  const format = (to: string, from?: string) =>
+    from && from !== to
+      ? t(
+          change.pending
+            ? 'timelineDivider.modelPendingTransition'
+            : 'timelineDivider.modelTransition',
+          { from, to },
+        )
+      : t(
+          change.pending
+            ? 'timelineDivider.modelPending'
+            : 'timelineDivider.model',
+          { to },
+        );
+  const title = format(to, from);
+  const shortFrom = from && compactModelLabel(from);
+  const shortTo = compactModelLabel(to);
+  const label =
+    from && from !== to && shortFrom === shortTo
+      ? title
+      : format(shortTo, shortFrom);
   return {
     kind: 'model',
     label,
+    title: title !== label ? title : undefined,
     ...(change.pending ? { pending: true } : {}),
   };
 }
@@ -288,6 +307,7 @@ export const SystemMessage = memo(function SystemMessage({
   onInsertPrompt,
 }: SystemMessageProps) {
   const { language, t } = useI18n();
+  const interactive = useTranscriptRenderMode() === 'interactive';
   if (
     variant === 'error' &&
     data &&
@@ -309,6 +329,7 @@ export const SystemMessage = memo(function SystemMessage({
   const openSession = subagentDetails?.onOpenSession;
   const [copied, flashCopied] = useCopiedFlash();
   const [taskExpanded, setTaskExpanded] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const handleCopy = useCallback(() => {
     void writeClipboardText(content)
       .then(() => {
@@ -321,6 +342,7 @@ export const SystemMessage = memo(function SystemMessage({
     const recordData = data as
       | {
           durationMs?: unknown;
+          startedBy?: unknown;
           backgroundTask?: {
             status?: string;
             description?: string;
@@ -338,11 +360,13 @@ export const SystemMessage = memo(function SystemMessage({
       typeof backgroundTask?.commandLabel === 'string'
         ? backgroundTask.commandLabel.trim()
         : '';
+    const startedByKey = `managed.startedBy.${recordData?.startedBy}`;
+    const startedByLabel = t(startedByKey);
     const displayLabel =
       turn?.label ??
       (rawDescription || rawCommandLabel || undefined) ??
       turn?.kind ??
-      content;
+      (startedByLabel === startedByKey ? content : startedByLabel);
     const detailsTurn =
       turn && !turn.label && displayLabel !== turn.kind
         ? { ...turn, label: displayLabel }
@@ -659,24 +683,47 @@ export const SystemMessage = memo(function SystemMessage({
             : undefined
       : undefined;
   if (timelineDivider) {
+    const { kind, title, label, pending } = timelineDivider;
+    const hasIcon = typeof __QWEN_HTML_EXPORT__ === 'undefined' && interactive;
     return (
       <div
         className={styles.timelineDividerGroup}
         role="status"
-        data-timeline-divider={timelineDivider.kind}
-        {...(timelineDivider.pending ? { 'data-pending': 'true' } : {})}
+        data-timeline-divider={kind}
+        data-pending={pending || undefined}
       >
         <div
-          className={`${styles.timelineDivider} ${
-            timelineDivider.pending ? styles.timelineDividerPending : ''
-          }`}
+          className={styles.timelineDivider}
+          data-has-icon={hasIcon ? '' : undefined}
         >
-          <span
-            className={styles.timelineDividerLabel}
-            title={timelineDivider.title}
-          >
-            {timelineDivider.label}
-          </span>
+          {/* Tested inline so document export drops the interactive-only icons. */}
+          {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+            interactive &&
+            (kind === 'compaction' ? (
+              <Minimize2Icon size={14} aria-hidden="true" />
+            ) : kind === 'model' ? (
+              <ArrowRightLeftIcon size={14} aria-hidden="true" />
+            ) : (
+              <SlidersHorizontalIcon size={14} aria-hidden="true" />
+            ))}
+          {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+          interactive &&
+          title ? (
+            <button
+              type="button"
+              className={styles.timelineDetails}
+              title={title}
+              aria-description={showDetails ? undefined : title}
+              aria-expanded={showDetails}
+              onClick={() => setShowDetails((shown) => !shown)}
+            >
+              {showDetails ? title : label}
+            </button>
+          ) : (
+            <span title={title}>
+              {kind === 'model' ? (title ?? label) : label}
+            </span>
+          )}
         </div>
         {timelineDivider.warning && (
           <div className={styles.timelineDividerWarning}>

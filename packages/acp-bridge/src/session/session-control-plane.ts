@@ -2686,7 +2686,10 @@ const WORKFLOW_ACTIONS_STARTING_WORK: ReadonlySet<string> = new Set([
   'retry',
   'rerun',
   'run-saved',
+  'preview-run',
+  'save-run',
   'run-saved-with-budget',
+  'save-copy',
   'run-script',
 ]);
 
@@ -15917,7 +15920,13 @@ export function createSessionControlPlane(
     ) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
-      resolveTrustedClientId(entry, context?.clientId);
+      const clientId = resolveTrustedClientId(entry, context?.clientId);
+      if ((action === 'preview-run' || action === 'save-run') && !clientId) {
+        throw RequestError.invalidParams(
+          { errorKind: 'client_id_required' },
+          'A session-bound client id is required',
+        );
+      }
 
       const budgetError = workflowBudgetError(action, input?.budget);
       if (budgetError) {
@@ -15945,6 +15954,7 @@ export function createSessionControlPlane(
             // Forwarded only when present, so a control action's request body
             // stays byte-identical to what it was before start input existed.
             ...(input?.args !== undefined ? { args: input.args } : {}),
+            ...(input?.capture !== undefined ? { capture: input.capture } : {}),
             ...(input?.budget !== undefined ? { budget: input.budget } : {}),
             ...(input?.sourceRef !== undefined
               ? { sourceRef: input.sourceRef }
