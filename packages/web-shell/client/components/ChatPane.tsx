@@ -3232,6 +3232,7 @@ export function ChatPane({
                                       .catch(() => undefined);
                                   }
                             }
+                            cancelHint={!readOnly}
                             onCancel={
                               readOnly
                                 ? undefined
