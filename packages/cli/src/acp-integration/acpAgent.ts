@@ -10557,6 +10557,16 @@ class QwenAgent implements Agent {
   ): Promise<SessionSupportedCommandsResult> {
     const session = this.sessionOrThrow(sessionId);
     const config = session.getConfig();
+    // Standby sessions defer skill watchers until the first turn settles.
+    if (
+      this.standbyOnlyLightweightBootstrap &&
+      !this.standbyWatcherLifecycle?.hasFirstTurnSettled()
+    ) {
+      await config.getSkillManager()?.refreshCache({
+        reuseDiscovery: true,
+        preserveActivations: true,
+      });
+    }
     const { availableCommands, availableSkills } =
       await session.buildAvailableCommandsSnapshot();
     const workflowsEnabled = this.canUseWorkflowControls(config);

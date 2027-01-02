@@ -99,7 +99,9 @@ describe('deferred config watchers & setTools dedup', () => {
   it('SkillManager.armWatchersIfCached arms watchers and reconciles with reuseDiscovery once', async () => {
     const skillsDir = path.join(tmpDir, '.qwen', 'skills');
     fs.mkdirSync(skillsDir, { recursive: true });
-    const acquireWatcher = vi.fn(() => ({ release: vi.fn() }));
+    const acquireWatcher = vi.fn((_path: string, _onChange: () => void) => ({
+      release: vi.fn(),
+    }));
     const configShim = {
       isSafeMode: () => false,
       getBareMode: () => false,
@@ -111,8 +113,12 @@ describe('deferred config watchers & setTools dedup', () => {
     } as unknown as Config;
 
     const manager = new SkillManager(configShim, acquireWatcher);
+    const listener = vi.fn();
+    manager.addChangeListener(listener);
+    const fromWatcher = expect.objectContaining({ fromWatcher: true });
     await manager.refreshCache();
     expect(acquireWatcher).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalledWith(fromWatcher);
 
     const refreshSpy = vi.spyOn(manager, 'refreshCache');
     await manager.armWatchersIfCached();
@@ -120,13 +126,19 @@ describe('deferred config watchers & setTools dedup', () => {
     expect(refreshSpy).toHaveBeenCalledWith({
       reuseDiscovery: true,
       preserveActivations: true,
+      fromWatcher: true,
     });
+    expect(listener).toHaveBeenLastCalledWith(fromWatcher);
     expect(acquireWatcher).toHaveBeenCalled();
 
     const callCount = acquireWatcher.mock.calls.length;
     await manager.armWatchersIfCached();
     expect(acquireWatcher).toHaveBeenCalledTimes(callCount);
     expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    listener.mockClear();
+    acquireWatcher.mock.calls[0][1]();
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledWith(fromWatcher));
     manager.stopWatching();
   });
 

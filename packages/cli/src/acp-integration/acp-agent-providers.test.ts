@@ -42,7 +42,10 @@ import { SettingsWatcher } from '../config/settingsWatcher.js';
 import { ndJsonStream } from '@qwen-code/acp-bridge/ndJsonStream';
 import { AcpWorkspaceSessionCache } from './workspace/workspace-session-cache.js';
 import { createLoadedSettingsAdapter } from '@qwen-code/serve/support/config/loadedSettingsAdapter.js';
-import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import {
+  SERVE_CONTROL_EXT_METHODS,
+  SERVE_STATUS_EXT_METHODS,
+} from '@qwen-code/acp-bridge/status';
 
 describe('QwenAgent MCP SSE/HTTP support', () => {
   it('qwen/providers extension methods list and connect model providers', async () => {
@@ -1713,6 +1716,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             prompt: ReturnType<typeof vi.fn>;
             getConfig: () => Config;
             collectActiveWorkHolds: () => unknown[];
+            buildAvailableCommandsSnapshot: ReturnType<typeof vi.fn>;
           }
         >;
         prompt: (p: {
@@ -1740,12 +1744,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect(onFirstTurn).not.toHaveBeenCalled();
       expect(fns).toHaveLength(0);
 
+      const refreshCache = vi.fn();
       const armWatchersIfCached = vi.fn().mockResolvedValue(undefined);
       const enableFileWatching = vi.fn().mockResolvedValue(undefined);
       const sessionCfg = {
         ...mockConfig,
         isShutdownRequested: () => false,
-        getSkillManager: () => ({ armWatchersIfCached }),
+        getSkillManager: () => ({ armWatchersIfCached, refreshCache }),
+        getSessionId: () => 'turn-1-session',
+        isWorkflowsEnabled: () => false,
         getHookSystem: () => ({ enableFileWatching }),
         consumeDeferredBackgroundScans: () => false,
       } as unknown as Config;
@@ -1753,13 +1760,28 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         prompt: vi.fn().mockResolvedValue({ stopReason: 'end_turn' }),
         getConfig: () => sessionCfg,
         collectActiveWorkHolds: () => [],
+        buildAvailableCommandsSnapshot: vi
+          .fn()
+          .mockResolvedValue({ availableCommands: [] }),
       });
+      const readCommands = () =>
+        agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionSupportedCommands, {
+          sessionId: 'turn-1-session',
+        });
+      await readCommands();
+      expect(refreshCache).toHaveBeenCalledWith({
+        reuseDiscovery: true,
+        preserveActivations: true,
+      });
+      expect(armWatchersIfCached).not.toHaveBeenCalled();
       await agent.prompt({
         sessionId: 'turn-1-session',
         prompt: [{ type: 'text', text: 'hi' }],
       });
       await vi.waitFor(() => expect(onFirstTurn).toHaveBeenCalledTimes(1));
       expect(armWatchersIfCached).toHaveBeenCalledTimes(1);
+      await readCommands();
+      expect(refreshCache).toHaveBeenCalledTimes(1);
       expect(enableFileWatching).toHaveBeenCalledTimes(1);
       // Deferred watcher startup reconciles Turn-1 disk settings edits once.
       expect(reload.mock.calls).toEqual([[true]]);
