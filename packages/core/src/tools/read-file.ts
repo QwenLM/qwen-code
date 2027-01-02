@@ -18,8 +18,9 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import {
   codeModeFields,
-  getCurrentToolCallSource,
-} from '../code-mode/tool-call-runtime.js';
+  wantsCodeModeFields,
+} from '../utils/tool-call-source.js';
+import { CODE_MODE_MAX_OUTPUT_CHARS } from '../code-mode/protocol.js';
 import type { ReadFileMediaLimits } from '../utils/inline-media.js';
 import { ToolErrorType } from './tool-error.js';
 
@@ -223,8 +224,8 @@ class ReadFileToolInvocation extends BaseToolInvocation<
     // per-read freshness `<system-reminder>` that must be re-emitted
     // on every read.
     const cacheEnabled = !this.config.getFileReadCacheDisabled();
-    const nestedRead = getCurrentToolCallSource()?.kind === 'code_mode';
-    const useFastPath = cacheEnabled && !isAutoMem && !nestedRead;
+    const needsPageFields = wantsCodeModeFields();
+    const useFastPath = cacheEnabled && !isAutoMem && !needsPageFields;
     const cache = this.config.getFileReadCache();
     // A request-level "full" Read asks for the whole file: no offset,
     // no limit, no PDF page range. The cache entry is only marked as
@@ -295,6 +296,10 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         signal,
         mediaLimits: this.mediaLimits,
         readSource: source,
+        // Leave room for the range header and serialized pagination fields.
+        codeModeTextBudget: needsPageFields
+          ? CODE_MODE_MAX_OUTPUT_CHARS - 512
+          : undefined,
       },
     );
     signal.throwIfAborted();
@@ -384,10 +389,11 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       });
       this.recordedStats = recordStats;
       // Reading into a program does not prove the full text reached history.
-      if (nestedRead) cache.markReadEvictedFromHistory(recordStats);
+      if (needsPageFields) cache.markReadEvictedFromHistory(recordStats);
     }
 
     let llmContent: PartListUnion;
+    let displayPrefixLength = 0;
     if (
       result.isTruncated &&
       result.linesShown &&
@@ -397,7 +403,9 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       const total = result.originalLineCount!;
       const totalLabel =
         result.originalLineCountExact === false ? `at least ${total}` : total;
-      llmContent = `Showing lines ${start}-${end} of ${totalLabel} total lines.\n\n---\n\n${result.llmContent}`;
+      const displayHeader = `Showing lines ${start}-${end} of ${totalLabel} total lines.\n\n---\n\n`;
+      displayPrefixLength = displayHeader.length;
+      llmContent = displayHeader + result.llmContent;
     } else if (result.emptyTextRange) {
       llmContent = result.returnDisplay;
     } else {
@@ -439,6 +447,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         const memStat = stats ?? (await fs.stat(contentPath));
         const note = memoryFreshnessNote(memStat.mtimeMs);
         if (note) {
+          displayPrefixLength += note.length;
           llmContent = note + llmContent;
         }
       } catch {
@@ -509,6 +518,9 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         codeModeFields(() => {
           const [startLine, endLine] = result.linesShown ?? [1, totalLines];
           return {
+            ...(result.codeModeData &&
+              'fields' in result.codeModeData &&
+              result.codeModeData.fields),
             ...((result.linesShown !== undefined || !result.isTruncated) &&
               startLine <= endLine &&
               startLine <= totalLines && {
@@ -522,7 +534,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
             }),
             truncated: result.isTruncated === true,
           };
-        })),
+        }, displayPrefixLength)),
     };
   }
 
@@ -774,7 +786,7 @@ export class ReadFileTool extends BaseDeclarativeTool<
 > {
   static readonly Name: string = ToolNames.READ_FILE;
   override readonly codeModeResultSignature =
-    'startLine?: number; endLine?: number; totalLines?: number; totalLinesExact?: boolean; nextOffset?: number; firstPage?: number; lastPage?: number; totalPages?: number; nextPage?: number; morePages?: "known" | "possible"; cells?: Array<{id: string; type: string}>; resourceId?: string; truncated?: boolean';
+    'rawText?: string; lastLineIncomplete?: boolean; startLine?: number; endLine?: number; totalLines?: number; totalLinesExact?: boolean; nextOffset?: number; firstPage?: number; lastPage?: number; totalPages?: number; nextPage?: number; morePages?: "known" | "possible"; cells?: Array<{id: string; type: string}>; resourceId?: string; truncated?: boolean';
 
   // Self-managed: ReadFile controls its own size via line-based paging
   // (offset/limit, default truncateToolOutputLines setting), so it is exempt from the scheduler's
@@ -802,12 +814,12 @@ export class ReadFileTool extends BaseDeclarativeTool<
           },
           offset: {
             description:
-              "Optional: For text files, the 0-based line number to start reading from. Requires 'limit' to be set. Use for paginating through large files. Omit or set to null for Jupyter notebooks (.ipynb); null is treated as omitted.",
+              "Optional: For text files, the 0-based line number to start reading from. If 'limit' is omitted, the configured default line limit applies. Use for paginating through large files. Omit or set to null for Jupyter notebooks (.ipynb); null is treated as omitted.",
             type: ['integer', 'null'],
           },
           limit: {
             description:
-              "Optional: For text files, maximum number of lines to read. Use with 'offset' to paginate through large files. If omitted, reads the entire file (if feasible, up to a default limit). Omit or set to null for Jupyter notebooks (.ipynb); null is treated as omitted.",
+              "Optional: For text files, maximum number of lines to read. Use with 'offset' to paginate through large files. If omitted, uses the configured line limit (default 1000). Omit or set to null for Jupyter notebooks (.ipynb); null is treated as omitted.",
             type: ['integer', 'null'],
           },
           pages: {

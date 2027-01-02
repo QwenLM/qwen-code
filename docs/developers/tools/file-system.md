@@ -33,8 +33,8 @@ Qwen Code provides a comprehensive suite of tools for interacting with the local
 - **File:** `read-file.ts`
 - **Parameters:**
   - `file_path` (string, required): The absolute path to the file to read.
-  - `offset` (number, optional): For text files, the 0-based line number to start reading from. Requires `limit` to be set.
-  - `limit` (number, optional): For text files, the maximum number of lines to read. If omitted, reads a default maximum (e.g., 2000 lines) or the entire file if feasible.
+  - `offset` (number, optional): For text files, the 0-based line number to start reading from. If `limit` is omitted, the configured default line limit applies.
+  - `limit` (number, optional): For text files, the maximum number of lines to read. If omitted, the configured line limit applies (default 1,000 lines).
   - `pages` (string, optional): For PDFs, a 1-indexed page or closed page range such as `"3"` or `"20-25"`. A request may contain at most 20 pages.
 - **Behavior:**
   - For text files: Returns the content. If `offset` and `limit` are used, returns only that slice of lines. Indicates if content was truncated due to line limits or line length limits.

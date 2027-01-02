@@ -10,6 +10,7 @@ import { AnthropicContentConverter } from '../core/anthropicContentGenerator/con
 import { convertLlmToolsToOpenAI } from '../core/openaiContentGenerator/converter.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { MockTool } from '../test-utils/mock-tool.js';
+import { ReadFileTool } from '../tools/read-file.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import {
   buildExecDescription,
@@ -259,6 +260,10 @@ describe('CodeModeOnly exposure', () => {
           binding.codeModeResultSignature ??
           'Promise<CodeModeToolResult>;',
       );
+      if (binding.name === 'read_file') {
+        expect(signature).toContain('rawText?: string');
+        expect(signature).toContain('lastLineIncomplete?: boolean');
+      }
       expect(declared).not.toContain(binding.name);
     }
     expect(bindings.some((binding) => binding.deferred)).toBe(true);
@@ -477,18 +482,18 @@ describe('CodeModeOnly exposure', () => {
   });
 
   it('describes persistence only for the main session', () => {
-    const registry = registryWith(['exec', 'read_file'], {
-      toolMode: 'repl',
-    });
-    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
-      'session-persistent',
+    const config = makeFakeConfig({ toolMode: 'repl' });
+    const registry = new ToolRegistry(config);
+    registry.registerTool(new MockTool({ name: 'exec' }));
+    registry.registerTool(new ReadFileTool(config));
+    const description = registry.getFunctionDeclarations()[0]?.description;
+    expect(description).toContain('session-persistent');
+    expect(description).toContain('var result = await load()');
+    expect(description).toContain('file.rawText === undefined');
+    expect(description).toContain(
+      'file.lastLineIncomplete && file.nextOffset === undefined',
     );
-    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
-      'var result = await load()',
-    );
-    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
-      'var rows = JSON.parse',
-    );
+    expect(description).not.toContain('file.truncated');
     expect(
       registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
     ).not.toContain('var result = await load()');
@@ -499,6 +504,120 @@ describe('CodeModeOnly exposure', () => {
     expect(
       registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
     ).toContain('fresh isolated');
+  });
+
+  const rawSignature = 'rawText?: string; truncated?: boolean';
+
+  it('omits the paging example when a different tool binds as tools.read_file', () => {
+    const other = Object.assign(new MockTool({ name: 'read-file' }), {
+      codeModeResultSignature: rawSignature,
+    });
+    const bindings = planCodeModeBindings(
+      [other, new MockTool({ name: 'read_file' })],
+      () => false,
+    );
+    const description = buildExecDescription(bindings, true);
+    expect(description).toMatch(/tools\.read_file\(args:.*rawText\?: string/);
+    expect(description).not.toContain('file.rawText');
+  });
+
+  it('omits the paging example when the reader has a different JavaScript name', () => {
+    const bindings = plan('read_file');
+    bindings.bindings[0].codeModeResultSignature = rawSignature;
+    bindings.bindings[0].jsName = 'other_reader';
+    expect(buildExecDescription(bindings, true)).not.toContain('file.rawText');
+  });
+
+  it.each([
+    {
+      override: { codeModeOutputSchema: { type: 'string' } },
+      field: 'structuredContent?: string',
+    },
+    {
+      override: { codeModeResultKind: 'paths' as const },
+      field: 'paths: string[]',
+    },
+  ])(
+    'omits the paging example when $field overrides the raw signature',
+    ({ override, field }) => {
+      const tool = Object.assign(new MockTool({ name: 'read_file' }), {
+        codeModeResultSignature: rawSignature,
+        ...override,
+      });
+      const bindings = planCodeModeBindings([tool], () => false);
+      const description = buildExecDescription(bindings, true);
+      expect(description).toContain(field);
+      expect(description).not.toContain('file.rawText');
+    },
+  );
+
+  it.each([undefined, 'startLine?: number', 'rawTextLength?: number'])(
+    'omits the paging example without a rawText field (%s)',
+    (signature) => {
+      const bindings = plan('read_file');
+      bindings.bindings[0].codeModeResultSignature = signature;
+      expect(buildExecDescription(bindings, true)).not.toContain(
+        'file.rawText',
+      );
+    },
+  );
+
+  function readFileExample() {
+    const description = buildExecDescription(
+      planCodeModeBindings([new ReadFileTool(makeFakeConfig({}))], () => false),
+      true,
+    );
+    const cell = description.match(
+      /For example, in one cell use\s+(.*?)\s+In a later cell use /s,
+    )?.[1];
+    if (!cell) throw new Error('Missing REPL example');
+    return cell;
+  }
+
+  it('parses all pages in the REPL example even when the final page is marked truncated', async () => {
+    const pages = [
+      { rawText: '[', nextOffset: 1 },
+      { rawText: '1,', lastLineIncomplete: true, nextOffset: 2 },
+      { rawText: '2]', nextOffset: 3 },
+      { rawText: '' },
+    ];
+    const offsets: unknown[] = [];
+    const session = new CodeModeSession();
+    try {
+      const result = await runWith(
+        readFileExample(),
+        plan('read_file'),
+        async (name, args) => {
+          offsets.push(args['offset'] ?? 0);
+          const page = pages.shift();
+          if (!page) throw new Error('Unexpected extra read');
+          return {
+            ...success('id', name, 'Showing lines'),
+            truncated: true,
+            ...page,
+          };
+        },
+        { session },
+      );
+      expect(offsets).toEqual([0, 1, 2, 3]);
+      expect(result.output).toBe('2');
+      expect((await run('text(rows[1])', { session })).output).toBe('2');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it.each([
+    { rawText: undefined },
+    { rawText: '[]', lastLineIncomplete: true },
+  ])('stops the REPL example on an unreadable page %j', async (page) => {
+    await expect(
+      runWith(readFileExample(), plan('read_file'), async (name) => ({
+        ...success('id', name, '[]'),
+        ...page,
+        truncated: true,
+      })),
+    ).rejects.toThrow(/complete JSON/);
   });
 
   it('narrows nested tools for filtered subagent declarations', () => {
