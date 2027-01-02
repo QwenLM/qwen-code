@@ -47,6 +47,8 @@ export type HostedMonitorWakeState = 'idle' | 'busy' | 'blocked';
  * A durable-resource read that faulted after the Store's own retry: the
  * committed input is still owed, so the pump retries the read on its
  * cadence instead of parking the resident Session as terminally broken.
+ * A Store verdict that the resource itself is missing or unreadable rides
+ * here too until `isLostWakeInput` classifies it as terminal.
  */
 export class MonitorWakeTransientReadError extends Error {}
 

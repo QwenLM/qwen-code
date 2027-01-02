@@ -22,6 +22,7 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
     `Open upstream session: ${v?.['name'] ?? ''}`,
   'chatHeader.chooseStackUpstream': 'Choose an upstream session',
   'sidebar.stackSync.retarget': 'Upstream merged',
+  'sidebar.stackSync.retargetTo': (v) => `Retarget to ${v?.['branch'] ?? ''}`,
   'sidebar.stackSync.stale': 'Base differs',
   'sidebar.stackSync.blocked': 'Upstream blocked',
   'sidebar.stackSync.action': 'Sync with upstream',
@@ -40,6 +41,8 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': 'Sync request sent',
   'sidebar.stackSync.failed': (v) => `Send failed: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'not accepted; retry in a moment',
+  'sidebar.stackSync.queueBlocked':
+    'This session cannot queue messages while a submit hook is active.',
   'sidebar.stackSync.deliveryUncertain':
     'Delivery could not be confirmed; check the session before retrying.',
   'sidebar.stackSync.close': 'Close',
@@ -124,6 +127,7 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
     `アップストリームセッションを開く: ${v?.['name'] ?? ''}`,
   'chatHeader.chooseStackUpstream': 'アップストリームセッションを選択',
   'sidebar.stackSync.retarget': 'アップストリームにマージ済み',
+  'sidebar.stackSync.retargetTo': (v) => `対象を ${v?.['branch'] ?? ''} に変更`,
   'sidebar.stackSync.stale': 'ベースが異なる',
   'sidebar.stackSync.blocked': 'アップストリームがブロック中',
   'sidebar.stackSync.action': 'アップストリームと同期',
@@ -144,6 +148,8 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
     `送信に失敗しました: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused':
     '受理されませんでした。しばらくしてから再試行してください',
+  'sidebar.stackSync.queueBlocked':
+    '送信フックが有効なため、このセッションではメッセージをキューに追加できません。',
   'sidebar.stackSync.deliveryUncertain':
     '配信を確認できませんでした。再試行する前にセッションを確認してください。',
   'sidebar.stackSync.close': '閉じる',
@@ -228,6 +234,8 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'chatHeader.openStackUpstream': (v) => `打开上游会话：${v?.['name'] ?? ''}`,
   'chatHeader.chooseStackUpstream': '选择上游会话',
   'sidebar.stackSync.retarget': '上游已合入',
+  'sidebar.stackSync.retargetTo': (v) =>
+    `将目标分支改为 ${v?.['branch'] ?? ''}`,
   'sidebar.stackSync.stale': '基线不同',
   'sidebar.stackSync.blocked': '上游阻塞',
   'sidebar.stackSync.action': '同步上游',
@@ -246,6 +254,8 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': '同步请求已发送',
   'sidebar.stackSync.failed': (v) => `发送失败：${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': '未被接受，请稍后重试',
+  'sidebar.stackSync.queueBlocked':
+    '此会话的提交钩子处于启用状态，无法将消息加入队列。',
   'sidebar.stackSync.deliveryUncertain':
     '无法确认是否已发送，请先检查会话再重试。',
   'sidebar.stackSync.close': '关闭',
@@ -328,6 +338,7 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'chatHeader.openStackUpstream': (v) => `開啟上游會話：${v?.['name'] ?? ''}`,
   'chatHeader.chooseStackUpstream': '選擇上游會話',
   'sidebar.stackSync.retarget': '上游已合併',
+  'sidebar.stackSync.retargetTo': (v) => `改以 ${v?.['branch'] ?? ''} 為目標`,
   'sidebar.stackSync.stale': '基線不同',
   'sidebar.stackSync.blocked': '上游阻塞',
   'sidebar.stackSync.action': '同步上游',
@@ -346,6 +357,8 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': '同步請求已傳送',
   'sidebar.stackSync.failed': (v) => `傳送失敗：${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': '未被接受，請稍後重試',
+  'sidebar.stackSync.queueBlocked':
+    '此工作階段的提交鉤子啟用中，無法將訊息加入佇列。',
   'sidebar.stackSync.deliveryUncertain':
     '無法確認是否已傳送，請先檢查工作階段再重試。',
   'sidebar.stackSync.close': '關閉',
@@ -431,6 +444,8 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
     `Открыть вышестоящую сессию: ${v?.['name'] ?? ''}`,
   'chatHeader.chooseStackUpstream': 'Выбрать вышестоящую сессию',
   'sidebar.stackSync.retarget': 'Верхний PR слит',
+  'sidebar.stackSync.retargetTo': (v) =>
+    `Сменить базу на ${v?.['branch'] ?? ''}`,
   'sidebar.stackSync.stale': 'База отличается',
   'sidebar.stackSync.blocked': 'Верхний заблокирован',
   'sidebar.stackSync.action': 'Синхронизировать с верхним',
@@ -449,6 +464,8 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': 'Запрос отправлен',
   'sidebar.stackSync.failed': (v) => `Ошибка отправки: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'не принято; повторите через мгновение',
+  'sidebar.stackSync.queueBlocked':
+    'В этом сеансе нельзя поставить сообщение в очередь, пока активен хук отправки.',
   'sidebar.stackSync.deliveryUncertain':
     'Не удалось подтвердить доставку; проверьте сессию перед повтором.',
   'sidebar.stackSync.close': 'Закрыть',
@@ -536,6 +553,8 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
     `فتح جلسة الأساس: ${v?.['name'] ?? ''}`,
   'chatHeader.chooseStackUpstream': 'اختيار جلسة الأساس',
   'sidebar.stackSync.retarget': 'تم دمج المنبع',
+  'sidebar.stackSync.retargetTo': (v) =>
+    `تغيير الهدف إلى ${v?.['branch'] ?? ''}`,
   'sidebar.stackSync.stale': 'القاعدة مختلفة',
   'sidebar.stackSync.blocked': 'المنبع محظور',
   'sidebar.stackSync.action': 'المزامنة مع المنبع',
@@ -554,6 +573,8 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.stackSync.sent': 'تم إرسال طلب المزامنة',
   'sidebar.stackSync.failed': (v) => `فشل الإرسال: ${v?.['error'] ?? ''}`,
   'sidebar.stackSync.refused': 'غير مقبول؛ أعد المحاولة بعد قليل',
+  'sidebar.stackSync.queueBlocked':
+    'لا يمكن لهذه الجلسة وضع الرسائل في قائمة الانتظار أثناء تفعيل خطاف الإرسال.',
   'sidebar.stackSync.deliveryUncertain':
     'تعذر تأكيد التسليم؛ تحقق من الجلسة قبل إعادة المحاولة.',
   'sidebar.stackSync.close': 'إغلاق',

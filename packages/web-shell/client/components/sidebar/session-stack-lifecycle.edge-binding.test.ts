@@ -1757,7 +1757,7 @@ describe('explicit PR dependency', () => {
     expect(deriveSessionStacks([upstream, target]).size).toBe(0);
   });
 
-  it('prefers an open sibling over a merged sibling regardless of binding order', () => {
+  it('requires an exact PR dependency to sync a reused branch in either binding order', () => {
     const mergedPr = pr(40, {
       source: 'create',
       state: 'merged',
@@ -1787,7 +1787,16 @@ describe('explicit PR dependency', () => {
           }),
         ],
       });
-      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(deriveStackLifecycle([upstream], target)?.state).toBe('unknown');
+      const lifecycle = deriveStackLifecycle([upstream], {
+        ...target,
+        prs: [
+          {
+            ...target.prs![0]!,
+            dependsOnPrs: [{ number: openPr.number, url: openPr.url }],
+          },
+        ],
+      });
       expect(lifecycle?.upstreamPr).toBe(openPr);
       expect(lifecycle?.state).toBe('upstream-updated-stale');
     }
