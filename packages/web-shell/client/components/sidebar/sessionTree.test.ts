@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   buildSessionTree,
@@ -184,6 +184,266 @@ describe('buildSessionTree', () => {
     });
   });
 
+  it('reveals the rest of the active children before ordinary siblings', () => {
+    const sessions = [
+      session('p'),
+      ...Array.from({ length: 95 }, (_, i) => session(`idle-${i}`, 'p')),
+      ...Array.from({ length: 7 }, (_, i) =>
+        session(`live-${i}`, 'p', {
+          hasActivePrompt: true,
+          needsContinuation: true,
+        }),
+      ),
+      session('resume', 'p', { needsContinuation: true }),
+    ];
+    const preview = (count: number) =>
+      buildSessionTree(sessions, {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        childVisibleCounts: new Map([['p', count]]),
+      });
+    const first = preview(5);
+    expect(first[0]).toMatchObject({
+      childCount: 103,
+      childStatus: 'continuation',
+      childStatusCount: 1,
+    });
+    expect(ids(first)).toEqual([
+      'p:0',
+      'live-0:1',
+      'live-1:1',
+      'live-2:1',
+      'live-3:1',
+      'resume:1',
+    ]);
+    expect(first.at(-1)?.disclosure).toMatchObject({
+      hidden: 98,
+      nextBatch: 3,
+      status: 'running',
+      count: 3,
+    });
+    const attention = preview(8);
+    expect(
+      attention
+        .slice(1)
+        .every(({ session }) => !session.sessionId.startsWith('idle-')),
+    ).toBe(true);
+    expect(attention.at(-1)?.disclosure).toMatchObject({
+      hidden: 95,
+      nextBatch: 10,
+      status: null,
+    });
+    expect(preview(18)).toHaveLength(19);
+  });
+
+  it('uses incremental child counts without changing sibling order', () => {
+    const sessions = [
+      session('p'),
+      ...Array.from({ length: 20 }, (_, i) => session(`c-${i}`, 'p')),
+    ];
+    const rows = buildSessionTree(sessions, {
+      expandedParentIds: new Set(['p']),
+      childLimit: 5,
+      childVisibleCounts: new Map([['p', 15]]),
+    });
+    expect(ids(rows)).toEqual([
+      'p:0',
+      ...Array.from({ length: 15 }, (_, i) => `c-${i}:1`),
+    ]);
+    expect(rows.at(-1)?.disclosure).toMatchObject({
+      hidden: 5,
+      visibleCount: 15,
+      nextBatch: 5,
+      canCollapse: true,
+    });
+  });
+
+  it('caps hidden attention batches at ten, clamps small counts, and short-circuits full families', () => {
+    const unread = vi.fn(() => false);
+    const sessions = [
+      session('p'),
+      ...Array.from({ length: 20 }, (_, i) =>
+        session(`live-${i}`, 'p', { hasActivePrompt: true }),
+      ),
+      ...Array.from({ length: 12 }, (_, i) => session(`idle-${i}`, 'p')),
+    ];
+    const first = buildSessionTree(sessions, {
+      expandedParentIds: new Set(['p']),
+      childLimit: 5,
+      childVisibleCounts: new Map([['p', 4]]),
+      isSessionUnread: unread,
+    });
+    expect(first).toHaveLength(6);
+    expect(first.at(-1)?.disclosure).toMatchObject({
+      hidden: 27,
+      nextBatch: 10,
+      canCollapse: false,
+      status: 'running',
+      count: 15,
+    });
+    expect(unread.mock.calls.length).toBeLessThanOrEqual(64);
+    const mid = buildSessionTree(sessions, {
+      expandedParentIds: new Set(['p']),
+      childLimit: 5,
+      childVisibleCounts: new Map([['p', 15]]),
+    });
+    expect(mid.at(-1)?.disclosure).toMatchObject({
+      hidden: 17,
+      nextBatch: 5,
+      canCollapse: true,
+      status: 'running',
+      count: 5,
+    });
+    unread.mockClear();
+    const full = buildSessionTree(sessions, {
+      expandedParentIds: new Set(['p']),
+      childLimit: 5,
+      childVisibleCounts: new Map([['p', 32]]),
+      isSessionUnread: unread,
+    });
+    expect(full).toHaveLength(33);
+    expect(full.at(-1)?.disclosure).toMatchObject({
+      parentLabel: 'p',
+      hidden: 0,
+      nextBatch: 0,
+      canCollapse: true,
+      status: null,
+      count: 0,
+    });
+    expect(unread.mock.calls.length).toBeLessThanOrEqual(32);
+  });
+
+  it('finishes hidden continuation rows before ordinary siblings', () => {
+    const sessions = [
+      session('p'),
+      ...Array.from({ length: 5 }, (_, i) =>
+        session(`approval-${i}`, 'p', { isWaitingForPermission: true }),
+      ),
+      ...Array.from({ length: 3 }, (_, i) =>
+        session(`continuation-${i}`, 'p', { needsContinuation: true }),
+      ),
+      ...Array.from({ length: 12 }, (_, i) => session(`idle-${i}`, 'p')),
+    ];
+    const first = buildSessionTree(sessions, {
+      expandedParentIds: new Set(['p']),
+      childLimit: 5,
+    });
+    expect(first).toHaveLength(6);
+    expect(first.at(-1)?.disclosure).toMatchObject({
+      parentLabel: 'p',
+      hidden: 15,
+      visibleCount: 5,
+      nextBatch: 3,
+      canCollapse: false,
+      status: 'continuation',
+      count: 3,
+    });
+    const mid = buildSessionTree(sessions, {
+      expandedParentIds: new Set(['p']),
+      childLimit: 5,
+      childVisibleCounts: new Map([['p', 8]]),
+    });
+    expect(mid).toHaveLength(9);
+    expect(mid.at(-1)?.disclosure).toMatchObject({
+      hidden: 12,
+      visibleCount: 8,
+      nextBatch: 10,
+      canCollapse: true,
+      status: null,
+      count: 0,
+    });
+  });
+
+  it('ranks unread children into the preview and summarizes unread overflow', () => {
+    const isUnread = (child: DaemonSessionSummary) =>
+      child.sessionId.startsWith('unread-');
+    const promoted = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 5 }, (_, i) => session(`idle-${i}`, 'p')),
+        ...Array.from({ length: 3 }, (_, i) => session(`unread-${i}`, 'p')),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        isSessionUnread: isUnread,
+      },
+    );
+    expect(ids(promoted)).toEqual([
+      'p:0',
+      'idle-0:1',
+      'idle-1:1',
+      'unread-0:1',
+      'unread-1:1',
+      'unread-2:1',
+    ]);
+    const overflow = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 8 }, (_, i) => session(`unread-${i}`, 'p')),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        isSessionUnread: isUnread,
+      },
+    );
+    expect(ids(overflow)).toEqual([
+      'p:0',
+      'unread-0:1',
+      'unread-1:1',
+      'unread-2:1',
+      'unread-3:1',
+      'unread-4:1',
+    ]);
+    expect(overflow.at(-1)?.disclosure).toMatchObject({
+      hidden: 3,
+      visibleCount: 5,
+      nextBatch: 3,
+      status: 'unread',
+      count: 3,
+    });
+  });
+
+  it('falls back to the session id prefix for untitled parents', () => {
+    const rows = buildSessionTree(
+      [
+        session('untitled-parent', undefined, { displayName: '   ' }),
+        ...Array.from({ length: 6 }, (_, i) =>
+          session(`c-${i}`, 'untitled-parent'),
+        ),
+      ],
+      { expandedParentIds: new Set(['untitled-parent']), childLimit: 5 },
+    );
+    expect(rows.at(-1)?.disclosure).toMatchObject({
+      parentLabel: 'untitled',
+      hidden: 1,
+    });
+  });
+
+  it('keeps fully revealed families visible when new children arrive', () => {
+    const rows = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 54 }, (_, i) => session(`c-${i}`, 'p')),
+        session('c-new', 'p', { hasActivePrompt: true }),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        childVisibleCounts: new Map([['p', Number.POSITIVE_INFINITY]]),
+      },
+    );
+    expect(rows).toHaveLength(56);
+    expect(rows.filter((row) => row.depth === 1)).toHaveLength(55);
+    expect(rows.at(-1)?.disclosure).toMatchObject({
+      hidden: 0,
+      visibleCount: 55,
+      nextBatch: 0,
+      canCollapse: true,
+    });
+  });
+
   it('keeps all reserved children when touch pins exceed the child limit', () => {
     const rows = buildSessionTree(
       [
@@ -240,15 +500,28 @@ describe('buildSessionTree', () => {
     expect(rows.filter((row) => row.depth === 1)).toHaveLength(5);
   });
 
-  it('summarizes child status with precedence approval > input > error > running > unread > null', () => {
+  it('summarizes child status with precedence approval > input > continuation > error > running > unread > null', () => {
     const unread = (s: DaemonSessionSummary) => s.sessionId === 'unread-child';
     const idleChild = session('idle', 'p');
+    const bgContinuationChild = session('bg-cont', 'p', {
+      needsContinuation: true,
+      backgroundTurn: {
+        turnId: 'bg-turn',
+        taskId: 'bg-task',
+        kind: 'agent',
+        startedAt: 0,
+      },
+    });
     const unreadChild = session('unread-child', 'p');
     const runningChild = session('running', 'p', { hasActivePrompt: true });
     const bgRunningChild = session('bg', 'p', {
       hasRunningBackgroundTasks: true,
     });
     const errorChild = session('err', 'p', { hasTurnError: true });
+    const continuationChild = session('cont', 'p', {
+      needsContinuation: true,
+      hasTurnError: true,
+    });
     const inputChild = session('input', 'p', {
       isWaitingForUserQuestion: true,
     });
@@ -257,7 +530,8 @@ describe('buildSessionTree', () => {
     });
 
     expect(
-      summarizeSessionTreeChildStatus([idleChild], unread).status,
+      summarizeSessionTreeChildStatus([idleChild, bgContinuationChild], unread)
+        .status,
     ).toBeNull();
     expect(
       summarizeSessionTreeChildStatus([idleChild, unreadChild], unread).status,
@@ -275,7 +549,12 @@ describe('buildSessionTree', () => {
         .status,
     ).toBe('error');
     expect(
-      summarizeSessionTreeChildStatus([errorChild, inputChild], unread).status,
+      summarizeSessionTreeChildStatus([errorChild, continuationChild], unread)
+        .status,
+    ).toBe('continuation');
+    expect(
+      summarizeSessionTreeChildStatus([continuationChild, inputChild], unread)
+        .status,
     ).toBe('input');
     expect(
       summarizeSessionTreeChildStatus([inputChild, approvalChild], unread)

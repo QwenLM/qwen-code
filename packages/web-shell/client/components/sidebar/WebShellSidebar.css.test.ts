@@ -505,7 +505,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('30px');
     expect(
       declsOf(
-        ':where(.sessionTreeRow:not(.compactTreeRow)) + .showAllSessions[data-web-shell-child-preview]',
+        ':where(.sessionTreeRow:not(.compactTreeRow)) + .childPreviewActions .showAllSessions[data-web-shell-child-preview]',
       ).get('--more-indent'),
     ).toBe('44px');
     expect(sidebarCss).toMatch(
@@ -549,6 +549,28 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     const more = declsOf('.sidebar.mobileOpen .showAllSessions');
     expect(more.get('width')).toBe('calc(100% - var(--more-indent))');
     expect(more.get('padding')).toBe('8px 0');
+    const previewActions = declsOf('.sidebar.mobileOpen .childPreviewActions');
+    expect(previewActions.get('width')).toBe('100%');
+    expect(previewActions.get('padding-inline-end')).toBe('8px');
+    expect(
+      declsOf(
+        '.sidebar.mobileOpen .childPreviewActions > .showAllSessions:first-child',
+      ).get('flex'),
+    ).toBe('1 1 auto');
+    expect(
+      declsOf(
+        '.sidebar.mobileOpen .childPreviewActions > .showAllSessions + .showAllSessions',
+      ).get('min-width'),
+    ).toBe('var(--sidebar-touch-target)');
+    expect(touchMedia).toMatch(
+      /\.childPreviewActions\s*\{[^}]*width:\s*100%;[^}]*padding-inline-end:\s*8px;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.childPreviewActions\s*>\s*\.showAllSessions:first-child\s*\{[^}]*flex:\s*1 1 auto;[^}]*width:\s*auto;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.childPreviewActions\s*>\s*\.showAllSessions\s*\+\s*\.showAllSessions\s*\{[^}]*min-width:\s*var\(--sidebar-touch-target\);/,
+    );
     expect(more.has('margin')).toBe(false);
     expect(
       declsOf(`${ACTION_SHEET} ${ROW} .sessionMetaSlot`).get(
@@ -579,7 +601,13 @@ describe('WebShellSidebar session row actions stylesheet', () => {
   it('only adds a directional cue to desktop child previews', () => {
     const preview =
       '.sidebar:not([data-action-sheet]) .showAllSessions[data-web-shell-child-preview]';
+    const actions =
+      '.sidebar:not([data-action-sheet]) .childPreviewActions .showAllSessions';
     expect(declsOf(preview).get('min-height')).toBe('24px');
+    expect(declsOf(actions).get('min-height')).toBe('24px');
+    expect(declsOf(actions).get('font-size')).toBe(
+      'var(--web-shell-text-2xs, 11px)',
+    );
     const chevron = declsOf(`${preview}::after`);
     expect(chevron.get('direction')).toBe('ltr');
     expect(chevron.get('transform')).toBe('rotate(45deg)');

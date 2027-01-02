@@ -5,6 +5,7 @@
  */
 
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { SIDEBAR_SESSION_EXPAND_STEP } from '../../constants/sessions';
 import { hasLiveWork } from '../../session-catalog/session-live-work';
 import {
   sortSessionStackSiblings,
@@ -36,7 +37,7 @@ const CHILD_STATUS_RANK: Record<
 
 export interface SessionTreeOptions {
   childLimit?: number;
-  showAllParentIds?: ReadonlySet<string>;
+  childVisibleCounts?: ReadonlyMap<string, number>;
   activeSessionId?: string;
   editingSessionId?: string;
   focusedChildSessionId?: string | null;
@@ -62,7 +63,11 @@ export interface SessionTreeRow {
   session: DaemonSessionSummary;
   disclosure?: {
     parentId: string;
+    parentLabel?: string;
     hidden: number;
+    visibleCount: number;
+    nextBatch: number;
+    canCollapse: boolean;
     status: SessionTreeChildStatus;
     count: number;
   };
@@ -124,8 +129,12 @@ function childStatusOf(
     )
       return 'input';
   }
+  const running = hasLiveWork(child);
+  if (child.needsContinuation && !running && !child.backgroundTurn) {
+    return 'continuation';
+  }
   if (child.hasTurnError) return 'error';
-  if (hasLiveWork(child)) return 'running';
+  if (running) return 'running';
   return isUnread?.(child) ? 'unread' : null;
 }
 
@@ -149,6 +158,7 @@ export function summarizeSessionTreeChildStatus(
 
 function previewChildren(
   parentId: string,
+  parentLabel: string | undefined,
   ordered: readonly DaemonSessionSummary[],
   options: SessionTreeOptions,
 ) {
@@ -161,40 +171,75 @@ function previewChildren(
     isSessionUnread,
   } = options;
   if (!childLimit || ordered.length <= childLimit) return { visible: ordered };
-  if (options.showAllParentIds?.has(parentId)) {
+  const requestedCount = options.childVisibleCounts?.get(parentId);
+  const visibleLimit = Math.max(childLimit, requestedCount ?? childLimit);
+  const isPinned = (child: DaemonSessionSummary) =>
+    child.sessionId === activeSessionId ||
+    child.sessionId === editingSessionId ||
+    child.sessionId === focusedChildSessionId ||
+    child.sessionId === menuAnchorSessionId;
+  if (visibleLimit >= ordered.length) {
+    let pinnedCount = 0;
+    for (const child of ordered) {
+      if (isPinned(child)) pinnedCount += 1;
+    }
+    if (ordered.length <= Math.max(childLimit, pinnedCount)) {
+      return { visible: ordered };
+    }
     return {
       visible: ordered,
-      disclosure: { parentId, hidden: 0, status: null, count: 0 },
+      disclosure: {
+        parentId,
+        ...(parentLabel ? { parentLabel } : {}),
+        hidden: 0,
+        visibleCount: ordered.length,
+        nextBatch: 0,
+        canCollapse: true,
+        status: null,
+        count: 0,
+      },
     };
   }
   const ranked = ordered.map((child) => {
-    const pinned =
-      child.sessionId === activeSessionId ||
-      child.sessionId === editingSessionId ||
-      child.sessionId === focusedChildSessionId ||
-      child.sessionId === menuAnchorSessionId;
+    const pinned = isPinned(child);
     const status = childStatusOf(child, isSessionUnread);
     return {
       child,
+      status,
       rank: pinned ? -1 : status ? CHILD_STATUS_RANK[status] : Infinity,
     };
   });
   ranked.sort((a, b) => a.rank - b.rank);
   const pinnedCount = ranked.filter((item) => item.rank === -1).length;
-  const selected = new Set(
-    ranked
-      .slice(0, Math.max(childLimit, pinnedCount))
-      .map((item) => item.child),
-  );
-  const hidden = ordered.filter((child) => !selected.has(child));
+  const limit = Math.max(visibleLimit, pinnedCount);
+  const selected = new Set(ranked.slice(0, limit).map(({ child }) => child));
   const visible = ordered.filter((child) => selected.has(child));
-  if (hidden.length === 0) return { visible };
+  const hidden = ranked.slice(limit);
+  const canCollapse = visible.length > Math.max(childLimit, pinnedCount);
+  if (!hidden.length && !canCollapse) return { visible };
+  // Finish the pending work batch before revealing unrelated history.
+  let attentionCount = 0;
+  const status = hidden[0]?.status ?? null;
+  let count = 0;
+  for (const item of hidden) {
+    if (!item.status) break;
+    attentionCount += 1;
+    if (item.status === status) count += 1;
+  }
   return {
     visible,
     disclosure: {
       parentId,
+      ...(parentLabel ? { parentLabel } : {}),
       hidden: hidden.length,
-      ...summarizeSessionTreeChildStatus(hidden, isSessionUnread),
+      visibleCount: visible.length,
+      nextBatch: Math.min(
+        SIDEBAR_SESSION_EXPAND_STEP,
+        attentionCount || hidden.length,
+      ),
+      canCollapse,
+      status,
+      count,
     },
   };
 }
@@ -262,6 +307,7 @@ export function buildSessionTree(
         : children;
       const { visible, disclosure } = previewChildren(
         session.sessionId,
+        session.displayName?.trim() || session.sessionId.slice(0, 8),
         ordered,
         options,
       );

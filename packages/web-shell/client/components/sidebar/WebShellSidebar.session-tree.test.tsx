@@ -285,11 +285,14 @@ describe('WebShellSidebar session tree enhancements', () => {
     expect(children()).toHaveLength(5);
     expect(rowOf('Task 52')).toBeDefined();
     expect(rowOf('Task 53')).toBeDefined();
-    expect(more().textContent).toContain('49');
+    expect(more().textContent).toContain('Show 10 more');
     act(() => more().focus());
-    act(() => click(more()));
-    expect(children()).toHaveLength(54);
-    expect(document.activeElement).toBe(more());
+    for (const count of [15, 25, 35, 45, 54]) {
+      act(() => click(more()));
+      expect(children()).toHaveLength(count);
+      expect(document.activeElement).toBe(more());
+    }
+    expect(more().textContent).toBe('Collapse');
     act(() => click(more()));
     expect(children()).toHaveLength(5);
     expect(document.activeElement).toBe(more());
@@ -836,6 +839,65 @@ describe('WebShellSidebar session tree enhancements', () => {
     clickAction('Select all visible sessions in project');
     expect(container.textContent).toContain('5 sessions selected');
     expect(container.querySelector('[aria-label="Select Root 5"]')).toBeNull();
+  });
+
+  it('excludes hidden next-batch children from visible select-all until revealed', async () => {
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_archive',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    const stamp = (day: number) =>
+      new Date(Date.UTC(2026, 0, day)).toISOString();
+    active.sessions = [
+      makeSession('root-0', { displayName: 'Root 0', updatedAt: stamp(20) }),
+      ...Array.from({ length: 8 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Child ${i}`,
+          parentSessionId: 'root-0',
+          updatedAt: stamp(19 - i),
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    const clickAction = (label: string) => {
+      act(() =>
+        click(
+          container.querySelector<HTMLButtonElement>(
+            `button[aria-label="${label}"]`,
+          )!,
+        ),
+      );
+    };
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Root 0')!));
+    await flushSidebar();
+    expect(container.textContent).toContain('Show 3 more');
+    clickAction('Select sessions');
+    clickAction('Select all visible sessions in project');
+    expect(container.textContent).toContain('6 sessions selected');
+    expect(container.querySelector('[aria-label="Select Child 5"]')).toBeNull();
+
+    act(() =>
+      click(
+        container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-child-preview]',
+        )!,
+      ),
+    );
+    await flushSidebar();
+    expect(
+      container.querySelector('[aria-label="Select Child 7"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('6 sessions selected');
+    clickAction('Select all visible sessions in project');
+    expect(container.textContent).toContain('9 sessions selected');
   });
 });
 
