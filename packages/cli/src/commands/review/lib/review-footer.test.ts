@@ -29,7 +29,7 @@ import {
   FIXED_RULING_MARKER,
   FOOTER_MARKER,
 } from './review-footer.js';
-import { CANONICAL_LGTM_RE } from '../pr-context.js';
+import { CANONICAL_LGTM_RE, isBlockerBody } from '../pr-context.js';
 import { expectWithinLatencyBudget } from '../../../test-utils/latency-budget.js';
 
 const RULING_CORPUS = [
@@ -771,6 +771,12 @@ describe('the review footer and the regex that strips it', () => {
       // A ``` line inside a ~~~ fence is content, not a toggle.
       const mixed = '~~~\n```\n<!-- qwen-review critical -->\n```\n~~~';
       expect(stripCommentMarkerLines(mixed)).toBe(mixed);
+      // Bare single-space markers (plain and blockquoted) strip outside fences.
+      expect(
+        stripCommentMarkerLines(
+          'finding\n<!-- qwen-review -->\n> <!-- qwen-review -->\ntail',
+        ),
+      ).toBe('finding\ntail');
       // A closing fence shorter than the opener is content too.
       const long = '`````\n```\n_— m via Qwen Code /review (v1)_\n`````';
       expect(stripForgedFooterLines(long)).toBe(long);
@@ -817,6 +823,23 @@ describe('the review footer and the regex that strips it', () => {
       const wrapped =
         'blocker <!-- _— m via Qwen Code /review (v1)_ --> stands';
       expect(stripForUnattributedPost(wrapped)).toBe(wrapped);
+    });
+
+    it('trusts own trailing comment-marker severity over incidental blocker wording in prose', () => {
+      const ownSuggestion =
+        'Non-urgent nit: this fallback path still fails on empty input.\n\n<!-- qwen-review suggestion -->';
+      expect(isBlockerBody(ownSuggestion, 'ReviewerBot', 'reviewerbot')).toBe(
+        false,
+      );
+      expect(isBlockerBody(ownSuggestion, 'OtherHuman', 'reviewerbot')).toBe(
+        true,
+      );
+      expect(isBlockerBody(ownSuggestion, 'ReviewerBot', '')).toBe(true);
+      const ownCritical =
+        'Looks minor at first glance.\n\n<!-- qwen-review critical -->';
+      expect(isBlockerBody(ownCritical, 'ReviewerBot', 'reviewerbot')).toBe(
+        true,
+      );
     });
 
     it('keeps blank runs inside a type-1 HTML quotation when a drop lands in it', () => {

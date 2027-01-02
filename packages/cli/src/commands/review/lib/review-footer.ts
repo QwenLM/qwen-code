@@ -166,7 +166,7 @@ export function swallowsAppendedMarker(body: string): boolean {
 export function stripCommentMarkerLines(body: string): string {
   if (!body.includes('<!-- qwen-review')) return body;
   return mapLinesAware(body, (line) =>
-    /^[ \t]{0,3}(?:>[ \t]*)*<!-- qwen-review (?:critical|suggestion)? -->[ \t]*\r?$/.test(
+    /^[ \t]{0,3}(?:>[ \t]*)*<!-- qwen-review(?: (?:critical|suggestion))? -->[ \t]*\r?$/.test(
       line,
     )
       ? null
