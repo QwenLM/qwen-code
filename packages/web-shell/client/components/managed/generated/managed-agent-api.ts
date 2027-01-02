@@ -721,7 +721,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. */
+        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. The Session may be ACTIVE, CLOSING or DELETING: a close or delete that waits for a lost Worker finishes after the confirmation. A stop in progress returns 503 runtime_broker_busy, and a Worker that its provider still reports as running returns 409 external_owner_recovery_worker_running without changing anything. */
         post: operations["confirmWebShellExternalSessionReattach"];
         delete?: never;
         options?: never;

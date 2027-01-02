@@ -68,7 +68,8 @@ final class TurnRebuildPreparation {
                 () -> resolveRetractionStage(jdbc, eventJournal, tenantId, sessionId, turnId,
                         reconciliationKey,
                         event -> TurnDeltaReconciliation.matchesRetraction(event.sourceKey(), sourcePrefix, null,
-                                false, fromSourceId, null)),
+                                false, fromSourceId, null),
+                        true),
                 lockedAction);
     }
 
@@ -109,7 +110,8 @@ final class TurnRebuildPreparation {
                     return resolveRetractionStage(jdbc, eventJournal, tenantId, sessionId, turnId,
                             reconciliationKey,
                             event -> TurnDeltaReconciliation.matchesRetraction(event.sourceKey(),
-                                    sourcePrefix, messageId, bounded, fromSourceId, throughSourceId));
+                                    sourcePrefix, messageId, bounded, fromSourceId, throughSourceId),
+                            false);
                 },
                 lockedAction);
     }
@@ -144,7 +146,7 @@ final class TurnRebuildPreparation {
 
     private static List<Set<Long>> resolveRetractionStage(JdbcTemplate jdbc, AgentEventJournal eventJournal,
             String tenantId, String sessionId, String turnId, String reconciliationKey,
-            Predicate<EventRecord> matcher) {
+            Predicate<EventRecord> matcher, boolean skipWhenEmpty) {
         if (eventJournal.hasSourceEvent(tenantId, sessionId, reconciliationKey)) {
             return null;
         }
@@ -161,7 +163,7 @@ final class TurnRebuildPreparation {
                 blanked.add(event.sequence());
             }
         }
-        return List.of(blanked);
+        return skipWhenEmpty && blanked.isEmpty() ? null : List.of(blanked);
     }
 
     private static List<Set<Long>> resolveReconciliationStages(JdbcTemplate jdbc, AgentEventJournal eventJournal,

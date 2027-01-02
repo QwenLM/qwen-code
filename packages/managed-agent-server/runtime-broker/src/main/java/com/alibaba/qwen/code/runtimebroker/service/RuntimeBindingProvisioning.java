@@ -170,7 +170,7 @@ final class RuntimeBindingProvisioning {
                     }, provisionTracing.tracer().inCurrentContext());
             return confirmed;
         }
-        if (record.getState() == RuntimeBindingRecord.State.LOST) {
+        if (record.getState() == RuntimeBindingRecord.State.LOST || RuntimeTermination.isReleasing(record)) {
             return lostRecovery.reclaimLostBinding(record, request);
         }
         if (record.getState() == RuntimeBindingRecord.State.RECOVERY_BLOCKED) {

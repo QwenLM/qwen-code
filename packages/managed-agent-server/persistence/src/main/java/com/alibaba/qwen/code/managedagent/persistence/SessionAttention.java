@@ -1,8 +1,12 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedUserQuestions;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.Attention;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.ArrayList;
@@ -11,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 
 final class SessionAttention {
+    private static final Logger LOG = LoggerFactory.getLogger(SessionAttention.class);
+
     private SessionAttention() { }
 
     static Map<String, Attention> query(JdbcTemplate jdbc, String tenantId, String actorId,
@@ -40,7 +46,14 @@ final class SessionAttention {
                     if (raw == null) {
                         return;
                     }
-                    var options = ManagedActionJournalValidation.read(raw);
+                    JsonNode options;
+                    try {
+                        options = ManagedActionJournalValidation.read(raw);
+                    } catch (ManagedAgentException invalid) {
+                        LOG.warn("Skipping invalid pending action options for session {} in attention query: {}",
+                                id, invalid.getCode());
+                        return;
+                    }
                     if (now < options.path("expiresAt").asLong()) {
                         result.put(id, new Attention(flags.approval() || options.path("v").asInt() == 3,
                                 flags.question() || ManagedUserQuestions.isQuestion(options)));

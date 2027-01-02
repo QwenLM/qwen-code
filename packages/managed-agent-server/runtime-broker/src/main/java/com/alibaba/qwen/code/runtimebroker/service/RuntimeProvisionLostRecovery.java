@@ -103,10 +103,16 @@ final class RuntimeProvisionLostRecovery {
      * Reclamation
      * is single-flighted with reconciliation on the same binding key; the
      * reconciliation loop calls the inner body directly because it already
-     * holds that key.
+     * holds that key. An idle release that was cut off is finished first.
      */
     CompletionStage<BindingContext> reclaimLostBinding(
             RuntimeBindingRecord record, RuntimeProvisionRequest request) {
+        if (RuntimeTermination.isReleasing(record)) {
+            return provisioning.recoverBinding(record.getBindingId(), record.getGeneration(), false)
+                    .thenCompose(released -> released.isActive()
+                            ? failed(unavailable("runtime_binding_unavailable", "Runtime binding is not available"))
+                            : provisioning.ensureBinding(request));
+        }
         CompletableFuture<BindingContext> created = new CompletableFuture<>();
         CompletableFuture<BindingContext> existing =
                 bindingRegistry.reserveBinding(record.getBindingId(), created);

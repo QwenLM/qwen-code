@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import type { ManagedAgentWebShellProps } from './ManagedAgentWebShell';
+import { managedSendBinding } from './daemon/managed-send-binding';
 
 import {
   hasManagedAppMarker,
@@ -105,6 +106,46 @@ describe('Managed standalone application', () => {
     window.history.replaceState(null, '', '/');
     vi.unstubAllGlobals();
   });
+
+  it.each(['here', undefined, '', 123])(
+    'binds only the boot provider for a matching instance (%s)',
+    async (binding) => {
+      fetch.mockResolvedValueOnce(
+        Response.json({ ...BOOT, managedSubSessionBinding: binding }),
+      );
+      await act(async () =>
+        root.render(<ManagedStandaloneApp>{renderShell}</ManagedStandaloneApp>),
+      );
+      const provider = renderShell.mock.calls.at(-1)![0];
+      const caps = {
+        features: [
+          'session_sub_session_send',
+          'session_sub_session_send_managed',
+        ],
+        managedSubSessionBinding: 'here',
+      };
+      const client = { supportsManagedSubSessionSend: true };
+      expect(managedSendBinding(provider, caps, client)).toBe(
+        binding === 'here' ? 'here' : undefined,
+      );
+      expect(managedSendBinding({ ...provider }, caps, client)).toBeUndefined();
+      expect(
+        managedSendBinding(
+          provider,
+          { ...caps, managedSubSessionBinding: 'other' },
+          client,
+        ),
+      ).toBeUndefined();
+      expect(
+        managedSendBinding(
+          provider,
+          { ...caps, features: ['session_sub_session_send'] },
+          client,
+        ),
+      ).toBeUndefined();
+      expect(managedSendBinding(provider, caps, {})).toBeUndefined();
+    },
+  );
 
   it.each([false, true])(
     'does not infer Git access from URL or unrelated boot capabilities (managedOnly=%s)',

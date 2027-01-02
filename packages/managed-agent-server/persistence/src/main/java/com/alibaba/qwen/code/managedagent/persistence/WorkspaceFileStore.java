@@ -206,10 +206,20 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     }
 
     public FileResult read(String tenant, String actor, Locator locator, String path, String revision) {
-        var result = exchange(tenant, actor, locator, revision, Map.of("protocolVersion", 1, "operation", "read", "path", path));
+        return read(tenant, actor, locator, path, revision, false);
+    }
+
+    FileResult read(String tenant, String actor, Locator locator, String path, String revision, boolean externalOnly) {
+        var result = exchange(tenant, actor, locator, revision, Map.of("protocolVersion", 1, "operation", "read", "path", path), externalOnly);
         var file = result.files();
+        if (externalOnly && !"text/plain".equals(file.get("mimeType"))) {
+            throw unavailable();
+        }
         try {
             String text = (String) file.get("text");
+            if (!StandardCharsets.UTF_8.newEncoder().canEncode(text)) {
+                throw unavailable();
+            }
             byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
             if (bytes.length == 0 || bytes.length > 24576 || text.indexOf('\0') >= 0
                     || result.external() && !Long.valueOf(bytes.length).equals(BrokerValues.exactLong(file.get("byteLength")))
@@ -544,7 +554,15 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     }
 
     private Exchange exchange(String tenant, String actor, Locator locator, String expectedRevision, Map<String, Object> files) {
+        return exchange(tenant, actor, locator, expectedRevision, files, false);
+    }
+
+    private Exchange exchange(String tenant, String actor, Locator locator, String expectedRevision, Map<String, Object> files,
+            boolean externalOnly) {
         var target = WorkspaceFilePreview.resolve(this, tenant, actor, locator);
+        if (externalOnly) {
+            WorkspaceFilePreview.requireExternal(target);
+        }
         Scope before = target.scope();
         if (expectedRevision != null && !expectedRevision.equals(before.revision())) {
             throw changed();

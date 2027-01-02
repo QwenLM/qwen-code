@@ -726,6 +726,7 @@ export async function startManagedLocalGateway(
     close(closeOptions) {
       closePromise ??= (async () => {
         imageProxyClosed = true;
+        await teamAuth?.closeChat?.();
         process.off('exit', cleanupDiscovery);
         cleanupDiscovery();
         let tokenCleanupError: unknown;

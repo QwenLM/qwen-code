@@ -26,6 +26,17 @@ final class IdleBindingCheck {
                 AND tool.runtime_session_id = r.runtime_session_id)
             """;
 
+    static final String OPEN_OPERATION = """
+            o.completed_at IS NULL
+                  AND NOT (o.claim_owner IS NULL AND o.claim_until IS NULL AND (
+                      (o.scope_kind = 'PUBLICATION' AND o.target_kind = 'OUTPUT_CAPTURE'
+                          AND o.operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH')
+                          AND o.state = 'SUCCEEDED')
+                      OR (o.scope_kind = 'SESSION' AND o.target_kind = 'TOOL_EXECUTION'
+                          AND o.operation_kind = 'TOOL_RESULT_PROJECTION'
+                          AND o.state IN ('PENDING', 'RETRYABLE', 'READY', 'SUPPRESSED', 'UNSUPPORTED', 'QUARANTINED'))))
+            """;
+
     // The committing CAS holds the Session root (Turn admission) and the binding
     // (Session and dispatch admission). Never drain even an apparently quiet
     // READY Runtime Session: it may own a terminal, parked MCP, or a control call.
@@ -51,14 +62,7 @@ final class IdleBindingCheck {
               AND NOT EXISTS (SELECT 1 FROM ma_turn t WHERE t.tenant_id = s.tenant_id
                   AND t.session_id = s.session_id AND t.status NOT IN ('COMPLETED', 'CANCELLED', 'FAILED'))
               AND NOT EXISTS (SELECT 1 FROM ma_operation o WHERE o.tenant_id = s.tenant_id
-                  AND o.session_id = s.session_id AND o.completed_at IS NULL
-                  AND NOT (o.claim_owner IS NULL AND o.claim_until IS NULL AND (
-                      (o.scope_kind = 'PUBLICATION' AND o.target_kind = 'OUTPUT_CAPTURE'
-                          AND o.operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH')
-                          AND o.state = 'SUCCEEDED')
-                      OR (o.scope_kind = 'SESSION' AND o.target_kind = 'TOOL_EXECUTION'
-                          AND o.operation_kind = 'TOOL_RESULT_PROJECTION'
-                          AND o.state IN ('PENDING', 'RETRYABLE', 'READY', 'SUPPRESSED', 'UNSUPPORTED', 'QUARANTINED')))))
+                  AND o.session_id = s.session_id AND %s)
               AND NOT EXISTS (SELECT 1 FROM ma_user_message m WHERE m.tenant_id = s.tenant_id
                   AND m.session_id = s.session_id AND m.state IN ('queued', 'claimed', 'recovery_blocked'))
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_session r WHERE r.binding_id = b.binding_id
@@ -70,7 +74,7 @@ final class IdleBindingCheck {
               AND (b.provisioner_kind = 'external-workspace' OR NOT EXISTS (
                   SELECT 1 FROM ma_storage_owner p WHERE p.binding_id = b.binding_id))
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
-            """.formatted(CANCELLED_WAIT);
+            """.formatted(OPEN_OPERATION, CANCELLED_WAIT);
 
     static boolean preview(DataSource dataSource, RuntimeBindingRecord binding) {
         return RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(binding.getRequest().getProvisionerKind())

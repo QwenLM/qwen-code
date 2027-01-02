@@ -29,7 +29,12 @@ afterEach(() => {
   send.mockClear();
 });
 
-const fileCapabilities = ['files/1', 'files/list-dir/1', 'workspace/git/1'];
+const fileCapabilities = [
+  'files/1',
+  'files/list-dir/1',
+  'workspace/git/1',
+  'workspace/worktree/1',
+];
 
 it('omits file preview on non-loopback HTTP before connecting', () => {
   const agent = new PersonalWorkerAgent({

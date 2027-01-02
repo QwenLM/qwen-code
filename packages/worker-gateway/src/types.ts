@@ -20,6 +20,7 @@ export type RelayKind =
   | 'PROBE_DIR'
   | 'LIST_DIR'
   | 'WORKSPACE_GIT'
+  | 'WORKSPACE_WORKTREE'
   | 'WORKSPACE_FILES'
   | 'REGISTER_STORAGE'
   | 'PROVISION'
@@ -124,6 +125,7 @@ export interface PersonalWorkspaceRecord {
   /** Live management response only, when Serve owns Java capability sync. */
   readonly foregroundShellSupported?: boolean;
   readonly markerId: string | null;
+  readonly sourceWorkspaceId?: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
