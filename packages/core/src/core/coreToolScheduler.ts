@@ -8111,10 +8111,13 @@ export class CoreToolScheduler {
             );
           }
         }
-        const shellReadKey =
-          canonicalName === ToolNames.SHELL && !hookReplacedOutput
+        const shellReadKey = hookReplacedOutput
+          ? undefined
+          : canonicalName === ToolNames.SHELL
             ? await getShellReadKey(invocation.params, toolResult)
-            : undefined;
+            : canonicalName === ToolNames.EXEC
+              ? toolResult.shellReadKey
+              : undefined;
         if (
           cancelAfterPostProcessing(
             artifacts,

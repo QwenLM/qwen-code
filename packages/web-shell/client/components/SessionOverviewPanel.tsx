@@ -53,6 +53,11 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import {
+  markSessionCatalogArchived,
+  markSessionCatalogDeleted,
+  markStandaloneSessionCatalogDeleted,
+} from '../session-catalog/session-catalog-store';
+import {
   type CellContext,
   type ColumnDef,
   type PaginationState,
@@ -1455,11 +1460,19 @@ function SessionOverviewPanelInner({
               const result = await client.archiveSessionsData(
                 ids.slice(offset, offset + SESSION_ARCHIVE_BATCH_SIZE),
               );
-              for (const id of [
+              const archivedIds = [
                 ...result.archived,
                 ...result.alreadyArchived,
                 ...result.notFound,
-              ]) {
+              ];
+              if (ownerCwd && archivedIds.length > 0) {
+                markSessionCatalogArchived(
+                  workspace.client,
+                  archivedIds,
+                  ownerCwd,
+                );
+              }
+              for (const id of archivedIds) {
                 const card = cardsById.get(id);
                 if (card) succeededIdentities.add(getSessionIdentity(card));
               }
@@ -1478,8 +1491,16 @@ function SessionOverviewPanelInner({
               const result = await client.deleteSessionsData(
                 ids.slice(offset, offset + SESSION_ARCHIVE_BATCH_SIZE),
               );
-              invalidateDeleted?.([...result.removed, ...result.notFound]);
-              for (const id of [...result.removed, ...result.notFound]) {
+              const removedIds = [...result.removed, ...result.notFound];
+              invalidateDeleted?.(removedIds);
+              if (ownerCwd && removedIds.length > 0) {
+                markSessionCatalogDeleted(
+                  workspace.client,
+                  removedIds,
+                  ownerCwd,
+                );
+              }
+              for (const id of removedIds) {
                 const card = cardsById.get(id);
                 if (card) succeededIdentities.add(getSessionIdentity(card));
               }
@@ -1529,11 +1550,15 @@ function SessionOverviewPanelInner({
             }
             const result =
               await workspace.client.archiveStandaloneSessions(ids);
-            for (const id of [
+            const archivedIds = [
               ...result.archived,
               ...result.alreadyArchived,
               ...result.notFound,
-            ]) {
+            ];
+            if (archivedIds.length > 0) {
+              markSessionCatalogArchived(workspace.client, archivedIds);
+            }
+            for (const id of archivedIds) {
               const card = batch.find((entry) => entry.sessionId === id);
               if (card) succeededIdentities.add(getSessionIdentity(card));
             }
@@ -1542,7 +1567,11 @@ function SessionOverviewPanelInner({
               : undefined;
           } else {
             const result = await workspace.client.deleteStandaloneSessions(ids);
-            for (const id of [...result.removed, ...result.notFound]) {
+            const removedIds = [...result.removed, ...result.notFound];
+            if (removedIds.length > 0) {
+              markStandaloneSessionCatalogDeleted(workspace.client, removedIds);
+            }
+            for (const id of removedIds) {
               const card = batch.find((entry) => entry.sessionId === id);
               if (card) succeededIdentities.add(getSessionIdentity(card));
             }

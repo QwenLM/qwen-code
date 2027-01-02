@@ -377,6 +377,8 @@ ${v.url}`
   'managed.queue.blocked': '配信の復旧が必要',
   'managed.queue.imagesIdleOnly':
     '画像を送信する前に現在のターンの完了を待ってください。',
+  'managed.queue.attachmentsIdleOnly':
+    '添付ファイルを送信する前に現在のターンの完了を待ってください。',
   'managed.acp.attachments.imageUnsupported':
     'このセッションでは画像の添付はサポートされていません。',
   'managed.acp.attachments.fileUnsupported':
@@ -2888,6 +2890,7 @@ ${v.url}`
     'コードレビューの成果物は、読み取り可能なワークスペース内のファイルである必要があります。',
   'sideTask.title': 'サイドタスク',
   'sideTask.description': 'サイドタスクを表示または作成',
+  'sideTask.listLoadFailed': 'アクティブなサイドタスクを読み込めませんでした',
   'sideTask.new': '新規',
   'sideTask.create': '新しいサイドタスク',
   'sideTask.archiveCompleted': 'アーカイブが完了しました',
@@ -3156,6 +3159,13 @@ ${v.url}`
   'sidebar.filterAll': 'すべて',
   'sidebar.restoreDefaults': 'デフォルトに戻す',
   'sidebar.recentSessions': '最近',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': '表示方法',
+        'sidebar.recentlyVisited': '最近開いたセッション',
+        'sidebar.recentActivity': '最近のアクティビティ',
+      }),
   'sidebar.standalonePinUnavailable':
     'ワークスペースなしのセッションのピン留めはまだサポートされていません。',
   'sidebar.workspaceSelectLabel': 'ワークスペース',

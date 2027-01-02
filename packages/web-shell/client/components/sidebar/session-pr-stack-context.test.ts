@@ -731,4 +731,139 @@ describe('session-pr-stack-context', () => {
     );
     expect(ctx.targetsOpenUpstreamPr).toBe(true);
   });
+
+  it('lets live delivery snapshots supersede stale remembered snapshots for the same PR', () => {
+    const workspaceCwd = '/remembered-supersede';
+    const staleParentPr = pr(101, {
+      state: 'merged',
+      headRefName: 'stable',
+      baseRefName: 'production',
+    });
+    const unrelatedPr = pr(205, {
+      state: 'merged',
+      headRefName: 'feat/other-parent',
+      baseRefName: 'main',
+    });
+    const staleParent = {
+      ...makeSession('s-stale-parent', [staleParentPr, unrelatedPr]),
+      workspaceCwd,
+    };
+    deriveSessionPrStackRetargetContextForPr([staleParent], {
+      number: staleParentPr.number,
+      url: staleParentPr.url,
+      headRefName: staleParentPr.headRefName,
+      baseRefName: staleParentPr.baseRefName,
+      state: staleParentPr.state,
+    });
+    const { parent, child, downstreamPr } = stackPair();
+    const ctx = deriveSessionPrStackRetargetContextForPr(
+      [
+        { ...parent, workspaceCwd },
+        { ...child, workspaceCwd },
+      ],
+      {
+        number: downstreamPr.number,
+        url: downstreamPr.url,
+        headRefName: downstreamPr.headRefName,
+        baseRefName: downstreamPr.baseRefName,
+        state: downstreamPr.state,
+      },
+      { defaultBranch: 'main' },
+    );
+    expect(ctx?.targetsOpenUpstreamPr).toBe(true);
+    expect(ctx?.upstreamPr?.number).toBe(101);
+    const otherChild = {
+      ...makeSession('s-other-child', [
+        pr(206, {
+          headRefName: 'feat/other-child',
+          baseRefName: 'feat/other-parent',
+        }),
+      ]),
+      workspaceCwd,
+    };
+    const otherCtx = deriveSessionPrStackRetargetContextForPr(
+      [otherChild],
+      {
+        number: 206,
+        url: 'https://github.com/QwenLM/qwen-code/pull/206',
+        headRefName: 'feat/other-child',
+        baseRefName: 'feat/other-parent',
+        state: 'open',
+      },
+      { defaultBranch: 'main' },
+    );
+    expect(otherCtx?.needsRetargetAfterUpstreamMerge).toBe(true);
+    expect(otherCtx?.upstreamPr?.number).toBe(205);
+  });
+
+  it('does not let a live review binding evict a remembered delivery snapshot for the same PR', () => {
+    const workspaceCwd = '/remembered-review-preserves-delivery';
+    const { parent, child, upstreamPr, downstreamPr } = stackPair('merged');
+    deriveSessionPrStackRetargetContextForPr(
+      [
+        { ...parent, workspaceCwd },
+        { ...child, workspaceCwd },
+      ],
+      {
+        number: downstreamPr.number,
+        url: downstreamPr.url,
+        headRefName: downstreamPr.headRefName,
+        baseRefName: downstreamPr.baseRefName,
+        state: downstreamPr.state,
+      },
+      { defaultBranch: 'main' },
+    );
+    const reviewSession = {
+      ...makeSession('s-review-only', [
+        { ...upstreamPr, source: 'review', role: 'review' },
+      ]),
+      workspaceCwd,
+    };
+    const ctx = deriveSessionPrStackRetargetContextForPr(
+      [reviewSession, { ...child, workspaceCwd }],
+      {
+        number: downstreamPr.number,
+        url: downstreamPr.url,
+        headRefName: downstreamPr.headRefName,
+        baseRefName: downstreamPr.baseRefName,
+        state: downstreamPr.state,
+      },
+      { defaultBranch: 'main' },
+    );
+    expect(ctx?.needsRetargetAfterUpstreamMerge).toBe(true);
+    expect(ctx?.upstreamPr?.number).toBe(101);
+  });
+
+  it('still blocks upstream inference when two live sessions hold conflicting snapshots for the same PR', () => {
+    const workspaceCwd = '/live-conflict-preserved';
+    const { parent, child, downstreamPr } = stackPair();
+    const conflictingLiveParent = {
+      ...makeSession('s-conflicting-live-parent', [
+        pr(101, {
+          state: 'merged',
+          headRefName: 'stable',
+          baseRefName: 'production',
+        }),
+      ]),
+      workspaceCwd,
+    };
+    const ctx = deriveSessionPrStackRetargetContextForPr(
+      [
+        { ...parent, workspaceCwd },
+        conflictingLiveParent,
+        { ...child, workspaceCwd },
+      ],
+      {
+        number: downstreamPr.number,
+        url: downstreamPr.url,
+        headRefName: downstreamPr.headRefName,
+        baseRefName: downstreamPr.baseRefName,
+        state: downstreamPr.state,
+      },
+      { defaultBranch: 'main' },
+    );
+    expect(ctx?.targetsOpenUpstreamPr).toBe(false);
+    expect(ctx?.needsRetargetAfterUpstreamMerge).toBe(false);
+    expect(ctx?.upstreamPr).toBeUndefined();
+  });
 });
