@@ -4,13 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  createContext,
-  useContext,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-} from 'react';
+import { useContext, useLayoutEffect, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { Message } from '../../adapters/types';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
@@ -21,6 +15,7 @@ import {
 import { AssistantMessageComponentContext } from './AssistantMessageRow';
 import { Markdown } from './Markdown';
 import {
+  FirstOfReplyContext,
   modReplyRows,
   ModRowAskerContext,
   useModRow,
@@ -30,10 +25,6 @@ import {
   ThinkingBodyComponentContext,
   type ThinkingBodyProps,
 } from './ThinkingBody';
-
-const FirstOfReplyContext = createContext<
-  ReadonlyMap<string, boolean> | undefined
->(undefined);
 
 /** Draws the Mods' rewrites of this transcript's reply and thinking rows. */
 export function ModRowsProvider({

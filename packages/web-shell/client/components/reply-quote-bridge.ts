@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createContext, useCallback, useContext, useEffect } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  type RefObject,
+} from 'react';
 import type { ConversationSearchMatch } from '../daemon/session/turn-navigation-store';
 import {
   buildReplyQuoteSearchMatch,
@@ -24,6 +30,10 @@ export type SideTaskQuoteResult = 'inserted' | 'command' | 'unavailable';
 
 export const SideTaskQuoteContext = createContext<
   ((answer: string) => SideTaskQuoteResult) | undefined
+>(undefined);
+
+export const SideTaskQuotePrefixContext = createContext<
+  RefObject<(messageId: string) => string> | undefined
 >(undefined);
 
 export interface ReplyQuoteBridgeValue {

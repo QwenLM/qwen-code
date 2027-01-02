@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export function SideTaskQuoteButton(_props: { content: string }) {
+export function SideTaskQuoteButton(_props: {
+  messageId?: string;
+  content: string;
+}) {
   return null;
 }

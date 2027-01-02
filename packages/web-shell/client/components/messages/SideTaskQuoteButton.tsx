@@ -7,13 +7,23 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { QuoteIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { SideTaskQuoteContext } from '../reply-quote-bridge';
+import {
+  SideTaskQuoteContext,
+  SideTaskQuotePrefixContext,
+} from '../reply-quote-bridge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import styles from './AssistantMessage.module.css';
 
-export function SideTaskQuoteButton({ content }: { content: string }) {
+export function SideTaskQuoteButton({
+  messageId,
+  content,
+}: {
+  messageId?: string;
+  content: string;
+}) {
   const { t } = useI18n();
   const quoteToMain = useContext(SideTaskQuoteContext);
+  const prefixRef = useContext(SideTaskQuotePrefixContext);
   const [quoteBlocked, setQuoteBlocked] = useState(false);
   const quoteButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -47,7 +57,11 @@ export function SideTaskQuoteButton({ content }: { content: string }) {
             type="button"
             className={`${styles.copyButton} ${styles.quoteButton}`}
             aria-label={t('sideTask.quoteToMain')}
-            onClick={() => setQuoteBlocked(quoteToMain(content) === 'command')}
+            onClick={() => {
+              const prefix =
+                messageId && prefixRef ? prefixRef.current(messageId) : '';
+              setQuoteBlocked(quoteToMain(prefix + content) === 'command');
+            }}
             onBlur={() => setQuoteBlocked(false)}
           >
             <QuoteIcon />

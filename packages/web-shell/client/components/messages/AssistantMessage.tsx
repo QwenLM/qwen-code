@@ -336,7 +336,10 @@ export const AssistantMessage = memo(function AssistantMessage({
                 {renderMode === 'interactive' &&
                   !agentMessage &&
                   !isBlankAgentText(displayContent) && (
-                    <SideTaskQuoteButton content={displayContent} />
+                    <SideTaskQuoteButton
+                      messageId={messageId}
+                      content={displayContent}
+                    />
                   )}
                 <ReadAloudButton
                   content={displayContent}

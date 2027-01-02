@@ -9,6 +9,7 @@ import {
   assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
+  sessionUpdateEvent,
   turnCompleteEvent,
   userTextEvent,
 } from './mockDaemon';
@@ -27,11 +28,29 @@ export async function openSideTaskAnswers(
   const displayName = 'Build check';
   const events = [
     userTextEvent('Check build', { sessionId, id: 1 }),
-    assistantTextEvent('Build passed\n/review', { sessionId, id: 2 }),
-    turnCompleteEvent('first', { sessionId, id: 3 }),
-    userTextEvent('Check tests', { sessionId, id: 4 }),
-    assistantTextEvent('Tests passed', { sessionId, id: 5 }),
-    turnCompleteEvent('second', { sessionId, id: 6 }),
+    assistantTextEvent('Build ', { sessionId, id: 2 }),
+    sessionUpdateEvent(
+      {
+        sessionId,
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Background task completed' },
+        _meta: {
+          source: 'background_task_completed',
+          qwenDiscreteMessage: true,
+          backgroundTask: {
+            taskId: 'build',
+            kind: 'shell',
+            status: 'completed',
+          },
+        },
+      },
+      3,
+    ),
+    assistantTextEvent('passed\n/review', { sessionId, id: 4 }),
+    turnCompleteEvent('first', { sessionId, id: 5 }),
+    userTextEvent('Check tests', { sessionId, id: 6 }),
+    assistantTextEvent('Tests passed', { sessionId, id: 7 }),
+    turnCompleteEvent('second', { sessionId, id: 8 }),
   ];
   const scenario = createWebShellDaemonScenario({
     branch: { sessionId, displayName, events },
@@ -60,6 +79,11 @@ export async function openSideTaskAnswers(
   await completeReplay(page, daemon, sessionId, events.length);
   const child = page.getByTestId('chat-pane');
   await expect(child).toContainText('Tests passed');
+  await expect(child.locator('[data-assistant-body]')).toHaveText([
+    'Build',
+    'passed /review',
+    'Tests passed',
+  ]);
   const quote = page.getByRole('button', { name: 'Quote to main chat' });
   await expect(quote).toHaveCount(2);
   const writes = () =>
