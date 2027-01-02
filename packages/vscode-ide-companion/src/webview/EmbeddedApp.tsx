@@ -241,6 +241,51 @@ const SHELL_STYLE: CSSProperties = {
   height: '100%',
 };
 
+const STDERR_PRE_STYLE: CSSProperties = {
+  margin: 0,
+  padding: '8px 10px',
+  maxHeight: 220,
+  overflowY: 'auto',
+  overflowX: 'auto',
+  borderRadius: 4,
+  border: '1px solid var(--vscode-panel-border)',
+  background:
+    'var(--vscode-textBlockQuote-background, var(--vscode-editor-background))',
+  color: 'var(--vscode-foreground)',
+  fontFamily:
+    'var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, monospace)',
+  fontSize: 11,
+  lineHeight: 1.45,
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-word',
+  userSelect: 'text',
+  boxSizing: 'border-box',
+  width: '100%',
+  textAlign: 'left',
+};
+
+const PRIMARY_ACTION_BUTTON_STYLE: CSSProperties = {
+  flex: '0 0 auto',
+  padding: '4px 10px',
+  border: 0,
+  borderRadius: 3,
+  background: 'var(--vscode-button-background)',
+  color: 'var(--vscode-button-foreground)',
+  font: 'inherit',
+  cursor: 'pointer',
+};
+
+const SECONDARY_ACTION_BUTTON_STYLE: CSSProperties = {
+  flex: '0 0 auto',
+  padding: '4px 10px',
+  border: 0,
+  borderRadius: 3,
+  background: 'var(--vscode-button-secondaryBackground)',
+  color: 'var(--vscode-button-secondaryForeground)',
+  font: 'inherit',
+  cursor: 'pointer',
+};
+
 const VSCODE_EMBEDDED_CSS = `
   @keyframes qwen-vscode-spin { to { transform: rotate(360deg); } }
   .qwen-vscode-header-button:hover,
@@ -319,6 +364,11 @@ interface ActiveFileContext {
   fileName: string;
   filePath: string;
   selection?: { startLine: number; endLine: number };
+}
+
+interface BootstrapErrorState {
+  message: string;
+  stderr?: string;
 }
 
 interface HostNotice {
@@ -401,6 +451,24 @@ function isVisibleSession(session: DaemonSessionSummary): boolean {
   );
 }
 
+function isDescendantFrame(root: Window, source: MessageEventSource): boolean {
+  for (let i = 0; i < root.frames.length; i += 1) {
+    const child = root.frames[i];
+    if (child === source) return true;
+    try {
+      if (child && isDescendantFrame(child, source)) return true;
+    } catch {
+      // Cross-origin child frames cannot be traversed and are already
+      // rejected by the top-level `event.origin !== window.location.origin` gate.
+    }
+  }
+  return false;
+}
+
+function isNonChildHostSource(source: MessageEventSource | null): boolean {
+  return source !== null && !isDescendantFrame(window, source);
+}
+
 export function EmbeddedApp() {
   const vscode = useVSCode();
   const language = useMemo(readLanguage, []);
@@ -415,7 +483,7 @@ export function EmbeddedApp() {
 
   const runtimeRef = useRef(runtime);
   runtimeRef.current = runtime;
-  const [runtimeError, setRuntimeError] = useState<string>();
+  const [runtimeError, setRuntimeError] = useState<BootstrapErrorState>();
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [signedOut, setSignedOut] = useState(false);
   const authStateRef = useRef({ authenticated, signedOut });
@@ -1073,11 +1141,12 @@ export function EmbeddedApp() {
 
   useEffect(() => {
     const handleCopyCommand = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
       const message = event.data as {
         type?: string;
         data?: { action?: string };
-      };
-      if (message.type !== 'copyCommand') return;
+      } | null;
+      if (!message || message.type !== 'copyCommand') return;
 
       const blocks = transcriptBlocksRef.current;
       let text: string | null = null;
@@ -1117,10 +1186,16 @@ export function EmbeddedApp() {
 
   useEffect(() => {
     const receiveBootstrap = (event: MessageEvent) => {
+      // VS Code's webview preload reassigns `window.parent` to the content
+      // window, so gate by origin like `createWebviewDaemonProxyFetch` to
+      // block sandboxed MCP App and artifact preview iframes without dropping
+      // genuine host messages.
+      if (event.origin !== window.location.origin) return;
       const message = event.data as {
         type?: string;
         data?: Record<string, unknown> | ReturnType<typeof readRuntimeConfig>;
-      };
+      } | null;
+      if (!message || typeof message !== 'object') return;
       const subscriptionData = message.data as
         | Record<string, unknown>
         | undefined;
@@ -1138,32 +1213,39 @@ export function EmbeddedApp() {
         setSessionListLoading(false);
         setSessionListError(undefined);
         setSessionListNotice(undefined);
+        setRuntimeError(undefined);
+        setHostNotice(undefined);
         setBootstrapGeneration((current) => current + 1);
         setRuntime(nextRuntime);
       } else if (message.type === 'webShellBootstrapError') {
         const errorData = message.data as {
           message?: unknown;
           reason?: unknown;
+          stderr?: unknown;
         } | null;
         const text =
           errorData?.reason === 'daemonPreAuthHostGate'
             ? t('boot.preAuthHostGate')
-            : typeof errorData?.message === 'string'
+            : typeof errorData?.message === 'string' && errorData.message.trim()
               ? errorData.message
               : t('boot.failed');
-        setRuntimeError(text);
-        // Before bootstrap this renders as the full-panel startup state. After
-        // it, `runtime` is set and that branch is gone, so the same failure
-        // would be invisible — show it over the transcript instead.
-        if (runtimeRef.current) setHostNotice({ tone: 'error', text });
+        const stderr =
+          typeof errorData?.stderr === 'string' && errorData.stderr.trim()
+            ? errorData.stderr
+            : undefined;
+        setRuntimeError({ message: text, ...(stderr ? { stderr } : {}) });
       } else if (message.type === 'permissionDiffClosed') {
         const requestId = (message.data as { requestId?: unknown } | null)
           ?.requestId;
-        // Same source gate as the decision handler below: MCP apps and artifact
-        // previews run in scriptable sandboxed iframes inside this webview and
-        // can postMessage here. This is not a vote, but it does flip who owns
-        // the edit preview, so only the preload parent frame may send it.
-        if (typeof requestId === 'string' && event.source === window.parent) {
+        // Origin was already verified at the top of `receiveBootstrap`; also
+        // require a non-null, non-child source so sourceless synthetic events
+        // and same-origin nested frames cannot flip preview ownership, without
+        // comparing against `window.parent` (which VS Code preload deletes or
+        // reassigns to `window`).
+        if (
+          typeof requestId === 'string' &&
+          isNonChildHostSource(event.source)
+        ) {
           openPermissionDiffsRef.current.delete(requestId);
           if (webShellPermissionRequestIdRef.current === requestId) {
             dismissedPermissionDiffIdRef.current = requestId;
@@ -1178,7 +1260,7 @@ export function EmbeddedApp() {
         const decision = decisionData?.decision;
         const requestId = decisionData?.requestId;
         const isHostDecision =
-          event.source === window.parent &&
+          isNonChildHostSource(event.source) &&
           requestId === webShellPermissionRequestIdRef.current;
         if (
           (decision === 'allow' || decision === 'reject') &&
@@ -1459,6 +1541,37 @@ export function EmbeddedApp() {
     vscode,
   ]);
 
+  const retryBootstrap = useCallback(() => {
+    if (sessionSwitchTimerRef.current) {
+      clearTimeout(sessionSwitchTimerRef.current);
+      sessionSwitchTimerRef.current = undefined;
+    }
+    sessionHistoryRequestRef.current++;
+    sessionSwitchStartedAtRef.current = 0;
+    latestSubmittedPromptRef.current = undefined;
+    currentModelIdRef.current = undefined;
+    transcriptBlocksRef.current = [];
+    focusedPermissionRequestIdRef.current = undefined;
+    contextMenuRowKeyRef.current = null;
+    previousTranscriptQueryRef.current = '';
+    clearInsight();
+    closeOpenPermissionDiffs();
+    setRuntime(null);
+    setRuntimeError(undefined);
+    setHostNotice(undefined);
+    setAuthError(undefined);
+    setSessionSearchQuery('');
+    setSessionSearchError(undefined);
+    setEditingMessage(undefined);
+    setSwitchingSessionId(undefined);
+    setCreatingSession(false);
+    vscode.postMessage({ type: 'webShellReady', data: {} });
+  }, [clearInsight, closeOpenPermissionDiffs, vscode]);
+
+  const showOutputLogs = useCallback(() => {
+    vscode.postMessage({ type: 'webShellShowOutput', data: {} });
+  }, [vscode]);
+
   const sessionTransitionLabel = creatingSession
     ? t('session.creating')
     : switchingSessionId
@@ -1466,6 +1579,75 @@ export function EmbeddedApp() {
       : undefined;
 
   if (!runtime) {
+    if (runtimeError) {
+      return (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            flex: '1 1 auto',
+            minWidth: 0,
+            minHeight: 0,
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'flex-start',
+            padding: 16,
+            overflowY: 'auto',
+            boxSizing: 'border-box',
+            color: 'var(--vscode-foreground)',
+            fontSize: 13,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              width: '100%',
+              maxWidth: 640,
+              minWidth: 0,
+              margin: 'auto 0',
+            }}
+          >
+            <div
+              style={{
+                color: 'var(--vscode-errorForeground)',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                lineHeight: 1.45,
+              }}
+            >
+              {runtimeError.message}
+            </div>
+            {runtimeError.stderr && (
+              <pre
+                data-testid="bootstrap-error-stderr"
+                style={STDERR_PRE_STYLE}
+              >
+                {runtimeError.stderr}
+              </pre>
+            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <button
+                type="button"
+                onClick={retryBootstrap}
+                style={PRIMARY_ACTION_BUTTON_STYLE}
+              >
+                {t('boot.retry')}
+              </button>
+              <button
+                type="button"
+                onClick={showOutputLogs}
+                style={SECONDARY_ACTION_BUTTON_STYLE}
+              >
+                {t('boot.viewLogs')}
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div
         role="status"
@@ -1480,19 +1662,15 @@ export function EmbeddedApp() {
           color: 'var(--vscode-descriptionForeground)',
         }}
       >
-        {!runtimeError && (
-          <>
-            <style>
-              {'@keyframes qwen-vscode-spin{to{transform:rotate(360deg)}}'}
-            </style>
-            <LoaderCircle
-              size={18}
-              aria-hidden="true"
-              style={{ animation: 'qwen-vscode-spin 0.8s linear infinite' }}
-            />
-          </>
-        )}
-        <span>{runtimeError ?? t('boot.starting')}</span>
+        <style>
+          {'@keyframes qwen-vscode-spin{to{transform:rotate(360deg)}}'}
+        </style>
+        <LoaderCircle
+          size={18}
+          aria-hidden="true"
+          style={{ animation: 'qwen-vscode-spin 0.8s linear infinite' }}
+        />
+        <span>{t('boot.starting')}</span>
       </div>
     );
   }
@@ -1766,6 +1944,61 @@ export function EmbeddedApp() {
           <Plus size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
       </div>
+      {runtimeError && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            minWidth: 0,
+            alignItems: 'stretch',
+            gap: 8,
+            padding: '8px 10px',
+            borderBottom: '1px solid var(--vscode-panel-border)',
+            color: 'var(--vscode-errorForeground)',
+            background: 'var(--vscode-sideBarSectionHeader-background)',
+            fontSize: 12,
+          }}
+        >
+          <span
+            style={{
+              minWidth: 0,
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              lineHeight: 1.4,
+            }}
+          >
+            {runtimeError.message}
+          </span>
+          {runtimeError.stderr && (
+            <pre
+              data-testid="host-notice-stderr"
+              style={{ ...STDERR_PRE_STYLE, maxHeight: 160 }}
+            >
+              {runtimeError.stderr}
+            </pre>
+          )}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <button
+              type="button"
+              onClick={retryBootstrap}
+              style={{ ...PRIMARY_ACTION_BUTTON_STYLE, padding: '2px 8px' }}
+            >
+              {t('boot.reload')}
+            </button>
+            <button
+              type="button"
+              onClick={showOutputLogs}
+              style={{
+                ...SECONDARY_ACTION_BUTTON_STYLE,
+                padding: '2px 8px',
+              }}
+            >
+              {t('boot.viewLogs')}
+            </button>
+          </div>
+        </div>
+      )}
       {hostNotice && (
         <div
           role={hostNotice.tone === 'error' ? 'alert' : 'status'}

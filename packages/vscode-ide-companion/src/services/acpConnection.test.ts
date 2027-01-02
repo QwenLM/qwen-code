@@ -576,6 +576,110 @@ describe('AcpConnection child exit cleanup', () => {
     expect(conn.sdkConnection).toBeNull();
     expect(conn.sessionId).toBeNull();
   });
+
+  it('bounds stderr to the trailing 4KB and includes it in startup exit errors', async () => {
+    let stderrHandler: ((data: Buffer) => void) | undefined;
+    let exitHandler:
+      | ((code: number | null, signal: string | null) => void)
+      | undefined;
+    const child = createMockChild({
+      stderr: {
+        on: vi.fn((event: string, listener: (data: Buffer) => void) => {
+          if (event === 'data') {
+            stderrHandler = listener;
+          }
+        }),
+      },
+      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        if (event === 'exit') {
+          exitHandler = listener as typeof exitHandler;
+        }
+      }),
+    });
+    const conn = createConnection({ child });
+    const setup = (
+      conn as unknown as { setupChildProcessHandlers: () => Promise<void> }
+    ).setupChildProcessHandlers();
+    void setup.catch(() => {});
+
+    stderrHandler?.(Buffer.from(`OLD_MARKER_${'a'.repeat(2500)}\n`));
+    stderrHandler?.(Buffer.from(`RETAINED_3KB_MARKER_${'b'.repeat(3000)}`));
+    stderrHandler?.(
+      Buffer.from(
+        '\nSettings name 0.28 tools:\nhooks.PreToolUse[0].matcher: `run_shell_command` is a 0.28 tool name; use `Bash` instead.\n',
+      ),
+    );
+    exitHandler?.(1, null);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const error = await setup.catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain('Settings name 0.28 tools:');
+    expect(message).toContain('RETAINED_3KB_MARKER_');
+    expect(message).not.toContain('OLD_MARKER_');
+    const stderrBody = message.split('\nCLI stderr: ')[1] ?? '';
+    expect(Buffer.byteLength(stderrBody, 'utf8')).toBeLessThanOrEqual(4096);
+    expect(Buffer.byteLength(stderrBody, 'utf8')).toBeGreaterThan(3000);
+  });
+
+  it('bounds stderr to the trailing 4KB when child exits unexpectedly during initialize', async () => {
+    let stderrHandler: ((data: Buffer) => void) | undefined;
+    let exitHandler:
+      | ((code: number | null, signal: string | null) => void)
+      | undefined;
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const child = createMockChild({
+      stdin,
+      stdout,
+      stderr: {
+        on: vi.fn((event: string, listener: (data: Buffer) => void) => {
+          if (event === 'data') {
+            stderrHandler = listener;
+          }
+        }),
+      },
+      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        if (event === 'exit') {
+          exitHandler = listener as typeof exitHandler;
+        }
+      }),
+    });
+    const initializeSpy = vi
+      .spyOn(ClientSideConnection.prototype, 'initialize')
+      .mockReturnValue(new Promise(() => {}));
+    const conn = createConnection({ child });
+    try {
+      const setup = (
+        conn as unknown as { setupChildProcessHandlers: () => Promise<void> }
+      ).setupChildProcessHandlers();
+      void setup.catch(() => {});
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      stderrHandler?.(Buffer.from(`OLD_INIT_MARKER_${'a'.repeat(2500)}\n`));
+      stderrHandler?.(Buffer.from(`RETAINED_INIT_3KB_${'b'.repeat(3000)}`));
+      stderrHandler?.(Buffer.from('\nFatal error during initialize\n'));
+      exitHandler?.(1, null);
+
+      const error = await setup.catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(Error);
+      const message = (error as Error).message;
+      expect(message).toContain(
+        'Qwen ACP process exited unexpectedly (exit code: 1, signal: null)',
+      );
+      expect(message).toContain('Fatal error during initialize');
+      expect(message).toContain('RETAINED_INIT_3KB_');
+      expect(message).not.toContain('OLD_INIT_MARKER_');
+      const stderrBody = message.split('\nCLI stderr: ')[1] ?? '';
+      expect(Buffer.byteLength(stderrBody, 'utf8')).toBeLessThanOrEqual(4096);
+      expect(Buffer.byteLength(stderrBody, 'utf8')).toBeGreaterThan(3000);
+    } finally {
+      initializeSpy.mockRestore();
+      stdout.end();
+      stdin.end();
+    }
+  });
 });
 
 describe('AcpConnection stale responses', () => {

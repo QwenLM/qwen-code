@@ -27,6 +27,7 @@ const defaultSink: LogSink = (level, args) => {
 };
 
 let sink = defaultSink;
+let activeOutputChannel: vscode.OutputChannel | null = null;
 
 function formatValue(value: unknown): string {
   if (typeof value === 'string') {
@@ -74,6 +75,7 @@ export function isLogLevel(value: unknown): value is LogLevel {
 
 export function resetLoggerSink(): void {
   sink = defaultSink;
+  activeOutputChannel = null;
 }
 
 export const logger = {
@@ -82,12 +84,20 @@ export const logger = {
   info: (...args: unknown[]) => sink('info', args),
   log: (...args: unknown[]) => sink('log', args),
   warn: (...args: unknown[]) => sink('warn', args),
+  show: (preserveFocus = true) => {
+    try {
+      activeOutputChannel?.show(preserveFocus);
+    } catch {
+      // Output channel may already be disposed during extension shutdown.
+    }
+  },
 };
 
 export function createLogger(
   outputChannel: vscode.OutputChannel,
   sanitize: (message: string) => string = (message) => message,
 ): void {
+  activeOutputChannel = outputChannel;
   sink = (level, args) => {
     const label = level === 'log' ? 'INFO' : level.toUpperCase();
     const line = sanitize(`[${label}] ${formatLogArgs(args)}`);

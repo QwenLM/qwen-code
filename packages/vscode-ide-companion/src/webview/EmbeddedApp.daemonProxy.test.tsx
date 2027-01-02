@@ -86,6 +86,7 @@ describe('EmbeddedApp host-proxy daemon transport', () => {
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          origin: window.location.origin,
           data: { type: 'webShellBootstrap', data },
         }),
       );
@@ -120,6 +121,7 @@ describe('EmbeddedApp host-proxy daemon transport', () => {
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          origin: window.location.origin,
           data: {
             type: 'webShellBootstrap',
             data: {
@@ -179,6 +181,7 @@ describe('EmbeddedApp host-proxy daemon transport', () => {
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          origin: window.location.origin,
           data: {
             type: 'webShellBootstrap',
             data: {

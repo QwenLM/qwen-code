@@ -43,6 +43,7 @@ import {
 import { isLogLevel, logger } from '../../utils/logger.js';
 import {
   QwenDaemonProcess,
+  QwenDaemonStartupError,
   type QwenDaemonListenerHandle,
 } from '../../services/qwenDaemonProcess.js';
 import { isLoopbackHostname } from '../../services/daemonIdeConnection.js';
@@ -1311,8 +1312,22 @@ export class WebViewProvider {
       } catch (_error) {
         const errorMsg = getErrorMessage(_error);
         logger.error('[WebViewProvider] Agent connection error:', _error);
-        vscode.window.showWarningMessage(
-          `Failed to connect to Qwen CLI: ${errorMsg}\nYou can still use the chat UI, but messages won't be sent to AI.`,
+        const toastErrorMsg =
+          errorMsg.length > 500 ? `...${errorMsg.slice(-500)}` : errorMsg;
+        void Promise.resolve(
+          vscode.window.showWarningMessage(
+            `Failed to connect to Qwen CLI: ${toastErrorMsg}\nYou can still use the chat UI, but messages won't be sent to AI.`,
+            'View Logs',
+          ),
+        ).then(
+          (selection) => {
+            if (selection === 'View Logs') {
+              logger.show();
+            }
+          },
+          () => {
+            // Ignore notification errors during extension host teardown.
+          },
         );
         // Fallback to empty conversation
         await this.initializeEmptyConversation();
@@ -2320,22 +2335,32 @@ export class WebViewProvider {
         // The daemon is shared by every chat host, so each host holds its own
         // subscription: a single overwritable slot only ever reached the
         // last webview that bootstrapped.
-        const postDaemonFailure = (message: string) => {
+        const postDaemonFailure = (message: string, stderr?: string) => {
           this.daemonProxy.unbind(webview);
           this.subscriptionAuth?.abort();
           this.subscriptionRuntime = undefined;
           this.settleSubscriptionRuntime(new Error(message));
           void webview.postMessage({
             type: 'webShellBootstrapError',
-            data: { message },
+            data: {
+              message,
+              ...(stderr ? { stderr } : {}),
+            },
           });
         };
         this.daemonListenerHandles.push(
-          this.daemonProcess.addExitListener(() =>
+          this.daemonProcess.addExitListener(({ code, signal, stderr }) => {
+            const exitDetail =
+              code !== null
+                ? ` (exit code ${code})`
+                : signal
+                  ? ` (signal ${signal})`
+                  : '';
             postDaemonFailure(
-              'Qwen Code stopped unexpectedly. Reload the panel to restart it.',
-            ),
-          ),
+              `Qwen Code stopped unexpectedly${exitDetail}. Reload the panel to restart it.`,
+              stderr || undefined,
+            );
+          }),
           this.daemonProcess.addSupersededListener(() =>
             postDaemonFailure(
               'Qwen Code restarted against a different folder. Reload the panel to reconnect.',
@@ -2368,13 +2393,22 @@ export class WebViewProvider {
           '[WebViewProvider] Failed to start WebShell daemon:',
           error,
         );
+        const stderr =
+          error instanceof QwenDaemonStartupError && error.stderr
+            ? error.stderr
+            : undefined;
         await webview.postMessage({
           type: 'webShellBootstrapError',
           data: {
             message: error instanceof Error ? error.message : String(error),
+            ...(stderr ? { stderr } : {}),
           },
         });
       }
+      return true;
+    }
+    if (message.type === 'webShellShowOutput') {
+      logger.show();
       return true;
     }
     if (message.type === 'log') {
