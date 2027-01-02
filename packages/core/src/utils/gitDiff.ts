@@ -832,7 +832,11 @@ export function unquoteCStylePath(s: string): string {
  * Returns `null` when the block has no hunks or no recognizable path line
  * (mode-only changes, for example).
  */
-function extractFilePath(lines: string[]): string | null {
+export function extractFilePath(
+  lines: string[],
+  oldPrefix = 'a/',
+  newPrefix = 'b/',
+): string | null {
   let plus: string | null = null;
   let minus: string | null = null;
   let renameTo: string | null = null;
@@ -855,17 +859,13 @@ function extractFilePath(lines: string[]): string | null {
   if (copyTo !== null) return normalize(copyTo);
   if (plus !== null) {
     const p = normalize(plus);
-    if (p !== '/dev/null' && p.startsWith('b/')) return p.slice(2);
-    // Deleted file — fall back to the old path.
-    if (minus !== null) {
-      const m = normalize(minus);
-      if (m !== '/dev/null' && m.startsWith('a/')) return m.slice(2);
-    }
-    return null;
+    if (p !== '/dev/null' && p.startsWith(newPrefix))
+      return p.slice(newPrefix.length);
   }
   if (minus !== null) {
     const m = normalize(minus);
-    if (m !== '/dev/null' && m.startsWith('a/')) return m.slice(2);
+    if (m !== '/dev/null' && m.startsWith(oldPrefix))
+      return m.slice(oldPrefix.length);
   }
   return null;
 }
