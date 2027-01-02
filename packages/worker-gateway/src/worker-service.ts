@@ -1299,7 +1299,7 @@ export class WorkerService {
       if (
         !name ||
         name.length > MAX_DISPLAY_NAME_LENGTH ||
-        /\p{Cc}/u.test(displayName)
+        DISALLOWED_DISPLAY_CONTROL_TEST_RE.test(displayName)
       ) {
         throw new GatewayError(
           400,
@@ -1719,32 +1719,52 @@ function sanitizeDisplayName(
   displayName: string | undefined,
   platform: string | undefined,
 ): string {
-  let trimmed = displayName?.trim() ?? '';
-  if (trimmed.length === 0) {
-    trimmed = platform?.trim() || 'Personal Device';
+  const cleaned = sanitizeShort(displayName, MAX_DISPLAY_NAME_LENGTH);
+  if (cleaned.length > 0) {
+    return cleaned;
   }
-  return trimmed.slice(0, MAX_DISPLAY_NAME_LENGTH);
+  const fallback = sanitizeShort(platform, MAX_DISPLAY_NAME_LENGTH);
+  return fallback || 'Personal Device';
 }
 
 function sanitizeWorkspaceDisplayName(
   displayName: string | undefined,
   rawPath: string,
 ): string {
-  const trimmed = displayName?.trim() ?? '';
+  const trimmed = sanitizeShort(displayName, MAX_DISPLAY_NAME_LENGTH);
   if (trimmed.length > 0) {
-    return trimmed.slice(0, MAX_DISPLAY_NAME_LENGTH);
+    return trimmed;
   }
   const stripped = rawPath.replace(/[\\/]+$/, '');
   const idx = Math.max(stripped.lastIndexOf('/'), stripped.lastIndexOf('\\'));
   const base = idx >= 0 ? stripped.slice(idx + 1) : stripped;
-  return (base.trim() || 'Local Workspace').slice(0, MAX_DISPLAY_NAME_LENGTH);
+  const cleanedBase = sanitizeShort(base, MAX_DISPLAY_NAME_LENGTH);
+  return cleanedBase || 'Local Workspace';
 }
+
+// Strips control characters, bidirectional overrides/isolates, and invisible
+// format characters that can spoof UI text. ZWJ/ZWNJ (U+200C/U+200D) and the
+// emoji TAG block are deliberately preserved so joined emoji and scripts survive.
+// The stateful `g` variant is only for replace(); validation uses the
+// stateless variant because `.test()` on a `g` regex mutates `lastIndex`.
+const DISALLOWED_DISPLAY_CONTROL_SOURCE = String.raw`[\p{Cc}\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2028\u2029\uFEFF]`;
+const DISALLOWED_DISPLAY_CONTROL_RE = new RegExp(
+  DISALLOWED_DISPLAY_CONTROL_SOURCE,
+  'gu',
+);
+const DISALLOWED_DISPLAY_CONTROL_TEST_RE = new RegExp(
+  DISALLOWED_DISPLAY_CONTROL_SOURCE,
+  'u',
+);
 
 function sanitizeShort(value: string | undefined, maxLength: number): string {
   if (!value) {
     return '';
   }
-  return value.trim().slice(0, maxLength);
+  return value
+    .replace(DISALLOWED_DISPLAY_CONTROL_RE, '')
+    .trim()
+    .slice(0, maxLength);
 }
 
 function sanitizeStringList(

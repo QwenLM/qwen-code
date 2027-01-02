@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { OutgoingSubSessionTaskState } from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import type { BridgeBackgroundNotification } from '@qwen-code/acp-bridge/bridgeTypes';
+import { pickManagedTaskFields } from './managed-local-sub-session.js';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { normalizeSessionIdForLookup } from './support/config/session-id.js';
@@ -58,6 +59,9 @@ export interface SubSessionTaskTarget {
   daemonLink?: string;
   workspaceId?: string;
   workspaceGeneration?: string;
+  managedWorkspaceId?: string;
+  managedWorkspaceDisplayName?: string;
+  managedTurnId?: string;
 }
 
 export interface PersistedSubSessionNotification {
@@ -189,6 +193,20 @@ function isOwnedByCurrentUser(stat: fs.Stats): boolean {
   return uid === undefined || stat.uid === uid;
 }
 
+function parseManagedFields(raw: Record<string, unknown>) {
+  const out: Partial<SubSessionTaskTarget> = {};
+  for (const [k, max] of [
+    ['managedWorkspaceId', MAX_WORKSPACE_ID_CHARS],
+    ['managedWorkspaceDisplayName', MAX_LABEL_CHARS],
+    ['managedTurnId', MAX_SESSION_ID_CHARS],
+  ] as const) {
+    if (raw[k] === undefined) continue;
+    if (!isNonEmptyStringWithin(raw[k], max)) return null;
+    out[k] = raw[k];
+  }
+  return out;
+}
+
 function copyTarget(target: SubSessionTaskTarget): SubSessionTaskTarget {
   return {
     sessionId: target.sessionId,
@@ -202,6 +220,7 @@ function copyTarget(target: SubSessionTaskTarget): SubSessionTaskTarget {
     ...(target.workspaceGeneration !== undefined
       ? { workspaceGeneration: target.workspaceGeneration }
       : {}),
+    ...pickManagedTaskFields(target),
   };
 }
 
@@ -226,6 +245,7 @@ function copyTask(task: PersistedSubSessionTask): PersistedSubSessionTask {
     ...(task.workspaceGeneration !== undefined
       ? { workspaceGeneration: task.workspaceGeneration }
       : {}),
+    ...pickManagedTaskFields(task),
     ...(task.lostContact !== undefined
       ? { lostContact: task.lostContact }
       : {}),
@@ -277,7 +297,9 @@ function sameTarget(
     target.workspaceCwd === task.workspaceCwd &&
     target.daemonLink === task.daemonLink &&
     target.workspaceId === task.workspaceId &&
-    target.workspaceGeneration === task.workspaceGeneration
+    target.workspaceGeneration === task.workspaceGeneration &&
+    target.managedWorkspaceId === task.managedWorkspaceId &&
+    target.managedTurnId === task.managedTurnId
   );
 }
 
@@ -294,7 +316,9 @@ function parseTarget(raw: unknown): SubSessionTaskTarget | undefined {
   const daemonLink = raw['daemonLink'];
   const workspaceId = raw['workspaceId'];
   const workspaceGeneration = raw['workspaceGeneration'];
+  const managed = parseManagedFields(raw);
   if (
+    !managed ||
     (daemonLink !== undefined &&
       !isNonEmptyStringWithin(daemonLink, MAX_LINK_CHARS)) ||
     (workspaceId !== undefined &&
@@ -310,6 +334,7 @@ function parseTarget(raw: unknown): SubSessionTaskTarget | undefined {
     ...(daemonLink !== undefined ? { daemonLink } : {}),
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}),
+    ...managed,
   });
 }
 
@@ -427,8 +452,10 @@ function parseTask(raw: unknown): PersistedSubSessionTask | undefined {
   const daemonLink = raw['daemonLink'];
   const workspaceId = raw['workspaceId'];
   const workspaceGeneration = raw['workspaceGeneration'];
+  const managed = parseManagedFields(raw);
   const lostContact = raw['lostContact'];
   if (
+    !managed ||
     !isNonEmptyStringWithin(recordId, MAX_RECORD_ID_CHARS) ||
     !isNonEmptyStringWithin(ownerInstanceId, MAX_RECORD_ID_CHARS) ||
     !isNonEmptyStringWithin(id, MAX_ID_CHARS) ||
@@ -471,6 +498,7 @@ function parseTask(raw: unknown): PersistedSubSessionTask | undefined {
     ...(daemonLink !== undefined ? { daemonLink } : {}),
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}),
+    ...managed,
     ...(lostContact !== undefined ? { lostContact } : {}),
     recordId,
     ownerInstanceId,

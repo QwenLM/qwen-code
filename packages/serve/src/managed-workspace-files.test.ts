@@ -315,6 +315,157 @@ describe('Managed Workspace file snapshots', () => {
     ).rejects.toMatchObject({ code: 'ssh_runtime_file_invalid_request' });
   });
 
+  it('reads the rule files whole, and names the ones it leaves out', async () => {
+    const write = async (name: string, content: string | Buffer) => {
+      const file = path.join(root, name);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, content);
+    };
+    await expect(request('instructions', { rules: true })).resolves.toEqual({
+      protocolVersion: 1,
+      rules: [],
+      truncated: false,
+    });
+
+    const sql = '---\r\npaths: ["**/*.sql"]\r\n---\r\n规则\n';
+    await write('.qwen/rules/data/sql.md', sql);
+    await write('.qwen/rules/base.md', ' BASE ');
+    await write('.qwen/rules/Z.md', '');
+    await write('.qwen/rules/notes.txt', 'not a rule');
+    await write('.qwen/other/a.md', 'not a rule');
+    await write('sub/.qwen/rules/a.md', 'not the root');
+    await write('QWEN.md', 'not a rule');
+    await write('.qwen/rules/binary.md', Buffer.from([0x61, 0xff, 0x62]));
+    await write('.qwen/rules/nul.md', 'a\0b');
+    await write('.qwen/rules/large.md', 'x'.repeat(64 * 1024 + 1));
+    // Within the size limit, but not within one reply.
+    await write('.qwen/rules/wide.md', 'x'.repeat(64 * 1024));
+    await fs.symlink(
+      path.join(root, '.qwen/rules/base.md'),
+      path.join(root, '.qwen/rules/link.md'),
+    );
+    await fs.symlink(
+      path.join(root, 'sub/.qwen/rules'),
+      path.join(root, '.qwen/rules/linked'),
+    );
+    await expect(request('instructions', { rules: true })).resolves.toEqual({
+      protocolVersion: 1,
+      rules: [
+        { name: '.qwen/rules/Z.md', text: '' },
+        { name: '.qwen/rules/base.md', text: ' BASE ' },
+        { name: '.qwen/rules/binary.md', skipped: 'invalid_text' },
+        { name: '.qwen/rules/data/sql.md', text: sql },
+        { name: '.qwen/rules/large.md', skipped: 'file_too_large' },
+        { name: '.qwen/rules/nul.md', skipped: 'invalid_text' },
+        { name: '.qwen/rules/wide.md', skipped: 'file_too_large' },
+      ],
+      truncated: false,
+    });
+
+    // A linked directory can lead out of the Workspace.
+    await fs.rename(path.join(root, '.qwen'), path.join(root, 'moved'));
+    await fs.symlink(path.join(root, 'moved'), path.join(root, '.qwen'));
+    expect((await request('instructions', { rules: true }))['rules']).toEqual(
+      [],
+    );
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'reports rule files and directories that it cannot read',
+    async () => {
+      const rules = path.join(root, '.qwen/rules');
+      await fs.mkdir(path.join(rules, 'closed'), { recursive: true });
+      await fs.writeFile(path.join(rules, 'a.md'), 'a', { mode: 0 });
+      await fs.chmod(path.join(rules, 'closed'), 0);
+      try {
+        await expect(request('instructions', { rules: true })).resolves.toEqual(
+          {
+            protocolVersion: 1,
+            rules: [{ name: '.qwen/rules/a.md', skipped: 'unreadable' }],
+            truncated: true,
+          },
+        );
+      } finally {
+        await fs.chmod(path.join(rules, 'closed'), 0o700);
+      }
+    },
+  );
+
+  it('pages the rule files and stops at 256 of them', async () => {
+    const rules = path.join(root, '.qwen/rules');
+    await fs.mkdir(rules, { recursive: true });
+    for (const name of ['a', 'b', 'c', 'd', 'e'])
+      await fs.writeFile(path.join(rules, `${name}.md`), name.repeat(25_000));
+    const names: string[] = [];
+    const sizes: number[] = [];
+    let after: string | undefined;
+    do {
+      const page = (await request('instructions', {
+        rules: true,
+        ...(after && { after }),
+      })) as { rules: Array<{ name: string; text: string }>; next?: string };
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(
+        56 * 1024,
+      );
+      expect(page.rules.every(({ text }) => text.length === 25_000)).toBe(true);
+      names.push(...page.rules.map(({ name }) => name));
+      sizes.push(page.rules.length);
+      after = page.next;
+    } while (after);
+    expect(sizes).toEqual([2, 2, 1]);
+    expect(names).toEqual(
+      ['a', 'b', 'c', 'd', 'e'].map((name) => `.qwen/rules/${name}.md`),
+    );
+
+    for (let index = 0; index < 252; index++)
+      await fs.writeFile(path.join(rules, `n${index}.md`), 'x');
+    const capped = await request('instructions', {
+      rules: true,
+      after: '.qwen/rules/e.md',
+    });
+    expect(capped['truncated']).toBe(true);
+    expect(capped['rules']).toHaveLength(251);
+
+    for (const fields of [
+      { rules: false },
+      { rules: 'yes' },
+      { rules: true, recursive: true },
+      { rules: true, after: '' },
+    ]) {
+      await expect(request('instructions', fields)).rejects.toMatchObject({
+        code: 'ssh_runtime_file_invalid_request',
+      });
+    }
+  });
+
+  it('counts the cursor when it fills a page of rules', async () => {
+    await fs.mkdir(path.join(root, '.qwen/rules'), { recursive: true });
+    const [a, b, c] = ['a', 'b', 'c'].map((name) => `.qwen/rules/${name}.md`);
+    const page = (text: string) => ({
+      protocolVersion: 1,
+      rules: [
+        { name: a, text },
+        { name: b, text: 'b' },
+      ],
+      next: b,
+      truncated: false,
+    });
+    const text = 'a'.repeat(
+      56 * 1024 - Buffer.byteLength(JSON.stringify(page(''))),
+    );
+    await fs.writeFile(path.join(root, a!), text);
+    await fs.writeFile(path.join(root, b!), 'b');
+    await fs.writeFile(path.join(root, c!), 'c');
+    expect(await request('instructions', { rules: true })).toEqual(page(text));
+
+    await fs.appendFile(path.join(root, a!), 'a');
+    expect(await request('instructions', { rules: true })).toEqual({
+      ...page(text),
+      rules: [{ name: a, text: `${text}a` }],
+      next: a,
+    });
+  });
+
   it('preserves root and sibling symlink scopes while deduplicating along ancestor chains', async () => {
     await fs.mkdir(path.join(root, 'pkg'), { recursive: true });
     await fs.writeFile(

@@ -391,6 +391,8 @@ const EN: Messages = {
   'managed.queue.blocked': 'Delivery needs recovery',
   'managed.queue.imagesIdleOnly':
     'Wait for the current Turn to finish before sending images.',
+  'managed.queue.attachmentsIdleOnly':
+    'Wait for the current Turn to finish before sending attachments.',
   'managed.acp.attachments.imageUnsupported':
     'Image attachments are not supported by this session.',
   'managed.acp.attachments.fileUnsupported':
@@ -2905,6 +2907,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Code review artifacts must be readable workspace files.',
   'sideTask.title': 'Side task',
   'sideTask.description': 'View or create side tasks',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sideTask.listLoadFailed': 'Could not load active side tasks',
+      }),
   'sideTask.new': 'New',
   'sideTask.create': 'New side task',
   'sideTask.archiveCompleted': 'Archive completed',
@@ -3214,6 +3221,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.filterAll': 'All',
   'sidebar.restoreDefaults': 'Restore defaults',
   'sidebar.recentSessions': 'Recent',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': 'View by',
+        'sidebar.recentlyVisited': 'Recently visited',
+        'sidebar.recentActivity': 'Recent activity',
+      }),
   'sidebar.standalonePinUnavailable':
     'Pinning no-workspace sessions is not supported yet.',
   'sidebar.workspaceSelectLabel': 'Workspace',
