@@ -112,6 +112,19 @@ it('escapes @ mentions in selected terminal output before insertion', () => {
     { position: 'end', suppressSessionSuggestion: true },
   );
 });
+it('preserves joiners when escaping mentions in selected output', () => {
+  vi.mocked(term.getSelection).mockReturnValueOnce('family 👨‍👩‍👧\u200c @.env');
+  render(
+    <I18nProvider language="en">
+      <TerminalSelection composer={composer} term={term} />
+    </I18nProvider>,
+  );
+  act(() => button('Add to chat').click());
+  expect(editor.insertText).toHaveBeenCalledWith(
+    '\n> family 👨‍👩‍👧\u200c \\u0040.env\n',
+    { position: 'end', suppressSessionSuggestion: true },
+  );
+});
 it('limits analysis and avoids splitting a surrogate pair', () => {
   vi.mocked(term.getSelection).mockReturnValueOnce(
     'a'.repeat(4095) + '🧪secret',
@@ -456,8 +469,7 @@ it('keeps overlay focus when clicking non-interactive content', () => {
     cancelable: true,
   });
   act(() => host.querySelector('pre')!.dispatchEvent(prePress));
-  expect(prePress.defaultPrevented).toBe(true);
-  expect(document.activeElement).toBe(copy);
+  expect(prePress.defaultPrevented).toBe(false);
   const buttonPress = new MouseEvent('mousedown', {
     bubbles: true,
     cancelable: true,
@@ -547,6 +559,20 @@ it('clears copied feedback when the selection changes', async () => {
   selected = 'first';
   act(() => notify?.());
   expect(host.querySelector('section button')?.textContent).toBe('Copy');
+});
+it('scrolls long selection excerpts inside the overlay actions', () => {
+  vi.mocked(term.getSelection).mockReturnValueOnce('line\n'.repeat(100));
+  render(
+    <I18nProvider language="en">
+      <TerminalSelection composer={composer} term={term} />
+    </I18nProvider>,
+  );
+  const section = host.querySelector('section')!;
+  expect(section.classList.contains('overflow-auto')).toBe(true);
+  const pre = host.querySelector('pre')!;
+  expect(pre.style.overflow).toBe('auto');
+  expect(pre.style.minHeight).toBe('0px');
+  expect(pre.style.flex).toBe('1 1 auto');
 });
 it('places the selection actions at the bottom when the selection ends in the upper half', () => {
   vi.mocked(term.getSelectionPosition).mockReturnValueOnce({
@@ -957,6 +983,18 @@ it('strips a leading shell prompt before staging a fenced command', () => {
   expect(normalizeTerminalCommand('user@host:~$ npm test', 'bash')).toBe(
     'npm test',
   );
+  expect(normalizeTerminalCommand('user@host $ npm test', 'bash')).toBe(
+    'npm test',
+  );
+  expect(normalizeTerminalCommand('[root@host ~] # apt update', 'bash')).toBe(
+    'apt update',
+  );
+  expect(normalizeTerminalCommand('user@host:~/proj $ npm test', 'bash')).toBe(
+    'npm test',
+  );
+  expect(normalizeTerminalCommand('user@host > npm test', 'fish')).toBe(
+    'npm test',
+  );
   expect(normalizeTerminalCommand('user@host ~/repo$ npm test', 'bash')).toBe(
     'npm test',
   );
@@ -1000,10 +1038,20 @@ it('strips a leading shell prompt before staging a fenced command', () => {
   expect(normalizeTerminalCommand('C:\\repo>npm test', 'cmd')).toBe('npm test');
   expect(
     normalizeTerminalCommand('C:\\Users\\me\\project>git status', 'cmd'),
-  ).toBe('git status');
+  ).toBe('C:\\Users\\me\\project>git status');
   expect(
     normalizeTerminalCommand('PS C:\\repo\\sub>npm test', 'powershell'),
-  ).toBe('npm test');
+  ).toBe('PS C:\\repo\\sub>npm test');
+  expect(normalizeTerminalCommand('PS C:\\R&D> npm test', 'powershell')).toBe(
+    'npm test',
+  );
+  expect(normalizeTerminalCommand('ps C:\\repo> npm test', 'powershell')).toBe(
+    'npm test',
+  );
+  expect(normalizeTerminalCommand('\\\\server\\share> npm test', 'cmd')).toBe(
+    'npm test',
+  );
+  expect(normalizeTerminalCommand('\\\\server\\share>', 'cmd')).toBe('');
   expect(normalizeTerminalCommand('C:\\Users\\john.doe> dir /b', 'cmd')).toBe(
     'dir /b',
   );
@@ -1058,6 +1106,15 @@ it('keeps commands that only resemble prompts for their fence language', () => {
   expect(normalizeTerminalCommand('C:\\repo\\make>out', 'cmd')).toBe(
     'C:\\repo\\make>out',
   );
+  expect(normalizeTerminalCommand('C:\\repo\\gradlew>log test', 'cmd')).toBe(
+    'C:\\repo\\gradlew>log test',
+  );
+  expect(normalizeTerminalCommand('\\\\server\\share>dir /b', 'cmd')).toBe(
+    '\\\\server\\share>dir /b',
+  );
+  expect(
+    normalizeTerminalCommand('git@github.com:org/repo.git # origin', 'bash'),
+  ).toBe('git@github.com:org/repo.git # origin');
   expect(normalizeTerminalCommand('C:\\repo\\make>nul', 'cmd')).toBe(
     'C:\\repo\\make>nul',
   );
@@ -1129,12 +1186,43 @@ it('keeps commands that only resemble prompts for their fence language', () => {
 it('fails closed for ambiguous cmd and PowerShell prompts', () => {
   expect(
     normalizeTerminalCommand('C:\\Users\\me\\project>git status', 'cmd'),
-  ).toBe('git status');
+  ).toBe('C:\\Users\\me\\project>git status');
   expect(
     normalizeTerminalCommand('PS C:\\repo\\sub>npm test', 'powershell'),
-  ).toBe('npm test');
+  ).toBe('PS C:\\repo\\sub>npm test');
   expect(resolveTerminalCommand('C:\\repo\\make>out', 'cmd')).toEqual({
     command: 'C:\\repo\\make>out',
+    stageable: false,
+  });
+  expect(
+    resolveTerminalCommand('C:\\Users\\me\\project>git status', 'cmd'),
+  ).toEqual({
+    command: 'C:\\Users\\me\\project>git status',
+    stageable: false,
+  });
+  expect(
+    resolveTerminalCommand('PS C:\\repo\\sub>npm test', 'powershell'),
+  ).toEqual({
+    command: 'PS C:\\repo\\sub>npm test',
+    stageable: false,
+  });
+  for (const [line, shell] of [
+    ['PS C:/Users/me/project>git status', 'powershell'],
+    ['PS /home/user/project>git status', 'powershell'],
+    ['PS ~/project/sub>git status', 'powershell'],
+    ['C:/Users/me/project>git status', 'cmd'],
+  ] as const) {
+    expect(resolveTerminalCommand(line, shell)).toEqual({
+      command: line,
+      stageable: false,
+    });
+  }
+  expect(resolveTerminalCommand('C:\\repo\\gradlew>log test', 'cmd')).toEqual({
+    command: 'C:\\repo\\gradlew>log test',
+    stageable: false,
+  });
+  expect(resolveTerminalCommand('\\\\server\\share>dir /b', 'cmd')).toEqual({
+    command: '\\\\server\\share>dir /b',
     stageable: false,
   });
   expect(resolveTerminalCommand('C:\\Users\\me>dir', 'cmd')).toEqual({
@@ -1186,6 +1274,14 @@ it('fails closed for ambiguous cmd and PowerShell prompts', () => {
             '',
             '```powershell',
             'PS C:\\repo\\sub>dir /b',
+            '```',
+            '',
+            '```cmd',
+            'C:\\repo\\gradlew>log test',
+            '```',
+            '',
+            '```cmd',
+            '\\\\server\\share>dir /b',
             '```',
           ].join('\n')}
         />

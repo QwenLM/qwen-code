@@ -56,11 +56,11 @@ export function isSafeTerminalCommand(text: string): boolean {
 }
 
 const SHELL_PROMPT_PATTERNS: Record<ShellKind | 'fish', RegExp> = {
-  bash: /^(?:[$%]|(?:\[[A-Za-z0-9._-]+@[^\]\r\n]*\]|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+)(?:[ \t]+[^\s]+|:[^\s]*)?[ \t]*[#$%])(?:[ \t]+|$)/,
-  fish: /^(?:[$%]|(?:\[[A-Za-z0-9._-]+@[^\]\r\n]*\]|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+)(?:[ \t]+[^\s>]+|:[^\s]*)?[ \t]*[>#%$])(?:[ \t]+|$)/,
+  bash: /^(?:[$%]|(?:\[[A-Za-z0-9._-]+@[^\]\r\n]*\]|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+)(?:[ \t]+[^\s]+[ \t]*[#$%]|:[^\s]*[ \t]*[$%]|:[^\s]*[#$%]|[ \t]*[#$%]))(?:[ \t]+|$)/,
+  fish: /^(?:[$%]|(?:\[[A-Za-z0-9._-]+@[^\]\r\n]*\]|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+)(?:[ \t]+[^\s>]+[ \t]*[>#%$]|:[^\s]*[>#%$]|[ \t]*[>#%$]))(?:[ \t]+|$)/,
   powershell:
-    /^PS(?:[ \t]+(?:[A-Za-z]:|\\\\|~|\/)(?:[^>|&;"'\r\n ]| [^ />|&;"'\r\n-])*)?>/,
-  cmd: /^[A-Za-z]:(?:[^>|&;"'\r\n ]| [^ />|&;"'\r\n-])*>/,
+    /^PS(?:[ \t]+(?:[A-Za-z]:|\\\\|~|\/)(?:[^>|<>;"\r\n ]| [^ />|<>;"\r\n-])*)?>/i,
+  cmd: /^(?:[A-Za-z]:|\\\\[^\\\s>|<>;"'\r\n]+\\[^\\\s>|<>;"'\r\n]+)(?:[^>|<>;"\r\n ]| [^ />|<>;"\r\n-])*>/,
 };
 
 export interface ResolvedTerminalCommand {
@@ -86,12 +86,17 @@ function resolveCommandPrompt(
   const secondToken = tokens[1];
   const promptPath = match[0].slice(0, -1).replace(/^PS[ \t]+/i, '');
   const lastSegment = promptPath.split('\\').pop() ?? promptPath;
+  const relativePath = promptPath
+    .replace(/^[A-Za-z]:/, '')
+    .replace(/^\\\\[^\\]+\\[^\\]+/, '')
+    .replace(/^~/, '');
+  const nestedPath = relativePath.split(/[\\/]+/).filter(Boolean).length > 1;
   if (
     (firstToken.includes('.') && !/^\.{1,2}[\\/]/.test(firstToken)) ||
     /\.(?:exe|com|bat|cmd|ps1|sh)$/i.test(lastSegment) ||
     /[<>|&]/.test(rest) ||
     (secondToken !== undefined && !hadSpace && /^[/-]/.test(secondToken)) ||
-    (!hadSpace && tokens.length === 1)
+    (!hadSpace && (tokens.length === 1 || nestedPath))
   ) {
     return { command: trimmed, stageable: false };
   }
@@ -416,7 +421,7 @@ function preserveOverlayFocus(event: {
   if (
     !(target instanceof Element) ||
     target.closest(
-      'button, label, textarea, input, a, select, [role="menuitem"], [contenteditable="true"]',
+      'button, label, textarea, input, a, select, [role="menuitem"], [contenteditable="true"], [data-terminal-selection-excerpt]',
     ) === null
   ) {
     event.preventDefault();
@@ -594,6 +599,12 @@ export function TerminalSelection({
   }, [term]);
   if (!selection) return null;
   const excerpt = selection.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, '');
+  function escapeTerminalPromptText(text: string): string {
+    return text.replace(
+      /(?!(?:\u200c|\u200d))[@\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+      escapeSqlPromptText,
+    );
+  }
   function add(ask: boolean) {
     const editor = composer.editor.current;
     if (editor?.isShellMode()) {
@@ -611,7 +622,7 @@ export function TerminalSelection({
     }
     setBlocked(undefined);
     const prefix = original ? '\n' : '';
-    const quote = escapeSqlPromptText(
+    const quote = escapeTerminalPromptText(
       excerpt
         .split(/\r\n?|\n/)
         .map((line) => `> ${line}`)
@@ -647,7 +658,7 @@ export function TerminalSelection({
     <section
       ref={sectionRef}
       aria-label={m['terminal.ai.warning']}
-      className={`absolute left-2 right-2 z-10 overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md ${above ? 'top-2' : ''}`}
+      className={`absolute left-2 right-2 z-10 flex flex-col overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md ${above ? 'top-2' : ''}`}
       style={{
         maxHeight: '40%',
         ...(above ? {} : { bottom: 'calc(var(--spacing) * 2)' }),
@@ -700,14 +711,15 @@ export function TerminalSelection({
         tabIndex={0}
         data-terminal-selection-excerpt="true"
         className="whitespace-pre-wrap break-all"
+        style={{ flex: '1 1 auto', minHeight: '0px', overflow: 'auto' }}
       >
         {excerpt}
       </pre>
-      <p>
+      <p style={{ flexShrink: 0 }}>
         {m['terminal.ai.warning']}{' '}
         {selection.length > excerpt.length && m['terminal.ai.clip']}
       </p>
-      <div className="flex flex-wrap gap-1">
+      <div className="flex flex-wrap gap-1" style={{ flexShrink: 0 }}>
         <Button
           ref={copyButtonRef}
           type="button"
@@ -738,7 +750,11 @@ export function TerminalSelection({
           {m['terminal.ai.ask']}
         </Button>
       </div>
-      {blockedMessage && <p role="alert">{blockedMessage}</p>}
+      {blockedMessage && (
+        <p role="alert" style={{ flexShrink: 0 }}>
+          {blockedMessage}
+        </p>
+      )}
     </section>
   );
 }

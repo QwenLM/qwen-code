@@ -198,15 +198,26 @@ export function TerminalToolbar({
         target instanceof Element &&
         target.closest('[data-terminal-ai]') !== null;
       const selection = window.getSelection();
+      const domSelectionAnchor =
+        selection !== null &&
+        !selection.isCollapsed &&
+        selection.anchorNode !== null
+          ? selection.anchorNode instanceof Element
+            ? selection.anchorNode
+            : selection.anchorNode.parentElement
+          : null;
       const domSelectionOutsideTerminal =
         !insideTerminal &&
         selection !== null &&
         !selection.isCollapsed &&
         selection.anchorNode !== null &&
         !terminalElement.contains(selection.anchorNode);
+      const domSelectionInsideExcerpt =
+        domSelectionAnchor?.closest('[data-terminal-selection-excerpt]') !==
+        null;
       const canCopyTerminalSelection =
         insideTerminal ||
-        (inOverlay && term.hasSelection()) ||
+        (inOverlay && !domSelectionInsideExcerpt && term.hasSelection()) ||
         (!textEntryOutsideTerminal &&
           !domSelectionOutsideTerminal &&
           term.hasSelection());
