@@ -47,6 +47,7 @@ import {
 } from '../../agents/runtime/agent-headless.js';
 import type { SubagentExecutor } from '../../agents/runtime/subagent-executor.js';
 import { resolveAgentExecutionBackend } from '../../subagents/execution-backend.js';
+import { registerHeadlessShellNotifications } from '../../agents/runtime/headless-shell-notifications.js';
 import type { AgentExternalInput } from '../../agents/runtime/agent-types.js';
 import type { Content } from '@google/genai';
 import type { DispatchedLlmRequest } from '../../core/llm-chat.js';
@@ -1731,6 +1732,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     agentId: string,
     enqueue: (input: AgentExternalInput) => boolean,
     wake: () => void,
+    acceptsShell: () => boolean,
   ): () => void {
     const monitorRegistry = this.config.getMonitorRegistry();
     monitorRegistry.setAgentNotificationCallback(
@@ -1740,10 +1742,18 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     );
     monitorRegistry.setAgentLifecycleCallback(agentId, wake);
 
+    // Shell processes may outlive the agent. Retire only the delivery route.
+    const releaseShellRoute = registerHeadlessShellNotifications(
+      this.config,
+      agentId,
+      acceptsShell,
+    );
+
     return () => {
       monitorRegistry.cancelRunningForOwner(agentId, { notify: false });
       monitorRegistry.setAgentNotificationCallback(agentId, undefined);
       monitorRegistry.setAgentLifecycleCallback(agentId, undefined);
+      releaseShellRoute();
     };
   }
 
@@ -4326,6 +4336,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           ? registry.bridgeApprovalEvents(hookOpts.agentId, bgEmitter)
           : undefined;
 
+        let currentAbortController: AbortController | undefined =
+          bgAbortController;
         const cleanupOwnedMonitorNotifications =
           bgSubagent.continuationBlockedReason
             ? () => {}
@@ -4333,6 +4345,12 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                 hookOpts.agentId,
                 (input) => registry.queueExternalInput(hookOpts.agentId, input),
                 () => registry.wakeExternalInputWaiters(hookOpts.agentId),
+                // GOAL has one more drain after the stop hook. Recheck the
+                // mode on delivery: a blocking hook can run another turn.
+                () =>
+                  !currentAbortController?.signal.aborted &&
+                  (bgSubagent.isReasoning ||
+                    bgSubagent.getTerminateMode() === AgentTerminateMode.GOAL),
               );
 
         // Wire external message drain so SendMessage and owned Monitor
@@ -4383,8 +4401,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         let runtimeDisposed = false;
         let disposeRequested = false;
         let turnRunning = false;
-        let currentAbortController: AbortController | undefined =
-          bgAbortController;
         let currentTurnPromise: Promise<void> | undefined;
         let hotContinuationCount = 0;
         let residentRegistered = false;
@@ -4944,6 +4960,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               hookOpts.agentId,
               (input) => registry.queueExternalInput(hookOpts.agentId, input),
               () => registry.wakeExternalInputWaiters(hookOpts.agentId),
+              () =>
+                !fgAbortController.signal.aborted &&
+                subagent.isReasoning === true,
             );
       if (!subagent.continuationBlockedReason) {
         subagent.setExternalMessageProvider?.(() =>

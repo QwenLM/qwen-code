@@ -287,6 +287,9 @@ describe('BackgroundAgentResumeService', () => {
       setAgentLifecycleCallback: vi.fn(),
       cancelRunningForOwner: vi.fn(),
     };
+    const backgroundShellRegistry = {
+      setAgentNotificationCallback: vi.fn(),
+    };
     const config = {
       storage: {
         getProjectDir: () => tempDir,
@@ -294,6 +297,7 @@ describe('BackgroundAgentResumeService', () => {
       getBackgroundTaskRegistry: () => registry,
       getAgentExecutionBackend: () => undefined,
       getMonitorRegistry: () => monitorRegistry,
+      getBackgroundShellRegistry: () => backgroundShellRegistry,
       getSubagentManager: () => subagentManager,
       getHookSystem: () => hookSystem,
       getStopHookBlockingCap: () => options.stopHookBlockingCap ?? 8,
@@ -354,6 +358,7 @@ describe('BackgroundAgentResumeService', () => {
       subagentManager,
       hookSystem,
       monitorRegistry,
+      backgroundShellRegistry,
       config,
       permissionManager,
       stubToolRegistry,
@@ -1958,7 +1963,9 @@ describe('BackgroundAgentResumeService', () => {
       setExternalMessageWaiter: vi.fn(),
       setExternalMessageWaitPredicate: vi.fn(),
     });
-    const { service, monitorRegistry } = createService({ subagent });
+    const { service, monitorRegistry, backgroundShellRegistry } = createService(
+      { subagent },
+    );
 
     const resume = service.resumeBackgroundAgent(agentId, 'continue');
     await vi.waitFor(() => {
@@ -1970,6 +1977,13 @@ describe('BackgroundAgentResumeService', () => {
     const callback = monitorRegistry.setAgentNotificationCallback.mock
       .calls[0][1] as (displayText: string, modelText: string) => void;
 
+    const shell =
+      backgroundShellRegistry.setAgentNotificationCallback.mock.calls[0][1];
+    expect(shell('shell', 'shell result')).toBe(true);
+    expect(registry.get(agentId)?.pendingMessages).toContainEqual({
+      kind: 'notification',
+      text: 'shell result',
+    });
     callback('Monitor "logs" event #1: ready', '<task-notification />');
 
     expect(registry.get(agentId)?.pendingMessages).toContainEqual({
@@ -2002,6 +2016,9 @@ describe('BackgroundAgentResumeService', () => {
         agentId,
         undefined,
       );
+      expect(
+        backgroundShellRegistry.setAgentNotificationCallback,
+      ).toHaveBeenCalledWith(agentId, undefined);
       expect(monitorRegistry.cancelRunningForOwner).toHaveBeenCalledWith(
         agentId,
         { notify: false },
@@ -2024,8 +2041,13 @@ describe('BackgroundAgentResumeService', () => {
         throw new Error('setup failed');
       }),
     });
-    const { service, monitorRegistry, stubToolRegistry, dispose } =
-      createService({ subagent });
+    const {
+      service,
+      monitorRegistry,
+      backgroundShellRegistry,
+      stubToolRegistry,
+      dispose,
+    } = createService({ subagent });
 
     await expect(
       service.resumeBackgroundAgent(agentId, 'continue'),
@@ -2036,6 +2058,9 @@ describe('BackgroundAgentResumeService', () => {
     expect(stubToolRegistry.stop).toHaveBeenCalledTimes(1);
     expect(dispose).toHaveBeenCalledTimes(1);
     for (const callback of [expect.any(Function), undefined]) {
+      expect(
+        backgroundShellRegistry.setAgentNotificationCallback,
+      ).toHaveBeenCalledWith(agentId, callback);
       expect(monitorRegistry.setAgentNotificationCallback).toHaveBeenCalledWith(
         agentId,
         callback,

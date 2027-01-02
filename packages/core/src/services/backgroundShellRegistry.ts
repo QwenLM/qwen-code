@@ -225,6 +225,13 @@ export interface ShellTask extends TaskBase {
   toolUseId?: string;
   /** Subagent that launched or promoted this shell; absent for the main session. */
   ownerAgentId?: string;
+  /**
+   * The owner's ancestor agents, nearest first, captured at launch. They are
+   * the delivery fallbacks when the owner can no longer take input. The chain
+   * must be captured up front: a finished foreground agent is unregistered,
+   * so its parent link is gone by the time the shell settles.
+   */
+  ownerAncestorAgentIds?: string[];
   /** Root user turn that launched the owning subagent. */
   ownerPromptId?: string;
   /** Root delegating agent/call id in the main session that launched the owner. */
@@ -579,6 +586,19 @@ export type BackgroundShellNotificationCallback = (
 ) => void;
 
 /**
+ * Per-agent delivery. Returns `true` when the agent accepted the
+ * notification, and `false` when it can no longer take input (finished or
+ * finishing), so the registry tries the next fallback.
+ */
+export type BackgroundShellAgentNotificationCallback = (
+  displayText: string,
+  modelText: string,
+  meta: ShellNotificationMeta,
+  /** A headless owner can yield its claim before the next model request. */
+  onUndelivered?: () => void,
+) => boolean;
+
+/**
  * Fires after registration and every status transition (running →
  * terminal). Symmetric with `BackgroundTaskRegistry.setStatusChangeCallback`
  * so the same UI hook can subscribe to both registries.
@@ -593,6 +613,11 @@ export class BackgroundShellRegistry {
 
   private registerCallback: BackgroundShellRegisterCallback | undefined;
   private notificationCallback: BackgroundShellNotificationCallback | undefined;
+  private sessionGeneration = 0;
+  private readonly agentNotificationCallbacks = new Map<
+    string,
+    BackgroundShellAgentNotificationCallback
+  >();
   private statusChangeCallback: BackgroundShellStatusChangeCallback | undefined;
 
   /**
@@ -603,6 +628,10 @@ export class BackgroundShellRegistry {
    */
   setRegisterCallback(cb: BackgroundShellRegisterCallback | undefined): void {
     this.registerCallback = cb;
+  }
+
+  hasAgentNotificationCallback(id: string): boolean {
+    return this.agentNotificationCallbacks.has(id);
   }
 
   get hasNotificationCallback(): boolean {
@@ -631,6 +660,25 @@ export class BackgroundShellRegistry {
         `Redelivering retained terminal notification for shell ${entry.shellId}`,
       );
       this.emitNotification(entry);
+    }
+  }
+
+  /**
+   * Install (or, with `undefined`, remove) the delivery callback for one
+   * agent. A shell whose `ownerAgentId` (or one of its
+   * `ownerAncestorAgentIds`) has a callback is delivered there before the
+   * session-level callback. Unlike `MonitorRegistry`, an undeliverable owned
+   * notification falls back to the session instead of being dropped: a
+   * background shell usually outlives the agent that started it.
+   */
+  setAgentNotificationCallback(
+    agentId: string,
+    cb: BackgroundShellAgentNotificationCallback | undefined,
+  ): void {
+    if (cb) {
+      this.agentNotificationCallbacks.set(agentId, cb);
+    } else {
+      this.agentNotificationCallbacks.delete(agentId);
     }
   }
 
@@ -909,14 +957,18 @@ export class BackgroundShellRegistry {
   private emitNotification(entry: ShellTask): void {
     if (entry.notified) return;
 
-    if (!this.notificationCallback) {
+    const targets = entry.ownerAgentId
+      ? [entry.ownerAgentId, ...(entry.ownerAncestorAgentIds ?? [])]
+      : [];
+    if (
+      !this.notificationCallback &&
+      !targets.some((id) => this.agentNotificationCallbacks.has(id))
+    ) {
       debugLogger.debug(
         `Notification left eligible for shell ${entry.shellId}: no callback registered`,
       );
       return;
     }
-
-    entry.notified = true;
 
     const statusText =
       entry.status === 'completed'
@@ -983,15 +1035,55 @@ export class BackgroundShellRegistry {
       sourceTurnId: entry.sourceTurnId,
       toolUseId: entry.toolUseId,
     };
+    const modelText = xmlParts.join('\n');
 
-    try {
-      this.notificationCallback(displayText, xmlParts.join('\n'), meta);
-    } catch (error) {
-      debugLogger.error(
-        `Failed to emit shell notification for shell ${entry.shellId}:`,
-        error,
-      );
-    }
+    // Claim before calling out: reattaching the session synchronously
+    // replays all unclaimed terminal shells. Release only if nobody accepts.
+    entry.notified = true;
+    const generation = this.sessionGeneration;
+    // Keep the original payload even if the terminal entry is evicted. A
+    // deferred hand-back resumes *after* this owner and consults live routes.
+    const deliver = (start: number): void => {
+      if (generation !== this.sessionGeneration) return;
+      for (let i = start; i < targets.length; i++) {
+        const agentId = targets[i];
+        const callback = this.agentNotificationCallbacks.get(agentId);
+        if (!callback) continue;
+        let active = true;
+        const fallback = () => {
+          if (!active) return;
+          active = false;
+          deliver(i + 1);
+        };
+        try {
+          if (callback(displayText, modelText, meta, fallback)) return;
+        } catch (error) {
+          debugLogger.error(
+            `Failed to deliver shell ${entry.shellId} notification to agent ${agentId}:`,
+            error,
+          );
+        }
+        if (!active || generation !== this.sessionGeneration) return;
+        active = false;
+      }
+      if (!this.notificationCallback) {
+        entry.notified = false;
+        debugLogger.debug(
+          `Notification left eligible for shell ${entry.shellId}: no owner accepted it and no session callback is registered`,
+        );
+        return;
+      }
+
+      try {
+        this.notificationCallback(displayText, modelText, meta);
+      } catch (error) {
+        debugLogger.error(
+          `Failed to emit shell notification for shell ${entry.shellId}:`,
+          error,
+        );
+      }
+    };
+    deliver(0);
   }
 
   /**
@@ -1060,6 +1152,8 @@ export class BackgroundShellRegistry {
    * from the current session still exists.
    */
   reset(): void {
+    this.sessionGeneration++;
+    this.agentNotificationCallbacks.clear();
     const firstEntry = this.entries.values().next().value as
       | ShellTask
       | undefined;

@@ -39,9 +39,22 @@ vi.mock('../../core/contentGenerator.js', async (importOriginal) => {
 // Mock AgentCore to avoid real model calls. The factory, destructure helper
 // and mock ToolRegistry are shared with TeamManager.model-routing.test.ts so
 // both suites assert against the same mocked AgentCore surface.
-vi.mock('../runtime/agent-core.js', async () =>
-  (await import('../runtime/agent-core-test-mock.js')).agentCoreMockModule(),
-);
+vi.mock('../runtime/agent-core.js', async () => {
+  const { createAgentCoreMock, destructureAgentCoreCall } = await import(
+    '../runtime/agent-core-test-mock.js'
+  );
+  // Forward the actual backend emitter so status transitions reach its listeners.
+  return {
+    AgentCore: vi.fn().mockImplementation((...args: unknown[]) => {
+      const { eventEmitter } = destructureAgentCoreCall(args);
+      return {
+        ...createAgentCoreMock(),
+        eventEmitter,
+        getEventEmitter: () => eventEmitter,
+      };
+    }),
+  };
+});
 import {
   runReasoningLoopMock,
   destructureAgentCoreCall,
@@ -56,6 +69,9 @@ function createMockConfig() {
   return {
     getModel: vi.fn().mockReturnValue('test-model'),
     getToolRegistry: vi.fn().mockReturnValue(registry),
+    getBackgroundShellRegistry: vi.fn().mockReturnValue({
+      setAgentNotificationCallback: vi.fn(),
+    }),
     getMonitorRegistry: vi.fn().mockReturnValue({
       setAgentNotificationCallback: vi.fn(),
       cancelRunningForOwner: vi.fn(),
@@ -91,6 +107,7 @@ function createMockConfig() {
 type MockConfig = Record<
   | 'createToolRegistry'
   | 'getApprovalMode'
+  | 'getBackgroundShellRegistry'
   | 'getFileFilteringOptions'
   | 'getMonitorRegistry'
   | 'getPermissionManager'
@@ -304,6 +321,52 @@ describe('InProcessBackend', () => {
     );
   });
 
+  it.each(['abort', 'cleanup', 'stop'])(
+    'retires a shell route on %s before another notification can arrive',
+    async (stop) => {
+      const parent = mockConfig();
+      const backend = await backendOn(parent, 'worker');
+      const agent = backend.getAgent('worker')!;
+      await agent.waitForCompletion();
+      expect(agent.getStatus()).toBe(AgentStatus.IDLE);
+      const set =
+        parent.getBackgroundShellRegistry().setAgentNotificationCallback;
+      expect(set).toHaveBeenLastCalledWith('worker', expect.any(Function));
+      const notify = set.mock.calls.at(-1)[1];
+      const enqueue = vi.spyOn(agent, 'enqueueMessage');
+      if (stop === 'abort') {
+        // The completion watcher already returned at IDLE. Only the
+        // STATUS_CHANGE listener can retire the route here.
+        agent.abort();
+        expect(agent.getStatus()).toBe(AgentStatus.CANCELLED);
+      } else if (stop === 'cleanup') await backend.cleanup();
+      else backend.stopAgent('worker');
+      expect(set).toHaveBeenLastCalledWith('worker', undefined);
+      expect(notify('late', 'late')).toBe(false);
+      expect(enqueue).not.toHaveBeenCalled();
+    },
+  );
+
+  it('declines delivery while teammate shutdown waits for a running round', async () => {
+    let finish!: () => void;
+    const round = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    runReasoningLoopMock.mockImplementationOnce(async () => {
+      await round;
+      return { text: 'done', terminateMode: null, turnsUsed: 1 };
+    });
+    const parent = mockConfig();
+    const b = await backendOn(parent, 'worker');
+    const stopping = b.getAgent('worker')!.shutdown();
+    const late = parent
+      .getBackgroundShellRegistry()
+      .setAgentNotificationCallback.mock.calls[0][1]('late', 'late');
+    finish();
+    await stopping;
+    expect(late).toBe(false);
+  });
+
   it('should set first spawned agent as active', async () => {
     await started(backend, 'agent-1', 'agent-2');
     expect(backend.getActiveAgentId()).toBe('agent-1');
@@ -496,6 +559,13 @@ describe('InProcessBackend', () => {
     expect(exitCallback).not.toHaveBeenCalled();
     expect(respawnedRegistry.stop).not.toHaveBeenCalled();
     expect(localBackend.getAgent('agent-1')).toBe(respawned);
+    const set =
+      config.getBackgroundShellRegistry().setAgentNotificationCallback;
+    expect(set).toHaveBeenLastCalledWith('agent-1', expect.any(Function));
+    const notify = set.mock.calls.at(-1)[1];
+    const enqueue = vi.spyOn(respawned, 'enqueueMessage');
+    expect(notify('display', 'next result')).toBe(true);
+    expect(enqueue).toHaveBeenCalledWith('next result', undefined, undefined);
   });
 
   it('stopAgent reassigns the active agent and removes the stopped id from navigation', async () => {

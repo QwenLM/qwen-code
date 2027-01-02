@@ -35,6 +35,7 @@ const GUIDANCE_PATTERNS = [
   /^If you have no independent work left, (?:tell the user what is running and )?end your turn\.$/,
   /^This run cannot leave the command running: after your final answer it waits up to \d+ minutes for the command, then stops it\. If the command does not exit on its own, such as a server or watcher, stop it before your final answer\.$/,
   /^This run cannot leave the command running: your `structured_output` call ends the run and stops the command\. If the command has to finish, do not make that call yet: end your turn, wait for the notice, and make the call then\.$/,
+  /^This run cannot leave the command running: your `structured_output` call ends the run and stops the command\. If the command has to finish, confirm its exit in the status file before making that call\.$/,
   /^If nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="bg_[\w-]+" and a reason\. (?:This is how to wait for the completion notification\. )?A plain reply triggers another Goal turn\. (?:Do not poll\. )?After notification, read the terminal status file once to verify the exit\. Do not wait for persistent servers or watchers\.$/,
 ];
 

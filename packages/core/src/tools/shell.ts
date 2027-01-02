@@ -169,6 +169,17 @@ export const SHELL_PR_BINDING_DIRECTORY_NOTICE =
 export const SHELL_LEFTOVERS_STOPPED_NOTICE =
   'This command exited while a background process that it started still had its stdout or stderr open. The processes left in its process group were stopped. Redirect the output of a background process, for example: server > server.log 2>&1 &';
 
+function captureShellAncestors(
+  config: Config,
+  ownerAgentId: string | undefined,
+): Pick<ShellTaskRegistration, 'ownerAncestorAgentIds'> {
+  if (!ownerAgentId) return {};
+  const ownerAncestorAgentIds = config
+    .getBackgroundTaskRegistry()
+    .getAncestorAgentIds(ownerAgentId);
+  return ownerAncestorAgentIds.length ? { ownerAncestorAgentIds } : {};
+}
+
 function getShellOutputThreshold(config: Config): number {
   return config.isTruncateToolOutputThresholdExplicit()
     ? config.getTruncateToolOutputThreshold()
@@ -5057,6 +5068,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
       ...owner,
+      ...captureShellAncestors(this.config, owner.ownerAgentId),
       cwd,
       pid: result.pid,
       status: 'running',
@@ -5425,6 +5437,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
       ...owner,
+      ...captureShellAncestors(this.config, owner.ownerAgentId),
       cwd,
       status: 'running',
       startTime,

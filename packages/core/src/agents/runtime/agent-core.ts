@@ -26,6 +26,10 @@ import {
   runWithHookExecutionOwner,
   type HookExecutionOwner,
 } from '../../hooks/hook-execution-context.js';
+import {
+  isPendingShell,
+  confirmShellInputs,
+} from './headless-shell-notifications.js';
 import { runWithAgentChat } from './agent-context.js';
 import { randomUUID } from 'node:crypto';
 import { createChildAbortController } from '../../utils/abortController.js';
@@ -451,6 +455,10 @@ async function* withAgentRequests(
 export interface ReasoningLoopOptions {
   /** Maximum number of turns before stopping. */
   maxTurns?: number;
+  /** The last model round cannot consume new input queued during it. */
+  onLastRoundStart?: () => void;
+  /** Owner notifications drained for a successful turn continuation. */
+  initialShellInputs?: AgentExternalInput[];
   /** Maximum wall-clock time in minutes before stopping. */
   maxTimeMinutes?: number;
   /** Start time in ms (for timeout calculation). Defaults to Date.now(). */
@@ -1250,6 +1258,22 @@ export class AgentCore {
     const startTime = options?.startTimeMs ?? Date.now();
     const runId = randomUUID();
     let currentMessages = initialMessages;
+    // A drained shell input may still be abandoned before the next round.
+    // Persist it only with the stream that actually took the message.
+    let shells = options?.initialShellInputs ?? [];
+    const stageInputs = (inputs: AgentExternalInput[]) => {
+      shells = inputs.filter(isPendingShell);
+      this.emitExternalInputEvents(
+        inputs.filter((input) => !isPendingShell(input)),
+      );
+    };
+    const commitShells = () => {
+      if (!shells.length) return;
+      const delivered = shells.filter(isPendingShell);
+      shells = [];
+      confirmShellInputs(delivered);
+      this.emitExternalInputEvents(delivered);
+    };
     let turnCounter = 0;
     let finalText = '';
     let terminateMode: AgentTerminateMode | null = null;
@@ -1317,6 +1341,9 @@ export class AgentCore {
           options,
         );
 
+        if (!this.hasTurnBudgetForAnotherRound(options, turnCounter)) {
+          options?.onLastRoundStart?.();
+        }
         if (this.runtimeContext.getExecutionEnvironment?.()) {
           toolsList = await this.prepareTools();
         }
@@ -1381,6 +1408,7 @@ export class AgentCore {
           return reachedTimeLimit;
         };
         const sharedRound = await this.runSharedRound({
+          commitShells,
           chat,
           messageParams,
           promptId,
@@ -1497,11 +1525,8 @@ export class AgentCore {
             last.parts!.push(
               ...this.externalInputsToParts(externalInputs, true),
             );
-            // Emit one event per injection so observers (e.g. the JSONL
-            // transcript writer) can persist each external message as a
-            // user-role record. The framing prefix is stripped — the prefix
-            // is a model-facing detail, not part of the original message.
-            this.emitExternalInputEvents(externalInputs);
+            // Keep the model-only framing prefix out of transcript events.
+            stageInputs(externalInputs);
           }
           if ((currentMessages[0]?.parts?.length ?? 0) === 0) {
             terminateMode = AgentTerminateMode.ERROR;
@@ -1513,7 +1538,7 @@ export class AgentCore {
             currentMessages = this.externalInputsToContent(
               immediateExternalInputs,
             );
-            this.emitExternalInputEvents(immediateExternalInputs);
+            stageInputs(immediateExternalInputs);
           } else if (options?.shouldWaitForExternalMessages?.()) {
             this.eventEmitter?.emit(AgentEventType.ROUND_END, {
               subagentId: this.subagentId,
@@ -1535,7 +1560,7 @@ export class AgentCore {
             }
             if (waitResult.inputs.length > 0) {
               currentMessages = this.externalInputsToContent(waitResult.inputs);
-              this.emitExternalInputEvents(waitResult.inputs);
+              stageInputs(waitResult.inputs);
               continue;
             }
 
@@ -1742,6 +1767,7 @@ export class AgentCore {
     toolsList: FunctionDeclaration[];
     duplicates: AgentLoopDuplicateState;
     refusedDuplicates: AgentLoopDuplicateState;
+    commitShells: () => void;
     checkSubagentLoop: (event: ServerLlmStreamEvent) => boolean;
     onMaxOutputTokensEscalated: (limit: number) => void;
     /** After the stream; true when the time limit has passed. */
@@ -1792,6 +1818,7 @@ export class AgentCore {
         // A failed request ends the run.
         throwErrors: true,
         onStreamReady: () => {
+          params.commitShells();
           this.eventEmitter?.emit(AgentEventType.ROUND_START, {
             subagentId: this.subagentId,
             round,

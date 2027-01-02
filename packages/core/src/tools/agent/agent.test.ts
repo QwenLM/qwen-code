@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  shellDeliveryCases,
+  checkShellDelivery,
+  expectShellOwnerLifecycle,
+} from '../../test-utils/shell-notifications.js';
 import { convertToFunctionResponse } from '../../core/coreToolScheduler.js';
 import {
   enforceFunctionResponseBudget,
@@ -420,6 +425,9 @@ describe('AgentTool', () => {
       }),
       getWorktreeSymlinkDirectories: vi.fn().mockReturnValue([]),
       getBackgroundTaskRegistry: vi.fn().mockReturnValue(stubRegistry),
+      getBackgroundShellRegistry: vi.fn().mockReturnValue({
+        setAgentNotificationCallback: vi.fn(),
+      }),
       getMonitorRegistry: vi.fn().mockReturnValue(stubMonitorRegistry),
       getToolRegistry: vi.fn().mockReturnValue(stubToolRegistry),
       createToolRegistry: vi.fn().mockResolvedValue(stubToolRegistry),
@@ -4352,6 +4360,7 @@ describe('AgentTool', () => {
       // Drain the detached fork body so its finally block runs.
       await vi.runAllTimersAsync();
       expect(stopSpy).toHaveBeenCalledTimes(1);
+      expectShellOwnerLifecycle(config.getBackgroundShellRegistry());
     });
 
     it('reserves a background slot with the resolved parent model when fork runs in background', async () => {
@@ -5662,6 +5671,20 @@ describe('AgentTool', () => {
         expect.any(Object),
       );
     });
+
+    it.each(shellDeliveryCases)(
+      'shell delivery during $phase (background=$background)',
+      async (scenario) => {
+        if (!scenario.background) loadForeground();
+        await checkShellDelivery(
+          config,
+          mockAgent,
+          installHookSystem(),
+          scenario,
+          () => (scenario.background ? launch() : invoke(fg()).execute()),
+        );
+      },
+    );
 
     it('routes owned monitor notifications into a background agent external input queue', async () => {
       await launch();

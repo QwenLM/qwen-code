@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 import { goalTurnContext } from '../goals/goal-turn-context.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { AnsiOutput } from '../utils/terminalSerializer.js';
@@ -191,7 +192,10 @@ describe('ShellTool', () => {
     | 'fail'
     | 'registerPendingExitSettler',
     Mock
-  > & { hasNotificationCallback: boolean };
+  > & {
+    hasNotificationCallback: boolean;
+    hasAgentNotificationCallback: () => boolean;
+  };
 
   /** The entry the run registered with the background registry. */
   const registeredEntry = () => registry.register.mock.calls[0][0];
@@ -359,6 +363,7 @@ describe('ShellTool', () => {
     };
     registry = {
       hasNotificationCallback: true,
+      hasAgentNotificationCallback: () => true,
       register: vi.fn(),
       get: vi.fn(),
       getAll: vi.fn().mockReturnValue([]),
@@ -3527,6 +3532,30 @@ describe('ShellTool', () => {
     ])('%s', async (_title, command) => {
       await runBg(command);
       expectSpawned(command, { background: true });
+    });
+
+    it.each([true, false])(
+      'captures the launching agent and ancestors (promoted=%s)',
+      async (promoted) => {
+        const getAncestorAgentIds = vi.fn().mockReturnValue(['root']);
+        Object.assign(mockConfig, {
+          getBackgroundTaskRegistry: () => ({ getAncestorAgentIds }),
+        });
+        await runWithAgentContext('worker', () =>
+          promoted ? runPromoted('echo ok', 55555) : runBg('echo ok'),
+        );
+        expect(getAncestorAgentIds).toHaveBeenCalledWith('worker');
+        expect(registeredEntry()).toMatchObject({
+          ownerAgentId: 'worker',
+          ownerAncestorAgentIds: ['root'],
+        });
+      },
+    );
+
+    it('does not assign an owner to a session shell', async () => {
+      await runBg('echo ok');
+      expect(registeredEntry()).not.toHaveProperty('ownerAgentId');
+      expect(registeredEntry()).not.toHaveProperty('ownerAncestorAgentIds');
     });
 
     it('does not forward the turn signal into the background shell', async () => {

@@ -5,7 +5,10 @@
  */
 
 import type { Config } from '../config/config.js';
-import { isTopLevelSession } from '../agents/runtime/agent-context.js';
+import {
+  getCurrentAgentId,
+  isTopLevelSession,
+} from '../agents/runtime/agent-context.js';
 import { goalTurnContext } from '../goals/goal-turn-context.js';
 
 /** How long a one-shot run waits for a background command after its answer. */
@@ -31,33 +34,47 @@ export function statusFileGuidance(config: Config, statusPath: string): string {
 export function runningShellGuidance(config: Config, id: string): string {
   const registry = config.getBackgroundShellRegistry();
   const isOneShot = registry.waitsForExit;
-  const endsWithStructuredOutput =
+  const waitLimit = isOneShot
+    ? `This run cannot leave the command running: after your final answer it waits up to ${ONE_SHOT_WAIT_LIMIT_MINUTES} minutes for the command, then stops it. If the command does not exit on its own, such as a server or watcher, stop it before your final answer.\n`
+    : '';
+  const automatic = `A <task-notification> for ${id} will arrive automatically on exit. Do not sleep or poll.`;
+  const status = `Do not sleep or poll for ${id}. Check the status file when needed.`;
+  const owner = getCurrentAgentId();
+  // Only a registered subagent can receive a notice. It never gets task_stop.
+  if (owner !== null) {
+    const guidance = registry.hasAgentNotificationCallback(owner)
+      ? automatic
+      : status;
+    return `${waitLimit}${guidance}`;
+  }
+  // The sleep guard can reference another agent's shell. The session
+  // cannot count on a notice while an owner or ancestor can accept it.
+  const task = registry.get(id);
+  const routed =
+    task?.ownerAgentId &&
+    [task.ownerAgentId, ...(task.ownerAncestorAgentIds ?? [])].some((agent) =>
+      registry.hasAgentNotificationCallback(agent),
+    );
+  // A one-shot Goal cannot end its turn to wait for a notice.
+  const getsNotice =
+    registry.hasNotificationCallback &&
+    !routed &&
+    !(isOneShot && goalTurnContext.getStore());
+  const stopFirst =
     isOneShot &&
     config.getJsonSchema() !== undefined &&
-    isTopLevelSession() &&
-    !goalTurnContext.getStore();
-  const stopFirst = endsWithStructuredOutput
-    ? 'This run cannot leave the command running: your `structured_output` call ends the run and stops the command. If the command has to finish, do not make that call yet: end your turn, wait for the notice, and make the call then.\n'
-    : isOneShot
-      ? `This run cannot leave the command running: after your final answer it waits up to ${ONE_SHOT_WAIT_LIMIT_MINUTES} minutes for the command, then stops it. If the command does not exit on its own, such as a server or watcher, stop it before your final answer.\n`
-      : '';
-  // Subagents share the parent registry and its notification callback, but
-  // completion notices only reach the main session and `task_stop` is not in
-  // their tool surface. Keep them on the status-file path.
-  if (!isTopLevelSession()) {
-    return `${stopFirst}Do not sleep or poll for ${id}. Check the status file when needed.`;
-  }
+    !goalTurnContext.getStore()
+      ? getsNotice
+        ? 'This run cannot leave the command running: your `structured_output` call ends the run and stops the command. If the command has to finish, do not make that call yet: end your turn, wait for the notice, and make the call then.\n'
+        : 'This run cannot leave the command running: your `structured_output` call ends the run and stops the command. If the command has to finish, confirm its exit in the status file before making that call.\n'
+      : waitLimit;
   const stop = `${stopFirst}To stop the now-background process: \`task_stop({ task_id: '${id}' })\`.`;
-  // In a one-shot run a Goal cannot end its turn to wait for the notice.
-  if (
-    !registry.hasNotificationCallback ||
-    (isOneShot && goalTurnContext.getStore())
-  ) {
-    return `Do not sleep or poll for ${id}. Check the status file when needed.\n${stop}`;
+  if (!getsNotice) {
+    return `${status}\n${stop}`;
   }
   const next =
     goalTurnContext.getStore() && config.isInteractive()
       ? `If nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="${id}" and a reason. A plain reply triggers another Goal turn. After notification, read the terminal status file once to verify the exit. Do not wait for persistent servers or watchers.`
       : `If you have no independent work left, ${isOneShot ? '' : 'tell the user what is running and '}end your turn.`;
-  return `A <task-notification> for ${id} will arrive automatically on exit. Do not sleep or poll.\n${next}\n${stop}`;
+  return `${automatic}\n${next}\n${stop}`;
 }

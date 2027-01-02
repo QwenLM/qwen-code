@@ -18,6 +18,7 @@ import {
 } from './runtime/agent-events.js';
 import { AgentTerminateMode } from './runtime/agent-types.js';
 import { AgentHeadless, ContextState } from './runtime/agent-headless.js';
+import { registerHeadlessShellNotifications } from './runtime/headless-shell-notifications.js';
 import type { SubagentExecutor } from './runtime/subagent-executor.js';
 import {
   buildAgentTranscriptAttach,
@@ -1250,6 +1251,18 @@ export class BackgroundAgentResumeService {
       monitorRegistry.setAgentLifecycleCallback(meta.agentId, () =>
         registry.wakeExternalInputWaiters(meta.agentId),
       );
+      // Same owner routing for background shells as AgentTool's
+      // registerOwnedMonitorNotifications (#15748).
+      let currentAbortController: AbortController | undefined =
+        bgAbortController;
+      const releaseShellRoute = registerHeadlessShellNotifications(
+        this.config,
+        meta.agentId,
+        () =>
+          !currentAbortController?.signal.aborted &&
+          (subagent.isReasoning === true ||
+            subagent.getTerminateMode() === AgentTerminateMode.GOAL),
+      );
       let cleanedUpOwnedMonitorNotifications = false;
       cleanupOwnedMonitorNotifications = () => {
         if (cleanedUpOwnedMonitorNotifications) return;
@@ -1259,6 +1272,7 @@ export class BackgroundAgentResumeService {
         });
         monitorRegistry.setAgentNotificationCallback(meta.agentId, undefined);
         monitorRegistry.setAgentLifecycleCallback(meta.agentId, undefined);
+        releaseShellRoute();
       };
 
       const hookSystem = this.config.getHookSystem();
@@ -1318,8 +1332,6 @@ export class BackgroundAgentResumeService {
       let runtimeDisposed = false;
       let disposeRequested = false;
       let turnRunning = false;
-      let currentAbortController: AbortController | undefined =
-        bgAbortController;
       let currentTurnPromise: Promise<void> | undefined;
       let hotResumeCount = nextResumeCount;
       let residentRegistered = false;

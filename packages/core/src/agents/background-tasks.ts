@@ -584,6 +584,7 @@ export const FOREGROUND_MODEL_SLOT_WAIT_CANCELLED =
 
 export class BackgroundTaskRegistry {
   private readonly agents = new Map<string, AgentTask>();
+  private readonly shellAncestors = new WeakMap<AgentTask, string[]>();
   private readonly residentAgents = new Map<string, ResidentBackgroundAgent>();
   private readonly messageWaiters = new Map<string, Set<MessageWaiter>>();
   private readonly finishingAgents = new Set<string>();
@@ -898,6 +899,25 @@ export class BackgroundTaskRegistry {
     // without remembering to. A caller-provided name wins.
     if (entry.parentName === undefined && entry.parentAgentId != null) {
       entry.parentName = this.agents.get(entry.parentAgentId)?.subagentType;
+    }
+    // A foreground intermediate may be unregistered before its child's
+    // shell starts. Capture the known lineage while both are present.
+    if (!entry.parentAgentId || entry.parentAgentId === entry.agentId) {
+      this.shellAncestors.delete(entry);
+    } else {
+      const parent = entry.parentAgentId;
+      const chain = [parent, ...this.getAncestorAgentIds(parent)];
+      const cycle = chain.indexOf(entry.agentId);
+      const prior = existing && this.shellAncestors.get(existing);
+      const next = cycle < 0 ? chain : chain.slice(0, cycle);
+      // A restart may reuse the task or replace it with a copy. Keep a
+      // missing parent's known suffix only when the new path agrees.
+      const keepPrior =
+        prior &&
+        cycle < 0 &&
+        !this.agents.has(next[next.length - 1]) &&
+        next.every((id, index) => prior[index] === id);
+      this.shellAncestors.set(entry, keepPrior ? prior : next);
     }
     this.agents.set(entry.agentId, entry);
     this.releaseFinishingWaiters(entry.agentId, true);
@@ -1540,6 +1560,33 @@ export class BackgroundTaskRegistry {
 
   get(agentId: string): AgentTask | undefined {
     return this.agents.get(agentId);
+  }
+
+  /** A parent can have a live shell route without a task row (Arena).
+   * Only delivery checks liveness. Approval routing still walks live tasks. */
+  getAncestorAgentIds(agentId: string): string[] {
+    const entry = this.agents.get(agentId);
+    if (!entry) return [];
+    const saved = this.shellAncestors.get(entry);
+    if (!saved) return [];
+    const chain = [...saved];
+    // Sidecars are recovered in filename order. A missing parent at
+    // registration may now supply the rest of the chain.
+    const seen = new Set([agentId, ...chain]);
+    let tail = chain.at(-1);
+    extend: while (tail) {
+      const parent = this.agents.get(tail);
+      const suffix = parent && this.shellAncestors.get(parent);
+      if (!suffix?.length) break;
+      for (const id of suffix) {
+        if (seen.has(id)) break extend;
+        seen.add(id);
+        chain.push(id);
+      }
+      tail = chain.at(-1);
+    }
+    if (chain.length > saved.length) this.shellAncestors.set(entry, [...chain]);
+    return chain;
   }
 
   /**

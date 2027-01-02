@@ -557,6 +557,7 @@ describe('AgentInteractive', () => {
     );
     await agent.start(context);
     await waitForStatus(agent, AgentStatus.FAILED);
+    expect(agent.canReceiveMessages()).toBe(false);
 
     const reason = 'A hook stopped the agent: budget spent';
     expect(agent.getLastRoundError()).toBe(

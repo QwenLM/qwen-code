@@ -14,6 +14,7 @@
  * For persistent interactive agents, see AgentInteractive (Phase 2).
  */
 
+import { isPendingShell } from './headless-shell-notifications.js';
 import type { Content, FinishReason, FunctionDeclaration } from '@google/genai';
 import { usageHistory } from '../../telemetry/usage-history.js';
 import type { Config } from '../../config/config.js';
@@ -243,6 +244,8 @@ export class AgentHeadless implements SubagentExecutor {
   private chat?: LlmChat;
   private toolsList?: FunctionDeclaration[];
   private executing = false;
+  private reasoning = false;
+
   private hasStartedReasoning = false;
   private externalMessageProvider?: () => AgentExternalInput[];
   private externalMessageWaiter?: (
@@ -397,6 +400,7 @@ export class AgentHeadless implements SubagentExecutor {
     if (externalInputsOverride) {
       const transcriptInputs = externalInputsOverride;
       for (const input of transcriptInputs) {
+        if (isPendingShell(input)) continue;
         this.core.eventEmitter.emit(AgentEventType.EXTERNAL_MESSAGE, {
           subagentId: this.core.subagentId,
           kind: typeof input === 'string' ? 'message' : input.kind,
@@ -501,6 +505,7 @@ export class AgentHeadless implements SubagentExecutor {
 
         // Delegate to AgentCore's reasoning loop
         this.hasStartedReasoning = true;
+        this.reasoning = true;
         const result = await this.core.runReasoningLoop(
           chat,
           initialMessages,
@@ -508,9 +513,15 @@ export class AgentHeadless implements SubagentExecutor {
           abortController,
           {
             maxTurns: this.core.runConfig.max_turns,
+            onLastRoundStart: () => {
+              // Shell notifications need a subsequent model request. Let the
+              // registry try the parent before an unread input is persisted.
+              this.reasoning = false;
+            },
             maxTimeMinutes: this.core.runConfig.max_time_minutes,
             startTimeMs: startTime,
             roundOffset,
+            initialShellInputs: externalInputsOverride?.filter(isPendingShell),
             getExternalMessages: this.externalMessageProvider,
             waitForExternalMessages: this.externalMessageWaiter,
             shouldWaitForExternalMessages: this.externalMessageWaitPredicate,
@@ -523,6 +534,7 @@ export class AgentHeadless implements SubagentExecutor {
         this.loopType = result.loopType ?? null;
         this.lastFinishReason = result.finishReason;
       } catch (error) {
+        this.reasoning = false;
         debugLogger.error('Error during subagent execution:', error);
         this.terminateMode = AgentTerminateMode.ERROR;
         const message = error instanceof Error ? error.message : String(error);
@@ -575,6 +587,9 @@ export class AgentHeadless implements SubagentExecutor {
 
         throw error;
       } finally {
+        // FINISH listeners and onStop hooks can settle a shell before
+        // execute() returns, when this loop can no longer read its queue.
+        this.reasoning = false;
         this.core.executionStats.totalDurationMs =
           Date.now() - this.core.executionStats.startTimeMs;
         runHistory?.span(
@@ -640,6 +655,10 @@ export class AgentHeadless implements SubagentExecutor {
    */
   getCore(): AgentCore {
     return this.core;
+  }
+
+  get isReasoning(): boolean {
+    return this.reasoning;
   }
 
   get executionStats() {

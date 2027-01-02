@@ -27,6 +27,8 @@ export interface SubagentExecutorCore {
 
 export interface SubagentExecutor {
   readonly continuationBlockedReason?: string;
+  /** True only while an in-process reasoning loop can take queued input. */
+  readonly isReasoning?: boolean;
 
   execute(
     context: ContextState,

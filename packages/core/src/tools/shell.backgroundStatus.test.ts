@@ -123,6 +123,7 @@ describe('background shell status sidecar (integration, real spawn)', () => {
       getShellDefaultTimeoutMs: vi.fn().mockReturnValue(undefined),
       getShellHeartbeatIntervalMs: vi.fn().mockReturnValue(undefined),
       getBackgroundShellRegistry: vi.fn().mockReturnValue(registry),
+      getBackgroundTaskRegistry: () => ({ getAncestorAgentIds: () => [] }),
     } as unknown as Config;
 
     shellTool = new ShellTool(mockConfig);
@@ -143,6 +144,47 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     }
     tmpDirs = [];
   });
+
+  it.each(['worker', 'parent'])(
+    'does not promise the session a shell routed to %s',
+    (target) => {
+      const shellId = 'bg_aabbccdd';
+      const session = vi.fn();
+      const route = vi.fn(() => true);
+      registry.setNotificationCallback(session);
+      registry.setAgentNotificationCallback(target, route);
+      registry.register({
+        shellId,
+        ownerAgentId: 'worker',
+        ownerAncestorAgentIds: ['parent'],
+        command: 'echo ok',
+        cwd,
+        status: 'running',
+        startTime: 1,
+        outputPath: join(cwd, 'owned.output'),
+        abortController: new AbortController(),
+      });
+      const rejection = shellTool.validateToolParams({
+        command: `sleep 5 # intentional-sleep: wait for ${shellId}`,
+        is_background: false,
+      });
+      expect(rejection).toContain('Check the status file when needed');
+      expect(rejection).not.toContain('<task-notification>');
+      expect(rejection).toContain('task_stop');
+      registry.waitsForExit = true;
+      vi.mocked(mockConfig.getJsonSchema).mockReturnValue({ type: 'object' });
+      const structured = shellTool.validateToolParams({
+        command: `sleep 5 # intentional-sleep: wait for ${shellId}`,
+        is_background: false,
+      });
+      expect(structured).toContain('call ends the run and stops the command');
+      expect(structured).toContain('Check the status file');
+      expect(structured).not.toContain('wait for the notice');
+      registry.complete(shellId, 0, 2000);
+      expect(route).toHaveBeenCalledOnce();
+      expect(session).not.toHaveBeenCalled();
+    },
+  );
 
   it('only blocks intentional sleep for a complete running shell id in this registry', () => {
     const shellId = 'bg_a1b2c3d4';
@@ -303,34 +345,46 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     await waitFor(() => readStatus(statusPath)['status'] === 'cancelled');
     expect(typeof readStatus(statusPath)['endTime']).toBe('string');
   });
-  it('keeps subagent background shells on status-file guidance', async () => {
-    vi.mocked(mockConfig.isInteractive).mockReturnValue(true);
-    registry.setNotificationCallback(vi.fn());
-    await runWithAgentContext('general-purpose-child', async () => {
-      const result = await shellTool
-        .build({
-          command: `node -e "setTimeout(() => {}, 1500)"`,
-          is_background: true,
-        })
-        .execute(new AbortController().signal);
-      const text = String(result.llmContent);
-      const id = extractPath(text, 'id');
-      expect(text).toContain('Do not sleep or poll');
-      expect(text).toContain('Check the status file when needed');
-      expect(text).toContain('read the output file after completion');
-      expect(text).not.toContain('/tasks');
-      expect(text).not.toMatch(/<task-notification>|task_stop/);
-      expect(readStatus(extractPath(text, 'status file'))['ownerAgentId']).toBe(
-        'general-purpose-child',
-      );
-      expect(
-        shellTool.validateToolParams({
-          command: `sleep 5 # intentional-sleep: wait for ${id}`,
-          is_background: false,
-        }),
-      ).toBeNull();
-    });
-  });
+  it.each([true, false])(
+    'describes subagent delivery only with an owner route (%s)',
+    async (routed) => {
+      if (routed)
+        registry.setAgentNotificationCallback(
+          'general-purpose-child',
+          () => true,
+        );
+      vi.mocked(mockConfig.isInteractive).mockReturnValue(true);
+      registry.setNotificationCallback(vi.fn());
+      await runWithAgentContext('general-purpose-child', async () => {
+        const result = await shellTool
+          .build({
+            command: `node -e "setTimeout(() => {}, 1500)"`,
+            is_background: true,
+          })
+          .execute(new AbortController().signal);
+        const text = String(result.llmContent);
+        const id = extractPath(text, 'id');
+        expect(text).toContain('Do not sleep or poll');
+        if (routed) expect(text).toContain(`<task-notification> for ${id}`);
+        else {
+          expect(text).not.toContain('<task-notification>');
+          expect(text).toContain('Check the status file when needed');
+        }
+        expect(text).toContain('read the output file after completion');
+        expect(text).not.toContain('/tasks');
+        expect(text).not.toMatch(/update_goal|task_stop/);
+        expect(
+          readStatus(extractPath(text, 'status file'))['ownerAgentId'],
+        ).toBe('general-purpose-child');
+        expect(
+          shellTool.validateToolParams({
+            command: `sleep 5 # intentional-sleep: wait for ${id}`,
+            is_background: false,
+          }),
+        ).toBeNull();
+      });
+    },
+  );
   it.each([
     ['a one-shot run', true],
     ['an ACP session', false],

@@ -126,6 +126,11 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
       [inspect, notice, oneShotNext, structured],
       [dialog, notice, goal],
       [inspect, headless],
+      [
+        inspect,
+        headless,
+        'This run cannot leave the command running: your `structured_output` call ends the run and stops the command. If the command has to finish, confirm its exit in the status file before making that call.',
+      ],
     ]) {
       const rawOutput = [...header, status, ...guidance, stop].join('\n');
       expect(parseBackgroundShellMeta(makeBgShellTool({ rawOutput }))).toEqual(

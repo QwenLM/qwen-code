@@ -33,6 +33,7 @@ import {
   type ToolCallConfirmationDetails,
   type ToolResultDisplay,
 } from '../../tools/tools.js';
+import { PendingShellInputs } from './headless-shell-notifications.js';
 import { AsyncMessageQueue } from '../../utils/asyncMessageQueue.js';
 import { createUserPromptSubmitContextPart } from '../../hooks/user-prompt-submit-context.js';
 import { stripAnsiAndControl } from '../../utils/textUtils.js';
@@ -61,9 +62,11 @@ const debugLogger = createDebugLogger('AGENT_INTERACTIVE');
 export class AgentInteractive {
   readonly config: AgentInteractiveConfig;
   private readonly core: AgentCore;
+  private readonly pendingShells = new PendingShellInputs();
   private readonly queue = new AsyncMessageQueue<{
     message: string;
     source?: 'user';
+    shell?: Exclude<AgentExternalInput, string>;
   }>();
   private readonly midRoundQueue: AgentExternalInput[] = [];
 
@@ -177,7 +180,12 @@ export class AgentInteractive {
     try {
       let entry = this.queue.dequeue();
       while (entry !== null && !this.masterAbortController.signal.aborted) {
-        await this.runOneRound(entry.message, entry.source);
+        try {
+          await this.runOneRound(entry.message, entry.source, entry.shell);
+        } finally {
+          // An error before stream admission leaves this input unconsumed.
+          if (entry.shell) this.pendingShells.release(entry.shell);
+        }
         entry = this.queue.dequeue();
       }
 
@@ -215,7 +223,11 @@ export class AgentInteractive {
    * Run a single reasoning round for one message.
    * Creates a per-round AbortController so cancellation is scoped.
    */
-  private async runOneRound(message: string, source?: 'user'): Promise<void> {
+  private async runOneRound(
+    message: string,
+    source?: 'user',
+    shell?: Exclude<AgentExternalInput, string>,
+  ): Promise<void> {
     if (!this.chat) return;
 
     this.setStatus(AgentStatus.RUNNING);
@@ -248,7 +260,8 @@ export class AgentInteractive {
           if (context) parts.push(createUserPromptSubmitContextPart(context));
         }
       }
-      this.addMessage('user', message);
+      // AgentCore records provisional shells when the stream opens.
+      if (!shell) this.addMessage('user', message);
       const initialMessages = [{ role: 'user' as const, parts }];
 
       const result = await this.core.runReasoningLoop(
@@ -257,6 +270,7 @@ export class AgentInteractive {
         this.toolsList,
         this.roundAbortController,
         {
+          ...(shell ? { initialShellInputs: [shell] } : {}),
           maxTurns: this.config.maxTurnsPerMessage,
           maxTimeMinutes: this.config.maxTimeMinutesPerMessage,
           getExternalMessages: () => this.midRoundQueue.splice(0),
@@ -356,6 +370,7 @@ export class AgentInteractive {
     this.masterAbortController.abort();
     this.midRoundQueue.length = 0;
     this.queue.drain();
+    this.pendingShells.releaseAll();
     this.core.clearPendingApprovals();
     // When no run loop is in flight (idle/initializing agent), nothing
     // will ever observe the aborted signal and settle status — the
@@ -369,11 +384,30 @@ export class AgentInteractive {
 
   // ─── Message Queue ─────────────────────────────────────────
 
+  /** Abort can precede the terminal status while the last round unwinds. */
+  canReceiveMessages(): boolean {
+    return (
+      !this.queue.isDrained &&
+      !this.masterAbortController.signal.aborted &&
+      !isTerminalStatus(this.status)
+    );
+  }
+
   /**
    * Enqueue a message for the agent to process.
    */
-  enqueueMessage(message: string, source?: 'user'): void {
-    this.queue.enqueue({ message, source });
+  enqueueMessage(
+    message: string,
+    source?: 'user',
+    onUndelivered?: () => void,
+  ): void {
+    if (onUndelivered) {
+      const shell = { kind: 'notification' as const, text: message };
+      this.pendingShells.track(shell, onUndelivered);
+      this.queue.enqueue({ message, source, shell });
+    } else {
+      this.queue.enqueue({ message, source });
+    }
     if (!this.processing) {
       this.executionPromise = this.startRunLoop();
     }
@@ -504,6 +538,7 @@ export class AgentInteractive {
     if (previousStatus === newStatus) return;
 
     this.status = newStatus;
+    if (isTerminalStatus(newStatus)) this.pendingShells.releaseAll();
 
     this.core.eventEmitter?.emit(AgentEventType.STATUS_CHANGE, {
       agentId: this.config.agentId,
