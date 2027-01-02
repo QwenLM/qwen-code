@@ -1052,6 +1052,95 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
       1,
     );
   });
+
+  it('discounts model streaming latency and shell execution duration on read-only shell streaks (#23736)', async () => {
+    let now = 1_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const noopResult = {
+      newHistory: null,
+      info: {
+        originalTokenCount: 100,
+        newTokenCount: 100,
+        compressionStatus: CompressionStatus.NOOP,
+      },
+    };
+    vi.spyOn(ChatCompressionService.prototype, 'compress').mockResolvedValue(
+      noopResult,
+    );
+
+    const seenWarnings: number[] = [];
+    let callNum = 0;
+    streamMock().mockImplementation(async (req) => {
+      const reqContents = req.contents as Content[];
+      const lastUser = reqContents.at(-1);
+      const hasWarning = (lastUser?.parts ?? []).some((p) =>
+        p.text?.includes('Tool calls are making no progress.'),
+      );
+      if (hasWarning) seenWarnings.push(callNum);
+      // Simulate 8s of model generation latency on every round.
+      now += 8_000;
+      const nextId = `shell-${++callNum}`;
+      return streamOf(
+        stopResponse([
+          { text: `Checking fixture (${nextId})` },
+          {
+            functionCall: {
+              id: nextId,
+              name: 'run_shell_command',
+              args: { command: 'cat fixture.txt' },
+            },
+          },
+        ]),
+      );
+    });
+
+    try {
+      await collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Check fixture' },
+          'shell-latency-0',
+        ),
+      );
+      for (let round = 1; round <= 7; round++) {
+        // Simulate 4s active shell execution (8s LLM + 4s shell = 12s >= 10s per round).
+        now += 4_000;
+        const callId = `shell-${round}`;
+        const parts = attachToolOutputProvenance(
+          [
+            {
+              functionResponse: {
+                id: callId,
+                name: 'run_shell_command',
+                response: { output: 'ready' },
+              },
+            },
+          ],
+          {
+            callId,
+            toolName: 'run_shell_command',
+            promptId: `shell-latency-${round}`,
+            toolType: 'native',
+            truncated: false,
+            shellReadKey: 'cmd-cat:out-ready',
+            shellReadDurationMs: 4_000,
+          },
+        );
+        await collect(
+          await chat.sendMessageStream(
+            'qwen3.7-plus',
+            { message: parts },
+            `shell-latency-${round}`,
+            undefined,
+            { toolResultsOnly: true },
+          ),
+        );
+      }
+      expect(seenWarnings).toEqual([7]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
 
 describe('buildRepetitiveCompactionOptions (#20673)', () => {

@@ -6674,6 +6674,8 @@ ${v?.facts ?? ''}`,
           'ワークスペースの準備ができていません。再試行の前に状態を確認してください。',
         'worktreeRestore.unavailable':
           'スナップショットを復元できません。一覧を更新し、元のワークスペースで利用可能か確認してください。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `入力欄の上にある「${v?.action}」ボタンで再試行できます。`,
         'worktreeRestore.busy':
           'セッションは使用中です。処理が終わってから一覧を更新してください。',
         'worktreeRestore.overloaded':

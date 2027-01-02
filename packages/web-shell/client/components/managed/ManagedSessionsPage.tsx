@@ -20,7 +20,13 @@ import {
 import { createPortal } from 'react-dom';
 import { languageDirection, useI18n } from '../../i18n';
 import { modelShortcutKey, recordModelSwitch } from '../model-shortcuts';
-import { useManagedRecoveryText } from './managed-recovery-messages';
+import {
+  executionUnknown,
+  managedTurnFailureText,
+  maskedTurnFailure,
+  sessionFailureKey,
+  useManagedRecoveryText,
+} from './managed-recovery-messages';
 import shellStyles from '../../App.module.css';
 import pageStyles from './ManagedSessionsPage.module.css';
 import type { Message } from '../../adapters/types';
@@ -53,7 +59,11 @@ import {
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
-import { createManagedMessageProjector } from './managed-session-messages';
+import {
+  createManagedMessageProjector,
+  latestManagedTurnFailure,
+} from './managed-session-messages';
+import { isRetryableTurnErrorKind } from '../../adapters/transcriptToMessages';
 import {
   getManagedClientId,
   managedRequestId,
@@ -367,104 +377,6 @@ export function ManagedSessionsPage({
   }
   return <p role="status">{t('managed.unavailable')}</p>;
 }
-
-const FAILURE_MESSAGES = {
-  model_payment_required: [
-    'Model API payment required (HTTP 402). Check the provider account balance and billing before retrying.',
-    '模型接口要求支付（HTTP 402），可能是余额不足或计费受限。请检查供应商账户余额与计费状态后重试。',
-    '模型介面要求支付（HTTP 402），可能是餘額不足或計費受限。請檢查供應商帳戶餘額與計費狀態後重試。',
-    'Требуется оплата API модели (HTTP 402). Перед повтором проверьте баланс и биллинг аккаунта поставщика.',
-  ],
-  model_authentication_failed: [
-    'Model API authentication failed (HTTP 401). Check the configured provider credentials.',
-    '模型接口鉴权失败（HTTP 401）。请检查供应商凭据配置。',
-    '模型介面鑑權失敗（HTTP 401）。請檢查供應商憑證配置。',
-    'Ошибка аутентификации API модели (HTTP 401). Проверьте настроенные учётные данные поставщика.',
-  ],
-  model_access_denied: [
-    'Model API access denied (HTTP 403). Check the provider account and model permissions.',
-    '模型接口拒绝访问（HTTP 403）。请检查供应商账户与模型访问权限。',
-    '模型介面拒絕訪問（HTTP 403）。請檢查供應商帳戶與模型訪問權限。',
-    'Доступ к API модели запрещён (HTTP 403). Проверьте аккаунт поставщика и права на модель.',
-  ],
-  model_request_timeout: [
-    'The model API request timed out. Try again later.',
-    '模型接口请求超时，请稍后重试。',
-    '模型介面請求超時，請稍後重試。',
-    'Запрос к API модели превысил время ожидания. Попробуйте позже.',
-  ],
-  model_rate_limited: [
-    'Model API rate limit exceeded (HTTP 429). Wait and try again later.',
-    '模型接口触发限流（HTTP 429），请稍后重试。',
-    '模型介面觸發限流（HTTP 429），請稍後重試。',
-    'Превышен лимит запросов API модели (HTTP 429). Подождите и попробуйте позже.',
-  ],
-  model_request_rejected: [
-    'The model API rejected the request. Check the model configuration and input.',
-    '模型接口拒绝了请求，请检查模型配置与输入内容。',
-    '模型介面拒絕了請求，請檢查模型配置與輸入內容。',
-    'API модели отклонил запрос. Проверьте конфигурацию модели и входные данные.',
-  ],
-  model_service_unavailable: [
-    'The model API service is unavailable. Try again later.',
-    '模型接口服务暂不可用，请稍后重试。',
-    '模型介面服務暫不可用，請稍後重試。',
-    'Сервис API модели недоступен. Попробуйте позже.',
-  ],
-  model_request_failed: [
-    'Model API request failed. Check the server logs for this session before retrying.',
-    '模型接口请求失败，请根据当前会话检查服务日志后再重试。',
-    '模型介面請求失敗，請根據當前會話檢查服務日誌後再重試。',
-    'Запрос к API модели не удался. Перед повтором проверьте журналы сервера для этой сессии.',
-  ],
-  hosted_turn_failed: [
-    'The turn failed. Check the server logs for this session to identify the cause.',
-    '本轮执行失败，请根据当前会话检查服务日志以定位具体原因。',
-    '本輪執行失敗，請根據當前會話檢查服務日誌以定位具體原因。',
-    'Ход не удался. Проверьте журналы сервера для этой сессии, чтобы найти причину.',
-  ],
-} as const satisfies Record<string, readonly [string, string, string, string]>;
-
-const FAILURE_AR_MESSAGES: Record<keyof typeof FAILURE_MESSAGES, string> = {
-  model_payment_required:
-    'يتطلب واجهة برمجة النموذج الدفع (HTTP 402). تحقق من رصيد حساب المزوّد والفوترة قبل إعادة المحاولة.',
-  model_authentication_failed:
-    'فشلت مصادقة واجهة برمجة النموذج (HTTP 401). تحقق من بيانات اعتماد المزوّد المهيأة.',
-  model_access_denied:
-    'تم رفض الوصول إلى واجهة برمجة النموذج (HTTP 403). تحقق من حساب المزوّد وأذونات النموذج.',
-  model_request_timeout:
-    'انتهت مهلة طلب واجهة برمجة النموذج. حاول مرة أخرى لاحقاً.',
-  model_rate_limited:
-    'تم تجاوز حد المعدل لواجهة برمجة النموذج (HTTP 429). انتظر وحاول لاحقاً.',
-  model_request_rejected:
-    'رفضت واجهة برمجة النموذج الطلب. تحقق من تهيئة النموذج والإدخال.',
-  model_service_unavailable:
-    'خدمة واجهة برمجة النموذج غير متاحة. حاول مرة أخرى لاحقاً.',
-  model_request_failed:
-    'فشل طلب واجهة برمجة النموذج. افحص سجلات الخادم لهذه الجلسة قبل إعادة المحاولة.',
-  hosted_turn_failed: 'فشل الدور. افحص سجلات الخادم لهذه الجلسة لتحديد السبب.',
-};
-
-const FAILURE_JA_MESSAGES: Record<keyof typeof FAILURE_MESSAGES, string> = {
-  model_payment_required:
-    'モデル API の支払いが必要です (HTTP 402)。再試行する前に、プロバイダーのアカウント残高と請求状況を確認してください。',
-  model_authentication_failed:
-    'モデル API の認証に失敗しました (HTTP 401)。設定されているプロバイダーの認証情報を確認してください。',
-  model_access_denied:
-    'モデル API へのアクセスが拒否されました (HTTP 403)。プロバイダーのアカウントとモデルの権限を確認してください。',
-  model_request_timeout:
-    'モデル API のリクエストがタイムアウトしました。しばらくしてから再試行してください。',
-  model_rate_limited:
-    'モデル API のレート制限を超過しました (HTTP 429)。しばらく待ってから再試行してください。',
-  model_request_rejected:
-    'モデル API がリクエストを拒否しました。モデルの設定と入力を確認してください。',
-  model_service_unavailable:
-    'モデル API サービスが利用できません。しばらくしてから再試行してください。',
-  model_request_failed:
-    'モデル API のリクエストに失敗しました。再試行する前に、このセッションのサーバーログを確認してください。',
-  hosted_turn_failed:
-    'ターンが失敗しました。原因を特定するには、このセッションのサーバーログを確認してください。',
-};
 
 function ManagedSessionsContent({
   sessionId,
@@ -1268,7 +1180,33 @@ function ManagedSessionsContent({
   const allowSnapshots = restoreSnapshotsFor(pendingHere);
   const canRestorePending =
     composerVisible && !restoreBusy && !pendingRestoreFailed && !busy;
+  const turnFailure =
+    currentSummary?.phase === 'failed'
+      ? latestManagedTurnFailure(detail.events, currentSummary.activeTurnId)
+      : undefined;
+  const failureCodes = [
+    currentSummary?.failure?.code,
+    turnFailure?.code,
+    turnFailure?.errorKind,
+  ];
+  const turnOutcomeUnknown = failureCodes.some(executionUnknown);
+  // A generic summary failure with no turn event cannot prove the outcome, so
+  // it must not offer a one-click replay that could repeat an unknown execution.
+  const unprovenTurnFailure =
+    maskedTurnFailure(currentSummary?.failure?.code) &&
+    turnFailure?.code === undefined;
+  const recoveryOutcomeUnknown =
+    recovery.value?.state !== 'ready' &&
+    executionUnknown(recovery.value?.reasonCode);
+  const pendingReplayBlocked = pendingHere?.outcomeUnknown === true;
+  // The failed turn and the pending request are separate attempts: an unknown
+  // old turn must not withdraw same-key retry for a newly unconfirmed request.
+  const turnReplayBlocked =
+    turnOutcomeUnknown ||
+    recovery.value?.state === 'awaiting_evidence' ||
+    recoveryOutcomeUnknown;
   const canRetryPending =
+    !pendingReplayBlocked &&
     !pendingAsset(pendingHere) &&
     (pendingHere?.snapshots?.length
       ? canRestorePending && allowSnapshots
@@ -1409,27 +1347,20 @@ function ManagedSessionsContent({
     () => messageProjector(detail.events, truncatedLabel),
     [messageProjector, detail.events, truncatedLabel],
   );
-  const failureMessage = summary?.failure
-    ? ((language === 'ar'
-        ? FAILURE_AR_MESSAGES[
-            summary.failure.code as keyof typeof FAILURE_MESSAGES
-          ]
-        : language === 'ja'
-          ? FAILURE_JA_MESSAGES[
-              summary.failure.code as keyof typeof FAILURE_MESSAGES
-            ]
-          : FAILURE_MESSAGES[
-              summary.failure.code as keyof typeof FAILURE_MESSAGES
-            ]?.[
-              language === 'zh-TW'
-                ? 2
-                : language === 'zh-CN'
-                  ? 1
-                  : language === 'ru'
-                    ? 3
-                    : 0
-            ]) ?? summary.failure.message)
-    : undefined;
+  function explainFailure(code?: string) {
+    return (
+      managedTurnFailureText(code, language) ??
+      recoveryText(sessionFailureKey(code) ?? 'managed.recovery.unknown')
+    );
+  }
+  const executionWarning = recoveryText(
+    'managed.recovery.explanation.awaiting_evidence',
+  );
+  const failureMessage = turnOutcomeUnknown
+    ? executionWarning
+    : currentSummary?.failure
+      ? explainFailure(currentSummary.failure.code)
+      : undefined;
   const currentLifecycleState =
     (sessionId ? lifecycle.states[sessionId] : undefined) ??
     fallbackLifecycleStateFromSummary(summary);
@@ -1437,6 +1368,17 @@ function ManagedSessionsContent({
     summary,
     currentLifecycleState,
   );
+  const reasonKey =
+    recovery.value?.state !== 'ready' &&
+    recovery.value?.reasonCode !== 'turn_active' &&
+    !(
+      recovery.value?.reasonCode === 'session_not_active' &&
+      sessionTransitioningLifecycle
+    ) &&
+    (!recovery.error || recoveryOutcomeUnknown)
+      ? sessionFailureKey(recovery.value?.reasonCode)
+      : undefined;
+  const recoveryReason = reasonKey && recoveryText(reasonKey);
   const recoveryError =
     recovery.value &&
     recovery.value.state !== 'ready' &&
@@ -1491,24 +1433,22 @@ function ManagedSessionsContent({
   const submitMessage = submitError
     ? [
         t('chat.failedToSend'),
-        httpError ? httpError.serverMessage : submitError.message,
-        httpError &&
-          [
-            t('managed.errorDetails', {
-              status: httpError.status,
-              code: httpError.code,
-              requestId: httpError.requestId ?? '',
-            }),
-            httpError.traceId ? `Trace ID: ${httpError.traceId}` : undefined,
-          ]
-            .filter(Boolean)
-            .join(' · '),
+        httpError ? explainFailure(httpError.code) : t('managed.uncertain'),
+        pendingHere?.outcomeUnknown &&
+          !executionUnknown(httpError?.code) &&
+          executionWarning,
       ]
         .filter(Boolean)
         .join('\n')
     : undefined;
+  const pendingUnconfirmed = pendingHere && !busy && !requestError;
   const requestFailure =
-    requestError ?? (pendingHere && !busy ? t('managed.uncertain') : undefined);
+    requestError ??
+    (pendingUnconfirmed
+      ? pendingReplayBlocked
+        ? executionWarning
+        : t('managed.uncertain')
+      : undefined);
   const baseMessages = useMemo<Message[]>(() => {
     // Only the unconfirmed request itself can be retried via the pending key.
     // A transcript read failure or a recovery verdict describes a different
@@ -1521,6 +1461,7 @@ function ManagedSessionsContent({
           detail.error,
           requestFailure,
           failureMessage,
+          recoveryReason,
           recoveryError,
           recoveryNotice,
         ].filter((message): message is string => Boolean(message)),
@@ -1551,11 +1492,11 @@ function ManagedSessionsContent({
           const isTurnError =
             summary?.phase === 'failed' && content === failureMessage;
           return {
-            id: `managed-error:${sessionId ?? 'new'}:${content}`,
+            id: `managed-error:${sessionId ?? 'new'}:${content === requestFailure && submitMessage ? 'submit' : content}`,
             role: 'system',
             variant: 'error',
             ...(isTurnError ? { source: 'turn_error' as const } : {}),
-            retryable: content === requestFailure,
+            retryable: !pendingReplayBlocked && content === requestFailure,
             content:
               content === requestFailure && submitMessage
                 ? submitMessage
@@ -1571,8 +1512,10 @@ function ManagedSessionsContent({
     detail.stoppedReason,
     detail.error,
     requestFailure,
+    pendingReplayBlocked,
     submitMessage,
     failureMessage,
+    recoveryReason,
     summary?.phase,
     recoveryError,
     recoveryNotice,
@@ -1707,6 +1650,9 @@ function ManagedSessionsContent({
     failedRetryTurnRef.current = undefined;
   }, [provider, sessionId, summary?.activeTurnId]);
   const canRetryFailedTurn =
+    !turnReplayBlocked &&
+    !unprovenTurnFailure &&
+    failureCodes.every((kind) => isRetryableTurnErrorKind(kind, kind)) &&
     !pendingHere &&
     !pendingElsewhere &&
     !requestFailure &&
@@ -1921,7 +1867,7 @@ function ManagedSessionsContent({
     ) : undefined;
 
   const hasRetryAction = pendingHere
-    ? canRetryPending
+    ? !pendingReplayBlocked && canRetryPending
     : Boolean(requestFailure || retryableTurnTarget);
   useEffect(() => {
     if (
@@ -2573,6 +2519,7 @@ function ManagedSessionsContent({
     ];
     const draftQuotes = [...(composerRef.current?.getReplyQuotes?.() ?? [])];
     const draftDirectFileCount = files?.length ?? 0;
+    let assetChanged = () => false;
     if (!attempt) {
       if (
         (!submittedText.trim() && !images?.length && !files?.length) ||
@@ -2618,8 +2565,8 @@ function ManagedSessionsContent({
         encoding.current = false;
         setBusy(false);
       }
-      const assetChanged = () =>
-        metadata?.assetReference &&
+      assetChanged = () =>
+        !!metadata?.assetReference &&
         (selection.current !== sessionId ||
           catalogRef.current?.catalog !== assetProvider ||
           catalogRef.current?.revision !== assetSource?.revision ||
@@ -2669,33 +2616,39 @@ function ManagedSessionsContent({
           ? { input }
           : {}),
       };
-      encoding.current = true;
-      setBusy(true);
-      const persisted = await persistPending(pendingKey, attempt);
-      const stale = persisted && !abort.signal.aborted && assetChanged();
-      const removed = stale && (await persistPending(pendingKey, undefined));
-      encoding.current = false;
-      if (abort.signal.aborted) return;
-      if (!persisted || stale) {
-        setRetriedTurnErrorId(undefined);
-        if (!removed)
+    }
+    encoding.current = true;
+    setBusy(true);
+    // A lost storage write after dispatch must never restore a replayable command.
+    const blocked = { ...attempt, outcomeUnknown: true };
+    const persisted = await persistPending(pendingKey, blocked);
+    const stale = persisted && !abort.signal.aborted && assetChanged();
+    const removed = stale && (await persistPending(pendingKey, undefined));
+    encoding.current = false;
+    if (abort.signal.aborted) return;
+    if (!persisted || stale) {
+      setRetriedTurnErrorId(undefined);
+      if (!removed)
+        setError(t('managed.workspaceStorageUnavailable'), false, ownerSession);
+      setBusy(false);
+      return;
+    }
+    if (!pendingRef.current) composerCommit.current = commit;
+    pendingRef.current = attempt;
+    setPending(attempt);
+    if (selection.current !== sessionId) {
+      const rewritten = await persistPending(pendingKey, attempt);
+      if (!abort.signal.aborted) {
+        if (!rewritten)
           setError(
             t('managed.workspaceStorageUnavailable'),
             false,
             ownerSession,
           );
         setBusy(false);
-        return;
       }
-      pendingRef.current = attempt;
-      setPending(attempt);
-      composerCommit.current = commit;
-      if (selection.current !== sessionId) {
-        setBusy(false);
-        return;
-      }
+      return;
     }
-    setBusy(true);
     setError(undefined);
     const selectedAtSubmit = selection.current;
     const optimisticId = `optimistic-managed:${attempt.idempotencyKey}`;
@@ -2821,7 +2774,10 @@ function ManagedSessionsContent({
         );
       }
       if (abort.signal.aborted) return;
-      if (isNonRetryableClientError(failure)) {
+      const unknown =
+        failure instanceof JavaManagedAgentHttpError &&
+        executionUnknown(failure.code);
+      if (!unknown && isNonRetryableClientError(failure)) {
         failedRetryTurnRef.current = attempt.retryTurn
           ? attempt.text
           : undefined;
@@ -2831,6 +2787,14 @@ function ManagedSessionsContent({
         if (abort.signal.aborted) return;
         if (selection.current === selectedAtSubmit && submittedFromComposer) {
           restorePendingDraft(attempt, restoreSnapshotsFor(attempt));
+        }
+      } else {
+        const allowRetry =
+          !unknown && (await persistPending(pendingKey, attempt));
+        if (abort.signal.aborted) return;
+        if (!allowRetry) {
+          pendingRef.current = blocked;
+          setPending(blocked);
         }
       }
       if (selection.current === selectedAtSubmit) {
@@ -3666,7 +3630,7 @@ function ManagedSessionsContent({
             row with the notice without squeezing it to a few chars. */}
         <p className="min-w-0 sm:flex-1">{t('managed.pendingElsewhere')}</p>
         <div className="flex flex-wrap items-center gap-2">
-          {!pendingAsset(pending) && (
+          {!pending?.outcomeUnknown && !pendingAsset(pending) && (
             <Button
               size="sm"
               onClick={() => runPendingElsewhereAction('retry')}
@@ -4280,7 +4244,7 @@ function ManagedSessionsContent({
                     !hasPendingActions &&
                     !busy &&
                     !compression.blocked,
-                  onRetryClick: retryMessage,
+                  onRetryClick: pendingReplayBlocked ? undefined : retryMessage,
                   tailContent: discardAction,
                   tailKey: 'managed-pending-discard',
                   onToolResultOpen:

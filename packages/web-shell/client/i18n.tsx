@@ -6757,6 +6757,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'The workspace is not ready. Check its status before trying again.',
         'worktreeRestore.unavailable':
           'The snapshot cannot be restored. Refresh the session list and check snapshot availability in the original workspace.',
+        'worktreeRestore.retryAvailable': (v) =>
+          `To retry, use the “${v?.action}” button above the message box.`,
         'worktreeRestore.busy':
           'The session is busy. Wait for the current operation to finish, then refresh the session list.',
         'worktreeRestore.overloaded':
