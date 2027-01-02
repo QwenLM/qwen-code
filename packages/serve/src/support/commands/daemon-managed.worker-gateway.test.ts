@@ -18,7 +18,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import type { DaemonDiscoveryRecord } from '../../daemon-discovery.js';
-import { resolveDefaultManagedWorkerGatewayEntry } from '../../managed-local-worker-gateway.js';
+import { openManagedLocalState } from '../../managed-local-state.js';
+import {
+  resetWorkerGatewaySqliteProbeForTesting,
+  resolveDefaultManagedWorkerGatewayEntry,
+} from '../../managed-local-worker-gateway.js';
 import { runDaemonRestart, type DaemonRestartDeps } from './daemon.js';
 import {
   buildManagedLocalRestartPlan,
@@ -211,6 +215,8 @@ describe('daemon-managed worker-gateway wiring', () => {
     const env = { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' };
 
     beforeEach(() => {
+      // Each case starts with a cold probe memo; failures are memoized too.
+      resetWorkerGatewaySqliteProbeForTesting();
       vi.spyOn(runtimeInfo, 'getJsInterpreterCommand').mockReturnValue({
         command,
         runtime: 'node',
@@ -218,7 +224,7 @@ describe('daemon-managed worker-gateway wiring', () => {
       probe.mockReturnValue({ status: 1 });
     });
 
-    it('refuses to stop the daemon for the default gateway', async () => {
+    it('refuses to stop the daemon when the gateway was explicitly enabled', async () => {
       const record = makeManagedRecord();
       const plan = buildManagedLocalRestartPlan(
         record,
@@ -245,6 +251,18 @@ describe('daemon-managed worker-gateway wiring', () => {
         }),
       ).resolves.toBe(1);
       expect(run).not.toHaveBeenCalled();
+    });
+
+    it('restarts with the implicit gateway disabled instead of stranding the daemon', () => {
+      const plan = buildManagedLocalRestartPlan(
+        makeManagedRecord(),
+        {},
+        command,
+        ['cli.js'],
+        {},
+      );
+      expect(plan.error).toBeUndefined();
+      expect(probe).toHaveBeenCalled();
     });
 
     it('checks an explicit official entry even on a wildcard binding with a token', () => {
@@ -679,6 +697,19 @@ describe('daemon-managed worker-gateway wiring', () => {
       if ('error' in planAfter) {
         expect(planAfter.error).toMatch(/dbPath parent is not a directory/);
       }
+      const defaultPlan = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        {},
+      );
+      expect('error' in defaultPlan).toBe(false);
+      if (!('error' in defaultPlan)) {
+        await expect(
+          validateManagedLocalRestartDatabase(record, defaultPlan),
+        ).rejects.toThrow(/dbPath parent is not a directory/);
+      }
     });
 
     it('validates worker-gateway preflight against the effective managed data dir instead of the workspace cwd db path', async () => {
@@ -731,6 +762,238 @@ describe('daemon-managed worker-gateway wiring', () => {
           workspace,
         ),
       ).resolves.toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'reports invalid data directories before the default gateway dbPath on daemon start',
+      async () => {
+        const root = await makeTempDir('daemon-start-data-');
+        const dir = path.join(root, 'data');
+        const config = validateManagedStartOptions(
+          { managed: true, web: true, 'managed-data-dir': dir },
+          {},
+          root,
+        );
+        if (!('managed' in config) || !config.managed) {
+          throw new Error('expected validated managed options');
+        }
+        const prepare = () =>
+          prepareManagedStartChildEnv({}, config, undefined, root);
+        await writeFile(dir, '');
+        await expect(prepare()).rejects.toThrow(
+          'Managed data directory must be a directory',
+        );
+        await rm(dir);
+        await symlink('missing', dir);
+        await expect(prepare()).rejects.toThrow(
+          'Managed data directory cannot be a symbolic link',
+        );
+      },
+    );
+
+    it('supports default-gateway EXTERNAL_SHELL restart, checks missing dataDirectory dbPath, honors trusted-local, and detects relaxed profile spellings', async () => {
+      const record = makeManagedRecord();
+      const shellPlan = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL: 'true' },
+      );
+      expect('error' in shellPlan).toBe(false);
+      if (!('error' in shellPlan)) {
+        expect(
+          shellPlan.env?.['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL'],
+        ).toBe('true');
+      }
+
+      const trustedAllowed = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        { QWEN_MANAGED_AGENT_SECURITY_PROFILE: 'trusted-local' },
+      );
+      expect('error' in trustedAllowed).toBe(false);
+
+      const trustedBlocked = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        {
+          QWEN_MANAGED_AGENT_SECURITY_PROFILE: 'trusted-local',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:8780',
+        },
+      );
+      expect('error' in trustedBlocked).toBe(true);
+      if ('error' in trustedBlocked) {
+        expect(trustedBlocked.error).toBe(
+          'trusted-local does not support Worker Gateway.',
+        );
+      }
+
+      const qwenHome = await mkdtemp(
+        path.join(os.tmpdir(), 'daemon-restart-missing-datadir-'),
+      );
+      tempDirs.push(qwenHome);
+      const defaultDir = path.join(qwenHome, 'managed-local');
+      await mkdir(defaultDir, { recursive: true });
+      await writeFile(path.join(defaultDir, 'worker-gateway'), 'blocker');
+      const legacyRecord: DaemonDiscoveryRecord = {
+        ...record,
+        managedLocal: { enabled: true },
+      };
+      const legacyPlan = buildManagedLocalRestartPlan(
+        legacyRecord,
+        {},
+        process.execPath,
+        ['cli.js'],
+        { QWEN_HOME: qwenHome },
+      );
+      expect('error' in legacyPlan).toBe(true);
+      if ('error' in legacyPlan) {
+        expect(legacyPlan.error).toMatch(/dbPath parent is not a directory/);
+      }
+
+      const managedConfig = validateManagedStartOptions(
+        { managed: true, web: true, 'managed-data-dir': defaultDir },
+        {},
+        qwenHome,
+      );
+      if (!('managed' in managedConfig) || !managedConfig.managed) {
+        throw new Error('expected validated managed options');
+      }
+      await expect(
+        prepareManagedStartChildEnv(
+          { PATH: '/usr/bin' },
+          managedConfig,
+          undefined,
+          qwenHome,
+        ),
+      ).rejects.toThrow(/dbPath parent is not a directory/);
+      // Non-canonical spellings are rejected by `serve --managed` itself; the
+      // launcher must refuse them too instead of reporting success.
+      await expect(
+        prepareManagedStartChildEnv(
+          {
+            PATH: '/usr/bin',
+            qwen_managed_agent_security_profile: 'trusted-local',
+          },
+          managedConfig,
+          undefined,
+          qwenHome,
+        ),
+      ).rejects.toThrow(
+        /^Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE for Managed startup\.$/,
+      );
+
+      await expect(
+        prepareManagedStartChildEnv(
+          {
+            PATH: '/usr/bin',
+            qwenManagedAgentSecurityProfile: 'trusted-local',
+          },
+          managedConfig,
+          undefined,
+          qwenHome,
+        ),
+      ).rejects.toThrow(
+        /^Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE for Managed startup\.$/,
+      );
+
+      await expect(
+        prepareManagedStartChildEnv(
+          {
+            PATH: '/usr/bin',
+            QWEN_MANAGED_AGENT_SECURITY_PROFILE: 'trusted-local',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          },
+          managedConfig,
+          undefined,
+          qwenHome,
+        ),
+      ).rejects.toThrow(/^trusted-local does not support Worker Gateway\.$/);
+
+      const teamConfig = validateManagedStartOptions(
+        {
+          managed: true,
+          'managed-only': true,
+          team: true,
+          web: true,
+          'managed-data-dir': defaultDir,
+        },
+        {},
+        qwenHome,
+      );
+      if (!('managed' in teamConfig) || !teamConfig.managed) {
+        throw new Error('expected validated team managed options');
+      }
+      await expect(
+        prepareManagedStartChildEnv(
+          { PATH: '/usr/bin' },
+          teamConfig,
+          undefined,
+          qwenHome,
+        ),
+      ).resolves.toBeUndefined();
+
+      // Legacy discovery record (dataDirectory omitted) with an explicit port
+      // colliding with the default data directory's persisted javaPort must
+      // fail before stop in validateManagedLocalRestartDatabase.
+      const cleanHome = await mkdtemp(
+        path.join(os.tmpdir(), 'daemon-restart-legacy-javaport-'),
+      );
+      tempDirs.push(cleanHome);
+      const cleanDefaultDir = path.join(cleanHome, 'managed-local');
+      const opened = await openManagedLocalState(cleanDefaultDir);
+      const persistedJavaPort = opened.state.javaPort;
+      await opened.release();
+      const collisionPlan = buildManagedLocalRestartPlan(
+        legacyRecord,
+        {},
+        process.execPath,
+        ['cli.js'],
+        {
+          QWEN_HOME: cleanHome,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT:
+            String(persistedJavaPort),
+        },
+      );
+      expect('error' in collisionPlan).toBe(false);
+      if (!('error' in collisionPlan)) {
+        await expect(
+          validateManagedLocalRestartDatabase(legacyRecord, collisionPlan),
+        ).rejects.toThrow(/conflicts with Java control plane port/);
+      }
+    });
+
+    it('rejects an explicit gateway for a directory created under persisted trusted-local', async () => {
+      const directory = await mkdtemp(
+        path.join(os.tmpdir(), 'daemon-restart-persisted-profile-'),
+      );
+      tempDirs.push(directory);
+      const opened = await openManagedLocalState(directory, {
+        securityProfile: 'trusted-local',
+      });
+      await opened.release();
+      const record: DaemonDiscoveryRecord = {
+        ...makeManagedRecord(),
+        managedLocal: { enabled: true, dataDirectory: directory },
+      };
+      const plan = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:8780' },
+      );
+      expect('error' in plan).toBe(false);
+      if ('error' in plan) return;
+      await expect(
+        validateManagedLocalRestartDatabase(record, plan),
+      ).rejects.toThrow(/^trusted-local does not support Worker Gateway\.$/);
     });
   });
 

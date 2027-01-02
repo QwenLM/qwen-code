@@ -5,19 +5,76 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
   lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { isLoopbackBind } from './loopback-binds.js';
 
 // Allow two 20s polls or three 15s stream heartbeats before losing confidence.
 const GATEWAY_ACK_TTL_MS = 45_000;
+const IPV4_MAPPED_HEX_LOOPBACK_RE =
+  /^\[::ffff:(7f[0-9a-f]{2}):([0-9a-f]{1,4})\]$/iu;
+const IPV4_MAPPED_DOT_LOOPBACK_RE = /^\[::ffff:(127\.\d+\.\d+\.\d+)\]$/iu;
+
+function canonicalMappedIpv4Host(hostname: string): string | undefined {
+  const hexMatch = IPV4_MAPPED_HEX_LOOPBACK_RE.exec(hostname);
+  if (hexMatch) {
+    const hi = parseInt(hexMatch[1]!, 16);
+    const lo = parseInt(hexMatch[2]!, 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return IPV4_MAPPED_DOT_LOOPBACK_RE.exec(hostname)?.[1];
+}
+
+function normalizedBundledHost(hostname: string): string {
+  const mapped = canonicalMappedIpv4Host(hostname);
+  if (mapped) return mapped;
+  return hostname.toLowerCase();
+}
+
+export function isBundledGatewayOrigin(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.protocol === 'http:' &&
+    url.port !== '0' &&
+    isLoopbackBind(url.hostname) &&
+    url.origin === value
+  );
+}
+
+/**
+ * Symmetric loopback origin match used across inactive-origin gating, dead
+ * bundled-gateway guards, and pairing migration. `localhost` matches both
+ * `127.0.0.1` and `[::1]` (since OS resolution can hit either stack), and
+ * IPv4-mapped IPv6 (`[::ffff:127.x.x.x]`) normalizes to IPv4, while `[::1]`,
+ * `127.0.0.2`, and `127.0.0.1` remain distinct hosts.
+ */
+export function matchesBundledOrigin(a: URL, b: URL): boolean {
+  if (a.protocol !== 'http:' || b.protocol !== 'http:') {
+    return a.origin === b.origin;
+  }
+  if ((a.port || '80') !== (b.port || '80')) return false;
+  const hostA = normalizedBundledHost(a.hostname);
+  const hostB = normalizedBundledHost(b.hostname);
+  if (hostA === hostB) return true;
+  if (hostA === 'localhost' && (hostB === '127.0.0.1' || hostB === '[::1]')) {
+    return true;
+  }
+  if (hostB === 'localhost' && (hostA === '127.0.0.1' || hostA === '[::1]')) {
+    return true;
+  }
+  return false;
+}
 const MAX_VERSION_LENGTH = 64;
 const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
 const DISALLOWED_VERSION_CHAR_RE =
@@ -122,6 +179,7 @@ export class ManagedLocalPersonalWorker {
   private gatewayState: GatewayState = 'offline';
   private gatewayEventAt = 0;
   private pairing?: ChildProcess;
+  private pairingTarget?: string;
   private queue = Promise.resolve();
   private closed = false;
 
@@ -135,6 +193,12 @@ export class ManagedLocalPersonalWorker {
       isAlive: () => boolean;
     },
     private readonly resolveCliVersion?: () => string | undefined,
+    private readonly bundledGateway?: {
+      origins?: readonly string[];
+      isAlive: () => boolean;
+      getInactiveOrigins?: () => readonly string[];
+      getActiveOrigin?: () => string | null;
+    },
   ) {
     this.home = path.join(directory, 'personal-worker');
     this.config = path.join(this.home, 'config.json');
@@ -296,6 +360,43 @@ export class ManagedLocalPersonalWorker {
     return child;
   }
 
+  private isBlockedGatewayTarget(
+    url: URL,
+    activeOrigin: string | null | undefined,
+    inactiveOrigins: readonly string[],
+  ): boolean {
+    if (
+      this.bundledGateway?.origins?.length &&
+      !this.bundledGateway.isAlive() &&
+      this.bundledGateway.origins.some((origin) =>
+        matchesBundledOrigin(url, new URL(origin)),
+      )
+    ) {
+      return true;
+    }
+    const activeUrl = activeOrigin ? new URL(activeOrigin) : undefined;
+    return inactiveOrigins.some((origin) => {
+      let inactiveUrl: URL;
+      try {
+        inactiveUrl = new URL(origin);
+      } catch {
+        return url.origin === origin;
+      }
+      if (!matchesBundledOrigin(url, inactiveUrl)) return false;
+      if (!activeUrl) return true;
+      if (url.origin === activeUrl.origin) return false;
+      // Exempt only when the active gateway matches the exact same normalized
+      // host and port (never allowing single-stack localhost to exempt the
+      // opposite IP stack).
+      return !(
+        url.protocol === activeUrl.protocol &&
+        normalizedBundledHost(url.hostname) ===
+          normalizedBundledHost(activeUrl.hostname) &&
+        (url.port || '80') === (activeUrl.port || '80')
+      );
+    });
+  }
+
   pair(input: {
     serverUrl: string;
     token: string;
@@ -315,6 +416,23 @@ export class ManagedLocalPersonalWorker {
       if (this.closed || !input.allowedRoots.length || !input.token.trim()) {
         throw new Error('Cannot pair personal worker.');
       }
+      const checkPairTargetBlocked = (): boolean => {
+        if (!this.bundledGateway) return false;
+        let targetUrl: URL;
+        try {
+          targetUrl = new URL(input.serverUrl);
+        } catch {
+          return false;
+        }
+        return this.isBlockedGatewayTarget(
+          targetUrl,
+          this.bundledGateway.getActiveOrigin?.(),
+          this.bundledGateway.getInactiveOrigins?.() ?? [],
+        );
+      };
+      if (checkPairTargetBlocked()) {
+        throw new Error('Bundled Worker Gateway is not running.');
+      }
       mkdirSync(this.home, { recursive: true, mode: 0o700 });
       rmSync(this.enabled, { force: true });
       const child = this.launch(
@@ -328,12 +446,21 @@ export class ManagedLocalPersonalWorker {
         input.token,
       );
       this.pairing = child;
+      this.pairingTarget = input.serverUrl;
       const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
       try {
         const [code] = await once(child, 'close');
         this.pairing = undefined;
+        this.pairingTarget = undefined;
         const result = await this.status();
-        if (this.closed || code !== 0 || !result.paired) throw new Error();
+        if (
+          this.closed ||
+          checkPairTargetBlocked() ||
+          code !== 0 ||
+          !result.paired
+        ) {
+          throw new Error();
+        }
         return result;
       } catch {
         rmSync(this.config, { force: true });
@@ -341,17 +468,41 @@ export class ManagedLocalPersonalWorker {
       } finally {
         clearTimeout(timer);
         this.pairing = undefined;
+        this.pairingTarget = undefined;
       }
     });
   }
 
   start(): Promise<WorkerStatus> {
-    return this.serialize(() => this.startWorker(false));
+    return this.serialize(() => this.startWorker());
   }
 
-  private async startWorker(resume: boolean): Promise<WorkerStatus> {
+  private async startWorker(resume?: {
+    inactiveOrigins: readonly string[];
+    /** null means no gateway is active at all. */
+    activeOrigin?: string | null;
+  }): Promise<WorkerStatus> {
     const status = await this.status();
-    if (resume && !status.enabled) return status;
+    if (status.serverUrl) {
+      const url = new URL(status.serverUrl);
+      const effectiveActive =
+        resume !== undefined
+          ? resume.activeOrigin
+          : this.bundledGateway?.getActiveOrigin?.();
+      const effectiveInactive =
+        resume !== undefined
+          ? resume.inactiveOrigins
+          : (this.bundledGateway?.getInactiveOrigins?.() ?? []);
+      if (
+        this.isBlockedGatewayTarget(url, effectiveActive, effectiveInactive)
+      ) {
+        if (resume) return status;
+        throw new Error('Bundled Worker Gateway is not running.');
+      }
+      if (resume && !status.enabled) return status;
+    } else if (resume) {
+      return status;
+    }
     if (!status.paired || this.closed)
       throw new Error('Cannot start personal worker.');
     if (!this.child) {
@@ -404,9 +555,104 @@ export class ManagedLocalPersonalWorker {
     return this.status();
   }
 
-  async resume(): Promise<void> {
+  async readPairingIdentity(): Promise<
+    { serverUrl: string; nodeId: string } | undefined
+  > {
+    return this.serialize(async () => {
+      this.checkDirectory();
+      const file = lstatSync(this.config, { throwIfNoEntry: false });
+      if (!file) return undefined;
+      if (
+        !file.isFile() ||
+        (process.platform !== 'win32' && file.mode & 0o077)
+      ) {
+        throw new Error('Invalid personal worker configuration.');
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileSync(this.config, 'utf8'));
+      } catch {
+        throw new Error('Invalid personal worker configuration.');
+      }
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
+        (parsed as Record<string, unknown>)['version'] !== 1 ||
+        typeof (parsed as Record<string, unknown>)['serverUrl'] !== 'string' ||
+        typeof (parsed as Record<string, unknown>)['nodeId'] !== 'string' ||
+        !(parsed as Record<string, unknown>)['nodeId']
+      ) {
+        throw new Error('Invalid personal worker configuration.');
+      }
+      const record = parsed as Record<string, unknown>;
+      return {
+        serverUrl: record['serverUrl'] as string,
+        nodeId: record['nodeId'] as string,
+      };
+    });
+  }
+
+  async repointBundledGateway(
+    previousOrigin: string,
+    nextPublicUrl: string,
+  ): Promise<boolean> {
+    if (
+      !isBundledGatewayOrigin(previousOrigin) ||
+      !isBundledGatewayOrigin(nextPublicUrl)
+    ) {
+      return false;
+    }
+    return this.serialize(async () => {
+      this.checkDirectory();
+      const file = lstatSync(this.config, { throwIfNoEntry: false });
+      if (!file) return false;
+      if (
+        !file.isFile() ||
+        (process.platform !== 'win32' && file.mode & 0o077)
+      ) {
+        throw new Error('Invalid personal worker configuration.');
+      }
+      const parsed: unknown = JSON.parse(readFileSync(this.config, 'utf8'));
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
+        (parsed as Record<string, unknown>)['version'] !== 1 ||
+        typeof (parsed as Record<string, unknown>)['serverUrl'] !== 'string'
+      ) {
+        throw new Error('Invalid personal worker configuration.');
+      }
+      const record = parsed as Record<string, unknown>;
+      const currentUrl = new URL(record['serverUrl'] as string);
+      if (currentUrl.href !== `${previousOrigin}/`) return false;
+      const temp = path.join(
+        this.home,
+        `.config.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+      );
+      try {
+        writeFileSync(
+          temp,
+          `${JSON.stringify({ ...record, serverUrl: nextPublicUrl }, null, 2)}\n`,
+          { flag: 'wx', mode: 0o600 },
+        );
+        renameSync(temp, this.config);
+      } catch (error) {
+        rmSync(temp, { force: true });
+        throw error;
+      }
+      return true;
+    });
+  }
+
+  async resume(
+    inactiveOrigins: readonly string[] = [],
+    activeOrigin?: string | null,
+  ): Promise<void> {
     try {
-      await this.serialize(() => this.startWorker(true));
+      await this.serialize(() =>
+        this.startWorker({ inactiveOrigins, activeOrigin }),
+      );
     } catch {
       // An optional worker must never block managed-local startup.
     }
@@ -559,6 +805,38 @@ export class ManagedLocalPersonalWorker {
       }
     }
     if (failure) throw failure;
+  }
+
+  async stopIfPairedTo(origin: string): Promise<void> {
+    if (this.pairing && this.pairingTarget) {
+      try {
+        if (
+          matchesBundledOrigin(new URL(this.pairingTarget), new URL(origin))
+        ) {
+          this.pairing.kill('SIGKILL');
+        }
+      } catch {
+        // Ignore unparseable URLs.
+      }
+    }
+    await this.serialize(async () => {
+      if (!this.child) return;
+      const status = await this.status().catch(() => undefined);
+      if (!status?.serverUrl) return;
+      let url: URL;
+      let target: URL;
+      try {
+        url = new URL(status.serverUrl);
+        target = new URL(origin);
+      } catch {
+        return;
+      }
+      if (matchesBundledOrigin(url, target)) {
+        // The bundled gateway already exited; terminate immediately instead of
+        // waiting up to 50s in drainFiles() while the worker reconnects.
+        await this.terminate();
+      }
+    });
   }
 
   close(): Promise<void> {

@@ -1051,17 +1051,22 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
 // 2,082,381 component CSS bytes. The forbidden-input guard passes and the
 // top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
+// The Managed Local worker-gateway unavailable copy adds four localized keys
+// (EN/ZH-CN/ZH-TW plus the mapping) to the transcript-inlined catalogs:
+// 2,205,817 injected JS bytes on this tree against 2,203,617 above (+2,200),
+// with the forbidden-input guard passing and third-party inputs unchanged.
+// Keep the 713 / 1,713 byte margins.
 // Turn tool-call cap attribution (`default_cap` + `toolCallSummary` copy in
 // transcript-inlined EN/ZH-CN/AR catalogs, `localizeLoopStop` + `loop` error
 // metadata preservation; interactive recovery actions & prompts stay stripped
 // via `import.meta.env.MODE === 'transcript'`) on Linux (Node 26.12.1) against
 // origin/main a214603040f58 measured 2,206,331 injected JS bytes vs 2,204,663
 // on main alone (+1,668), component CSS unchanged at 2,084,737 bytes. After
-// merging origin/main 60818e9acc366 (+1,158 JS / +802 CSS from concurrent
-// web-shell merges), the merged tree measures 2,207,489 injected JS bytes and
-// 2,085,539 component CSS bytes, with third-party top inputs unchanged and
+// merging origin/main aa83b40b8c68e (which includes #23851 and #23724 above),
+// the merged tree measures 2,206,921 injected JS bytes and 2,085,539 component
+// CSS bytes, with third-party top inputs unchanged and
 // FORBIDDEN_DOCUMENT_INPUTS passing. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_207_489;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_206_921;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
