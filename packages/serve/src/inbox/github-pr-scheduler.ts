@@ -98,6 +98,7 @@ export class GitHubPrScheduler {
         if (task.state === 'running') {
           task.state = 'queued';
           task.taskId = randomUUID();
+          delete task.dispatched;
         }
       }
     }
@@ -172,7 +173,12 @@ export class GitHubPrScheduler {
         t.payload.headSha === headSha &&
         t.state !== 'blocked' &&
         t.state !== 'failed' &&
-        !(confirmedOpen && t.state === 'superseded' && !t.reason),
+        !(
+          confirmedOpen &&
+          !t.dispatched &&
+          (t.state === 'superseded' ||
+            (t.state === 'running' && t.reason === 'new_head'))
+        ),
     );
     if (reopening || (!duplicate && !marker)) {
       const pending = same.find((t) => t.state === 'queued');
@@ -226,6 +232,9 @@ export class GitHubPrScheduler {
     }
     this.markPreviousOpen(key);
     const abort = new Set<AbortController>();
+    for (const [taskKey, controller] of this.workers) {
+      if (taskKey.startsWith(`${key}:`)) abort.add(controller);
+    }
     for (const task of tasks) {
       if (!matches(task, key) || !active(task)) continue;
       task.state = task.state === 'queued' ? 'canceled' : 'cancel_requested';
@@ -343,6 +352,7 @@ export class GitHubPrScheduler {
     let failed = false;
     let failureCode: GitHubPrRecord['failureCode'];
     if (this.isCurrent(taskId)) {
+      task.dispatched = true;
       try {
         await this.options.run(input, signal, async (sessionId) => {
           if (!this.isCurrent(taskId)) return;

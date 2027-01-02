@@ -60,6 +60,7 @@ const record = z.object({
   taskId: z.uuid(),
   modelServiceId: id,
   sessionId: id.optional(),
+  dispatched: z.boolean().optional(),
   state: z.enum([
     'queued',
     'running',

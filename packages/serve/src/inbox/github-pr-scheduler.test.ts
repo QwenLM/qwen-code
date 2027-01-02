@@ -51,10 +51,12 @@ function push(
 
 function deferred() {
   let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<void>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 describe('GitHubPrScheduler', () => {
@@ -567,6 +569,132 @@ describe('GitHubPrScheduler', () => {
     });
     expect(runs[2]!.args[0].taskId).not.toBe(firstAId);
   });
+
+  it('requeues an authoritative A after B cancels an unstarted running attempt', async () => {
+    const webhooks = deferred();
+    let scheduled = false;
+    await start(1, async (task) => {
+      if (task.payload.headSha === 'a' && !scheduled) {
+        scheduled = true;
+        setImmediate(() => {
+          void (async () => {
+            await scheduler.enqueue(
+              push('b', 'review', repo, 'b-1'),
+              'flash',
+              true,
+            );
+            await scheduler.enqueue(
+              push('a', 'review', repo, 'a-2'),
+              'flash',
+              true,
+            );
+            webhooks.resolve();
+          })().catch(webhooks.reject);
+        });
+      }
+      return 'current';
+    });
+    await scheduler.enqueue(push('a', 'review', repo, 'a-1'), 'flash', true);
+    const firstAId = scheduler.snapshot().tasks[0]?.taskId;
+    await webhooks.promise;
+    await count(1);
+    expect(runs[0]!.args[0].payload).toMatchObject({
+      headSha: 'a',
+      deliveryId: 'a-2',
+    });
+    expect(runs[0]!.args[0].taskId).not.toBe(firstAId);
+    expect(
+      scheduler
+        .snapshot()
+        .tasks.map((task) => [task.payload.headSha, task.state]),
+    ).toEqual([
+      ['a', 'superseded'],
+      ['b', 'superseded'],
+      ['a', 'running'],
+    ]);
+  });
+
+  it('requeues an authoritative A after a stale guard while B is checking', async () => {
+    const bEntered = deferred();
+    const bGate = deferred();
+    let aChecks = 0;
+    await start(1, async (task) => {
+      if (task.payload.headSha === 'a')
+        return aChecks++ === 0 ? 'stale' : 'current';
+      if (task.payload.headSha === 'b') {
+        bEntered.resolve();
+        await bGate.promise;
+        return 'current';
+      }
+      return 'current';
+    });
+    await scheduler.enqueue(push('a', 'review', repo, 'a-1'), 'flash', true);
+    await vi.waitFor(() =>
+      expect(scheduler.snapshot().tasks[0]).toMatchObject({
+        state: 'superseded',
+        reason: 'guard',
+      }),
+    );
+    await scheduler.enqueue(push('b', 'review', repo, 'b-1'), 'flash', true);
+    await bEntered.promise;
+    await scheduler.enqueue(push('a', 'review', repo, 'a-2'), 'flash', true);
+    expect(scheduler.snapshot().tasks.map((task) => task.state)).toEqual([
+      'superseded',
+      'superseded',
+      'queued',
+    ]);
+    bGate.resolve();
+    await count(1);
+    expect(runs[0]!.args[0].payload).toMatchObject({
+      headSha: 'a',
+      deliveryId: 'a-2',
+    });
+  });
+
+  it.each(['closed', 'merged'] as const)(
+    'aborts a superseded in-flight recheck on %s without freeing the slot early',
+    async (reason) => {
+      const bEntered = deferred();
+      const bGate = deferred();
+      let bSignal: AbortSignal | undefined;
+      await start(1, async (task, signal) => {
+        if (task.payload.headSha === 'b') {
+          bSignal = signal;
+          bEntered.resolve();
+          await bGate.promise;
+        }
+        return 'current';
+      });
+      await scheduler.enqueue(push('a', 'review', repo, 'a-1'), 'flash', true);
+      await count(1);
+      runs[0]!.finish();
+      await vi.waitFor(() =>
+        expect(scheduler.snapshot().tasks[0]?.state).toBe('succeeded'),
+      );
+      await scheduler.enqueue(push('b', 'review', repo, 'b-1'), 'flash', true);
+      await bEntered.promise;
+      await scheduler.enqueue(push('a', 'review', repo, 'a-2'), 'flash', true);
+      expect(scheduler.snapshot().tasks.map((task) => task.state)).toEqual([
+        'succeeded',
+        'superseded',
+      ]);
+      expect(bSignal?.aborted).toBe(false);
+      await scheduler.enqueue(
+        push('c', 'review', 'enterprise.org/org/repo', 'c-1'),
+        'flash',
+      );
+      expect(runs).toHaveLength(1);
+      const closing = scheduler.close(repo, 7, reason);
+      expect(bSignal?.aborted).toBe(true);
+      await closing;
+      expect(runs).toHaveLength(1);
+      bGate.resolve();
+      await count(2);
+      expect(runs[1]!.args[0].payload.repository).toBe(
+        'enterprise.org/org/repo',
+      );
+    },
+  );
 
   it('preserves close-period history across marker eviction and reopen', async () => {
     const entered = deferred();
