@@ -98,7 +98,6 @@ const child: ChildUnderTest = {
       [RESTRICTED_TURN_METHOD]: NOT_YET,
       [TURN_SKILL_LEASE_METHOD]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionModelUsage]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.sessionShellHistory]: NOT_YET,
       [SERVE_STATUS_EXT_METHODS.sessionLspStatus]: NOT_YET,
       [SERVE_STATUS_EXT_METHODS.workspacePreflight]: NOT_YET,
       [PERMISSIONS_SET_RULES_METHOD]: NOT_YET,

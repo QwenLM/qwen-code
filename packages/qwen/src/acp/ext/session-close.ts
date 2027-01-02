@@ -18,7 +18,10 @@ export interface SessionCloseHost {
   isLive(sessionId: string): boolean;
   /** Rejects when the transcript cannot be written. */
   persist(sessionId: string): Promise<void>;
-  close(sessionId: string): Promise<void>;
+  close(
+    sessionId: string,
+    options?: { drainTimeoutMs?: number },
+  ): Promise<void>;
   collectHolds?(
     sessionId: string,
     options?: { includeScheduledTasks?: boolean },
@@ -35,7 +38,9 @@ export async function handleSessionClose(
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
   const sessionId = normalizeSessionId(rawSessionId);
-  // Validated for the contract only: the kernel bounds its own close.
+  // Validated here, then forwarded to close(): the child caps pending
+  // shell-history idle drain at 40% of this budget (max 5 s) and rejects
+  // session/close if the flush fails or times out.
   const drainTimeoutMs = raw['drainTimeoutMs'];
   if (
     drainTimeoutMs !== undefined &&
@@ -107,6 +112,9 @@ export async function handleSessionClose(
       }
     }
   }
-  await host.close(sessionId);
+  await host.close(
+    sessionId,
+    drainTimeoutMs !== undefined ? { drainTimeoutMs } : undefined,
+  );
   return { sessionId, closed: true };
 }

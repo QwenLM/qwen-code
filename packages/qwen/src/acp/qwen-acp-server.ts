@@ -215,6 +215,10 @@ import {
   createSessionRewindController,
   type SessionRewindController,
 } from './ext/session-rewind.js';
+import {
+  createSessionShellHistoryController,
+  type SessionShellHistoryController,
+} from './ext/session-shell-history.js';
 import { handleSessionSavedWorkflow } from './ext/session-saved-workflow.js';
 import {
   createSessionSideActionsController,
@@ -350,6 +354,7 @@ export class QwenAcpServer extends AcpServer {
   private readonly sessionBackgroundNotifications: SessionBackgroundNotificationController;
   private readonly sessionTasks: SessionTaskController;
   private readonly sessionRewind: SessionRewindController;
+  private readonly sessionShellHistory: SessionShellHistoryController;
   private readonly sessionGoal: SessionGoalController;
   private readonly sessionSideActions: SessionSideActionsController;
   private readonly turnLifecycle: TurnLifecycleController;
@@ -896,6 +901,57 @@ export class QwenAcpServer extends AcpServer {
           { persist: dirOptions?.persist ?? true },
         ),
     });
+    this.sessionShellHistory = createSessionShellHistoryController({
+      isLive: (sessionId) => this.resolveLiveSessionId(sessionId) !== undefined,
+      isBusy: (sessionId) => {
+        const session = this.getLiveSession(sessionId);
+        if (!session) return false;
+        return (
+          (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) >
+            0 ||
+          session.isTurnRunning?.() === true ||
+          (session.queuedCommandUuids?.().length ?? 0) > 0
+        );
+      },
+      isKernelBusy: (sessionId) => {
+        const session = this.getLiveSession(sessionId);
+        if (!session) return false;
+        return (
+          session.isTurnRunning?.() === true ||
+          (session.queuedCommandUuids?.().length ?? 0) > 0
+        );
+      },
+      hasOtherActivePrompt: (sessionId) =>
+        (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) > 1,
+      ensureRunner: (sessionId) => {
+        const liveId = this.resolveLiveSessionId(sessionId) ?? sessionId;
+        return this.manager.requireSession(liveId).ensureQueryRunner();
+      },
+      isPersistenceEnabled: (sessionId) => {
+        const liveId = this.resolveLiveSessionId(sessionId) ?? sessionId;
+        return (
+          this.manager
+            .requireSession(liveId)
+            .requireConfig()
+            .getSessionPersistence?.() !== false
+        );
+      },
+      getTranscriptPath: (sessionId) => {
+        const liveId = this.resolveLiveSessionId(sessionId) ?? sessionId;
+        return this.manager.requireSession(liveId).getTranscriptPath();
+      },
+      acquireExistingWriter: (sessionId, filePath) => {
+        const liveId = this.resolveLiveSessionId(sessionId) ?? sessionId;
+        const session = this.manager.requireSession(liveId);
+        return session
+          .requireConfig()
+          .getTranscriptStore()
+          .acquireExistingSessionWriter({
+            sessionId: session.sessionId,
+            filePath,
+          });
+      },
+    });
     this.sessionRewind = createSessionRewindController({
       isLive: (sessionId) => this.manager.isLive(sessionId),
       hasActivePrompt: (sessionId) =>
@@ -910,8 +966,22 @@ export class QwenAcpServer extends AcpServer {
           ?.requireConfig?.()
           ?.getFileHistoryManager?.()
           ?.getSnapshots() ?? [],
-      rewind: (sessionId, request) =>
-        this.manager.rewind(this.getCallContext(sessionId), sessionId, request),
+      rewind: async (sessionId, request) => {
+        await this.sessionShellHistory.beginRewind(sessionId);
+        try {
+          const result = await this.manager.rewind(
+            this.getCallContext(sessionId),
+            sessionId,
+            request,
+          );
+          if (result['status'] !== 'rejected') {
+            this.sessionShellHistory.onRewound(sessionId);
+          }
+          return result;
+        } finally {
+          this.sessionShellHistory.endRewind(sessionId);
+        }
+      },
       onRewound: (sessionId, userMessageId) => {
         const key = normalizeSessionId(sessionId);
         this.turnLedger.truncateFrom(key, userMessageId);
@@ -1148,8 +1218,12 @@ export class QwenAcpServer extends AcpServer {
         (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) > 0,
       isTurnRunning: (sessionId) =>
         this.manager.get?.(sessionId)?.isTurnRunning?.() === true,
-      persistSessionCheckpoint: (sessionId) =>
-        this.manager.requireSession(sessionId).persistSessionCheckpoint(),
+      persistSessionCheckpoint: async (sessionId) => {
+        await this.sessionShellHistory.flushBeforeClose(sessionId, {
+          throwOnError: true,
+        });
+        await this.manager.requireSession(sessionId).persistSessionCheckpoint();
+      },
       getLiveMessages: (sessionId) =>
         this.manager.get?.(sessionId)?.peekQueryRunner()?.getMessages() ?? [],
       getSessionWorkspaceCwd: (sessionId) => {
@@ -1215,9 +1289,45 @@ export class QwenAcpServer extends AcpServer {
       [SERVE_CONTROL_EXT_METHODS.sessionClose]: (request) =>
         handleSessionClose(request, {
           isLive: (sessionId) => this.manager.isLive(sessionId),
-          persist: (sessionId) =>
-            this.manager.requireSession(sessionId).persistSessionCheckpoint(),
-          close: async (sessionId) => {
+          persist: async (sessionId) => {
+            await this.sessionShellHistory.flushBeforeClose(sessionId, {
+              throwOnError: true,
+            });
+            await this.manager
+              .requireSession(sessionId)
+              .persistSessionCheckpoint();
+          },
+          close: async (sessionId, closeOptions) => {
+            if (this.sessionShellHistory.hasPending(sessionId)) {
+              const session = this.getLiveSession(sessionId);
+              const busy =
+                (this.activePrompts.get(normalizeSessionId(sessionId))?.size ??
+                  0) > 0 ||
+                session?.isTurnRunning?.() === true ||
+                (session?.queuedCommandUuids?.().length ?? 0) > 0;
+              if (busy) {
+                const maxWaitMs =
+                  closeOptions?.drainTimeoutMs !== undefined
+                    ? Math.min(
+                        5_000,
+                        Math.max(
+                          0,
+                          Math.floor(closeOptions.drainTimeoutMs * 0.4),
+                        ),
+                      )
+                    : undefined;
+                await this.cancel({ sessionId }).catch(() => {});
+                await this.sessionShellHistory.flushBeforeClose(sessionId, {
+                  waitForIdle: true,
+                  throwOnError: true,
+                  ...(maxWaitMs !== undefined ? { maxWaitMs } : {}),
+                });
+              } else {
+                await this.sessionShellHistory.flushBeforeClose(sessionId, {
+                  throwOnError: true,
+                });
+              }
+            }
             this.sessionMcpApp.cancelSession(sessionId);
             const registry = this.getLiveTaskRegistry(
               this.getLiveSession(sessionId),
@@ -1568,6 +1678,7 @@ export class QwenAcpServer extends AcpServer {
       ...protocolHandlersFromEntries(this.runtimeMcp.handlers()),
       ...protocolHandlersFromEntries(this.sessionMcpApp.handlers()),
       ...protocolHandlersFromEntries(this.sessionRewind.handlers()),
+      ...protocolHandlersFromEntries(this.sessionShellHistory.handlers()),
       ...protocolHandlersFromEntries(this.sessionGoal.handlers()),
       ...protocolHandlersFromEntries(this.sessionSideActions.handlers()),
       ...protocolHandlersFromEntries(
@@ -2317,6 +2428,23 @@ export class QwenAcpServer extends AcpServer {
     }
 
     try {
+      const shellHistoryFlush = this.sessionShellHistory.flushBeforePrompt(
+        sessionId,
+        () => record.cancelledAt !== undefined,
+      );
+      if (shellHistoryFlush) {
+        const outcome = await shellHistoryFlush;
+        if (outcome === 'cancelled' || record.cancelledAt !== undefined) {
+          return { stopReason: 'cancelled' };
+        }
+        if (outcome === 'deferred') {
+          throw new RequestError(
+            -32000,
+            'Session is still busy flushing pending shell history. Retry the prompt.',
+            { errorKind: 'session_busy' },
+          );
+        }
+      }
       if (
         !isContinue &&
         promptId &&
@@ -2461,6 +2589,11 @@ export class QwenAcpServer extends AcpServer {
       }
       active.delete(record);
       if (active.size === 0) this.activePrompts.delete(sessionId);
+      const postTurnFlush =
+        this.sessionShellHistory.flushAfterPrompt(sessionId);
+      if (postTurnFlush) {
+        await postTurnFlush;
+      }
       await this.activeWorkReporter?.flush();
       resolveSettled();
     }
@@ -2468,6 +2601,7 @@ export class QwenAcpServer extends AcpServer {
 
   override async cancel(params: CancelNotification): Promise<void> {
     this.permissionCancellation.cancelSession(params.sessionId);
+    this.sessionShellHistory.onCancel(params.sessionId);
     try {
       await super.cancel(params);
     } finally {
@@ -2679,6 +2813,27 @@ export class QwenAcpServer extends AcpServer {
           sessionId,
           'daemon_shutdown',
         );
+        if (this.sessionShellHistory.hasPending(sessionId)) {
+          const session = this.getLiveSession(sessionId);
+          const busy =
+            (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) >
+              0 ||
+            session?.isTurnRunning?.() === true ||
+            (session?.queuedCommandUuids?.().length ?? 0) > 0;
+          try {
+            if (busy) {
+              await this.cancel({ sessionId }).catch(() => {});
+              await this.sessionShellHistory.flushBeforeClose(sessionId, {
+                waitForIdle: true,
+                maxWaitMs: 350,
+              });
+            } else {
+              await this.sessionShellHistory.flushBeforeClose(sessionId);
+            }
+          } catch {
+            // Best-effort shell history flush during shutdown preparation.
+          }
+        }
         if (persisted.shells.length === 0) return;
         try {
           await this.manager
@@ -3404,6 +3559,20 @@ export class QwenAcpServer extends AcpServer {
     this.retryStatus.onThreadEvent(sessionId, event);
     this.permissionCancellation.onThreadEvent(sessionId, event);
     this.sessionStats.onThreadEvent(sessionId, event);
+    if (
+      (event.kind === 'commandLifecycle' &&
+        (event.state === 'completed' ||
+          event.state === 'cancelled' ||
+          event.state === 'discarded')) ||
+      event.kind === 'turnFailed'
+    ) {
+      this.sessionShellHistory.onTurnSettled(sessionId);
+    } else if (
+      event.kind === 'threadMessage' &&
+      (event.message as { type?: unknown } | undefined)?.type === 'result'
+    ) {
+      this.sessionShellHistory.onTurnResult(sessionId);
+    }
     if (this.sessionGoal.onThreadEvent(sessionId, event)) {
       if (
         this.options.parentCapability !== undefined &&
@@ -3848,6 +4017,7 @@ export class QwenAcpServer extends AcpServer {
     this.runtimeMcp.cleanupSession(key);
     this.sessionMcpApp.cancelSession(key);
     this.sessionRewind.cleanupSession(key);
+    this.sessionShellHistory.cleanupSession(key);
     this.sessionGoal.cleanupSession(key);
     this.sessionSideActions.cleanupSession(key);
     this.options.updateMeta?.clearSession(key);
