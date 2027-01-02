@@ -239,6 +239,7 @@ import {
   decorateAutoModeFallbackConfirmation,
   recordAutoModeAllow,
   confirmAutomaticReviewOnAllow,
+  resolveAutoModeDecision,
   shouldRequireAutoModeReviewForAllow,
   shouldRunAutoModeForCall,
 } from '../permissions/autoMode.js';
@@ -9582,15 +9583,15 @@ export class CoreToolScheduler {
             continue;
           }
 
+          const resolved = resolveAutoModeDecision(
+            decision,
+            denialState,
+            actionFingerprint,
+          );
           const outcome = await runPermissionDeniedHooks(
             this.config,
             decision,
-            applyAutoModeDecision(
-              decision,
-              this.config,
-              denialState,
-              actionFingerprint,
-            ),
+            resolved.outcome,
             pendingTool.request.callId,
             (reason) =>
               this.withToolApiTiming(pendingTool.request, async () =>
@@ -9618,6 +9619,9 @@ export class CoreToolScheduler {
             this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
           ) {
             continue;
+          }
+          if (resolved.denialState !== undefined) {
+            this.config.setAutoModeDenialState(resolved.denialState);
           }
           review?.finish(decision, outcome);
           switch (outcome.kind) {

@@ -5,6 +5,7 @@
  */
 
 import {
+  approvalsFor,
   setupSessionTests,
   debugLoggerWarnSpy,
   chatRecord,
@@ -57,18 +58,6 @@ import { CHANNEL_PROMPT_META_KEY } from '@qwen-code/channel-base';
 
 describe('Session', () => {
   setupSessionTests();
-
-  function approvalsFor(callId: string) {
-    return vi
-      .mocked(mockClient.sessionUpdate)
-      .mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === 'tool_call_update' &&
-        update.toolCallId === callId &&
-        update._meta?.['autoApproval']
-          ? [update._meta['autoApproval']]
-          : [],
-      );
-  }
 
   describe('prompt', () => {
     function configureAutoModeShellFallback(options: {

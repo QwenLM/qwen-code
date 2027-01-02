@@ -585,6 +585,12 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
         shouldBlock: true,
         reason: 'denied',
         thinking: 'denied',
+      })
+      .mockResolvedValueOnce({ shouldBlock: true })
+      .mockResolvedValueOnce({
+        shouldBlock: true,
+        reason: 'denied again',
+        thinking: 'denied again',
       });
 
     const older = recheck('sibling-a');
@@ -592,18 +598,29 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
       expect(hookSystem.firePermissionDeniedEvent).toHaveBeenCalledOnce(),
     );
     await recheck('sibling-b');
-    const retry = lastBatch(onToolCallsUpdate)[0].autoApproval;
-    expect(retry).toMatchObject({
-      result: 'fallback',
-      reasonCode: 'classifier_blocked_retry',
+    const blocked = reportedCalls(onToolCallsUpdate).find(
+      (call) => call.status === 'error',
+    );
+    expect(blocked).toMatchObject({
+      status: 'error',
+      autoApproval: { source: 'classifier', result: 'blocked' },
     });
+    expect(blocked?.autoApproval?.reasonCode).not.toBe(
+      'classifier_blocked_retry',
+    );
+    expect(config.setAutoModeDenialState).toHaveBeenCalledOnce();
 
     finishHook();
     await older;
-    expect(runSideQueryMock).toHaveBeenCalledTimes(2);
-    expect(lastBatch(onToolCallsUpdate)[0]).toMatchObject({
-      status: 'awaiting_approval',
-      autoApproval: retry,
+    expect(runSideQueryMock).toHaveBeenCalledTimes(4);
+    expect(config.setAutoModeDenialState).toHaveBeenCalledOnce();
+    expect(
+      reportedCalls(onToolCallsUpdate)
+        .filter((call) => call.request.callId === 'pending')
+        .at(-1),
+    ).toMatchObject({
+      status: 'error',
+      autoApproval: blocked?.autoApproval,
     });
   });
 

@@ -6,6 +6,7 @@
 
 import {
   allowOutput,
+  approvalsFor,
   createStreamWithChunks,
   hookBus,
   mockChat,
@@ -106,15 +107,7 @@ describe('Session AUTO policy snapshots', () => {
         prompt: [{ type: 'text', text: 'run tool' }],
       });
 
-      const approvals = vi
-        .mocked(mockClient.sessionUpdate)
-        .mock.calls.flatMap(([{ update }]) =>
-          update.sessionUpdate === 'tool_call_update' &&
-          update.toolCallId === 'call-auto-replacement' &&
-          update._meta?.['autoApproval']
-            ? [update._meta['autoApproval']]
-            : [],
-        );
+      const approvals = approvalsFor('call-auto-replacement');
       expect(approvals).toEqual([
         expect.objectContaining({
           source: 'fallback',
@@ -203,15 +196,7 @@ describe('Session AUTO policy snapshots', () => {
       prompt: [{ type: 'text', text: 'read notes' }],
     });
 
-    const approvals = vi
-      .mocked(mockClient.sessionUpdate)
-      .mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === 'tool_call_update' &&
-        update.toolCallId === 'call-auto-policy' &&
-        update._meta?.['autoApproval']
-          ? [update._meta['autoApproval']]
-          : [],
-      );
+    const approvals = approvalsFor('call-auto-policy');
     expect(approvals).toHaveLength(1);
     expect(approvals.at(-1)).toMatchObject({
       source: 'policy',
@@ -278,15 +263,7 @@ describe('Session AUTO policy snapshots', () => {
       prompt: [{ type: 'text', text: 'read secret' }],
     });
 
-    const approvals = vi
-      .mocked(mockClient.sessionUpdate)
-      .mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === 'tool_call_update' &&
-        update.toolCallId === 'call-auto-blocked' &&
-        update._meta?.['autoApproval']
-          ? [update._meta['autoApproval']]
-          : [],
-      );
+    const approvals = approvalsFor('call-auto-blocked');
     expect(approvals).toHaveLength(1);
     expect(approvals.at(-1)).toMatchObject({
       source: 'policy',
@@ -361,15 +338,7 @@ describe('Session AUTO policy snapshots', () => {
       prompt: [{ type: 'text', text: 'read notes' }],
     });
 
-    const approvals = vi
-      .mocked(mockClient.sessionUpdate)
-      .mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === 'tool_call_update' &&
-        update.toolCallId === 'call-auto-allow-rule' &&
-        update._meta?.['autoApproval']
-          ? [update._meta['autoApproval']]
-          : [],
-      );
+    const approvals = approvalsFor('call-auto-allow-rule');
     expect(approvals).toHaveLength(1);
     expect(approvals.at(-1)).toMatchObject({
       source: 'allow-rule',
@@ -463,15 +432,7 @@ describe('Session AUTO policy snapshots', () => {
       prompt: [{ type: 'text', text: 'run tool' }],
     });
 
-    const approvals = vi
-      .mocked(mockClient.sessionUpdate)
-      .mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === 'tool_call_update' &&
-        update.toolCallId === 'call-auto-allow-rule-replacement' &&
-        update._meta?.['autoApproval']
-          ? [update._meta['autoApproval']]
-          : [],
-      );
+    const approvals = approvalsFor('call-auto-allow-rule-replacement');
     expect(approvals).toEqual([
       expect.objectContaining({
         source: 'fallback',
@@ -562,15 +523,7 @@ describe('Session AUTO policy snapshots', () => {
       prompt: [{ type: 'text', text: 'run tool' }],
     });
 
-    const approvals = vi
-      .mocked(mockClient.sessionUpdate)
-      .mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === 'tool_call_update' &&
-        update.toolCallId === 'call-plan-auto-replacement-deny' &&
-        update._meta?.['autoApproval']
-          ? [update._meta['autoApproval']]
-          : [],
-      );
+    const approvals = approvalsFor('call-plan-auto-replacement-deny');
     expect(approvals).toEqual([
       expect.objectContaining({
         source: 'fallback',
@@ -653,15 +606,7 @@ describe('Session AUTO policy snapshots', () => {
       args: { command: 'rm /tmp/example' },
     });
 
-    const approvals = vi
-      .mocked(mockClient.sessionUpdate)
-      .mock.calls.flatMap(([{ update }]) =>
-        update.sessionUpdate === 'tool_call_update' &&
-        update.toolCallId === 'call-run-tool-plan-auto-deny' &&
-        update._meta?.['autoApproval']
-          ? [update._meta['autoApproval']]
-          : [],
-      );
+    const approvals = approvalsFor('call-run-tool-plan-auto-deny');
     expect(approvals).toEqual([
       expect.objectContaining({
         source: 'fallback',

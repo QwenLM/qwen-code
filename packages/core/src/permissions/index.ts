@@ -12,6 +12,8 @@ export { extractShellOperations } from './shell-semantics.js';
 export type { ShellOperation } from './shell-semantics.js';
 export {
   applyAutoModeDecision,
+  resolveAutoModeDecision,
+  type ResolvedAutoModeDecision,
   confirmAutomaticReviewOnAllow,
   decorateAutoModeFallbackConfirmation,
   decorateClassifierUnavailableConfirmation,

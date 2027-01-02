@@ -679,6 +679,18 @@ function agentMessageChunks(): string[] {
     );
 }
 
+function approvalsFor(callId: string) {
+  return vi
+    .mocked(mockClient.sessionUpdate)
+    .mock.calls.flatMap(([{ update }]) =>
+      update.sessionUpdate === 'tool_call_update' &&
+      update.toolCallId === callId &&
+      update._meta?.['autoApproval']
+        ? [update._meta['autoApproval']]
+        : [],
+    );
+}
+
 const makeWorkflowApproval = (approvalId: string): core.WorkflowApproval => ({
   approvalId,
   subagentId: `agent-${approvalId}`,
@@ -949,6 +961,7 @@ export {
   firstSentMessage,
   textParts,
   agentMessageChunks,
+  approvalsFor,
   stopHookNotices,
   makeWorkflowApproval,
   channelWorkflowOrigin,

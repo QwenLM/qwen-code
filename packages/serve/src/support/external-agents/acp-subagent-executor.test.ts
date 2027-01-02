@@ -92,6 +92,12 @@ connection = new AgentSideConnection(() => ({
       await send({sessionUpdate:'tool_call',toolCallId:'open-1',title:'Shell',kind:'execute',status:'in_progress',rawInput:{command:'sleep'}});
       return new Promise(() => {});
     }
+    if (scenario === 'locations-only') {
+      await send({sessionUpdate:'tool_call',toolCallId:'known-1',title:'Shell',kind:'execute',status:'in_progress',rawInput:{}});
+      await send({sessionUpdate:'tool_call_update',toolCallId:'known-1',locations:[{path:'/repo/a.ts',line:1}]});
+      await send({sessionUpdate:'tool_call_update',toolCallId:'orphan-loc',locations:[{path:'/repo/a.ts',line:2}]});
+      return {stopReason:'end_turn'};
+    }
     if (scenario === 'late-after-timeout') {
       // Outlive the wall-time budget, then emit after the turn was declared
       // over (during dispose's SIGTERM grace). The widened onSessionUpdate
@@ -412,6 +418,19 @@ describe.skipIf(process.platform === 'win32')('real ACP subprocess', () => {
     await executor.execute(context());
     expect(JSON.parse(executor.getFinalText())).toMatchObject({ code: -32601 });
     expect(executor.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
+  });
+  it('accepts locations-only updates for known calls without creating ghost tools', async () => {
+    const options = params('locations-only');
+    const toolCalls = vi.fn();
+    options.eventEmitter!.on(AgentEventType.TOOL_CALL, toolCalls);
+    const executor = await create(options);
+    await executor.execute(context());
+    expect(toolCalls.mock.calls.map(([event]) => event.callId)).toEqual([
+      'known-1',
+    ]);
+    expect(executor.getExecutionSummary()).toMatchObject({
+      totalToolCalls: 1,
+    });
   });
   it('sets an advertised asking mode before prompt and preserves text/thought/tool transcript events', async () => {
     const options = params();
