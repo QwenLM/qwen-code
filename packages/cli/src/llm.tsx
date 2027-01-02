@@ -1843,14 +1843,15 @@ export async function main() {
           getProjectHooksHeadlessWarning(config.isProjectHooksRejected()),
         );
       }
-      const rejectedMcpServers = shouldAutoStartProjectPrograms(
-        isUnattendedSession(config),
-      )
+      const withheldMcpServers = isUnattendedSession(config)
         ? (config.getMcpGating?.().pending ?? [])
         : [];
-      if (rejectedMcpServers.length > 0) {
+      if (withheldMcpServers.length > 0) {
+        const reason = shouldAutoStartProjectPrograms(true)
+          ? 'They, or earlier versions of them, were rejected'
+          : 'They are not approved';
         writeStderrLine(
-          `Project MCP servers were not started: ${rejectedMcpServers.join(', ')}. They, or earlier versions of them, were rejected for this folder. Run "qwen mcp approve <name>" to allow one.`,
+          `Project MCP servers were not started: ${withheldMcpServers.join(', ')}. ${reason} for this folder. Run "qwen mcp approve <name>" to allow one.`,
         );
       }
     }
