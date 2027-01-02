@@ -2210,6 +2210,17 @@ function ManagedSessionsContent({
     home,
   ]);
 
+  const listsComplete =
+    !searchSuppressed &&
+    !listTitleQuery &&
+    managedSessionListsComplete({
+      listLoaded,
+      listLoading,
+      listError,
+      nextCursor,
+      unfilteredTruncated,
+    });
+  const sessionUnavailable = detail.signals?.session?.final;
   useEffect(() => {
     const current = detail.summary;
     if (
@@ -2220,12 +2231,25 @@ function ManagedSessionsContent({
           (archiveState === 'archived'))
     )
       return;
+    if (sessionUnavailable) {
+      if (listsComplete && !sidebarPages.current.has(current.sessionId)) {
+        const withoutStaleRow = (rows: ManagedAgentSessionSummary[]) =>
+          rows.some((row) => row.sessionId === current.sessionId)
+            ? rows.filter((row) => row.sessionId !== current.sessionId)
+            : rows;
+        setSessions(withoutStaleRow);
+        setUnfilteredSessions(withoutStaleRow);
+      }
+      return;
+    }
     setSessions((rows) => syncManagedSessionSummary(rows, current, !searching));
     setUnfilteredSessions((rows) =>
       syncManagedSessionSummary(rows, current, true),
     );
   }, [
     detail.summary,
+    sessionUnavailable,
+    listsComplete,
     sessionId,
     sessions,
     provider.lifecycle,
@@ -3189,13 +3213,6 @@ function ManagedSessionsContent({
     artifactLibraryAvailable: grouped ? canOpenLibrary : false,
     sessionTitles: sidebarSessionTitles,
   });
-  const listsComplete = managedSessionListsComplete({
-    listLoaded,
-    listLoading,
-    listError,
-    nextCursor,
-    unfilteredTruncated,
-  });
   const sessionDetails = useManagedSessionDetails({
     provider,
     clientId,
@@ -3203,11 +3220,12 @@ function ManagedSessionsContent({
     searchSessions: sessions,
     archivedSessions: archivedSummaries,
     listsComplete: listsComplete && archivedListsComplete,
+    isSessionListed: (id) => sidebarPages.current.has(id),
     openSummary: summary,
     activeSessionId:
       navigationActive && !workersNav.open ? sessionId : undefined,
     workspaceLabels: workspaceLabelMap,
-    portalRoot,
+    sessionsNavRef,
     getPrActions: githubPrs.sessionActions,
     wrapOpenDetails: workersNav.leave,
   });
@@ -3508,6 +3526,7 @@ function ManagedSessionsContent({
                 className="flex min-w-0 items-center"
               >
                 <Button
+                  data-managed-session-id={session.sessionId}
                   variant={rowActive ? 'secondary' : 'ghost'}
                   className="h-auto min-w-0 flex-1 shrink justify-start py-2 text-start"
                   aria-current={rowActive ? 'page' : undefined}
@@ -3767,6 +3786,7 @@ function ManagedSessionsContent({
             >
               <ManagedArchivedSessions
                 key={listRevision}
+                navigationRef={sessionDetails.archivedNavRef}
                 provider={provider}
                 clientId={clientId}
                 sessionId={sessionId}

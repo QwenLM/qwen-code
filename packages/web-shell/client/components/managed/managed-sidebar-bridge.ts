@@ -395,6 +395,7 @@ export function useManagedBackgroundPoll({
       if (
         row.pendingApproval ||
         row.pendingQuestion ||
+        row.hasRunningBackgroundTasks ||
         isManagedSessionRunning(row.phase)
       )
         targets.set(row.sessionId, row);

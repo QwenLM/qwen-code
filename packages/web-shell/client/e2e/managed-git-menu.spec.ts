@@ -126,8 +126,7 @@ test('@smoke Git keeps keyboard and pointer focus in a shadow host', async ({
   await expect(git).toBeVisible();
   await expect(
     page.getByRole('menuitem', { name: 'Copy session link', exact: true }),
-  ).toBeFocused();
-  await page.keyboard.press('ArrowDown');
+  ).toHaveCount(0);
   await expect(page.getByRole('menuitem', { name: 'Hooks' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(git).toBeFocused();

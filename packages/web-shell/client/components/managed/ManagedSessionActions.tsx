@@ -135,7 +135,6 @@ export function ManagedSessionActions({
   onRefreshPrs,
   onRefreshPrsAsync,
   onDetails,
-  onCopyLink,
   onSurfaceDecisions,
   surfaceDecisionsLabel,
 }: {
@@ -166,7 +165,6 @@ export function ManagedSessionActions({
   onRefreshPrs?: () => Promise<void> | void;
   onRefreshPrsAsync?: () => Promise<void>;
   onDetails?: (trigger: HTMLButtonElement | null) => void;
-  onCopyLink?: (trigger: HTMLButtonElement | null) => void;
   onSurfaceDecisions?: (trigger: HTMLButtonElement | null) => void;
   surfaceDecisionsLabel?: string;
 }) {
@@ -186,21 +184,21 @@ export function ManagedSessionActions({
   const standalone = useContext(StandaloneContext);
   const basePath = useWebShellNavigation()?.basePath;
   const toastScope = useWebShellPortalRoot();
-  // The fallback shares the hardened builder with the hook path, so a
-  // daemon-bound page cannot produce a link the hook would refuse.
-  const copyLink =
+  const copySessionLink =
     sidebar &&
     typeof window !== 'undefined' &&
     (gateway ||
       (standalone && basePath !== undefined && hasManagedAppMarker())) &&
-    buildManagedSessionDeepLink(session.sessionId)
+    buildManagedSessionDeepLink(session.sessionId, undefined, basePath)
       ? () => {
-          void copyManagedSessionLink(session.sessionId, t, toastScope);
+          void copyManagedSessionLink(
+            session.sessionId,
+            t,
+            toastScope,
+            basePath,
+          );
         }
       : undefined;
-  const copySessionLink = onCopyLink
-    ? () => onCopyLink(internalTriggerRef.current)
-    : copyLink;
   const hasSessionItems = Boolean(
     actions.length ||
       onExport ||

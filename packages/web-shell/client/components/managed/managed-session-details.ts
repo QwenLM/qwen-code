@@ -12,7 +12,6 @@ import type { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { buildManagedSessionLink } from './managed-session-storage';
 import { formatDateTime } from '../../utils/formatDateTime';
-import { inferStandaloneBasePath } from '../../utils/sessionPath';
 import { requestToast } from '../ToastHost';
 import { managedSessionStateLabel } from './ManagedSessionLifecycleStatus';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
@@ -159,6 +158,7 @@ export function buildManagedSessionDeepLink(
   href: string | undefined = typeof window !== 'undefined'
     ? window.location.href
     : undefined,
+  basePath?: string,
 ): string | undefined {
   const trimmed = sessionId.trim();
   if (!trimmed || !href) return undefined;
@@ -171,7 +171,6 @@ export function buildManagedSessionDeepLink(
     ) {
       return undefined;
     }
-    const basePath = inferStandaloneBasePath(page.pathname);
     // Reuse the shared builder for base-path handling, id validation and
     // encoding; this helper only adds the Managed-specific rules.
     const link = buildManagedSessionLink(page, trimmed, basePath);
@@ -193,8 +192,9 @@ export async function copyManagedSessionLink(
   sessionId: string,
   t: ManagedTranslator,
   scope?: Element | null,
+  basePath?: string,
 ): Promise<boolean> {
-  const link = buildManagedSessionDeepLink(sessionId);
+  const link = buildManagedSessionDeepLink(sessionId, undefined, basePath);
   const target = scope && scope.isConnected ? scope : undefined;
   if (!link) {
     requestToast('error', t('sidebar.sessionLinkCopyFailed'), target);

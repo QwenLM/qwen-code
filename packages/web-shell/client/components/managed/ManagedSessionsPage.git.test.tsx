@@ -162,7 +162,7 @@ it.each(cases)(
           document.querySelectorAll<HTMLElement>('[role=menuitem]'),
         ).map((el) => el.textContent);
         expect(menuItems).toContain('Session details');
-        expect(menuItems).toContain('Copy session link');
+        expect(menuItems).not.toContain('Copy session link');
         expect(menuItems).not.toContain('Git');
         await act(async () => {
           document.dispatchEvent(

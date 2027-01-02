@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import { useI18n } from '../../i18n';
 import { PrConsoleOpenerContext } from '../SessionPrBadge';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
@@ -356,6 +363,7 @@ export function ManagedArchivedSessions({
   onFetchedSessions,
   onStatusChange,
   onListsCompleteChange,
+  navigationRef,
 }: {
   provider: ManagedAgentProvider;
   clientId: string;
@@ -373,6 +381,7 @@ export function ManagedArchivedSessions({
   onFetchedSessions?: (sessions: ManagedAgentSessionSummary[]) => void;
   onStatusChange?: (status: ManagedArchivedSessionsStatus) => void;
   onListsCompleteChange?: (complete: boolean) => void;
+  navigationRef?: Ref<HTMLDivElement>;
 }) {
   const { t } = useI18n();
   const trimmedQuery = (searchQuery ?? '').trim();
@@ -604,7 +613,7 @@ export function ManagedArchivedSessions({
   ]);
 
   return (
-    <div data-managed-archived-sessions>
+    <div ref={navigationRef} data-managed-archived-sessions tabIndex={-1}>
       {useContentSearch && search.truncated && !activeError && (
         <p
           className="px-2.5 pb-1.5 text-xs text-muted-foreground"
@@ -657,6 +666,7 @@ export function ManagedArchivedSessions({
             >
               <div className="flex min-w-0 items-center">
                 <Button
+                  data-managed-session-id={session.sessionId}
                   variant={
                     active && sessionId === session.sessionId
                       ? 'secondary'

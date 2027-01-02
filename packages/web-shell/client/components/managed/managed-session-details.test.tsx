@@ -691,9 +691,8 @@ describe('managed session details parity', () => {
     ).toBeNull();
   });
 
-  it('renders Details and Copy link in desktop menu, restores focus on dialog close, merges attention on openSummary, and auto-closes when session disappears', async () => {
+  it('renders Details without Copy link in an embedded menu, restores focus on dialog close, merges attention on openSummary, and auto-closes when session disappears', async () => {
     const onDetails = vi.fn();
-    const onCopyLink = vi.fn();
     const onRefreshPrs = vi.fn().mockResolvedValue(undefined);
     const session = makeSession({
       prs: [SAMPLE_PR],
@@ -733,7 +732,6 @@ describe('managed session details parity', () => {
               onConfirm={vi.fn()}
               onRefreshPrsAsync={onRefreshPrs}
               onDetails={onDetails}
-              onCopyLink={onCopyLink}
             />
           </WebShellPortalRootContext.Provider>
         </I18nProvider>,
@@ -748,30 +746,14 @@ describe('managed session details parity', () => {
     });
     const items = Array.from(portal.querySelectorAll('[role="menuitem"]'));
     const labels = items.map((el) => el.textContent);
-    expect(labels).toContain('Copy session link');
+    expect(labels).not.toContain('Copy session link');
     expect(labels).toContain('Session details');
     const deleteItem = items.find((el) => el.textContent === 'Delete session');
     expect(deleteItem?.getAttribute('data-variant')).toBe('destructive');
 
-    // The copy entry must actually run its action, not only exist in the menu.
     await act(async () => {
       (
-        items.find((el) => el.textContent === 'Copy session link') as
-          | HTMLElement
-          | undefined
-      )?.click();
-    });
-    expect(onCopyLink).toHaveBeenCalledWith(trigger);
-
-    await act(async () => {
-      trigger.dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-      );
-    });
-    const reopened = Array.from(portal.querySelectorAll('[role="menuitem"]'));
-    await act(async () => {
-      (
-        reopened.find((el) => el.textContent === 'Session details') as
+        items.find((el) => el.textContent === 'Session details') as
           | HTMLElement
           | undefined
       )?.click();
@@ -792,7 +774,6 @@ describe('managed session details parity', () => {
                 onAction={vi.fn()}
                 onConfirm={vi.fn()}
                 onRefreshPrsAsync={onRefreshPrs}
-                onCopyLink={onCopyLink}
               />
             </ManagedSheetContext.Provider>
           </WebShellPortalRootContext.Provider>
@@ -807,6 +788,7 @@ describe('managed session details parity', () => {
     expect(sheetDialog?.textContent).toContain('Latest turn started');
     expect(sheetDialog?.textContent).toContain('#42');
     expect(sheetDialog?.textContent).toContain('sess-1');
+    expect(sheetDialog?.textContent).not.toContain('Copy session link');
 
     // Desktop Details dialog restores focus to trigger on close & auto-closes when session disappears.
     const triggerBtn = document.createElement('button');

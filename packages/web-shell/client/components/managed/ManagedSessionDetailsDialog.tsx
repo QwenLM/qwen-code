@@ -19,9 +19,7 @@ import { SessionDetailsContent } from '../sidebar/SessionDetailsTooltip';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import type { ManagedAgentSessionSummary } from './managed-agent-provider';
 import {
-  buildManagedSessionDeepLink,
   buildManagedSessionDetailsModel,
-  copyManagedSessionLink,
   formatManagedSessionFolder,
   formatManagedSessionStatusLabel,
 } from './managed-session-details';
@@ -94,7 +92,8 @@ export function useManagedSessionDetails(props: {
   provider?: unknown;
   clientId?: string;
   workspaceLabels: ReadonlyMap<string, string>;
-  portalRoot?: Element | null;
+  isSessionListed: (sessionId: string) => boolean;
+  sessionsNavRef?: RefObject<HTMLElement | null>;
   getPrActions: (
     session: ManagedAgentSessionSummary,
   ) => ManagedSessionPrActions;
@@ -111,18 +110,19 @@ export function useManagedSessionDetails(props: {
     provider,
     clientId,
     workspaceLabels,
-    portalRoot,
+    isSessionListed,
+    sessionsNavRef,
     getPrActions,
     wrapOpenDetails,
   } = props;
-  const { t } = useI18n();
   const scopeToken = useMemo(
     () => ({ provider, clientId }),
     [clientId, provider],
   );
   const [openTarget, setOpenTarget] = useState<OpenDetailsTarget | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
-  const pendingSessionRef = useRef<string | null>(null);
+  const originRef = useRef<HTMLElement | null>(null);
+  const archivedNavRef = useRef<HTMLDivElement | null>(null);
 
   // Put live `searchSessions` (`sessions`) ahead of `unfilteredSessions` so
   // PR mutations, catalog merges, and active search hits stay authoritative
@@ -167,33 +167,13 @@ export function useManagedSessionDetails(props: {
     );
   }, [activeTarget, liveSession, scopeToken]);
 
-  // Presence must come from the lists: a selected session keeps its last
-  // `/sessions/get` summary after a delete elsewhere, so `liveSession` alone
-  // would keep a removed session on screen forever.
-  const complete = props.listsComplete !== false;
-  const presentInLists = activeTarget
-    ? mergedSessions.some(
-        (item) => item.sessionId === activeTarget.sessionId,
-      ) ||
-      archivedSessions.some((item) => item.sessionId === activeTarget.sessionId)
-    : false;
-  const presentRef = useRef(presentInLists);
-  presentRef.current = presentInLists;
-  useEffect(() => {
-    // An incomplete or reloading list cannot prove deletion: a page-2 row
-    // disappears from the sidebar until the next "More".
-    if (!activeTarget || presentInLists || !complete) return;
-    const missingId = activeTarget.sessionId;
-    const timer = setTimeout(() => {
-      if (!presentRef.current) closeTargetRef.current(missingId);
-    }, OPEN_TARGET_MISSING_GRACE_MS);
-    return () => clearTimeout(timer);
-  }, [activeTarget, complete, presentInLists, scopeToken]);
-
   const openDetails = useCallback(
     (session: ManagedAgentSessionSummary, trigger?: HTMLElement | null) => {
       restoreFocusRef.current = trigger ?? null;
-      pendingSessionRef.current = session.sessionId;
+      originRef.current =
+        trigger?.closest<HTMLElement>(
+          '[data-managed-sessions-nav], [data-managed-archived-sessions], [data-managed-workspace]',
+        ) ?? null;
       setOpenTarget({
         sessionId: session.sessionId,
         scopeToken,
@@ -203,26 +183,47 @@ export function useManagedSessionDetails(props: {
     [scopeToken],
   );
 
-  const closeTarget = useCallback((sessionId: string | null) => {
-    // The trigger can be removed while the dialog is open (archive, delete, a
-    // list remount), which would drop focus to the body. Fall back to the
-    // session's row, then to the sidebar list itself.
-    const trigger = restoreFocusRef.current;
-    if (sessionId && (!trigger || !trigger.isConnected)) {
-      restoreFocusRef.current =
-        document.querySelector<HTMLElement>(
-          `[data-managed-session-id="${sessionId}"]`,
-        ) ?? document.querySelector<HTMLElement>('[data-managed-sessions-nav]');
-    }
-    setOpenTarget(null);
-  }, []);
-  const closeTargetRef = useRef(closeTarget);
-  closeTargetRef.current = closeTarget;
-
-  const closeDetails = useCallback(
-    () => closeTarget(pendingSessionRef.current),
-    [closeTarget],
+  const targetId = activeTarget?.sessionId;
+  // A cached /sessions/get summary can recreate a deleted row in both display
+  // lists. Only complete server pages can establish that the target is gone.
+  const missing = Boolean(
+    targetId &&
+      props.listsComplete !== false &&
+      !isSessionListed(targetId) &&
+      !archivedSessions.some((item) => item.sessionId === targetId),
   );
+  const closeDetails = useCallback(() => {
+    const trigger = restoreFocusRef.current;
+    if (missing || !trigger?.isConnected || trigger.matches(':disabled')) {
+      // Workspace and archive rows can live in portals outside the main nav.
+      const origin = originRef.current;
+      const nav = origin?.hasAttribute('data-managed-archived-sessions')
+        ? archivedNavRef.current
+        : sessionsNavRef?.current;
+      const scope = origin?.isConnected ? origin : nav;
+      // A late 404 can remove a cached row after the dialog has closed.
+      const rows = missing
+        ? []
+        : scope?.querySelectorAll<HTMLElement>('[data-managed-session-id]');
+      restoreFocusRef.current =
+        Array.from(rows ?? []).find(
+          (row) => row.dataset.managedSessionId === targetId,
+        ) ??
+        scope?.closest<HTMLElement>(
+          '[data-managed-sessions-nav], [data-managed-archived-sessions]',
+        ) ??
+        sessionsNavRef?.current ??
+        null;
+    }
+    originRef.current = null;
+    setOpenTarget(null);
+  }, [missing, sessionsNavRef, targetId]);
+
+  useEffect(() => {
+    if (!missing) return;
+    const timer = setTimeout(closeDetails, OPEN_TARGET_MISSING_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [closeDetails, missing]);
 
   const getRefreshPrsAction = useCallback(
     (session: ManagedAgentSessionSummary) =>
@@ -244,18 +245,11 @@ export function useManagedSessionDetails(props: {
           ? wrapOpenDetails(open)
           : open
         : undefined,
-      onCopyLink: buildManagedSessionDeepLink(session.sessionId)
-        ? (el: HTMLButtonElement | null) =>
-            void copyManagedSessionLink(
-              session.sessionId,
-              t,
-              portalRoot ?? (el?.isConnected ? el : undefined),
-            )
-        : undefined,
     };
   };
 
   return {
+    archivedNavRef,
     unread: completedUnreadIds,
     openDetails,
     getRefreshPrsAction,

@@ -35,7 +35,8 @@
 
 - **保留精确轮次开始时间**：在 `ManagedAgentSessionSummary` 增加 `lastTurnStartedAt?: number`，严格来自 `activeTurn.submittedAt`（不再回退 `createdAt`），并在会话详情刷新/SSE 合并时保留更新。
 - **无固定上限的重试文案**：更新各语言 `retryStatus.compact`，当 `maxRetries === 0` 时优雅展示重试次数，不出现 `/0`。
-- **详情弹窗的自动退役**：「详情」弹窗保留最后一份快照，避免归档列表按版本号重挂载时闪关；只有当会话在两个列表中连续缺席 8 秒、且两个列表都完整（所有分页已加载、无错误、无进行中的加载）时才自动关闭——不完整的分页不能作为「已删除」的证据。自动关闭与 Escape 走同一套焦点回退，行已被移除时焦点回到侧栏而非 `<body>`。
+- **会话消失时关闭详情**的依据是服务端未筛选列表中的会话 ID。列表重新挂载时，弹窗保留快照。活跃和归档列表的所有分页加载成功后，若会话在两个列表中持续缺席 8 秒，弹窗自动关闭。搜索结果和详情缓存补入的行均不作为判断依据。按 Escape 时，焦点回到同一侧栏的原按钮或替代会话行。若会话已缺失，焦点直接回到该侧栏的导航容器，避免延迟返回的 404 导致焦点随缓存行一同消失。
+- **后台任务**仍在运行时，轮次已结束的未选中会话继续参与列表批量轮询。最后一个任务结束且会话没有其他待处理活动后，停止轮询。
 - **统一详情映射层（`managed-session-details.ts`）**：将 `ManagedAgentSessionSummary` 映射为 `SessionDetailsContentProps`，供桌面悬停弹窗、已归档悬停弹窗、桌面「详情」弹窗、触屏操作面板 4 处共用：
   - 映射 `recencyAt`/`lastUserPromptAt`（来自 `lastTurnStartedAt`）、`createdAt`、`updatedAt`、`isArchived` + `archivedAt`（复用 `updatedAt`）、`prs` + `onRefreshPr`、`isWaitingForPermission`、`isWaitingForUserQuestion`、`hasTurnError`、`retryStatus`、`pendingPromptCount`（`queuedMessageCount` 加上运行中的那一轮，与本地"已准入未完成"口径一致）、`hasRunningBackgroundTasks`、`childSessionCount` 与 `completedUnread`。
   - Worktree 徽标与 props 装配（`details`、`disablePrActions`、`variant`、`resetSignal`）仍由各入口传入，4 处传值保持一致。
@@ -44,7 +45,7 @@
 - **完成未读追踪（`use-managed-completed-unread.ts`）**：当非当前选中托管会话由运行态转为 `completed` 时标记未读；被选中、重新运行、归档、关闭或失败时清除。仅因快照省略（「归档/活跃」筛选会清空列表）不算删除：既不清标记，也不擦除判定所需的 phase 基线，因此切换筛选后才完成的会话仍会被标记。侧栏行直接渲染与本地一致的未读圆点（运行中时运行环优先），无需悬停即可看到完成状态。
 - **同时间戳目录合并（`managed-sidebar-bridge.ts`）**：列表轮询的 `updatedAt` 与缓存行相同时按 `lastSequence` 合并；序号也相同时退化为字段合并，并以缓存行为基底。排队数、后台任务、子会话与 PR 由入站行刷新，入站行不再上报时即移除（缺省即零的契约）；`retryStatus` 仅在合并后的行仍处于运行态时保留；`lastTurnStartedAt` 只向前推进。这样慢轮询不会抹掉更新的指标或 PR 状态。
 - **菜单与面板补齐**：
-  - 桌面 `ManagedSessionActions`（侧栏行 `⋮`；会话头部保留原菜单）：补齐**「详情」**（打开内嵌 `SessionDetailsContent` 的 `ManagedSessionDetailsDialog`）与**「复制链接」**（保留部署 base path 与白名单 `managedProvider` 的 `?managed=1&managedSession=<id>` 链接），统一 lucide 图标、分组分隔线和删除危险态样式。
+  - 桌面侧栏菜单增加「详情」、图标、分组分隔线和删除危险态样式，保留原有会话头部菜单。桌面与触屏菜单仅在托管网关或启用了导航的独立托管应用中提供「复制链接」。链接保留部署基础路径和白名单中的 `managedProvider`。嵌入式页面和绑定了 daemon 的页面隐藏此操作。
   - 触屏 `ManagedTouchActions`：在 `SidebarActionSheet.details` 嵌入 `<SessionDetailsContent variant="sheet" />`（保留导出中/生命周期提示），为全部操作项补齐图标。
   - 已归档托管会话（`ManagedArchivedSessions`）：复用统一映射为每行包裹 `<SessionDetailsTooltip>`。
 
@@ -56,6 +57,6 @@
 
 1. 悬停活跃托管会话时，弹窗完整展示最近一轮开始时间、审批/提问/重试/失败/后台运行/未读状态、排队提示数、子会话数、PR 卡片与行内刷新、Worktree 状态及 Session ID 复制。
 2. 悬停已归档托管会话时，弹出 `SessionDetailsTooltip` 并展示归档时间（`updatedAt`）、PR、最近一轮开始时间及 Session ID 复制。
-3. 侧栏行 `⋮` 菜单包含「详情」（打开详情弹窗）和「复制链接」（复制落在部署 base path 下的链接），具备图标、分组分隔和删除危险态样式。
+3. 侧栏菜单可以打开「详情」，并展示图标、分组分隔线和删除危险态样式。支持 `managedSession` 路由的应用中，「复制链接」生成的地址可在部署基础路径下打开目标会话。
 4. 触屏 `⋮` 面板顶部展示完整 `SessionDetailsContent`，下方操作项带图标。
 5. Java 单元/契约/查询预算/类大小棘轮测试通过；OpenAPI 文件小于 1 MiB；Web Shell 的类型检查、Lint、单测与边界测试全部通过。

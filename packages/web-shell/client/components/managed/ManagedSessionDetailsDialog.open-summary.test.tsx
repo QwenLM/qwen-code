@@ -61,7 +61,7 @@ it('settles the snapshot for an open session instead of looping, and still track
       provider: STABLE_PROVIDER,
       clientId: 'c1',
       workspaceLabels: STABLE_LABELS,
-      portalRoot: null,
+      isSessionListed: (id) => rows.some((row) => row.sessionId === id),
       getPrActions: () => ({}),
     });
     return (
@@ -134,7 +134,7 @@ it('closes once the session stays gone past the grace window', async () => {
       provider: STABLE_PROVIDER,
       clientId: 'c1',
       workspaceLabels: STABLE_LABELS,
-      portalRoot: null,
+      isSessionListed: (id) => rows.some((row) => row.sessionId === id),
       getPrActions: () => ({}),
     });
     return (
@@ -211,7 +211,7 @@ it('keeps the dialog when the list has more pages to load', async () => {
       provider: STABLE_PROVIDER,
       clientId: 'c1',
       workspaceLabels: STABLE_LABELS,
-      portalRoot: null,
+      isSessionListed: (id) => rows.some((row) => row.sessionId === id),
       getPrActions: () => ({}),
     });
     return (
@@ -266,72 +266,98 @@ it('keeps the dialog when the list has more pages to load', async () => {
   }
 });
 
-it('falls back to the live row when the trigger is gone at close time', async () => {
-  let details: ReturnType<typeof useManagedSessionDetails> | undefined;
-  const rows = [summary({ pendingApproval: false, pendingQuestion: false })];
+it.each(['row', 'nav', 'archive'])(
+  'restores focus in the opening sidebar after trigger removal (%s)',
+  async (fallback) => {
+    const rows = [summary({ pendingApproval: false, pendingQuestion: false })];
+    const archived = fallback === 'archive';
 
-  function Probe() {
-    details = useManagedSessionDetails({
-      sessions: rows,
-      searchSessions: rows,
-      archivedSessions: [],
-      openSummary: STABLE_OPEN_SUMMARY,
-      activeSessionId: undefined,
-      provider: STABLE_PROVIDER,
-      clientId: 'c1',
-      workspaceLabels: STABLE_LABELS,
-      portalRoot: null,
-      getPrActions: () => ({}),
-    });
-    return (
-      <>
-        <nav data-managed-sessions-nav>
-          <button
-            type="button"
-            onClick={(event) =>
-              details?.openDetails(rows[0]!, event.currentTarget)
-            }
-          >
-            open
-          </button>
-          <div data-managed-session-id="s1" role="button" tabIndex={0}>
-            row
-          </div>
-        </nav>
-        {details.dialog}
-      </>
-    );
-  }
+    function Probe({ refresh }: { refresh: boolean }) {
+      const details = useManagedSessionDetails({
+        sessions: archived ? [] : rows,
+        archivedSessions: archived ? rows : [],
+        provider: STABLE_PROVIDER,
+        workspaceLabels: STABLE_LABELS,
+        isSessionListed: () => !archived,
+        getPrActions: () => ({}),
+      });
+      const content = (
+        <>
+          {!refresh && (
+            <button
+              type="button"
+              onClick={(event) =>
+                details.openDetails(rows[0]!, event.currentTarget)
+              }
+            >
+              open
+            </button>
+          )}
+          {fallback !== 'nav' && (
+            <div data-managed-session-id="s1" role="button" tabIndex={0}>
+              row
+            </div>
+          )}
+        </>
+      );
+      return (
+        <>
+          <nav data-managed-sessions-nav tabIndex={-1}>
+            <div data-managed-session-id="s1" role="button" tabIndex={0}>
+              other shell
+            </div>
+          </nav>
+          {archived ? (
+            <div
+              key={Number(refresh)}
+              ref={details.archivedNavRef}
+              data-managed-archived-sessions
+              tabIndex={-1}
+            >
+              {content}
+            </div>
+          ) : (
+            <nav data-managed-sessions-nav tabIndex={-1}>
+              {content}
+            </nav>
+          )}
+          {details.dialog}
+        </>
+      );
+    }
 
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  try {
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <Probe />
-        </I18nProvider>,
-      );
-    });
-    const trigger = container.querySelector('button')!;
-    await act(async () => {
-      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      await Promise.resolve();
-    });
-    // The row and its menu button disappear while the dialog is open.
-    trigger.remove();
-    await act(async () => {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(
-      document.activeElement?.getAttribute('data-managed-session-id'),
-    ).toBe('s1');
-  } finally {
-    act(() => root.unmount());
-    container.remove();
-  }
-});
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const render = (refresh: boolean) =>
+      act(async () => {
+        root.render(
+          <I18nProvider language="en">
+            <Probe refresh={refresh} />
+          </I18nProvider>,
+        );
+      });
+    try {
+      await render(false);
+      await act(async () => container.querySelector('button')!.click());
+      expect(
+        document.querySelector('[data-web-shell-session-details-dialog]'),
+      ).not.toBeNull();
+      await render(true);
+      const nav = container.children[1]!;
+      const expected =
+        fallback === 'nav'
+          ? nav
+          : nav.querySelector('[data-managed-session-id]');
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(document.activeElement).toBe(expected);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  },
+);
