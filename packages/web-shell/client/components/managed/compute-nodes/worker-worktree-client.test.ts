@@ -314,6 +314,7 @@ describe('worker-worktree-client & gateway worktree API', () => {
       'worktree_git_busy',
       'worktree_nested_repository',
       'worktree_submodule_unsupported',
+      'workspace_git_unavailable',
       'worktree_dirty',
       'worktree_unpushed_commits',
       'worktree_unretained_commit',

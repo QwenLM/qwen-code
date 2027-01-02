@@ -240,6 +240,47 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
     expect(removeWorktree).not.toHaveBeenCalled();
   });
 
+  it('shows an unreadable-index blocker as a hard stop with incomplete scan evidence', async () => {
+    const preflightRemoveWorktree = vi.fn().mockResolvedValue(
+      makePreflight({
+        canRemove: false,
+        forceOverridable: false,
+        scanComplete: false,
+        blockers: [
+          {
+            code: 'workspace_git_unavailable',
+            overridable: false,
+            message: 'Index safety scan incomplete',
+          },
+        ],
+      }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerWorktreeRemoveDialog
+            open
+            workspaceId="pw_fedcba9876543210"
+            label="qwen-code (feat/dw5)"
+            preflightRemoveWorktree={preflightRemoveWorktree}
+            removeWorktree={vi.fn()}
+            onRemoved={vi.fn()}
+            onOpenChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(dialog().textContent).toContain(
+      'The Git index could not be scanned completely',
+    );
+    expect(dialog().textContent).toContain('Scan incomplete');
+    expect(buttonByText('Delete worktree & unbind')!.disabled).toBe(true);
+    expect(checkboxByLabel('Also delete local branch')).toBeUndefined();
+    expect(checkboxByLabel(/I understand/)).toBeUndefined();
+  });
+
   it('requires explicit force confirmation for overridable dirty and unpushed blockers', async () => {
     const preflightRemoveWorktree = vi.fn().mockResolvedValue(
       makePreflight({

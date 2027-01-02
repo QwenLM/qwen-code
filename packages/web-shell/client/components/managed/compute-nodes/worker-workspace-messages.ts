@@ -348,6 +348,8 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
         return 'A nested Git repository was found inside this worktree.';
       case 'worktree_submodule_unsupported':
         return 'This worktree contains Git submodules and cannot be deleted automatically.';
+      case 'workspace_git_unavailable':
+        return 'The Git index could not be scanned completely, so this worktree cannot be deleted automatically.';
       case 'worktree_dirty':
         return 'Check for local changes and untracked or ignored files before deleting.';
       case 'worktree_unpushed_commits':
@@ -537,6 +539,8 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
         return '检测到此 Worktree 内包含嵌套的 Git 仓库。';
       case 'worktree_submodule_unsupported':
         return '此 Worktree 包含 Git 子模块，暂不支持自动删除。';
+      case 'workspace_git_unavailable':
+        return '无法完成 Git 索引扫描，不能自动删除此 Worktree。';
       case 'worktree_dirty':
         return '删除前，请检查本地修改以及未跟踪或已忽略的文件。';
       case 'worktree_unpushed_commits':
@@ -726,6 +730,8 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
         return '偵測到此 Worktree 內包含巢狀 Git 儲存庫。';
       case 'worktree_submodule_unsupported':
         return '此 Worktree 包含 Git 子模組，暫不支援自動刪除。';
+      case 'workspace_git_unavailable':
+        return '無法完成 Git 索引掃描，不能自動刪除此 Worktree。';
       case 'worktree_dirty':
         return '刪除前，請檢查本機變更以及未追蹤或已忽略的檔案。';
       case 'worktree_unpushed_commits':
@@ -927,6 +933,8 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
         return 'このワークツリー内にネストされた Git リポジトリが見つかりました。';
       case 'worktree_submodule_unsupported':
         return 'このワークツリーには Git サブモジュールが含まれているため自動削除できません。';
+      case 'workspace_git_unavailable':
+        return 'Git インデックスの走査を完了できないため、このワークツリーは自動削除できません。';
       case 'worktree_dirty':
         return '削除前にローカルの変更や未追跡・無視対象のファイルを確認してください。';
       case 'worktree_unpushed_commits':
@@ -1131,6 +1139,8 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
         return 'Внутри этого worktree обнаружен вложенный репозиторий Git.';
       case 'worktree_submodule_unsupported':
         return 'Этот worktree содержит подмодули Git и не может быть удалён автоматически.';
+      case 'workspace_git_unavailable':
+        return 'Не удалось полностью просканировать индекс Git, поэтому этот worktree нельзя удалить автоматически.';
       case 'worktree_dirty':
         return 'Перед удалением проверьте локальные изменения, неотслеживаемые и игнорируемые файлы.';
       case 'worktree_unpushed_commits':
@@ -1328,6 +1338,8 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
         return 'تم العثور على مستودع Git متداخل داخل هذا الـ worktree.';
       case 'worktree_submodule_unsupported':
         return 'يحتوي هذا الـ worktree على وحدات فرعية لـ Git ولا يمكن حذفه تلقائيًا.';
+      case 'workspace_git_unavailable':
+        return 'تعذّر فحص فهرس Git بالكامل، لذلك لا يمكن حذف شجرة العمل هذه تلقائيًا.';
       case 'worktree_dirty':
         return 'تحقّق من التغييرات المحلية والملفات غير المتتبعة أو المتجاهلة قبل الحذف.';
       case 'worktree_unpushed_commits':
